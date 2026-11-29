@@ -15,6 +15,8 @@ export type HairCategory = "short" | "long" | "hijab";
 export interface HairStyleOption {
   id: string;
   label: string;
+  /** Optional feminine-cut label when base is Girl */
+  girlLabel?: string;
   category: HairCategory;
   /** Covers ears naturally (e.g. hijab or full bob), so side ears are hidden */
   hidesEars?: boolean;
@@ -88,15 +90,15 @@ export const SKIN_TONES: readonly SkinToneOption[] = [
 ] as const;
 
 export const HAIR_STYLES: readonly HairStyleOption[] = [
-  // 8 Short / Boy (0..7)
-  { id: "fade", label: "Clean Fade", category: "short" },
-  { id: "spiky", label: "Tousled Spiky", category: "short" },
-  { id: "curly", label: "Curly Crown", category: "short" },
-  { id: "swept", label: "Side Swept", category: "short" },
-  { id: "parted", label: "Soft Parted", category: "short" },
-  { id: "buzz", label: "Neat Buzz", category: "short" },
-  { id: "wavy-short", label: "Wavy Fringe", category: "short" },
-  { id: "undercut", label: "Flow Undercut", category: "short" },
+  // 8 Short (0..7) — Boy cuts & feminine Girl short cuts
+  { id: "fade", label: "Clean Fade", girlLabel: "Sleek Pixie", category: "short" },
+  { id: "spiky", label: "Tousled Spiky", girlLabel: "Tousled Pixie", category: "short" },
+  { id: "curly", label: "Curly Crown", girlLabel: "Fluffy Curls", category: "short" },
+  { id: "swept", label: "Side Swept", girlLabel: "Side-Swept Bob", category: "short" },
+  { id: "parted", label: "Soft Parted", girlLabel: "Chin Bob", category: "short", hidesEars: true },
+  { id: "buzz", label: "Neat Buzz", girlLabel: "French Bob", category: "short" },
+  { id: "wavy-short", label: "Wavy Fringe", girlLabel: "Wavy Lob", category: "short", hidesEars: true },
+  { id: "undercut", label: "Flow Undercut", girlLabel: "Wolf Cut", category: "short" },
   // 8 Long / Girl (8..15)
   { id: "space-buns", label: "Space Buns", category: "long" },
   { id: "long-wave", label: "Long Waves", category: "long" },
@@ -311,6 +313,11 @@ export const BG_THEMES: readonly BgThemeOption[] = [
 export function isHijabStyle(hairStyleIdx: number): boolean {
   const style = HAIR_STYLES[clampIndex(hairStyleIdx, HAIR_STYLES.length)];
   return style.category === "hijab";
+}
+
+export function getHairStyleLabel(hairStyleIdx: number, isGirl: boolean): string {
+  const style = HAIR_STYLES[clampIndex(hairStyleIdx, HAIR_STYLES.length)];
+  return isGirl && style.girlLabel ? style.girlLabel : style.label;
 }
 
 export function isHeadwearCompatibleWithHijab(headwearIdx: number): boolean {

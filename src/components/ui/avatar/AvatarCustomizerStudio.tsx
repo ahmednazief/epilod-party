@@ -13,7 +13,7 @@ import {
   AppSmileIcon,
 } from "../AppIcons";
 import { SegmentedTabs } from "../SegmentedTabs";
-import { CustomAvatarSvgContent } from "./CustomAvatarRenderer";
+import { CustomAvatarSvgContent, type AvatarMannequinMode } from "./CustomAvatarRenderer";
 import {
   ACC_COLORS,
   BG_THEMES,
@@ -24,6 +24,7 @@ import {
   EYE_STYLES,
   EYEWEAR_OPTIONS,
   FACIAL_HAIR_STYLES,
+  getHairStyleLabel,
   HAIR_COLORS,
   HAIR_STYLES,
   HEADWEAR_OPTIONS,
@@ -67,9 +68,11 @@ const STUDIO_ICON_TABS: ReadonlyArray<{
 function MiniRecipePreview({
   recipe,
   size = 48,
+  mannequinMode,
 }: {
   recipe: CustomAvatarRecipe;
   size?: number;
+  mannequinMode?: AvatarMannequinMode;
 }) {
   return (
     <span
@@ -82,7 +85,7 @@ function MiniRecipePreview({
         className="w-full h-full block"
         aria-hidden="true"
       >
-        <CustomAvatarSvgContent recipeOverride={recipe} />
+        <CustomAvatarSvgContent recipeOverride={recipe} mannequinMode={mannequinMode} />
       </svg>
     </span>
   );
@@ -341,6 +344,7 @@ export function AvatarCustomizerStudio({
     disabled = false,
     disabledTip?: string,
     overlayLabel?: string,
+    mannequinMode?: AvatarMannequinMode,
   ) => (
     <button
       key={key}
@@ -358,7 +362,7 @@ export function AvatarCustomizerStudio({
             : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
       }`}
     >
-      <MiniRecipePreview recipe={candidate} size={tileAvatarSize} />
+      <MiniRecipePreview recipe={candidate} size={tileAvatarSize} mannequinMode={mannequinMode} />
       {overlayLabel && (
         <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full bg-black/70 border border-white/15 text-[9px] font-semibold leading-tight text-white/90 whitespace-nowrap">
           {overlayLabel}
@@ -512,6 +516,10 @@ export function AvatarCustomizerStudio({
                   recipe.skinTone === idx,
                   { ...recipe, skinTone: idx },
                   () => updateField("skinTone", idx),
+                  false,
+                  undefined,
+                  undefined,
+                  "skin",
                 ),
               )}
             </div>
@@ -576,15 +584,16 @@ export function AvatarCustomizerStudio({
                   {hairFilter === "hijab" ? "Hijab Style" : "Hair Style"}
                 </span>
                 <span className="text-[10.5px] font-medium text-muted">
-                  {HAIR_STYLES[recipe.hairStyle]?.label ?? ""}
+                  {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
                 </span>
               </div>
               <div className={`grid grid-cols-4 ${gridGapClass}`}>
                 {HAIR_STYLES.map((style, idx) => {
                   if (style.category !== hairFilter) return null;
+                  const styleLabel = getHairStyleLabel(idx, recipe.base === 0);
                   return renderTileButton(
                     style.id,
-                    style.label,
+                    styleLabel,
                     recipe.hairStyle === idx,
                     {
                       ...recipe,
@@ -600,6 +609,10 @@ export function AvatarCustomizerStudio({
                             : recipe.hairOrHijabColor,
                     },
                     () => handleSelectHair(idx),
+                    false,
+                    undefined,
+                    undefined,
+                    "hair",
                   );
                 })}
               </div>
@@ -664,6 +677,10 @@ export function AvatarCustomizerStudio({
                       recipe.eyeStyle === idx,
                       { ...recipe, eyewear: 0, eyeStyle: idx },
                       () => updateField("eyeStyle", idx),
+                      false,
+                      undefined,
+                      undefined,
+                      "eyes",
                     ),
                   )}
                 </div>
@@ -680,6 +697,7 @@ export function AvatarCustomizerStudio({
                     false,
                     undefined,
                     brow.id === "none" ? "None" : undefined,
+                    "brows",
                   ),
                 )}
               </div>
@@ -715,6 +733,7 @@ export function AvatarCustomizerStudio({
                     false,
                     undefined,
                     fh.id === "none" ? "None" : undefined,
+                    "beard",
                   ),
                 )}
               </div>
@@ -727,6 +746,10 @@ export function AvatarCustomizerStudio({
                     recipe.mouthAndBlush === idx,
                     { ...recipe, mouthAndBlush: idx },
                     () => updateField("mouthAndBlush", idx),
+                    false,
+                    undefined,
+                    undefined,
+                    "mouth",
                   ),
                 )}
               </div>
@@ -773,6 +796,7 @@ export function AvatarCustomizerStudio({
                   false,
                   undefined,
                   ew.id === "none" ? "None" : undefined,
+                  "eyewear",
                 );
               })}
             </div>
@@ -796,6 +820,10 @@ export function AvatarCustomizerStudio({
                   recipe.outfitStyle === idx,
                   { ...recipe, outfitStyle: idx },
                   () => updateField("outfitStyle", idx),
+                  false,
+                  undefined,
+                  undefined,
+                  "outfit",
                 ),
               )}
             </div>
@@ -836,6 +864,7 @@ export function AvatarCustomizerStudio({
                       blocked,
                       "Not available with Hijab",
                       hw.id === "none" ? "None" : undefined,
+                      "headwear",
                     );
                   })}
                 </div>
@@ -854,6 +883,10 @@ export function AvatarCustomizerStudio({
                     recipe.bgTheme === idx,
                     { ...recipe, bgTheme: idx },
                     () => updateField("bgTheme", idx),
+                    false,
+                    undefined,
+                    undefined,
+                    "backdrop",
                   ),
                 )}
               </div>

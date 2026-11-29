@@ -19,49 +19,197 @@ import {
   type CustomAvatarRecipe,
 } from "./customAvatarSchema";
 
+export type AvatarMannequinMode =
+  | "skin"
+  | "hair"
+  | "eyes"
+  | "brows"
+  | "mouth"
+  | "beard"
+  | "eyewear"
+  | "outfit"
+  | "headwear"
+  | "backdrop";
+
 function BackHairLayer({
   styleId,
   color,
   accent,
+  isGirl,
 }: {
   styleId: string;
   color: string;
   accent: string;
+  isGirl: boolean;
 }): ReactNode {
   switch (styleId) {
+    // ── SHORT HAIR (FEMININE CUTS WHEN GIRL, LAYERED CROWN WHEN BOY) ──────────
+    case "fade":
+      return isGirl ? (
+        // Sleek Pixie: soft tapered nape behind ears
+        <path
+          d="M15.5 31 C15.5 16 22.5 12.5 32 12.5 C41.5 12.5 48.5 16 48.5 31 C47.5 36.5 44.5 39.5 41 40.5 L23 40.5 C19.5 39.5 16.5 36.5 15.5 31 Z"
+          fill={color}
+        />
+      ) : (
+        <path
+          d="M16.2 29.5 C16.5 16 23.5 13 32 13 C40.5 13 47.5 16 47.8 29.5 Z"
+          fill={color}
+        />
+      );
+    case "spiky":
+      return isGirl ? (
+        // Tousled Pixie: airy crown + soft wispy nape
+        <g>
+          <path
+            d="M15 31 C15 15.5 22.5 12 32 12 C41.5 12 49 15.5 49 31 L46 39 L41.5 36 L22.5 36 L18 39 Z"
+            fill={color}
+          />
+          <path d="M23 14 L27 9.5 L31.5 13 L36 9.5 L40 14 Z" fill={color} />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M16 29 C16 15.5 23 12 32 12 C41 12 48 15.5 48 29 Z"
+            fill={color}
+          />
+          <path d="M21 15 L25 9.5 L30 13.5 L34.5 8.8 L39 13.8 L43 10.5 L45 17 Z" fill={color} />
+        </g>
+      );
+    case "curly":
+      return isGirl ? (
+        // Fluffy Short Curls framing cheeks & crown
+        <g>
+          <circle cx="21" cy="17.5" r="6.2" fill={color} />
+          <circle cx="32" cy="14.5" r="7" fill={color} />
+          <circle cx="43" cy="17.5" r="6.2" fill={color} />
+          <circle cx="15.5" cy="26" r="5.8" fill={color} />
+          <circle cx="48.5" cy="26" r="5.8" fill={color} />
+          <circle cx="16.2" cy="35" r="5.2" fill={color} />
+          <circle cx="47.8" cy="35" r="5.2" fill={color} />
+          <circle cx="20" cy="40.5" r="4.2" fill={color} />
+          <circle cx="44" cy="40.5" r="4.2" fill={color} />
+        </g>
+      ) : (
+        <g>
+          <circle cx="22" cy="17.5" r="6" fill={color} />
+          <circle cx="32" cy="14.5" r="6.8" fill={color} />
+          <circle cx="42" cy="17.5" r="6" fill={color} />
+          <circle cx="16.8" cy="24.5" r="5.2" fill={color} />
+          <circle cx="47.2" cy="24.5" r="5.2" fill={color} />
+        </g>
+      );
+    case "swept":
+      return isGirl ? (
+        // Side-Swept Bob: tucked on one side, fuller curve on the other
+        <path
+          d="M14.5 32 C14.5 15.5 22 12 32 12 C42 12 49.5 15.5 49.5 32 C49.5 40.5 46 45 41.5 46 L21 45 C16.5 43.5 14.5 38.5 14.5 32 Z"
+          fill={color}
+        />
+      ) : (
+        <path
+          d="M16 29.5 C16.5 15.5 23.5 12 32.5 12 C41 12 47.5 16 48 29.5 Z"
+          fill={color}
+        />
+      );
+    case "parted":
+      return isGirl ? (
+        // Chin Bob: rounded jaw-length bob
+        <path
+          d="M14 34 C13.5 16 21.5 12 32 12 C42.5 12 50.5 16 50 34 C50.2 42 46.5 47 41.5 47.8 L22.5 47.8 C17.5 47 13.8 42 14 34 Z"
+          fill={color}
+        />
+      ) : (
+        <path
+          d="M16 30 C16.2 15.5 23 12.5 32 12.5 C41 12.5 47.8 15.5 48 30 Z"
+          fill={color}
+        />
+      );
+    case "buzz":
+      return isGirl ? (
+        // French Bob: sleek jaw-hugging cut with crisp bottom
+        <path
+          d="M14.5 33 C14.5 16 22 12.5 32 12.5 C42 12.5 49.5 16 49.5 33 L48 45.5 L16 45.5 Z"
+          fill={color}
+        />
+      ) : (
+        <path
+          d="M16.8 28 C17.2 16.5 24 13.5 32 13.5 C40 13.5 46.8 16.5 47.2 28 Z"
+          fill={color}
+        />
+      );
+    case "wavy-short":
+      return isGirl ? (
+        // Wavy Lob: soft wavy shoulder-grazing silhouette
+        <path
+          d="M13.5 32 C13.5 15.5 21.5 12 32 12 C42.5 12 50.5 15.5 50.5 32 C51.8 40 49 46 49.5 52 L14.5 52 C15 46 12.2 40 13.5 32 Z"
+          fill={color}
+        />
+      ) : (
+        <path
+          d="M16 29.5 C16.5 15.5 23 12 32 12 C41 12 47.5 15.5 48 29.5 Z"
+          fill={color}
+        />
+      );
+    case "undercut":
+      return isGirl ? (
+        // Wolf Cut: layered shag with feathered shoulder flicks
+        <g>
+          <path
+            d="M14.5 31 C14.5 15 22 11.5 32 11.5 C42 11.5 49.5 15 49.5 31 L52 46 L46.5 45 L44.5 51 L19.5 51 L17.5 45 L12 46 Z"
+            fill={color}
+          />
+          <path d="M22 13.5 L26 9.5 L31 12.2 L36 9.2 L41 13.5 Z" fill={color} />
+        </g>
+      ) : (
+        <path
+          d="M16.2 28.5 C16.8 15 23.8 11.8 33 11.8 C41.8 11.8 47.5 15.5 47.8 28.5 Z"
+          fill={color}
+        />
+      );
+
+    // ── LONG / GIRL HAIR ─────────────────────────────────────────────────────
     case "space-buns":
       return (
         <g>
-          <circle cx="15" cy="20" r="8" fill={color} />
-          <circle cx="49" cy="20" r="8" fill={color} />
-          <circle cx="15" cy="20" r="2.8" fill={accent} />
-          <circle cx="49" cy="20" r="2.8" fill={accent} />
+          <circle cx="15" cy="19.5" r="8" fill={color} />
+          <circle cx="49" cy="19.5" r="8" fill={color} />
+          <circle cx="15" cy="19.5" r="3" fill={accent} opacity="0.85" />
+          <circle cx="49" cy="19.5" r="3" fill={accent} opacity="0.85" />
+          <path d="M16 30 C16.5 16 23 13 32 13 C41 13 47.5 16 48 30 Z" fill={color} />
         </g>
       );
     case "long-wave":
       return (
-        <path
-          d="M12.5 30 C12.5 14 21.5 11.5 32 11.5 C42.5 11.5 51.5 14 51.5 30 L52.5 62 L11.5 62 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M12.5 30 C12.5 14 21.5 11.5 32 11.5 C42.5 11.5 51.5 14 51.5 30 C52.8 41 51 52 52.5 62 L11.5 62 C13 52 11.2 41 12.5 30 Z"
+            fill={color}
+          />
+          <path d="M16 40 Q14 48 16.5 56" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.35" />
+          <path d="M48 40 Q50 48 47.5 56" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.35" />
+        </g>
       );
     case "bob":
       return (
         <path
-          d="M14 35 C13 17 21 12 32 12 C43 12 51 17 50 35 C51 43 47 49 43 50 L21 50 C17 49 13 43 14 35 Z"
+          d="M13.5 35 C12.5 16.5 21 12 32 12 C43 12 51.5 16.5 50.5 35 C51.5 43.5 47 49.5 42.5 50.5 L21.5 50.5 C17 49.5 12.5 43.5 13.5 35 Z"
           fill={color}
         />
       );
     case "ponytail":
       return (
         <g>
-          <path d="M35 14 C47 10 55 18 52.5 34 C49.5 28 44 25 39 24 Z" fill={color} />
+          <path d="M16 30 C16.5 16 23 13 32 13 C41 13 47.5 16 48 30 Z" fill={color} />
+          <path d="M35 14 C47.5 9.5 56 18 52.8 35 C49.5 28.5 44 25 39 24 Z" fill={color} />
+          <path d="M42 15.5 Q49 20 50.5 29" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.45" />
           <circle cx="38" cy="16.5" r="3.2" fill={accent} />
         </g>
       );
     case "braids":
       return (
         <g>
+          <path d="M16 31 C16.5 16 23 13 32 13 C41 13 47.5 16 48 31 Z" fill={color} />
           <circle cx="15.5" cy="43" r="4.8" fill={color} />
           <circle cx="14.5" cy="51" r="4.3" fill={color} />
           <circle cx="14.2" cy="57.5" r="3.2" fill={accent} />
@@ -73,37 +221,32 @@ function BackHairLayer({
     case "half-up":
       return (
         <g>
-          <path d="M13.5 32 C13.5 14 22 12 32 12 C42 12 50.5 14 50.5 32 L51 56 L13 56 Z" fill={color} />
-          <circle cx="32" cy="13.5" r="5" fill={color} />
+          <path d="M13.5 32 C13.5 14 22 12 32 12 C42 12 50.5 14 50.5 32 L51.5 58 L12.5 58 Z" fill={color} />
+          <circle cx="32" cy="12.8" r="5.2" fill={color} />
+          <circle cx="32" cy="14.2" r="2.1" fill={accent} opacity="0.7" />
         </g>
       );
     case "long-curly":
       return (
         <g>
-          <circle cx="16" cy="28" r="7" fill={color} />
-          <circle cx="48" cy="28" r="7" fill={color} />
-          <circle cx="14.5" cy="39" r="7" fill={color} />
-          <circle cx="49.5" cy="39" r="7" fill={color} />
-          <circle cx="15.5" cy="50" r="6.5" fill={color} />
-          <circle cx="48.5" cy="50" r="6.5" fill={color} />
+          <circle cx="15.5" cy="27.5" r="7" fill={color} />
+          <circle cx="48.5" cy="27.5" r="7" fill={color} />
+          <circle cx="14" cy="38.5" r="7" fill={color} />
+          <circle cx="50" cy="38.5" r="7" fill={color} />
+          <circle cx="15" cy="49.5" r="6.5" fill={color} />
+          <circle cx="49" cy="49.5" r="6.5" fill={color} />
           <path d="M15 26 C16 14 23 12 32 12 C41 12 48 14 49 26 L49 58 L15 58 Z" fill={color} />
         </g>
       );
     case "straight-long":
       return (
-        <path
-          d="M14 29 C14 14 22 12 32 12 C42 12 50 14 50 29 L50.5 64 L13.5 64 Z"
-          fill={color}
-        />
-      );
-    case "curly":
-      return (
         <g>
-          <circle cx="22" cy="18" r="6" fill={color} />
-          <circle cx="32" cy="15" r="6.8" fill={color} />
-          <circle cx="42" cy="18" r="6" fill={color} />
-          <circle cx="17" cy="24" r="5" fill={color} />
-          <circle cx="47" cy="24" r="5" fill={color} />
+          <path
+            d="M13.5 29 C13.5 14 22 12 32 12 C42 12 50.5 14 50.5 29 L51 64 L13 64 Z"
+            fill={color}
+          />
+          <line x1="16.5" y1="36" x2="16" y2="59" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.3" />
+          <line x1="47.5" y1="36" x2="48" y2="59" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.3" />
         </g>
       );
     case "hijab-classic":
@@ -131,7 +274,10 @@ function OutfitLayer({
   accent: string;
 }): ReactNode {
   const baseBody = (
-    <path d="M12 64 C13 49 22 45 32 45 C42 45 51 49 52 64 Z" fill={color} />
+    <path d="M11.5 64 C12.5 49 21.5 45 32 45 C42.5 45 51.5 49 52.5 64 Z" fill={color} />
+  );
+  const neckShadow = (
+    <ellipse cx="32" cy="46.2" rx="7.6" ry="2.6" fill="#000000" opacity="0.18" />
   );
 
   switch (styleId) {
@@ -139,89 +285,129 @@ function OutfitLayer({
       return (
         <g>
           {baseBody}
-          <path d="M24 46 Q32 52 40 46" fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" />
-          <line x1="27.5" y1="49" x2="27.5" y2="57.5" stroke={accent} strokeWidth="1.7" strokeLinecap="round" />
-          <line x1="36.5" y1="49" x2="36.5" y2="57.5" stroke={accent} strokeWidth="1.7" strokeLinecap="round" />
+          {/* Hood collar rim */}
+          <path
+            d="M19.5 47.5 Q32 54.5 44.5 47.5 Q42.5 44.5 32 45.2 Q21.5 44.5 19.5 47.5 Z"
+            fill={accent}
+            opacity="0.22"
+          />
+          <path d="M21 47 Q32 53.5 43 47" fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" />
+          <line x1="27.2" y1="50" x2="27.2" y2="58.5" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
+          <line x1="36.8" y1="50" x2="36.8" y2="58.5" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
+          <circle cx="27.2" cy="59" r="1.1" fill={accent} />
+          <circle cx="36.8" cy="59" r="1.1" fill={accent} />
+          {neckShadow}
         </g>
       );
     case "varsity":
       return (
         <g>
-          {baseBody}
-          <path d="M25 46 L32 58 L39 46 Z" fill={accent} />
-          <line x1="32" y1="56" x2="32" y2="64" stroke={accent} strokeWidth="1.8" />
+          {/* Contrast sleeves */}
+          <path d="M11.5 64 C12.5 50 18 46.5 23 45.8 L21.5 64 Z" fill={accent} opacity="0.88" />
+          <path d="M52.5 64 C51.5 50 46 46.5 41 45.8 L42.5 64 Z" fill={accent} opacity="0.88" />
+          <path d="M21 64 L22.5 45.5 Q32 44.5 41.5 45.5 L43 64 Z" fill={color} />
+          {/* Striped ribbed collar & snaps */}
+          <path d="M24 45.5 Q32 51.5 40 45.5" fill="none" stroke={accent} strokeWidth="2.4" strokeLinecap="round" />
+          <line x1="32" y1="49.5" x2="32" y2="64" stroke={accent} strokeWidth="1.5" opacity="0.85" />
+          <circle cx="32" cy="53.5" r="1.1" fill={accent} />
+          <circle cx="32" cy="58.5" r="1.1" fill={accent} />
+          {neckShadow}
         </g>
       );
     case "sweater":
       return (
         <g>
           {baseBody}
-          <path d="M24 46 Q32 50.5 40 46" fill="none" stroke={accent} strokeWidth="2.5" strokeLinecap="round" opacity="0.8" />
+          <path d="M22.5 46 Q32 52 41.5 46" fill="none" stroke={accent} strokeWidth="2.8" strokeLinecap="round" opacity="0.88" />
+          <path d="M24.5 46.5 Q32 51 39.5 46.5" fill="none" stroke={color} strokeWidth="1" strokeLinecap="round" opacity="0.55" />
+          <path d="M16 56 Q32 59.5 48 56" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.28" />
+          {neckShadow}
         </g>
       );
     case "scarf":
       return (
         <g>
           {baseBody}
-          <rect x="20" y="45.5" width="24" height="6.8" rx="3.4" fill={accent} />
-          <rect x="35" y="49" width="6.5" height="12" rx="2.5" fill={accent} opacity="0.92" />
+          {/* Cozy wrapped scarf */}
+          <path d="M18.5 47.5 Q32 54.5 45.5 47.5 L44.5 53 Q32 59 19.5 53 Z" fill={accent} />
+          <rect x="34.5" y="50.5" width="7.2" height="12.5" rx="2.6" fill={accent} />
+          <path d="M22 49.5 Q32 54 42 49.5" fill="none" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.35" />
+          {neckShadow}
         </g>
       );
     case "preppy":
       return (
         <g>
           {baseBody}
-          <path d="M25 46 L32 54 L39 46 Z" fill={accent} />
-          <path d="M25 46 L29 51.5 L32 49.5 L35 51.5 L39 46" fill="none" stroke="#FFFFFF" strokeWidth="1.5" strokeLinejoin="round" opacity="0.7" />
+          <path d="M24.5 45.5 L32 56 L39.5 45.5 Z" fill={accent} />
+          <path d="M24.5 45.5 L29 51.8 L32 49.5 L35 51.8 L39.5 45.5" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinejoin="round" opacity="0.82" />
+          <path d="M30.6 50.8 L33.4 50.8 L32.6 57.5 L32 58.6 L31.4 57.5 Z" fill={color} opacity="0.85" />
+          {neckShadow}
         </g>
       );
     case "tech-zip":
       return (
         <g>
           {baseBody}
-          <path d="M22 47 L28 64 M42 47 L36 64" stroke={accent} strokeWidth="2.1" opacity="0.7" />
-          <line x1="32" y1="47" x2="32" y2="64" stroke={accent} strokeWidth="1.6" />
+          {/* High stand collar + angled tech seams */}
+          <path d="M22.5 45 L32 48.5 L41.5 45 L40 50 L24 50 Z" fill={accent} opacity="0.25" />
+          <path d="M19 49 L25 64 M45 49 L39 64" stroke={accent} strokeWidth="1.9" opacity="0.72" />
+          <line x1="32" y1="47.5" x2="32" y2="64" stroke={accent} strokeWidth="1.8" />
+          <rect x="30.8" y="51" width="2.4" height="3.2" rx="0.9" fill={accent} />
+          {neckShadow}
         </g>
       );
     case "tee":
       return (
         <g>
           {baseBody}
-          <path d="M26 45.5 Q32 50 38 45.5" fill="none" stroke={accent} strokeWidth="1.9" strokeLinecap="round" />
-          <circle cx="32" cy="56" r="3" fill={accent} opacity="0.85" />
+          <path d="M24.5 45.5 Q32 51.2 39.5 45.5" fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" />
+          <circle cx="32" cy="56.5" r="3.4" fill={accent} opacity="0.9" />
+          <circle cx="32" cy="56.5" r="1.4" fill={color} />
+          {neckShadow}
         </g>
       );
     case "cardigan":
       return (
         <g>
           {baseBody}
-          <path d="M25 46 L32 64 L39 46 Z" fill={accent} />
-          <circle cx="32" cy="57" r="1.1" fill={color} />
-          <circle cx="32" cy="61.5" r="1.1" fill={color} />
+          <path d="M24.5 45.5 L32 64 L39.5 45.5 Z" fill={accent} />
+          <path d="M24.5 45.5 L32 64 L39.5 45.5" fill="none" stroke={color} strokeWidth="1.4" opacity="0.45" />
+          <circle cx="32" cy="55.5" r="1.2" fill={color} />
+          <circle cx="32" cy="60.5" r="1.2" fill={color} />
+          {neckShadow}
         </g>
       );
     case "streetwear":
       return (
         <g>
-          <path d="M10.5 64 C11.5 48.5 21 44.5 32 44.5 C43 44.5 52.5 48.5 53.5 64 Z" fill={color} />
-          <path d="M23 46 L32 53 L41 46" fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" />
-          <rect x="27" y="54.5" width="10" height="4" rx="2" fill={accent} opacity="0.85" />
+          <path d="M10 64 C11 48.5 21 44.5 32 44.5 C43 44.5 53 48.5 54 64 Z" fill={color} />
+          <path d="M23 45.5 Q32 52.5 41 45.5" fill="none" stroke={accent} strokeWidth="2.3" strokeLinecap="round" />
+          <rect x="25.5" y="54" width="13" height="4.8" rx="2.4" fill={accent} opacity="0.9" />
+          <line x1="28" y1="56.4" x2="36" y2="56.4" stroke={color} strokeWidth="1.2" strokeLinecap="round" opacity="0.7" />
+          {neckShadow}
         </g>
       );
     case "vest":
       return (
         <g>
           {baseBody}
-          <path d="M26 46 L32 64 L38 46 Z" fill="#F8FAFC" opacity="0.9" />
-          <path d="M23 47 L26 64 M41 47 L38 64" stroke={accent} strokeWidth="1.8" opacity="0.65" />
+          <path d="M25.5 45.5 L32 64 L38.5 45.5 Z" fill="#F8FAFC" opacity="0.94" />
+          <path d="M22.5 46.5 L26.5 64 M41.5 46.5 L37.5 64" stroke={accent} strokeWidth="2" opacity="0.78" />
+          <rect x="39.5" y="56.5" width="4.8" height="2.2" rx="1" fill={accent} opacity="0.88" />
+          {neckShadow}
         </g>
       );
     case "astro":
       return (
         <g>
-          <path d="M13 64 C14 50 22 46 32 46 C42 46 50 50 51 64 Z" fill="#E2E8F0" />
-          <rect x="26" y="51.5" width="12" height="5.5" rx="2.7" fill={color} />
-          <path d="M23 46.5 Q32 51 41 46.5" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" />
+          <path d="M12.5 64 C13.5 49.5 22 45.5 32 45.5 C42 45.5 50.5 49.5 51.5 64 Z" fill={color} />
+          {/* Metallic space collar ring & chest telemetry module */}
+          <path d="M21 46.5 Q32 52.5 43 46.5" fill="none" stroke="#E2E8F0" strokeWidth="2.8" strokeLinecap="round" />
+          <rect x="25.5" y="52.5" width="13" height="6.2" rx="2.6" fill="#E2E8F0" />
+          <circle cx="29" cy="55.6" r="1.3" fill={accent} />
+          <rect x="32" y="54.6" width="4.5" height="2" rx="1" fill={color} />
+          {neckShadow}
         </g>
       );
     case "turtleneck":
@@ -229,8 +415,9 @@ function OutfitLayer({
       return (
         <g>
           {baseBody}
-          <rect x="24.5" y="43.5" width="15" height="6.5" rx="3" fill={color} />
-          <line x1="25.5" y1="47" x2="38.5" y2="47" stroke={accent} strokeWidth="1.2" opacity="0.45" />
+          <rect x="23.5" y="43.5" width="17" height="7" rx="3.2" fill={color} />
+          <path d="M24 47.2 Q32 49.2 40 47.2" fill="none" stroke={accent} strokeWidth="1.5" strokeLinecap="round" opacity="0.65" />
+          {neckShadow}
         </g>
       );
   }
@@ -644,10 +831,12 @@ function FrontHairOrHijabLayer({
   styleId,
   color,
   accent,
+  isGirl,
 }: {
   styleId: string;
   color: string;
   accent: string;
+  isGirl: boolean;
 }): ReactNode {
   switch (styleId) {
     // ── HIJAB FACE FRAMES ────────────────────────────────────────────────────
@@ -747,115 +936,230 @@ function FrontHairOrHijabLayer({
         </g>
       );
 
-    // ── SHORT / BOY HAIR ─────────────────────────────────────────────────────
+    // ── SHORT HAIR (ADAPTS TO GIRL / BOY) ─────────────────────────────────────
     case "fade":
-      return (
-        <path
-          d="M17 29 C17.5 17 24.5 14 32 14 C39.5 14 46.5 17 47 29 C42 23 36.5 21.5 32 21.5 C27.5 21.5 22 23 17 29 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Sleek Pixie bangs + temple lock
+        <g>
+          <path
+            d="M16.5 31 C17 17.5 24 14 32.5 14 C40.5 14 47 17.5 47.5 30.5 C44.5 24 39 21.5 31.5 22.5 C24.5 23.5 19.5 26 16.5 31 Z"
+            fill={color}
+          />
+          <path d="M21 20 Q30 16.5 39 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.42" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17 29 C17.5 17 24.5 14 32 14 C39.5 14 46.5 17 47 29 C42 23 36.5 21.5 32 21.5 C27.5 21.5 22 23 17 29 Z"
+            fill={color}
+          />
+          <path d="M23 18.5 Q32 16 41 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "spiky":
-      return (
-        <path
-          d="M17 29 C17 17 25 14 33 14 C41 14 47 18 47 29 L43 24 L37 26 L32 21 L26 26 L21 23 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Tousled Pixie wispy bangs
+        <g>
+          <path
+            d="M16.5 31 C17 17 24 14 32 14 C40 14 47 17 47.5 31 L43 24.5 L37.5 27 L32.5 22 L27 27 L21.5 24 Z"
+            fill={color}
+          />
+          <path d="M23 19 Q32 16.5 41 19" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17 29 C17 17 25 14 33 14 C41 14 47 18 47 29 L43 24 L37 26 L32 21 L26 26 L21 23 Z"
+            fill={color}
+          />
+          <path d="M22 18.5 Q32 16 42 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "curly":
-      return (
-        <path
-          d="M18 26 Q23.5 21 28 24 Q33 20 38 24 Q42.5 21 46 26 C44 17.5 20 17.5 18 26 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Fluffy Curls bangs + soft side curls
+        <g>
+          <path
+            d="M17 28.5 Q22.5 22 27.5 25 Q32 21 36.5 25 Q41.5 22 47 28.5 C44.5 17 19.5 17 17 28.5 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 16.8 42 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.42" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M18 26 Q23.5 21 28 24 Q33 20 38 24 Q42.5 21 46 26 C44 17.5 20 17.5 18 26 Z"
+            fill={color}
+          />
+          <path d="M22.5 19.5 Q32 17 41.5 19.5" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "swept":
-      return (
-        <path
-          d="M17 30 L24 22.5 L31 26.5 L38 21.5 L47 29 C45.5 17 18.5 17 17 30 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Side-Swept Bob fringe + soft cheek curve
+        <g>
+          <path
+            d="M16.5 32.5 C17 17.5 24 14.5 33 14.5 C41 14.5 47 18 47.5 31 C44.5 24.5 39 21.5 32 23.5 C25 25.5 20.5 27.5 16.5 32.5 Z"
+            fill={color}
+          />
+          <path d="M22 20.5 Q32 17.2 42 20" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17 30 L24 22.5 L31 26.5 L38 21.5 L47 29 C45.5 17 18.5 17 17 30 Z"
+            fill={color}
+          />
+          <path d="M22 19 Q32 16.5 42 19" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "parted":
-      return (
-        <path
-          d="M17 30 C17 17 24 14 32 14 C40 14 47 17 47 30 C43 23 37 21 34 25 C31 20 22 22 17 30 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Chin Bob center-parted curtain bangs
+        <g>
+          <path
+            d="M16.5 33 C17 17.5 24 14.5 32 14.5 C40 14.5 47 17.5 47.5 33 C43.5 24.5 37 22 32 25.5 C27 22 20.5 24.5 16.5 33 Z"
+            fill={color}
+          />
+          <path d="M21.5 20 Q27 17.5 31.5 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+          <path d="M42.5 20 Q37 17.5 32.5 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17 30 C17 17 24 14 32 14 C40 14 47 17 47 30 C43 23 37 21 34 25 C31 20 22 22 17 30 Z"
+            fill={color}
+          />
+          <path d="M22 18.5 Q32 16 42 18.5" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.38" />
+        </g>
       );
     case "buzz":
-      return (
+      return isGirl ? (
+        // French Bob neat straight bangs + cheek framing
+        <g>
+          <path
+            d="M16.8 31.5 C17.2 17.5 24 14.5 32 14.5 C40 14.5 46.8 17.5 47.2 31.5 L44.5 23.5 L19.5 23.5 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 17.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
+      ) : (
         <path
           d="M17.5 27.5 C18 17.5 24.5 14.5 32 14.5 C39.5 14.5 46 17.5 46.5 27.5 C42 22 37 20.5 32 20.5 C27 20.5 22 22 17.5 27.5 Z"
           fill={color}
         />
       );
     case "wavy-short":
-      return (
-        <path
-          d="M17 29.5 C17.5 17 24 14 32 14 C40 14 46.5 17 47 29.5 C43.5 25 39 24.5 35.5 26.5 C31.5 22.5 26 26.5 22.5 25 C20 26 18.5 27.5 17 29.5 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Wavy Lob curtain bangs
+        <g>
+          <path
+            d="M16.5 32 C17 17.5 24 14.5 32 14.5 C40 14.5 47 17.5 47.5 32 C43 24.5 37 23 32 26.5 C27 23 21 24.5 16.5 32 Z"
+            fill={color}
+          />
+          <path d="M21.5 20.5 Q32 17.5 42.5 20.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17 29.5 C17.5 17 24 14 32 14 C40 14 46.5 17 47 29.5 C43.5 25 39 24.5 35.5 26.5 C31.5 22.5 26 26.5 22.5 25 C20 26 18.5 27.5 17 29.5 Z"
+            fill={color}
+          />
+          <path d="M22 19 Q32 16.5 42 19" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.38" />
+        </g>
       );
     case "undercut":
-      return (
-        <path
-          d="M17.5 28.5 C18 16.5 24.5 13 33 13 C41.5 13 46.5 17 46.5 28.5 C41.5 21 34 20 27 23.5 C22.5 22.5 19.5 25 17.5 28.5 Z"
-          fill={color}
-        />
+      return isGirl ? (
+        // Wolf Cut wispy layered bangs
+        <g>
+          <path
+            d="M16.5 32 C17 17 24 14 32 14 C40 14 47 17 47.5 32 L43.5 24.5 L38 26.8 L32 22 L26 26.8 L20.5 24.5 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 16.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M17.5 28.5 C18 16.5 24.5 13 33 13 C41.5 13 46.5 17 46.5 28.5 C41.5 21 34 20 27 23.5 C22.5 22.5 19.5 25 17.5 28.5 Z"
+            fill={color}
+          />
+          <path d="M23 18 Q33 15.5 41.5 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
 
     // ── LONG / GIRL HAIR ─────────────────────────────────────────────────────
     case "space-buns":
       return (
-        <path
-          d="M16.5 30 C17.5 17 24.5 14.5 32 14.5 C39.5 14.5 46.5 17 47.5 30 C43.5 23 39 22 33 26 C29 22 21 23 16.5 30 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M16.5 30 C17.5 17 24.5 14.5 32 14.5 C39.5 14.5 46.5 17 47.5 30 C43.5 23 39 22 33 26 C29 22 21 23 16.5 30 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "long-wave":
     case "half-up":
       return (
-        <path
-          d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 24.5 36 22.5 32 26.5 C27 22.5 22 24.5 17 31 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 24.5 36 22.5 32 26.5 C27 22.5 22 24.5 17 31 Z"
+            fill={color}
+          />
+          <path d="M22 20.5 Q32 17.5 42 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
       );
     case "bob":
       return (
-        <path
-          d="M17.5 30 C18.5 18 25.5 15.5 32 15.5 C38.5 15.5 45.5 18 46.5 30 C41.5 24.5 35.5 22.5 32 24.8 C28 22 22 24 17.5 30 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17.5 30 C18.5 18 25.5 15.5 32 15.5 C38.5 15.5 45.5 18 46.5 30 C41.5 24.5 35.5 22.5 32 24.8 C28 22 22 24 17.5 30 Z"
+            fill={color}
+          />
+          <path d="M22 20 Q32 17.5 42 20" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
       );
     case "ponytail":
       return (
-        <path
-          d="M17 31 C17.5 18 24 14.5 32 14.5 C40 14.5 46.5 18 47 31 C42 22 36 21 31 24.5 C25 21.5 20 24 17 31 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17 31 C17.5 18 24 14.5 32 14.5 C40 14.5 46.5 18 47 31 C42 22 36 21 31 24.5 C25 21.5 20 24 17 31 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 16.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
       );
     case "braids":
       return (
-        <path
-          d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 23 36 22 32 25 C27 22 22 23.5 17 31 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 23 36 22 32 25 C27 22 22 23.5 17 31 Z"
+            fill={color}
+          />
+          <path d="M22 20 Q32 17.5 42 20" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "long-curly":
       return (
-        <path
-          d="M17 30 C18 18 24.5 15 32 15 C39.5 15 46 18 47 30 Q42.5 24 38 26 Q32 22 26 26 Q21.5 24 17 30 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17 30 C18 18 24.5 15 32 15 C39.5 15 46 18 47 30 Q42.5 24 38 26 Q32 22 26 26 Q21.5 24 17 30 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+        </g>
       );
     case "straight-long":
     default:
       return (
-        <path
-          d="M17 31 C17.5 17.5 24.5 15 32 15 C39.5 15 46.5 17.5 47 31 C42.5 23.5 37 22 32 22 C27 22 21.5 23.5 17 31 Z"
-          fill={color}
-        />
+        <g>
+          <path
+            d="M17 31 C17.5 17.5 24.5 15 32 15 C39.5 15 46.5 17.5 47 31 C42.5 23.5 37 22 32 22 C27 22 21.5 23.5 17 31 Z"
+            fill={color}
+          />
+          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+        </g>
       );
   }
 }
@@ -1121,9 +1425,11 @@ function HeadwearLayer({
 export function CustomAvatarSvgContent({
   avatarId,
   recipeOverride,
+  mannequinMode,
 }: {
   avatarId?: string;
   recipeOverride?: CustomAvatarRecipe;
+  mannequinMode?: AvatarMannequinMode;
 }) {
   const gradId = useId().replace(/:/g, "");
   const recipe = recipeOverride ?? decodeCustomAvatar(avatarId ?? "");
@@ -1154,6 +1460,167 @@ export function CustomAvatarSvgContent({
   const browColor = isHijab ? "#2A1815" : hairColor;
   const hidesEars = Boolean(hairOpt.hidesEars);
 
+  if (mannequinMode === "backdrop") {
+    return (
+      <>
+        <rect width="64" height="64" fill={bg.base} />
+        <circle cx="46" cy="18" r="19" fill={bg.glow} opacity="0.55" />
+        <circle cx="20" cy="48" r="14" fill={bg.glow} opacity="0.24" />
+        <circle cx="32" cy="32" r="11" fill="none" stroke="#FFFFFF" strokeOpacity="0.22" strokeWidth="1.2" />
+      </>
+    );
+  }
+
+  if (mannequinMode) {
+    const mannequinSkinBase = mannequinMode === "skin" ? skin.base : "#D5D9E4";
+    const mannequinSkinShadow = mannequinMode === "skin" ? skin.shadow : "#AEB5C6";
+    const showHairFull = mannequinMode === "hair";
+    const showHairGhost = mannequinMode === "headwear";
+    const showHijabDrape = showHairFull && isHijab;
+    const showEars = !showHairFull || !hidesEars;
+    const showRealEyes = mannequinMode === "eyes";
+    const showRealBrows = mannequinMode === "brows" || mannequinMode === "eyes";
+    const showRealMouth = mannequinMode === "mouth";
+    const showRealBeard = mannequinMode === "beard" && !isHijab;
+    const showEyewear = mannequinMode === "eyewear";
+    const showHeadwear = mannequinMode === "headwear";
+    const showRealOutfit = mannequinMode === "outfit";
+
+    const neutralFaceFeatures = (
+      <g opacity="0.28">
+        <circle cx="25.2" cy="33.8" r="2.2" fill="#334155" />
+        <circle cx="38.8" cy="33.8" r="2.2" fill="#334155" />
+        <path d="M29.4 40.8 Q32 42.2 34.6 40.8" fill="none" stroke="#334155" strokeWidth="1.6" strokeLinecap="round" />
+      </g>
+    );
+
+    const content = (
+      <>
+        {/* Clean neutral studio mannequin background */}
+        <rect width="64" height="64" fill="#171525" />
+        <circle cx="48" cy="16" r="17" fill="#6D28D9" opacity="0.18" />
+
+        {/* Optional hair / ghost hair silhouette */}
+        {showHairFull && (
+          <BackHairLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
+        )}
+        {showHairGhost && (
+          <g opacity="0.22">
+            <BackHairLayer styleId={hairOpt.id} color="#94A3B8" accent="#CBD5E1" isGirl={isGirl} />
+          </g>
+        )}
+
+        {/* Outfit (neutral mannequin bust unless choosing outfits) */}
+        {showRealOutfit ? (
+          <OutfitLayer
+            styleId={outfitStyle.id}
+            color={outfitColorObj.hex}
+            accent={outfitColorObj.accent ?? "#EDE9FE"}
+          />
+        ) : (
+          <path d="M13 64 C14 50 22 46 32 46 C42 46 50 50 51 64 Z" fill="#2A273F" />
+        )}
+
+        {showHijabDrape && (
+          <HijabChestDrape styleId={hairOpt.id} color={hairColor} accent={hairAccent} />
+        )}
+
+        {/* Ears */}
+        {showEars && (
+          <g>
+            <circle cx="16.5" cy="34" r="3.9" fill={mannequinSkinShadow} />
+            <circle cx="47.5" cy="34" r="3.9" fill={mannequinSkinShadow} />
+          </g>
+        )}
+
+        {/* Mannequin Head */}
+        <circle cx="32" cy="33" r="14.6" fill={mannequinSkinBase} />
+
+        {/* Facial hair */}
+        {showRealBeard && (
+          <FacialHairLayer styleId={facialHair.id} hairColor={hairColor} />
+        )}
+
+        {/* Face features isolated to active tab */}
+        {!showRealEyes && !showRealBrows && !showRealMouth && neutralFaceFeatures}
+
+        {showRealMouth && (
+          <>
+            <g opacity="0.28">
+              <circle cx="25.2" cy="33.8" r="2.2" fill="#334155" />
+              <circle cx="38.8" cy="33.8" r="2.2" fill="#334155" />
+            </g>
+            <MouthAndBlushLayer styleId={mouthStyle.id} mouthStroke={skin.mouthStroke} />
+          </>
+        )}
+
+        {(showRealEyes || showRealBrows) && (
+          <>
+            <g opacity="0.24">
+              <path d="M29.4 40.8 Q32 42.2 34.6 40.8" fill="none" stroke="#334155" strokeWidth="1.6" strokeLinecap="round" />
+            </g>
+            <g opacity={showRealEyes ? 1 : 0.28}>
+              <EyesAndBrowsLayer
+                eyeStyleId={showRealEyes ? eyeStyle.id : "sparkle"}
+                eyeColor={showRealEyes ? eyeColor : "#334155"}
+                browStyleId={showRealEyes ? browStyle.id : "none"}
+                browColor={mannequinMode === "brows" ? browColor : "#475569"}
+                isGirl={isGirl}
+              />
+            </g>
+            {mannequinMode === "brows" && (
+              <EyesAndBrowsLayer
+                eyeStyleId="focused"
+                eyeColor="transparent"
+                browStyleId={browStyle.id}
+                browColor={browColor}
+                isGirl={isGirl}
+              />
+            )}
+          </>
+        )}
+
+        {/* Front Hair / Ghost Hair */}
+        {showHairFull && (
+          <FrontHairOrHijabLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
+        )}
+        {showHairGhost && (
+          <g opacity="0.24">
+            <FrontHairOrHijabLayer styleId={hairOpt.id} color="#94A3B8" accent="#CBD5E1" isGirl={isGirl} />
+          </g>
+        )}
+
+        {showEyewear && (
+          <EyewearLayer
+            eyewearId={eyewear.id}
+            frameColor={accColorObj.hex}
+            gradId={gradId}
+          />
+        )}
+
+        {showHeadwear && (
+          <HeadwearLayer
+            headwearId={headwear.id}
+            color={accColorObj.hex}
+            accent={accColorObj.accent ?? "#FDE047"}
+            isHijab={isHijab}
+          />
+        )}
+      </>
+    );
+
+    if (mannequinMode === "outfit") {
+      return (
+        <>
+          <rect width="64" height="64" fill="#171525" />
+          <g transform="translate(0, -6)">{content}</g>
+        </>
+      );
+    }
+
+    return content;
+  }
+
   return (
     <>
       {/* 1. Background */}
@@ -1161,7 +1628,7 @@ export function CustomAvatarSvgContent({
       <circle cx="48" cy="16" r="17" fill={bg.glow} opacity="0.38" />
 
       {/* 2. Back Hair / Back Hijab Silhouette */}
-      <BackHairLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} />
+      <BackHairLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
 
       {/* 3. Outfit Shoulders */}
       <OutfitLayer
@@ -1204,7 +1671,7 @@ export function CustomAvatarSvgContent({
       />
 
       {/* 10. Front Hair / Hijab Face-Frame */}
-      <FrontHairOrHijabLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} />
+      <FrontHairOrHijabLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
 
       {/* 11. Eyewear (always above front hair & hijab edges) */}
       <EyewearLayer
