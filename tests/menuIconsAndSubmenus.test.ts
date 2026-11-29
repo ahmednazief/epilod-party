@@ -274,3 +274,29 @@ test("Rounded floating menus clip corners with overflow-hidden shells and scroll
   assert.doesNotMatch(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-y-auto/);
   assert.match(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-hidden rounded-\[24px\] py-4 flex flex-col/);
 });
+
+function listSourceFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listSourceFiles(full));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+test("Source files use bespoke custom SVG icons with zero lucide-react imports", () => {
+  const sourceFiles = listSourceFiles(path.join(REPO_ROOT, "src"));
+  assert.equal(sourceFiles.length > 0, true);
+  for (const file of sourceFiles) {
+    const content = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      content,
+      /from\s+["']lucide-react["']|import\s*\(\s*["']lucide-react["']\s*\)/,
+      `Found generic lucide-react import in ${path.relative(REPO_ROOT, file)}`,
+    );
+  }
+});

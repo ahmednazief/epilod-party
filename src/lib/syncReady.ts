@@ -10,7 +10,37 @@ export function peerNotReadyTag(username: string): string {
 }
 
 export function peerDisconnectedTag(username: string): string {
-  return `${PEER_LEFT_TAG_PREFIX}${username.trim().toLowerCase()}`;
+  return `${PEER_LEFT_TAG_PREFIX}${normalizePeerBaseKey(username)}`;
+}
+
+/**
+ * Normalizes a username to its canonical reconnect base key by trimming, lowercasing,
+ * and stripping server deduplication suffixes like `" (2)"` or `"_2"`.
+ */
+export function normalizePeerBaseKey(username: string): string {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return "";
+  return clean.replace(/(?:\s+\(\d+\)|_[2-9]|_1\d)$/, "").trim();
+}
+
+/**
+ * Returns true if the departed peer (or a deduplicated reconnect socket for the same peer,
+ * e.g. `"Omar"` -> `"Omar (2)"`) is currently present in the room's participant list.
+ */
+export function isPeerStillPresentInRoom(
+  peerName: string,
+  participants: readonly Participant[],
+  localUsername: string,
+): boolean {
+  const targetExact = peerName.trim().toLowerCase();
+  const targetBase = normalizePeerBaseKey(peerName);
+  if (!targetExact || !targetBase) return false;
+  const localExact = localUsername.trim().toLowerCase();
+  return participants.some((p) => {
+    const pExact = p.username.trim().toLowerCase();
+    if (!pExact || pExact === localExact) return false;
+    return pExact === targetExact || normalizePeerBaseKey(p.username) === targetBase;
+  });
 }
 
 export function formatPeerDisconnectedNotice(username: string, didPause: boolean): string {

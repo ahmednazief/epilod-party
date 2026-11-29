@@ -15,6 +15,7 @@ export interface NotificationItem {
   message: string;
   tag?: string;
   action?: NotificationAction;
+  peerUsername?: string;
 }
 
 interface NotificationState {
@@ -25,6 +26,7 @@ interface NotificationState {
     ttlMs?: number,
     tag?: string,
     action?: NotificationAction,
+    peerUsername?: string,
   ) => number;
   dismiss: (id: number) => void;
   dismissByTag: (tag: string) => void;
@@ -60,7 +62,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
 
   return {
     items: [],
-    push: (kind, message, ttlMs = 5500, tag, action) => {
+    push: (kind, message, ttlMs = 5500, tag, action, peerUsername) => {
       const existing = get().items.find(
         (item) => (tag ? item.tag === tag : item.kind === kind && item.message === message),
       );
@@ -69,12 +71,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
         clearTimer(id);
         set((state) => ({
           items: state.items.map((item) =>
-            item.id === id ? { id, kind, message, tag, action } : item,
+            item.id === id ? { id, kind, message, tag, action, peerUsername } : item,
           ),
         }));
       } else {
         set((state) => ({
-          items: [...state.items.slice(-2), { id, kind, message, tag, action }],
+          items: [...state.items.slice(-2), { id, kind, message, tag, action, peerUsername }],
         }));
       }
       if (kind === "error") {

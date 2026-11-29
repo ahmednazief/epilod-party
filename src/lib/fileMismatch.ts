@@ -1,4 +1,5 @@
 import { getFileDisplayName } from "./fileDrop";
+import type { LocalMatchCandidate } from "./localLibrary";
 import {
   formatDisplayMediaTitle,
   formatEpisodeBadge,
@@ -7,6 +8,7 @@ import {
   type PlaylistItem,
 } from "./playlist";
 import { formatSignedOffset } from "./sourceAlignment";
+import { normalizePeerBaseKey } from "./syncReady";
 import type { Participant, SourceRelation } from "./syncplay";
 
 export type PartyFileMismatchKind =
@@ -480,4 +482,201 @@ export function formatParticipantMatchBadge(
     default:
       return { text: "Checking video…", className: "text-muted", isMismatch: false };
   }
+}
+
+export interface PeerFileObservation {
+  fileKey: string;
+  seenAtMs: number;
+}
+
+export interface AutoOpenPartyMediaInput {
+  mode: "auto" | "ask";
+  syncConnected: boolean;
+  loadInFlight: boolean;
+  mismatch: PartyFileMismatch | null;
+  localMatches: readonly LocalMatchCandidate[];
+  searchingLocalMatches: boolean;
+  participants: readonly Participant[];
+  localUsername: string;
+  hostControlActive: boolean;
+  localIsController: boolean;
+  controllers: readonly string[];
+  peerFileObservations: ReadonlyMap<string, PeerFileObservation>;
+  handledAutoOpenKeys: ReadonlySet<string>;
+  lastLocalManualOpenAtMs: number | null;
+}
+
+export type AutoOpenPartyMediaDecision =
+  | {
+      action: "none";
+      suppressBanner: false;
+    }
+  | {
+      action: "waiting";
+      suppressBanner: true;
+    }
+  | {
+      action: "openPlaylist";
+      index: number;
+      title: string;
+      leaderUsername: string;
+      autoOpenKey: string;
+      suppressBanner: true;
+    }
+  | {
+      action: "openLocalMatch";
+      candidate: LocalMatchCandidate;
+      title: string;
+      leaderUsername: string;
+      autoOpenKey: string;
+      suppressBanner: true;
+    };
+
+/**
+ * Updates the per-peer file observation timestamps whenever `participants` changes.
+ */
+export function updatePeerFileObservations(
+  prev: ReadonlyMap<string, PeerFileObservation>,
+  participants: readonly Participant[],
+  localUsername: string,
+  nowMs: number,
+): Map<string, PeerFileObservation> {
+  const localBaseKey = normalizePeerBaseKey(localUsername);
+  const next = new Map<string, PeerFileObservation>();
+  for (const p of participants) {
+    const key = normalizePeerBaseKey(p.username);
+    if (!key || key === localBaseKey) continue;
+    const rawFile = (p.fileName ?? "").trim();
+    if (!rawFile) continue;
+    const fileKey = getFileDisplayName(rawFile).toLowerCase();
+    const existing = prev.get(key);
+    if (existing && existing.fileKey === fileKey) {
+      next.set(key, existing);
+    } else {
+      next.set(key, { fileKey, seenAtMs: nowMs });
+    }
+  }
+  return next;
+}
+
+/**
+ * Decides whether to automatically open a matching local video or playlist episode
+ * when a peer/host in the Watch Party opens a movie (`partyAutoOpenMedia === "auto"`),
+ * or fall back cleanly to the `FileMismatchBanner` prompt (`"ask"` or no match found).
+ */
+export function resolveAutoOpenPartyMedia(
+  input: AutoOpenPartyMediaInput,
+): AutoOpenPartyMediaDecision {
+  const localBaseKey = normalizePeerBaseKey(input.localUsername);
+
+  if (
+    input.mode !== "auto" ||
+    !input.syncConnected ||
+    !input.mismatch ||
+    (input.mismatch.kind !== "notOpenOnPc" && input.mismatch.kind !== "differentFile")
+  ) {
+    return { action: "none", suppressBanner: false };
+  }
+
+  const targetRaw =
+    input.mismatch.targetPeerFileName?.trim() ||
+    input.mismatch.matchedPlaylistItem?.title?.trim() ||
+    "";
+  const targetFileKey = targetRaw ? getFileDisplayName(targetRaw).toLowerCase() : "";
+  if (!targetFileKey && !input.mismatch.matchedPlaylistItem) {
+    return { action: "none", suppressBanner: false };
+  }
+
+  const remotePeersMatchingTarget = input.participants.filter((p) => {
+    const key = normalizePeerBaseKey(p.username);
+    if (!key || key === localBaseKey || !p.fileName?.trim()) return false;
+    if (!targetRaw) return true;
+    return (
+      getFileDisplayName(p.fileName).toLowerCase() ===
+      getFileDisplayName(targetRaw).toLowerCase()
+    );
+  });
+
+  if (remotePeersMatchingTarget.length === 0) {
+    return { action: "none", suppressBanner: false };
+  }
+
+  const controllerSet = new Set(input.controllers.map((c) => normalizePeerBaseKey(c)));
+  if (input.hostControlActive && controllerSet.size > 0) {
+    const hasAuthorizedPeer = remotePeersMatchingTarget.some((p) =>
+      controllerSet.has(normalizePeerBaseKey(p.username)),
+    );
+    if (!hasAuthorizedPeer) {
+      return { action: "none", suppressBanner: false };
+    }
+  }
+
+  if (input.mismatch.kind === "differentFile") {
+    if (input.hostControlActive && input.localIsController) {
+      const otherControllerHasTarget = remotePeersMatchingTarget.some((p) =>
+        controllerSet.has(normalizePeerBaseKey(p.username)),
+      );
+      if (!otherControllerHasTarget) {
+        return { action: "none", suppressBanner: false };
+      }
+    }
+    if (input.lastLocalManualOpenAtMs !== null) {
+      const latestPeerOpenAt = remotePeersMatchingTarget.reduce((maxTs, p) => {
+        const obs = input.peerFileObservations.get(normalizePeerBaseKey(p.username));
+        return obs ? Math.max(maxTs, obs.seenAtMs) : maxTs;
+      }, 0);
+      if (latestPeerOpenAt <= input.lastLocalManualOpenAtMs) {
+        return { action: "none", suppressBanner: false };
+      }
+    }
+  }
+
+  const autoOpenKey = `${input.mismatch.kind}|${targetFileKey || input.mismatch.signature}`;
+  if (input.handledAutoOpenKeys.has(autoOpenKey)) {
+    return { action: "none", suppressBanner: false };
+  }
+
+  const leaderPeer =
+    remotePeersMatchingTarget.find((p) => p.isHost) ??
+    remotePeersMatchingTarget.find((p) => p.isAdmin) ??
+    remotePeersMatchingTarget.find((p) => p.isController) ??
+    remotePeersMatchingTarget[0];
+  const leaderUsername = leaderPeer?.username ?? input.mismatch.peerChipOwner ?? "party";
+
+  if (input.mismatch.matchedPlaylistItem) {
+    if (input.loadInFlight) {
+      return { action: "waiting", suppressBanner: true };
+    }
+    return {
+      action: "openPlaylist",
+      index: input.mismatch.matchedPlaylistItem.index,
+      title:
+        input.mismatch.matchedPlaylistItem.label || input.mismatch.matchedPlaylistItem.title,
+      leaderUsername,
+      autoOpenKey,
+      suppressBanner: true,
+    };
+  }
+
+  const usableLocalMatch = input.localMatches.find((c) => !c.isCloudPlaceholder) ?? null;
+  if (usableLocalMatch) {
+    if (input.loadInFlight) {
+      return { action: "waiting", suppressBanner: true };
+    }
+    const readable = formatReadableMediaName(usableLocalMatch.fileName);
+    return {
+      action: "openLocalMatch",
+      candidate: usableLocalMatch,
+      title: readable.label || usableLocalMatch.fileName,
+      leaderUsername,
+      autoOpenKey,
+      suppressBanner: true,
+    };
+  }
+
+  if (input.searchingLocalMatches) {
+    return { action: "waiting", suppressBanner: true };
+  }
+
+  return { action: "none", suppressBanner: false };
 }

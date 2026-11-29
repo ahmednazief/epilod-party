@@ -28,6 +28,8 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   const pruneExpiredPeeks = useChatStore((s) => s.pruneExpiredPeeks);
 
   const roomCode = useAppStore((s) => s.roomCode);
+  const localAvatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
@@ -109,16 +111,20 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
         const avatarId = resolvePeerAvatarId(
           item.sender,
           localUsername,
-          item.avatarId || undefined,
+          localAvatarId,
+          peerAvatars,
+          item.avatarId,
         );
+
+        const safePeekText = item.text.replace(/\|\|[^\n]+?\|\|/g, "••• (spoiler)");
 
         return (
           <div
             key={item.id}
             data-glass-region="true"
-            className={`group relative pointer-events-auto ep-glass-peek-bubble rounded-[20px] rounded-bl-[7px] max-w-full ${
+            className={`group relative pointer-events-auto ep-glass-peek-bubble rounded-[18px] max-w-full ${
               exiting ? "ep-peek-bubble-out pointer-events-none" : "ep-peek-bubble-in"
-            } ${item.isMention ? "ring-1 ring-accent-soft/45" : ""}`}
+            } ${item.isMention ? "ring-1 ring-accent-soft/50" : ""}`}
           >
             <button
               type="button"
@@ -127,13 +133,13 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 onOpenChat();
               }}
               title="Open Party Chat"
-              className="w-full text-left pl-2.5 pr-7 py-2 flex items-start gap-2.5 cursor-pointer"
+              className="w-full text-left pl-2.5 pr-4 group-hover:pr-7 py-2 flex items-center gap-2.5 cursor-pointer transition-[padding] duration-150"
             >
               {!hideParticipants && (
                 <ProfileAvatar
                   avatarId={avatarId}
-                  size={24}
-                  className="ring-1 ring-white/25 shrink-0 mt-0.5"
+                  size={26}
+                  className="ring-1 ring-white/25 shrink-0"
                 />
               )}
               <div className="min-w-0 flex-1">
@@ -149,9 +155,9 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 </div>
                 <div
                   dir="auto"
-                  className="text-[12.5px] text-white/90 leading-[1.38] line-clamp-2 break-words mt-0.5"
+                  className="text-[12.5px] text-white/88 leading-[1.35] line-clamp-2 break-words mt-0.5"
                 >
-                  {item.text}
+                  {safePeekText}
                 </div>
               </div>
             </button>

@@ -655,3 +655,53 @@ export async function onSyncPeerAvatar(
     if (e.payload) cb(e.payload);
   });
 }
+
+export interface PollCreateEventPayload {
+  id: string;
+  question: string;
+  options: string[];
+  ttlSecs: number;
+  creator: string;
+}
+
+export interface PollVoteEventPayload {
+  pollId: string;
+  optionIdx: number;
+  username: string;
+}
+
+export async function syncSendPollCreate(params: {
+  id: string;
+  question: string;
+  options: string[];
+  ttlSecs?: number;
+}): Promise<void> {
+  await safeInvoke("sync_send_poll_create", {
+    id: params.id,
+    question: params.question,
+    options: params.options,
+    ttlSecs: params.ttlSecs ?? 30,
+  });
+}
+
+export async function syncSendPollVote(pollId: string, optionIdx: number): Promise<void> {
+  await safeInvoke("sync_send_poll_vote", { pollId, optionIdx });
+}
+
+export async function onSyncPollCreate(
+  cb: (payload: PollCreateEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PollCreateEventPayload>("sync://poll-create", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function onSyncPollVote(
+  cb: (payload: PollVoteEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PollVoteEventPayload>("sync://poll-vote", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}

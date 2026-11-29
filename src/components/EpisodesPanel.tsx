@@ -54,6 +54,8 @@ interface EpisodesPanelProps {
   onSelectEpisode: (index: number) => void;
   onOpenSeasonFolder: () => void;
   onAddEpisodes: () => void;
+  onPlayQueueItem?: (id: string) => void;
+  onAddToQueue?: () => void;
   onClose?: () => void;
 }
 
@@ -61,6 +63,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   onSelectEpisode,
   onOpenSeasonFolder,
   onAddEpisodes,
+  onPlayQueueItem,
+  onAddToQueue,
   onClose,
 }: EpisodesPanelProps) {
   const items = usePlaylistStore((s) => s.items);
@@ -68,6 +72,10 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   const folderName = usePlaylistStore((s) => s.folderName);
   const autoPlayNext = usePlaylistStore((s) => s.autoPlayNext);
   const followPartyEpisode = usePlaylistStore((s) => s.followPartyEpisode);
+  const queue = usePlaylistStore((s) => s.queue);
+  const removeFromQueue = usePlaylistStore((s) => s.removeFromQueue);
+  const moveQueueItem = usePlaylistStore((s) => s.moveQueueItem);
+  const clearQueue = usePlaylistStore((s) => s.clearQueue);
   const setAutoPlayNext = usePlaylistStore((s) => s.setAutoPlayNext);
   const setFollowPartyEpisode = usePlaylistStore((s) => s.setFollowPartyEpisode);
 
@@ -82,6 +90,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   const roomCode = useAppStore((s) => s.roomCode);
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const trackWatchedEpisodes = useAppStore((s) => s.trackWatchedEpisodes);
   const durationSecs = usePlayerStore((s) => s.durationSecs);
@@ -101,6 +110,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
     x: number;
     y: number;
     title: string;
+    fileName: string;
     summary: PartyEpisodeRatingSummary;
     officialScore: number | null;
     personalScore: number | null;
@@ -460,7 +470,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     }
 
                     return (
-                      <div className="flex items-center gap-1.5 mt-0.5 min-w-0 text-[10px] leading-none">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5 min-w-0 text-[10.5px] leading-none">
                         {item.subtitlePath && (
                           <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
                             <PlayerCaptionsIcon size={11} />
@@ -470,106 +480,97 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         {item.subtitlePath && (officialScore !== null || hasAnyUserOrParty) && (
                           <span aria-hidden="true" className="text-white/25">·</span>
                         )}
-                        {hasAnyUserOrParty ? (
-                          <span className="inline-flex items-center gap-1.5 shrink-0">
-                            <span className="inline-flex items-center rounded-full overflow-hidden border border-white/12 bg-white/[0.04]">
-                              <GlassHoverTip
-                                label={personalScore !== null ? "Your rating" : "Add your rating"}
-                                detail={
-                                  personalScore !== null
-                                    ? `${personalScore} / 10 · Click to edit`
-                                    : "Click to rate this episode"
-                                }
-                                accent="admin"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openEpisodeRating();
-                                  }}
-                                  className={`px-1.5 py-0.5 inline-flex items-center gap-0.5 font-semibold num transition-colors cursor-pointer ${
-                                    personalScore !== null
-                                      ? "bg-accent/22 hover:bg-accent/34 text-violet-200"
-                                      : "hover:bg-white/[0.08] text-white/60 hover:text-white"
-                                  }`}
-                                >
-                                  <PlayerRatingStarIcon
-                                    size={9.5}
-                                    active={personalScore !== null}
-                                    tone="personal"
-                                  />
-                                  <span>{personalScore !== null ? personalScore : "+"}</span>
-                                </button>
-                              </GlassHoverTip>
-                              {hasPartyVotes && partySummary && (
-                                <>
-                                  <span aria-hidden="true" className="w-px h-3 bg-white/14" />
-                                  <GlassHoverTip
-                                    label="Party average"
-                                    detail={`${partySummary.average.toFixed(1)} / 10 (${partySummary.totalVotes} ${
-                                      partySummary.totalVotes === 1 ? "vote" : "votes"
-                                    }) · Click for breakdown`}
-                                    accent="host"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const rect = (
-                                          e.currentTarget as HTMLElement
-                                        ).getBoundingClientRect();
-                                        const panelRect = trackRef.current
-                                          ?.closest('[data-glass-region="true"]')
-                                          ?.getBoundingClientRect();
-                                        const popW = 248;
-                                        const preferredX =
-                                          panelRect && panelRect.left - popW - 10 >= 12
-                                            ? panelRect.left - popW - 10
-                                            : rect.left;
-                                        setBreakdownPopover({
-                                          x: preferredX,
-                                          y: panelRect ? Math.max(panelRect.top, rect.top - 18) : rect.bottom + 6,
-                                          title: epTitle,
-                                          summary: partySummary,
-                                          officialScore,
-                                          personalScore,
-                                        });
-                                      }}
-                                      className="bg-amber-400/14 hover:bg-amber-400/25 px-1.5 py-0.5 inline-flex items-center gap-1 text-amber-200 font-semibold num transition-colors cursor-pointer"
-                                    >
-                                      <PartyViewersIcon size={9.5} />
-                                      <span>{partySummary.average.toFixed(1)}</span>
-                                    </button>
-                                  </GlassHoverTip>
-                                </>
-                              )}
-                            </span>
-                            {officialScore !== null && (
-                              <GlassHoverTip
-                                label="Official rating"
-                                detail={`${officialScore.toFixed(1)} / 10`}
-                                accent="host"
-                              >
-                                <span className="line-through text-white/30 decoration-white/40 num">
-                                  {officialScore.toFixed(1)}
-                                </span>
-                              </GlassHoverTip>
-                            )}
-                          </span>
-                        ) : officialScore !== null ? (
+                        {personalScore !== null && (
                           <GlassHoverTip
-                            label="Official rating"
-                            detail={`${officialScore.toFixed(1)} / 10 · Rate at episode end`}
+                            label="Your rating"
+                            detail={`${personalScore} / 10 · Click to edit`}
+                            accent="admin"
+                            className="inline-flex items-center shrink-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEpisodeRating();
+                              }}
+                              className="inline-flex items-center gap-0.5 font-semibold text-accent-soft hover:text-white transition-colors num cursor-pointer"
+                            >
+                              <PlayerRatingStarIcon size={9.5} active tone="personal" />
+                              <span>{personalScore}</span>
+                            </button>
+                          </GlassHoverTip>
+                        )}
+                        {personalScore !== null && hasPartyVotes && (
+                          <span aria-hidden="true" className="text-white/25">·</span>
+                        )}
+                        {hasPartyVotes && partySummary && (
+                          <GlassHoverTip
+                            label="Party average"
+                            detail={`${partySummary.average.toFixed(1)} / 10 (${partySummary.totalVotes} ${
+                              partySummary.totalVotes === 1 ? "vote" : "votes"
+                            }) · Click for breakdown`}
                             accent="host"
                             className="inline-flex items-center shrink-0"
                           >
-                            <span className="inline-flex items-center gap-0.5 text-white/55 group-hover:text-white/75 transition-colors num">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = (
+                                  e.currentTarget as HTMLElement
+                                ).getBoundingClientRect();
+                                const panelRect = trackRef.current
+                                  ?.closest('[data-glass-region="true"]')
+                                  ?.getBoundingClientRect();
+                                const popW = 244;
+                                const preferredX =
+                                  panelRect && panelRect.left - popW - 10 >= 12
+                                    ? panelRect.left - popW - 10
+                                    : rect.left;
+                                setBreakdownPopover({
+                                  x: preferredX,
+                                  y: panelRect ? Math.max(panelRect.top, rect.top - 18) : rect.bottom + 6,
+                                  title: epTitle,
+                                  fileName: item.fileName,
+                                  summary: partySummary,
+                                  officialScore,
+                                  personalScore,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 font-semibold text-amber-300/90 hover:text-amber-200 transition-colors num cursor-pointer"
+                            >
+                              <PartyViewersIcon size={9.5} />
+                              <span>{partySummary.average.toFixed(1)}</span>
+                            </button>
+                          </GlassHoverTip>
+                        )}
+                        {(personalScore !== null || hasPartyVotes) && officialScore !== null && (
+                          <span aria-hidden="true" className="text-white/25">·</span>
+                        )}
+                        {officialScore !== null && (
+                          <GlassHoverTip
+                            label="Official rating"
+                            detail={`${officialScore.toFixed(1)} / 10 · Click to rate`}
+                            accent="host"
+                            className="inline-flex items-center shrink-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEpisodeRating();
+                              }}
+                              className={`inline-flex items-center gap-0.5 transition-colors num cursor-pointer ${
+                                hasAnyUserOrParty
+                                  ? "text-white/40 hover:text-white/75"
+                                  : "text-white/55 group-hover:text-white/75 hover:text-white"
+                              }`}
+                            >
                               <PlayerRatingStarIcon size={9.5} active tone="gold" />
                               <span>{officialScore.toFixed(1)}</span>
-                            </span>
+                            </button>
                           </GlassHoverTip>
-                        ) : null}
+                        )}
                         {progressPct > 0 &&
                           (item.subtitlePath || officialScore !== null || hasAnyUserOrParty) && (
                             <span aria-hidden="true" className="text-white/25">·</span>
@@ -606,6 +607,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                             peer.username,
                             effectiveUsername,
                             avatarId,
+                            peerAvatars,
                           )}
                           size={16}
                           className="ring-1 ring-white/25"
@@ -651,6 +653,89 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             );
           })}
         </div>
+
+        {(queue.length > 0 || onAddToQueue) && (
+          <div className="pt-2 space-y-1.5">
+            <div className="px-1 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                Up Next Queue {queue.length > 0 ? `(${queue.length})` : ""}
+              </span>
+              <div className="flex items-center gap-1">
+                {onAddToQueue && (
+                  <button
+                    type="button"
+                    onClick={onAddToQueue}
+                    className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
+                  >
+                    + Add
+                  </button>
+                )}
+                {queue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearQueue}
+                    className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] font-medium text-muted hover:text-bad cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            {queue.length > 0 && (
+              <div className="space-y-1">
+                {queue.map((qItem, qIdx) => {
+                  const qTitle = formatDisplayMediaTitle(qItem.fileName).title || qItem.fileName;
+                  return (
+                    <div
+                      key={qItem.id}
+                      className="ep-menu-row rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPlayQueueItem?.(qItem.id)}
+                        title={`Play ${qItem.fileName}`}
+                        className="flex-1 min-w-0 text-left truncate text-[11.5px] font-medium text-primary/90 hover:text-white cursor-pointer"
+                      >
+                        {qTitle}
+                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
+                        <button
+                          type="button"
+                          disabled={qIdx === 0}
+                          onClick={() => moveQueueItem(qItem.id, -1)}
+                          aria-label={`Move ${qTitle} up`}
+                          title="Move up"
+                          className="ep-press px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={qIdx === queue.length - 1}
+                          onClick={() => moveQueueItem(qItem.id, 1)}
+                          aria-label={`Move ${qTitle} down`}
+                          title="Move down"
+                          className="ep-press px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeFromQueue(qItem.id)}
+                          aria-label={`Remove ${qTitle} from queue`}
+                          title="Remove from queue"
+                          className="ep-press p-1 rounded-md text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <AppCloseIcon size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {epContextMenu && items[epContextMenu.index] && (
@@ -740,37 +825,58 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             const consensus = computeConsensusBadge(breakdownPopover.summary.voters);
             const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
             const vh = typeof window !== "undefined" ? window.innerHeight : 768;
-            const popW = 248;
+            const popW = 244;
             const estH = Math.min(300, 110 + breakdownPopover.summary.voters.length * 32);
             const left = Math.max(12, Math.min(vw - popW - 12, breakdownPopover.x));
             const top = Math.max(12, Math.min(vh - estH - 116, breakdownPopover.y));
+            const openBreakdownRating = () => {
+              const targetMediaId = buildEpisodeRatingId(breakdownPopover.fileName);
+              const key =
+                buildRatingKey(breakdownPopover.fileName, 1800) ??
+                targetMediaId ??
+                breakdownPopover.fileName;
+              useRatingStore
+                .getState()
+                .reopenForKey(key, breakdownPopover.title, breakdownPopover.fileName, {
+                  username: effectiveUsername,
+                  avatarId,
+                });
+              setBreakdownPopover(null);
+              onClose?.();
+            };
             return (
               <div
                 ref={breakdownRef}
                 role="dialog"
                 aria-label="Party rating breakdown"
-                style={{ left: `${left}px`, top: `${top}px`, width: `${popW}px` }}
+                style={{
+                  left: `${left}px`,
+                  top: `${top}px`,
+                  width: `${popW}px`,
+                  backgroundColor: "rgba(10, 10, 16, 0.97)",
+                }}
                 className="ep-glass-submenu anim-pop-in fixed z-[80] rounded-2xl p-3 space-y-2.5 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[11.5px] font-semibold text-white truncate">
+                    <div className="text-[12px] font-semibold text-white truncate">
                       {breakdownPopover.title}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px]">
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] num">
+                      <span className="text-amber-300 font-semibold">
+                        {breakdownPopover.summary.average.toFixed(1)}/10
+                      </span>
+                      <span aria-hidden="true" className="text-white/25">·</span>
                       <span
-                        className={`inline-flex items-center px-1.5 py-0.5 rounded-full font-medium ${
+                        className={
                           consensus.tone === "consensus"
-                            ? "bg-emerald-400/16 text-emerald-200"
+                            ? "text-ok/90 font-medium"
                             : consensus.tone === "split"
-                              ? "bg-amber-400/18 text-amber-200"
-                              : "bg-white/[0.08] text-secondary"
-                        }`}
+                              ? "text-warn/90 font-medium"
+                              : "text-secondary"
+                        }
                       >
                         {consensus.label}
-                      </span>
-                      <span className="text-amber-300 font-bold num">
-                        {breakdownPopover.summary.average.toFixed(1)}/10
                       </span>
                     </div>
                   </div>
@@ -784,7 +890,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   </button>
                 </div>
 
-                <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
+                <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1 pr-0.5">
                   {breakdownPopover.summary.voters.map((voter, vIdx) => {
                     const displayName = hideParticipants
                       ? `Member ${vIdx + 1}`
@@ -792,17 +898,19 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     const resolvedAvatar = resolvePeerAvatarId(
                       hideParticipants ? `Member ${vIdx + 1}` : voter.username,
                       effectiveUsername,
-                      voter.avatarId ?? avatarId,
+                      avatarId,
+                      hideParticipants ? undefined : peerAvatars,
+                      voter.avatarId,
                     );
                     const tier = getRatingTier(voter.score);
-                    const barColor =
+                    const scoreColor =
                       tier === "masterpiece"
-                        ? "bg-amber-300"
+                        ? "text-amber-200"
                         : tier === "high"
-                          ? "bg-amber-400"
+                          ? "text-amber-300"
                           : tier === "mid"
-                            ? "bg-violet-400"
-                            : "bg-rose-400";
+                            ? "text-accent-soft"
+                            : "text-bad";
                     return (
                       <div
                         key={`${voter.username.toLowerCase()}-${vIdx}`}
@@ -812,13 +920,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         <span className="text-[11px] font-medium text-white/90 truncate flex-1 min-w-0">
                           {displayName}
                         </span>
-                        <span className="w-12 h-1.5 rounded-full bg-white/[0.08] overflow-hidden shrink-0">
-                          <span
-                            className={`block h-full rounded-full ${barColor}`}
-                            style={{ width: `${Math.max(10, voter.score * 10)}%` }}
-                          />
-                        </span>
-                        <span className="w-5 text-right text-[11px] font-bold num text-white shrink-0">
+                        <span className={`text-[11.5px] font-semibold num shrink-0 ${scoreColor}`}>
                           {voter.score}
                         </span>
                       </div>
@@ -826,19 +928,20 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   })}
                 </div>
 
-                {(breakdownPopover.officialScore !== null ||
-                  breakdownPopover.personalScore !== null) && (
-                  <div className="pt-1.5 flex items-center justify-between text-[10.5px] text-muted num">
-                    {breakdownPopover.personalScore !== null ? (
-                      <span>You: ★ {breakdownPopover.personalScore}</span>
-                    ) : (
-                      <span />
-                    )}
-                    {breakdownPopover.officialScore !== null && (
-                      <span>Official: {breakdownPopover.officialScore.toFixed(1)}</span>
-                    )}
-                  </div>
-                )}
+                <div className="pt-0.5 flex items-center justify-between text-[10.5px] text-muted num">
+                  <button
+                    type="button"
+                    onClick={openBreakdownRating}
+                    className="text-accent-soft hover:text-white font-medium transition-colors cursor-pointer"
+                  >
+                    {breakdownPopover.personalScore !== null
+                      ? `Edit yours (★ ${breakdownPopover.personalScore})`
+                      : "Add your rating"}
+                  </button>
+                  {breakdownPopover.officialScore !== null && (
+                    <span>Official {breakdownPopover.officialScore.toFixed(1)}</span>
+                  )}
+                </div>
               </div>
             );
           })(),

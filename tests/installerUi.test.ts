@@ -23,17 +23,21 @@ function walkTsx(dir: string): string[] {
 
 async function loadInstallerBridge() {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-inst-test-"));
-  const outFile = path.join(outDir, "bridge.mjs");
-  buildSync({
-    entryPoints: [path.join(REPO_ROOT, "installer/src/lib/installerBridge.ts")],
-    outfile: outFile,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-    external: ["@tauri-apps/*"],
-  });
-  return (await import(pathToFileURL(outFile).href)) as typeof import("../installer/src/lib/installerBridge");
+  try {
+    const outFile = path.join(outDir, "bridge.mjs");
+    buildSync({
+      entryPoints: [path.join(REPO_ROOT, "installer/src/lib/installerBridge.ts")],
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+      external: ["@tauri-apps/*"],
+    });
+    return (await import(pathToFileURL(outFile).href)) as typeof import("../installer/src/lib/installerBridge");
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 }
 
 test("Custom installer UI enforces Liquid Glass design invariants, compact stage, and rotating status titles", () => {

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildSync } from "esbuild";
+import { build, buildSync } from "esbuild";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -330,4 +330,136 @@ test("useChatStore tracks seenByPeer and manages ephemeral image modes and 30m/s
   store.getState().pruneExpiredImages("30m", 5000 + chatStore.CHAT_IMAGE_30M_MS + 1);
   assert.equal(store.getState().messages.find((m) => m.id === "imgTap")?.image?.status, "expired");
   assert.equal(store.getState().messages.find((m) => m.id === "imgTap")?.image?.objectUrl, null);
+});
+
+async function loadBundledAvatarResolver(): Promise<{
+  resolvePeerAvatarId: typeof import("../src/components/ui/ProfileAvatar")["resolvePeerAvatarId"];
+  encodeCustomAvatar: typeof import("../src/components/ui/avatar/customAvatarSchema")["encodeCustomAvatar"];
+  presetToStartingRecipe: typeof import("../src/components/ui/avatar/customAvatarSchema")["presetToStartingRecipe"];
+}> {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-avatar-test-"));
+  try {
+    const outFile = path.join(outDir, "avatar.mjs");
+    await build({
+      stdin: {
+        contents: [
+          `export { resolvePeerAvatarId } from "./src/components/ui/ProfileAvatar.tsx";`,
+          `export { encodeCustomAvatar, presetToStartingRecipe } from "./src/components/ui/avatar/customAvatarSchema.ts";`,
+        ].join("\n"),
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+      plugins: [
+        {
+          name: "react-test-stub",
+          setup(build) {
+            build.onResolve({ filter: /^react(-dom)?(\/.*)?$/ }, (args) => ({
+              path: args.path,
+              namespace: "react-stub",
+            }));
+            build.onLoad({ filter: /.*/, namespace: "react-stub" }, () => ({
+              contents: `
+                const noop = () => {};
+                export const Fragment = Symbol("Fragment");
+                export const useEffect = noop;
+                export const useLayoutEffect = noop;
+                export const useState = (v) => [typeof v === "function" ? v() : v, noop];
+                export const useRef = (v) => ({ current: v });
+                export const useMemo = (fn) => fn();
+                export const useCallback = (fn) => fn;
+                export const useId = () => "test-id";
+                export const createContext = (v) => ({ Provider: noop, Consumer: noop, _currentValue: v });
+                export const useContext = () => undefined;
+                export const forwardRef = (fn) => fn;
+                export const memo = (c) => c;
+                export const createPortal = (el) => el;
+                export const createElement = () => null;
+                export const cloneElement = () => null;
+                export const jsx = () => null;
+                export const jsxs = () => null;
+                export default { Fragment, createElement, memo, forwardRef };
+              `,
+              loader: "js",
+            }));
+          },
+        },
+      ],
+    });
+    return (await import(pathToFileURL(outFile).href)) as {
+      resolvePeerAvatarId: typeof import("../src/components/ui/ProfileAvatar")["resolvePeerAvatarId"];
+      encodeCustomAvatar: typeof import("../src/components/ui/avatar/customAvatarSchema")["encodeCustomAvatar"];
+      presetToStartingRecipe: typeof import("../src/components/ui/avatar/customAvatarSchema")["presetToStartingRecipe"];
+    };
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+test("resolvePeerAvatarId resolves custom c1-... recipes via peerAvatars and explicit fallback while scoping localAvatarId", async () => {
+  const { resolvePeerAvatarId, encodeCustomAvatar, presetToStartingRecipe } =
+    await loadBundledAvatarResolver();
+
+  const mayaCustom = encodeCustomAvatar(presetToStartingRecipe("luna"));
+  const kaiCustom = encodeCustomAvatar(presetToStartingRecipe("kai"));
+  const localCustom = encodeCustomAvatar(presetToStartingRecipe("nova"));
+
+  assert.equal(mayaCustom.startsWith("c1-"), true);
+  assert.equal(kaiCustom.startsWith("c1-"), true);
+  assert.equal(localCustom.startsWith("c1-"), true);
+
+  const peerAvatars = {
+    Maya: mayaCustom,
+  };
+
+  // Exact and case-insensitive peer lookup returns custom c1-... recipe
+  assert.equal(resolvePeerAvatarId("Maya", "Omar", localCustom, peerAvatars), mayaCustom);
+  assert.equal(resolvePeerAvatarId("maya", "Omar", localCustom, peerAvatars), mayaCustom);
+  assert.equal(resolvePeerAvatarId("MAYA", "Omar", localCustom, peerAvatars), mayaCustom);
+
+  // Explicit peer avatar fallback is used when peerAvatars lacks an entry
+  assert.equal(
+    resolvePeerAvatarId("Kai", "Omar", localCustom, peerAvatars, kaiCustom),
+    kaiCustom,
+  );
+  // peerAvatars takes precedence over stale/different explicit fallback
+  assert.equal(
+    resolvePeerAvatarId("maya", "Omar", localCustom, peerAvatars, kaiCustom),
+    mayaCustom,
+  );
+
+  // localAvatarId remains scoped strictly to localUsername and never leaks onto peers
+  assert.equal(resolvePeerAvatarId("Omar", "omar", localCustom, peerAvatars), localCustom);
+  assert.notEqual(resolvePeerAvatarId("Stranger", "Omar", localCustom, peerAvatars), localCustom);
+  assert.notEqual(
+    resolvePeerAvatarId("Stranger", "Omar", localCustom, peerAvatars, "invalid-avatar"),
+    localCustom,
+  );
+});
+
+test("parseChatTokens handles ||spoiler|| segments without breaking URLs or unclosed pipes", async () => {
+  setupMockLocalStorage();
+  const { chat } = await loadBundledChatModules();
+
+  const toks = chat.parseChatTokens("Watch out ||he dies at 12:34|| lol");
+  assert.deepEqual(toks, [
+    { type: "text", value: "Watch out " },
+    { type: "spoiler", value: "he dies at 12:34" },
+    { type: "text", value: " lol" },
+  ]);
+
+  // Unclosed || stays plain text
+  assert.deepEqual(chat.parseChatTokens("oops ||not closed"), [
+    { type: "text", value: "oops ||not closed" },
+  ]);
+
+  // URLs remain intact
+  assert.deepEqual(chat.parseChatTokens("see https://example.com/a||b"), [
+    { type: "text", value: "see " },
+    { type: "url", href: "https://example.com/a||b", label: "https://example.com/a||b" },
+  ]);
 });

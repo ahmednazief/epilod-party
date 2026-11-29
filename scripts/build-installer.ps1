@@ -34,7 +34,8 @@ try {
         "src-tauri\resources\fonts\NotoSansArabic-Regular.ttf",
         "src-tauri\resources\fonts\NotoSansArabic-Bold.ttf",
         "src-tauri\resources\licenses\GPL-3.0.txt",
-        "src-tauri\resources\licenses\SOURCE_OFFER.txt"
+        "src-tauri\resources\licenses\SOURCE_OFFER.txt",
+        "THIRD_PARTY_NOTICES.md"
     )
     $MissingResources = $RequiredResources | Where-Object { -not (Test-Path (Join-Path $RepoRoot $_)) }
     if ($MissingResources) {
@@ -58,7 +59,11 @@ try {
     }
 
     Write-Host "==> Compiling release Epilod Party binary (frontend embedded via custom-protocol)..."
-    cargo build --release -p epilod-party --features custom-protocol
+    if (-not [string]::IsNullOrWhiteSpace($env:EPILOD_UPDATE_PUBKEY)) {
+        cargo build --release -p epilod-party --features custom-protocol --features require-signed-updates
+    } else {
+        cargo build --release -p epilod-party --features custom-protocol
+    }
     if ($LASTEXITCODE -ne 0) { throw "cargo build epilod-party failed" }
 
     $ReleaseDir = Join-Path $RepoRoot "target\release"
@@ -93,6 +98,7 @@ try {
     Get-ChildItem -Path $LicensesSrc -File | Where-Object { $_.Name -ne ".gitkeep" } | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination (Join-Path $StagingDir "resources\licenses\$($_.Name)") -Force
     }
+    Copy-Item -Path (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $StagingDir "resources\licenses\THIRD_PARTY_NOTICES.md") -Force
 
     $TauriConfPath = Join-Path $RepoRoot "src-tauri\tauri.conf.json"
     $AppVersion = (Get-Content -Path $TauriConfPath -Raw | ConvertFrom-Json).version

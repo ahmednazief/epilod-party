@@ -47,7 +47,7 @@ const PING_RETRY_AFTER: Duration = Duration::from_secs(4);
 const PONG_DEADLINE: Duration = Duration::from_secs(10);
 const STALL_RECOVERY_THRESHOLD: Duration = Duration::from_secs(4);
 const FAST_CLOCK_CALIBRATION_INTERVAL: Duration = Duration::from_secs(15);
-const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(180);
+const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
 const HEALTH_EMIT_INTERVAL: Duration = Duration::from_secs(5);
 const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const SEEK_COOLDOWN: Duration = Duration::from_secs(4);
@@ -205,6 +205,62 @@ async fn fetch_cloud_path(endpoint: &str, path: &str) -> bool {
     matches!(res, Ok(Some(true)))
 }
 
+fn sanitize_cloud_error_message(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(idx) = rest
+        .find("wss://")
+        .into_iter()
+        .chain(rest.find("ws://"))
+        .chain(rest.find("https://"))
+        .chain(rest.find("http://"))
+        .chain(rest.find("epilod://"))
+        .min()
+    {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | '>' | ','))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    let cleaned = out
+        .replace("()", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let low = cleaned.to_ascii_lowercase();
+    if cleaned.is_empty()
+        || low.contains("without closing handshake")
+        || low.contains("connection reset")
+        || low.contains("forcibly closed")
+        || low.contains("broken pipe")
+    {
+        return "Connection interrupted — reconnecting to room.".to_string();
+    }
+    if low.contains("failed to lookup address")
+        || low.contains("no such host")
+        || low.contains("dns error")
+    {
+        return "Unable to reach Epilod Cloud — check your internet connection.".to_string();
+    }
+    cleaned
+}
+
+fn is_internal_wire_chat_payload(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("~EP2:")
+        || t.starts_with("~EPT:")
+        || t.starts_with("~EPR:")
+        || t.starts_with("~EPV:")
+        || t.starts_with("~EPP:")
+        || t.starts_with("~EPQ:")
+        || t.starts_with("~EPCR:")
+        || t.starts_with("~EPCS:")
+        || t.starts_with("~EPC:")
+}
+
 async fn connect_ws_nodelay(
     ws_url: &str,
     ws_config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
@@ -219,7 +275,7 @@ async fn connect_ws_nodelay(
         let tcp = TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|e| CloudSessionExit::Error {
-                message: e.to_string(),
+                message: sanitize_cloud_error_message(&e.to_string()),
                 was_connected: false,
             })?;
         let _ = tcp.set_nodelay(true);
@@ -243,7 +299,7 @@ async fn connect_ws_nodelay(
                 })
             }
             Err(e) => Err(CloudSessionExit::Error {
-                message: e.to_string(),
+                message: sanitize_cloud_error_message(&e.to_string()),
                 was_connected: false,
             }),
         }
@@ -263,7 +319,7 @@ where
 {
     match tokio::time::timeout(WS_SEND_TIMEOUT, ws_tx.send(frame)).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Err(e)) => Err(sanitize_cloud_error_message(&e.to_string())),
         Err(_) => Err("WebSocket send timed out".to_string()),
     }
 }
@@ -594,12 +650,13 @@ pub async fn run_cloud_sync_loop(
                     rerolled_code_to_emit = None;
                 }
                 let Some(wait_ms) = policy.next_delay_millis() else {
+                    let clean_msg = sanitize_cloud_error_message(&message);
                     let _ = app.emit(
                         "sync://status",
                         serde_json::json!({
                             "state": "error",
                             "endpoint": endpoint,
-                            "message": format!("Disconnected after retries: {message}"),
+                            "message": clean_msg,
                             "suggestBackup": true,
                             "circuitOpen": true,
                         }),
@@ -887,7 +944,7 @@ async fn run_single_cloud_session(
                             app,
                             mpv,
                             &st,
-                            &clock,
+                            clock,
                             &drift_ctrl,
                             timeline_transform,
                             timeline_segments,
@@ -1264,7 +1321,7 @@ async fn run_single_cloud_session(
                                 app,
                                 mpv,
                                 &snap_st,
-                                &clock,
+                                clock,
                                 &drift_ctrl,
                                 timeline_transform,
                                 timeline_segments,
@@ -1335,7 +1392,7 @@ async fn run_single_cloud_session(
                         was_connected,
                     },
                     Some(Err(e)) => break CloudSessionExit::Error {
-                        message: e.to_string(),
+                        message: sanitize_cloud_error_message(&e.to_string()),
                         was_connected,
                     },
                     Some(Ok(Message::Close(frame))) => {
@@ -1842,10 +1899,16 @@ async fn run_single_cloud_session(
                                 }
                             }
                             CloudServerMsg::PeerLeft { username: departed } => {
-                                let _ = app.emit(
-                                    "sync://peer-left",
-                                    serde_json::json!({ "username": departed }),
-                                );
+                                let clean = departed.trim();
+                                if !clean.is_empty()
+                                    && !clean.starts_with("__ep_peek_")
+                                    && !clean.eq_ignore_ascii_case(&active_username)
+                                {
+                                    let _ = app.emit(
+                                        "sync://peer-left",
+                                        serde_json::json!({ "username": clean }),
+                                    );
+                                }
                             }
                             CloudServerMsg::PeerNotReady { username: peer, manual } => {
                                 let _ = app.emit(
@@ -1892,18 +1955,77 @@ async fn run_single_cloud_session(
                                             "via": "cloud",
                                         }),
                                     );
-                                } else {
+                                } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epp_poll_create(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://poll-create",
+                                        serde_json::json!({
+                                            "id": pkt.id,
+                                            "question": pkt.question,
+                                            "options": pkt.options,
+                                            "ttlSecs": pkt.ttl_secs,
+                                            "creator": sender,
+                                        }),
+                                    );
+                                } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epq_poll_vote(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://poll-vote",
+                                        serde_json::json!({
+                                            "pollId": pkt.poll_id,
+                                            "optionIdx": pkt.option_idx,
+                                            "username": sender,
+                                        }),
+                                    );
+                                } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epr_reaction(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://reaction",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "emoji": pkt.emoji,
+                                            "avatarId": pkt.avatar_id,
+                                            "count": pkt.count,
+                                            "via": "cloud",
+                                        }),
+                                    );
+                                } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epcr_chat_react(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://chat-react",
+                                        serde_json::json!({
+                                            "targetMsgId": pkt.msg_id,
+                                            "username": sender,
+                                            "emoji": pkt.emoji,
+                                            "via": "syncplay",
+                                        }),
+                                    );
+                                } else if let Some(seen_pkt) =
+                                    epilod_core::p2p::decode_epcs_chat_seen(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://chat-seen",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "lastMsgId": seen_pkt.last_msg_id,
+                                        }),
+                                    );
+                                } else if !is_internal_wire_chat_payload(&text) {
                                     let _ = app.emit(
                                         "sync://chat",
-                                    serde_json::json!({
-                                        "id": id,
-                                        "username": sender,
-                                        "avatarId": avatar_id,
-                                        "text": text,
-                                        "replyToId": reply_to_id,
-                                        "via": "syncplay",
-                                    }),
-                                );
+                                        serde_json::json!({
+                                            "id": id,
+                                            "username": sender,
+                                            "avatarId": avatar_id,
+                                            "text": text,
+                                            "replyToId": reply_to_id,
+                                            "via": "syncplay",
+                                        }),
+                                    );
                                 }
                             }
                             CloudServerMsg::ChatAck { id } => {
@@ -2059,7 +2181,7 @@ async fn run_single_cloud_session(
                                     app,
                                     mpv,
                                     st,
-                                    &clock,
+                                    clock,
                                     &drift_ctrl,
                                     timeline_transform,
                                     timeline_segments,
@@ -2325,7 +2447,7 @@ async fn run_single_cloud_session(
                                         app,
                                         mpv,
                                         &snap_st,
-                                        &clock,
+                                        clock,
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
@@ -2373,7 +2495,7 @@ async fn run_single_cloud_session(
                                         app,
                                         mpv,
                                         &snap_st,
-                                        &clock,
+                                        clock,
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
@@ -2414,7 +2536,7 @@ async fn run_single_cloud_session(
                                         app,
                                         mpv,
                                         &snap_st,
-                                        &clock,
+                                        clock,
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
@@ -2467,7 +2589,7 @@ async fn run_single_cloud_session(
                                 app,
                                 mpv,
                                 &snap_st,
-                                &clock,
+                                clock,
                                 &drift_ctrl,
                                 timeline_transform,
                                 timeline_segments,

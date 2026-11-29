@@ -11,19 +11,65 @@ export function isCloudEndpoint(endpoint: string): boolean {
   return low.startsWith("wss://") || low.startsWith("ws://");
 }
 
+function stripEndpointUrlToHost(raw: string): string {
+  const withoutScheme = raw.trim().replace(/^(?:wss?|https?):\/\//i, "");
+  const slashIdx = withoutScheme.search(/[/?#]/);
+  return (slashIdx >= 0 ? withoutScheme.slice(0, slashIdx) : withoutScheme).trim();
+}
+
 export function formatServerDisplayName(endpoint: string): string {
   const trimmed = endpoint.trim();
-  const low = trimmed.toLowerCase();
-  if (low === CLOUD_ENDPOINT.toLowerCase()) {
+  if (!trimmed) return "Epilod Cloud";
+  const hostOnly = stripEndpointUrlToHost(trimmed);
+  const lowHost = hostOnly.toLowerCase();
+  const cloudHost = stripEndpointUrlToHost(CLOUD_ENDPOINT).toLowerCase();
+  if (
+    lowHost === cloudHost ||
+    lowHost.startsWith("epilod-sync.") ||
+    lowHost.endsWith(".epilod.app")
+  ) {
     return "Epilod Cloud";
   }
-  if (low === SYNCPLAY_ENDPOINT.toLowerCase()) {
+  if (lowHost === SYNCPLAY_ENDPOINT.toLowerCase()) {
     return "Syncplay Public";
   }
-  if (low === BACKUP_ENDPOINT.toLowerCase()) {
+  if (lowHost === BACKUP_ENDPOINT.toLowerCase()) {
     return "Syncplay Backup (:8998)";
   }
-  return trimmed;
+  return hostOnly || trimmed;
+}
+
+/**
+ * Strips raw WebSocket/HTTP/deep-link URLs and noisy low-level socket error text
+ * so raw links never flash in status banners or toasts during a disconnect.
+ */
+export function sanitizeSyncStatusMessage(raw: string | null | undefined): string {
+  const cleaned = (raw ?? "")
+    .replace(/(?:wss?|https?|epilod):\/\/[^\s<>")'\]]+/gi, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) {
+    return "Connection interrupted — please check your network and retry.";
+  }
+  const low = cleaned.toLowerCase();
+  if (
+    low.includes("without closing handshake") ||
+    low.includes("server closed connection") ||
+    low.includes("connection reset") ||
+    low.includes("broken pipe") ||
+    low.includes("forcibly closed")
+  ) {
+    return "Connection interrupted — reconnecting to room.";
+  }
+  if (
+    low.includes("failed to lookup address") ||
+    low.includes("no such host") ||
+    low.includes("dns error")
+  ) {
+    return "Unable to reach server — check your internet connection.";
+  }
+  return cleaned;
 }
 
 export interface SyncDisplaySummary {
@@ -83,7 +129,7 @@ export function describeSyncEndpoint(
       activeEndpoint,
       isBackupServer,
       badgeText: `Connection failed (${displayLabel})`,
-      detailText: status.message,
+      detailText: sanitizeSyncStatusMessage(status.message),
     };
   }
   return {

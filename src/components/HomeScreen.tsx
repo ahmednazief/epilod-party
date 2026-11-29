@@ -1,13 +1,15 @@
-import { Lock, Pin, X } from "lucide-react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppArrowIcon,
   AppChevronIcon,
+  AppCloseIcon,
   AppDownloadIcon,
   AppEditIcon,
   AppKeyboardIcon,
   AppKeyIcon,
+  AppLockIcon,
+  AppPinIcon,
   AppResetIcon,
   AppSparkleIcon,
 } from "./ui/AppIcons";
@@ -28,6 +30,7 @@ import {
   buildContinueWatchingItems,
   type ContinueWatchingItem,
 } from "../lib/continueWatching";
+import { deleteResumeThumbnail, getResumeThumbnail } from "../lib/thumbnails";
 import {
   formatInviteClipboardText,
   formatInviteLink,
@@ -406,6 +409,32 @@ export function HomeScreen() {
   const loadMediaForRecentRoom = async (room: RecentRoomEntry): Promise<boolean> => {
     return loadMediaForRecentRoomShared(room, seriesMap);
   };
+
+  const [resumeThumbs, setResumeThumbs] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    const keys = continueItems
+      .map((it) => it.thumbKey)
+      .filter((k): k is string => Boolean(k));
+    if (keys.length === 0) return;
+    void Promise.all(
+      keys.map(async (key) => {
+        const url = await getResumeThumbnail(key);
+        return url ? ([key, url] as const) : null;
+      }),
+    ).then((pairs) => {
+      if (!active) return;
+      const next: Record<string, string> = {};
+      for (const pair of pairs) {
+        if (pair) next[pair[0]] = pair[1];
+      }
+      setResumeThumbs(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [continueItems]);
 
   const enterSeriesOrLinkedParty = async (
     linkedRoom: RecentRoomEntry | undefined,
@@ -1207,6 +1236,13 @@ export function HomeScreen() {
                     const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
                     const isMissing = isSeries && missingSeriesKey === item.seriesEntry?.seriesKey;
                     const episodeOrKindLabel = item.badgeText?.replace(/^Resume\s+/i, "") || null;
+                    const linkedRoomLabel = item.linkedRoom
+                      ? item.linkedRoom.nickname ||
+                        (item.linkedRoom.literalRoom
+                          ? item.linkedRoom.roomName
+                          : formatRoomCodeDisplay(item.linkedRoom.roomName))
+                      : null;
+                    const thumbUrl = item.thumbKey ? resumeThumbs[item.thumbKey] : undefined;
                     return (
                       <div
                         key={item.id}
@@ -1215,6 +1251,11 @@ export function HomeScreen() {
                         <div className="flex items-center justify-between gap-2.5">
                           <button
                             type="button"
+                            title={
+                              linkedRoomLabel
+                                ? `Resume in Watch Party (${linkedRoomLabel})`
+                                : undefined
+                            }
                             onClick={() => {
                               if (item.kind === "series" && item.seriesEntry) {
                                 void handleContinueSeries(item.seriesEntry);
@@ -1224,7 +1265,13 @@ export function HomeScreen() {
                             }}
                             className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
                           >
-                            {item.kind === "series" ? (
+                            {thumbUrl ? (
+                              <img
+                                src={thumbUrl}
+                                alt=""
+                                className="w-11 h-[26px] rounded-md object-cover bg-white/[0.06] shrink-0"
+                              />
+                            ) : item.kind === "series" ? (
                               <PlayerEpisodesIcon size={16} className="text-accent-soft shrink-0" />
                             ) : (
                               <MenuMediaDiscIcon size={16} className="text-accent-soft shrink-0" />
@@ -1243,9 +1290,31 @@ export function HomeScreen() {
                                   {item.timeLeftLabel}
                                 </span>
                               )}
+                              {linkedRoomLabel && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-accent/18 text-[10px] leading-tight text-accent-soft truncate max-w-[110px] shrink-0">
+                                  Party · {linkedRoomLabel}
+                                </span>
+                              )}
                             </div>
                           </button>
                           <div className="flex items-center gap-1 shrink-0">
+                            {!isMissing && item.linkedRoom && (
+                              <button
+                                type="button"
+                                title="Watch alone instead"
+                                aria-label={`Watch ${item.title} alone instead`}
+                                onClick={() => {
+                                  if (item.kind === "series" && item.seriesEntry) {
+                                    void handleContinueSeries(item.seriesEntry, { solo: true });
+                                  } else {
+                                    void handleContinueMovie(item, { solo: true });
+                                  }
+                                }}
+                                className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
+                              >
+                                Solo
+                              </button>
+                            )}
                             {isMissing && item.seriesEntry && (
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <span className="text-[11px] text-warn">Folder not found</span>
@@ -1275,10 +1344,13 @@ export function HomeScreen() {
                                   } else if (item.resumeKey) {
                                     removeResumePosition(item.resumeKey);
                                   }
+                                  if (item.thumbKey) {
+                                    void deleteResumeThumbnail(item.thumbKey);
+                                  }
                                 }}
                                 className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer transition-opacity"
                               >
-                                <X size={12} />
+                                <AppCloseIcon size={12} />
                               </button>
                             )}
                           </div>
@@ -1355,7 +1427,7 @@ export function HomeScreen() {
                           }
                           className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
                         >
-                          <Pin size={12} className="text-accent-soft shrink-0" />
+                          <AppPinIcon size={12} pinned className="text-accent-soft shrink-0" />
                           <span className="truncate font-medium text-white">{roomLabel}</span>
                           {(room.nickname || mediaLabel) && (
                             <span className="text-[11px] text-muted num truncate">
@@ -1372,7 +1444,7 @@ export function HomeScreen() {
                             </span>
                           )}
                           {room.hasPassword && (
-                            <Lock
+                            <AppLockIcon
                               size={11}
                               className="text-muted shrink-0"
                               aria-label="Password protected"
@@ -1807,7 +1879,7 @@ export function HomeScreen() {
                                   </span>
                                 )}
                                 {room.hasPassword && (
-                                  <Lock
+                                  <AppLockIcon
                                     size={11}
                                     className="text-muted shrink-0"
                                     aria-label={
@@ -1842,7 +1914,7 @@ export function HomeScreen() {
                                       : "text-muted hover:text-white hover:bg-white/[0.08]"
                                   }`}
                                 >
-                                  <Pin size={12} />
+                                  <AppPinIcon size={12} pinned={Boolean(room.pinned)} />
                                 </button>
                                 <button
                                   type="button"
@@ -1863,7 +1935,7 @@ export function HomeScreen() {
                                   onClick={() => removeRecentRoom(room.id)}
                                   className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer"
                                 >
-                                  <X size={12} />
+                                  <AppCloseIcon size={12} />
                                 </button>
                               </div>
                             )}

@@ -15,6 +15,7 @@ import {
   AppShieldIcon,
   AppSlidersIcon,
   AppSpeakerVolumeIcon,
+  AppStorageCategoryIcon,
   AppVoiceCategoryIcon,
   AppVoiceWaveIcon,
   AppWrenchIcon,
@@ -22,7 +23,6 @@ import {
 import { PlayerPauseIcon } from "./ui/PlayerIcons";
 import { MenuEncodingIcon } from "./ui/MenuIcons";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { HardDrive } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clearLocalMatchCache } from "../hooks/usePartyFileMismatch";
 import { isDesktop, safeInvoke } from "../lib/bridge";
@@ -62,6 +62,7 @@ import {
   type ChatImageRetention,
   type ChatTriggerPlacement,
   type OutroNextMode,
+  type PartyAutoOpenMode,
   type SettingsTab,
   type SkipIntroMode,
 } from "../store/useAppStore";
@@ -159,12 +160,7 @@ function renderCategoryIcon(tabValue: SettingsTab, active: boolean) {
     case "voice":
       return <AppVoiceCategoryIcon size={16} active={active} className="shrink-0" />;
     case "storage":
-      return (
-        <HardDrive
-          size={15}
-          className={`shrink-0 transition-colors ${active ? "text-accent-soft" : "text-current"}`}
-        />
-      );
+      return <AppStorageCategoryIcon size={16} active={active} className="shrink-0" />;
     case "updates":
       return <AppDownloadIcon size={16} active={active} className="shrink-0" />;
     case "server":
@@ -194,12 +190,14 @@ function ComfortSwitchRow({
   tip,
   checked,
   onChange,
+  flush = false,
 }: {
   title: string;
   description?: string;
   tip?: string;
   checked: boolean;
   onChange: (next: boolean) => void;
+  flush?: boolean;
 }) {
   return (
     <button
@@ -207,7 +205,9 @@ function ComfortSwitchRow({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="ep-menu-row ep-press w-full px-3 py-2.5 flex items-center justify-between gap-4 text-left cursor-pointer"
+      className={`ep-menu-row ep-press w-full flex items-center justify-between gap-4 text-left cursor-pointer ${
+        flush ? "px-2 py-1.5 -mx-2 rounded-xl" : "px-3 py-2.5"
+      }`}
     >
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
@@ -223,7 +223,13 @@ function ComfortSwitchRow({
   );
 }
 
-const VoiceLevelMeter = memo(function VoiceLevelMeter({ sensitivityDb }: { sensitivityDb: number }) {
+const VoiceLevelMeter = memo(function VoiceLevelMeter({
+  sensitivityDb,
+  autoSensitivity = false,
+}: {
+  sensitivityDb: number;
+  autoSensitivity?: boolean;
+}) {
   const voiceLevelDb = useVoiceStore((s) => s.localLevelDb);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
   return (
@@ -247,7 +253,11 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({ sensitivityDb }: { sensi
       </div>
 
       <div className="flex items-center justify-between text-[11px] text-secondary">
-        <span>Threshold: {sensitivityDb} dB</span>
+        <span>
+          {autoSensitivity
+            ? `Auto threshold (${sensitivityDb} dB · drag to set manually)`
+            : `Threshold: ${sensitivityDb} dB`}
+        </span>
         <span className={voiceGateOpen ? "text-ok font-medium" : "text-muted"}>
           {voiceGateOpen ? "Speaking" : "Gated"} ({Math.round(voiceLevelDb)} dB)
         </span>
@@ -268,6 +278,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const allowNetworkShares = useAppStore((s) => s.allowNetworkShares);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const hashFilenames = useAppStore((s) => s.hashFilenames);
+  const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
   const autoFixFileMismatch = useAppStore((s) => s.autoFixFileMismatch);
   const rememberPlaybackPosition = useAppStore((s) => s.rememberPlaybackPosition);
   const seekbarThumbnails = useAppStore((s) => s.seekbarThumbnails);
@@ -304,6 +315,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const setStoreAllowShares = useAppStore((s) => s.setAllowNetworkShares);
   const setHideParticipants = useAppStore((s) => s.setHideParticipants);
   const setHashFilenames = useAppStore((s) => s.setHashFilenames);
+  const setPartyAutoOpenMedia = useAppStore((s) => s.setPartyAutoOpenMedia);
   const setAutoFixFileMismatch = useAppStore((s) => s.setAutoFixFileMismatch);
   const setRememberPlaybackPosition = useAppStore((s) => s.setRememberPlaybackPosition);
   const setSeekbarThumbnails = useAppStore((s) => s.setSeekbarThumbnails);
@@ -459,8 +471,15 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       setPendingRestore(null);
     }
   }, [open, tab, refreshStorageStats]);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const navTrackRef = useRef<HTMLDivElement | null>(null);
   const navButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTop = 0;
+    }
+  }, [tab]);
   const prevNavTabRef = useRef<SettingsTab>(tab);
   const [navIndicator, setNavIndicator] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
@@ -540,7 +559,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       let unlistenDiagCap: (() => void) | null = null;
       void onVoiceLevel((lvl) => {
         if (active) {
-          useVoiceStore.getState().setLocalLevel(lvl.db, lvl.speechProb, lvl.gateOpen);
+          useVoiceStore
+            .getState()
+            .setLocalLevel(lvl.db, lvl.speechProb, lvl.gateOpen, lvl.speaking);
         }
       }).then((fn) => {
         if (active) unlistenLevel = fn;
@@ -784,7 +805,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       <div
         className={`ep-glass-sheet ep-settings-sheet ${
           exiting ? "anim-modal-out" : "anim-modal-in"
-        } relative z-10 w-full max-w-[660px] h-[480px] max-h-[85vh] rounded-[28px] overflow-hidden grid grid-cols-12`}
+        } relative z-10 w-full max-w-[696px] h-[548px] max-h-[86vh] rounded-[28px] overflow-hidden grid grid-cols-12`}
       >
         {/* Left Navigation Rail — clean smoked-obsidian frosted glass pane */}
         <aside className="col-span-4 ep-settings-sidebar flex flex-col min-h-0 min-w-0 overflow-hidden">
@@ -931,6 +952,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
           </div>
 
           <div
+            ref={contentScrollRef}
             className={`ep-settings-scroll flex-1 min-h-0 min-w-0 pl-6 pr-[18px] mr-1.5 mt-1 mb-4 pb-2 ${
               tab === "profile" && avatarStudioOpen
                 ? "pt-0 overflow-hidden flex flex-col"
@@ -1321,6 +1343,28 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
             {tab === "party" && (
               <div className="anim-tab-in space-y-1">
+                <div className="px-3 py-3 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-[13px] font-medium text-white">
+                      When Party Opens a Video
+                    </div>
+                    <div className="text-[11px] text-muted">
+                      Open matching videos on your PC automatically, or show an Open &amp; Sync button first
+                    </div>
+                  </div>
+                  <SegmentedTabs<PartyAutoOpenMode>
+                    ariaLabel="When Party Opens a Video"
+                    size="sm"
+                    fullWidth
+                    value={partyAutoOpenMedia}
+                    onChange={setPartyAutoOpenMedia}
+                    items={[
+                      { value: "auto", label: "Open Automatically" },
+                      { value: "ask", label: "Ask First" },
+                    ]}
+                  />
+                </div>
+
                 <ComfortSwitchRow
                   title="Floating Party Reactions"
                   tip="Shows live emoji reactions over the video (keys 1–7 or E)"
@@ -1435,7 +1479,15 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               </div>
             )}
 
-            {tab === "voice" && (
+            {tab === "voice" && (() => {
+              const firstWiredInput = (voiceDevices?.inputs ?? []).find((d) => !d.isBluetooth);
+              const bluetoothNoticeText = voiceBtHfpDropped
+                ? "Your headset switched to call quality (HFP), which lowers movie audio."
+                : voiceDevices?.activeInputIsBluetooth
+                  ? "Bluetooth mics switch headsets into low-quality call mode on Windows and degrade movie sound."
+                  : voiceDevices?.bluetoothSplitNotice ?? null;
+
+              return (
               <div className="anim-tab-in space-y-2.5">
                 <ComfortSwitchRow
                   title="Enable Voice Chat"
@@ -1443,545 +1495,608 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   onChange={(v) => updateVoiceConfig({ voiceEnabled: v })}
                 />
 
-                {voiceDevices?.permissionDenied && (
-                  <div className="ep-glass-tray rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-bad font-medium">
-                      Microphone permission blocked by Windows Privacy Settings.
-                    </span>
-                    <a
-                      href="ms-settings:privacy-microphone"
-                      className="ep-bar-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-white shrink-0"
-                    >
-                      Open Privacy
-                    </a>
-                  </div>
-                )}
-
-                {(voiceStreamStatus === "micBusy" ||
-                  voiceStreamStatus === "reconnecting" ||
-                  voiceBtHfpDropped ||
-                  voiceSpeakerLeak) && (
-                  <div className="ep-glass-tray rounded-xl px-3 py-2 space-y-1 text-xs">
-                    {voiceStreamStatus === "micBusy" && (
-                      <div className="text-bad font-medium">
-                        {voiceStreamError ?? "Mic in use by another app."}
-                      </div>
-                    )}
-                    {voiceStreamStatus === "reconnecting" && (
-                      <div className="text-warn font-medium">
-                        {voiceStreamError ?? "Mic lost, reconnecting…"}
-                      </div>
-                    )}
-                    {voiceBtHfpDropped && (
-                      <div className="text-warn">
-                        Your headset switched to call quality (HFP). Select a wired/USB mic for HD stereo playback.
-                      </div>
-                    )}
-                    {voiceSpeakerLeak && (
-                      <div className="text-warn">
-                        It looks like you&apos;re on speakers. Use headphones or switch to push-to-talk.
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {voiceDevices?.bluetoothSplitNotice && (
-                  <div className="ep-glass-tray rounded-xl px-3 py-2 text-xs text-accent-soft leading-relaxed">
-                    {voiceDevices.bluetoothSplitNotice}
-                  </div>
-                )}
-
-                {voiceDevices?.activeInputIsBluetooth && (
-                  <div className="ep-glass-tray rounded-xl px-3 py-2 text-xs text-warn leading-relaxed">
-                    Bluetooth mics switch headsets into low-quality call mode on Windows and degrade movie audio. Use a built-in or USB mic for HD movie sound.
-                  </div>
-                )}
-
-                <div className="px-3 py-2 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[13px] font-medium text-white">Audio Devices</div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        void voiceListDevices(voiceInputDevice, voiceOutputDevice)
-                          .then((d) => setVoiceDevices(d))
-                          .catch(() => undefined)
-                      }
-                    >
-                      <AppResetIcon size={13} />
-                      Refresh
-                    </Button>
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] text-secondary">Microphone (Input)</div>
-                    <SelectMenu
-                      ariaLabel="Voice Input Device"
-                      triggerIcon={<AppMicIcon size={13} />}
-                      value={voiceInputDevice}
-                      options={[
-                        {
-                          value: "default",
-                          label: voiceDevices?.defaultCommInput
-                            ? `Default (Communications · ${voiceDevices.defaultCommInput})`
-                            : "Default (Communications)",
-                        },
-                        ...(voiceDevices?.inputs ?? []).map((d) => ({
-                          value: d.id,
-                          label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                        })),
-                      ]}
-                      onChange={(val) => updateVoiceConfig({ inputDevice: val })}
-                    />
-                  </div>
-                  <div className="space-y-1.5 pt-1">
-                    <div className="text-[11px] text-secondary">Headphones / Speakers (Output)</div>
-                    <SelectMenu
-                      ariaLabel="Voice Output Device"
-                      triggerIcon={<AppHeadphonesIcon size={13} />}
-                      value={voiceOutputDevice}
-                      options={[
-                        {
-                          value: "default",
-                          label: voiceDevices?.defaultCommOutput
-                            ? `Default (Communications · ${voiceDevices.defaultCommOutput})`
-                            : "Default (Communications)",
-                        },
-                        ...(voiceDevices?.outputs ?? []).map((d) => ({
-                          value: d.id,
-                          label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                        })),
-                      ]}
-                      onChange={(val) => updateVoiceConfig({ outputDevice: val })}
-                    />
-                  </div>
-                  <div className="space-y-1.5 pt-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-secondary">
-                        <AppSpeakerVolumeIcon muted={voiceMasterVolume === 0} size={13} />
-                        <span>Master Voice Volume</span>
+                <div
+                  className={`space-y-2.5 transition-opacity duration-200 ${
+                    voiceEnabled ? "" : "opacity-50 pointer-events-none"
+                  }`}
+                >
+                  {voiceDevices?.permissionDenied && (
+                    <div className="ep-glass-tray rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-bad font-medium">
+                        Microphone permission blocked by Windows Privacy Settings.
                       </span>
-                      <span className="num font-medium text-white">
-                        {Math.round(voiceMasterVolume * 100)}%
-                      </span>
-                    </div>
-                    <Scrubber
-                      ariaLabel="Master Voice Volume"
-                      min={0}
-                      max={200}
-                      step={5}
-                      value={Math.round(voiceMasterVolume * 100)}
-                      alwaysShowThumb
-                      formatTooltip={(v) => `${Math.round(v)}%`}
-                      onChange={(v) => updateVoiceConfig({ masterVolume: v / 100 })}
-                    />
-                  </div>
-                </div>
-
-                <div className="px-3 py-2 space-y-2.5">
-                  <div className="text-[13px] font-medium text-white">Input Mode</div>
-                  <SegmentedTabs<VoiceInputMode>
-                    ariaLabel="Voice Input Mode"
-                    size="sm"
-                    fullWidth
-                    value={voiceInputMode}
-                    onChange={(m) => updateVoiceConfig({ inputMode: m })}
-                    items={[
-                      { value: "vad", label: "Voice Activity" },
-                      { value: "ptt", label: "Push-to-Talk" },
-                    ]}
-                  />
-
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    {([
-                      {
-                        key: "ptt" as const,
-                        label: "PTT Key",
-                        vk: voicePttVk,
-                        mod: voicePttMod,
-                        clear: () => updateVoiceConfig({ pttVk: 0, pttMod: 0 }),
-                      },
-                      {
-                        key: "mute" as const,
-                        label: "Toggle Mute",
-                        vk: voiceMuteVk,
-                        mod: voiceMuteMod,
-                        clear: () => updateVoiceConfig({ muteVk: 0, muteMod: 0 }),
-                      },
-                      {
-                        key: "deafen" as const,
-                        label: "Toggle Deafen",
-                        vk: voiceDeafenVk,
-                        mod: voiceDeafenMod,
-                        clear: () => updateVoiceConfig({ deafenVk: 0, deafenMod: 0 }),
-                      },
-                    ] as const).map((slot) => {
-                      const activeCap = capturingBind === slot.key;
-                      return (
-                        <div key={slot.key} className="relative">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHotkeyMessage(null);
-                              setCapturingBind(activeCap ? null : slot.key);
-                            }}
-                            className={`ep-menu-row ep-press w-full px-2.5 py-2 pr-6 rounded-xl text-left cursor-pointer ${
-                              activeCap ? "ring-1 ring-accent-soft" : ""
-                            }`}
-                          >
-                            <div className="text-[10.5px] text-muted">{slot.label}</div>
-                            <div className="text-xs font-medium text-white truncate">
-                              {activeCap ? "Press key…" : formatVoiceHotkey(slot.vk, slot.mod)}
-                            </div>
-                          </button>
-                          {slot.vk > 0 && !activeCap && (
-                            <button
-                              type="button"
-                              aria-label={`Clear ${slot.label}`}
-                              title="Unbind hotkey"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setHotkeyMessage(null);
-                                slot.clear();
-                              }}
-                              className="ep-bar-icon-btn absolute top-1.5 right-1.5 h-4.5 w-4.5 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-                            >
-                              <AppCloseIcon size={10} />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="text-[10.5px] text-muted">
-                    Supports Ctrl/Alt/Shift combos, F-keys, or Mouse 4/5 · Esc cancels binding
-                  </div>
-                  {hotkeyMessage && (
-                    <div
-                      className={`text-[11px] leading-snug ${
-                        hotkeyMessage.kind === "error" ? "text-bad" : "text-warn"
-                      }`}
-                    >
-                      {hotkeyMessage.text}
+                      <a
+                        href="ms-settings:privacy-microphone"
+                        className="ep-bar-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-white shrink-0"
+                      >
+                        Open Privacy
+                      </a>
                     </div>
                   )}
-                </div>
 
-                <ComfortSwitchRow
-                  title="Only When Epilod Is Focused"
-                  tip="Limits push-to-talk, mute, and deafen hotkeys to when Epilod is active"
-                  checked={voiceHotkeyScope === "focused"}
-                  onChange={(v) => updateVoiceConfig({ hotkeyScope: v ? "focused" : "global" })}
-                />
+                  {(voiceStreamStatus === "micBusy" ||
+                    voiceStreamStatus === "reconnecting" ||
+                    voiceSpeakerLeak ||
+                    Boolean(bluetoothNoticeText)) && (
+                    <div className="ep-glass-tray rounded-2xl px-3 py-2.5 space-y-1.5 text-xs">
+                      {voiceStreamStatus === "micBusy" && (
+                        <div className="text-bad font-medium">
+                          {voiceStreamError ?? "Mic in use by another app."}
+                        </div>
+                      )}
+                      {voiceStreamStatus === "reconnecting" && (
+                        <div className="text-warn font-medium">
+                          {voiceStreamError ?? "Mic lost, reconnecting…"}
+                        </div>
+                      )}
+                      {bluetoothNoticeText && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-warn leading-snug">{bluetoothNoticeText}</span>
+                          {firstWiredInput && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => updateVoiceConfig({ inputDevice: firstWiredInput.id })}
+                            >
+                              Switch Mic
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {voiceSpeakerLeak && (
+                        <div className="text-warn">
+                          It looks like you&apos;re on speakers. Use headphones or switch to push-to-talk.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-                <div className="px-3 py-2 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[13px] font-medium text-white">Input Sensitivity &amp; Mic Test</div>
-                    <div className="flex items-center gap-1.5">
+                  {/* 1. Audio Devices & Master Volume */}
+                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[13px] font-medium text-white">Audio Devices</div>
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={!voiceEnabled || (voiceCalibration !== null && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error")}
-                        onClick={() => {
-                          setVoiceCalibration({ phase: "quiet", progress: 0 });
-                          void voiceStartCalibration().catch(() => undefined);
-                        }}
+                        onClick={() =>
+                          void voiceListDevices(voiceInputDevice, voiceOutputDevice)
+                            .then((d) => setVoiceDevices(d))
+                            .catch(() => undefined)
+                        }
                       >
-                        {voiceCalibration && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error"
-                          ? voiceCalibration.phase === "quiet"
-                            ? "Stay quiet…"
-                            : "Speak now…"
-                          : "Calibrate (3s)"}
-                      </Button>
-                      <Button
-                        variant={voiceMicTestActive ? "primary" : "secondary"}
-                        size="sm"
-                        disabled={!voiceEnabled}
-                        onClick={() => {
-                          const next = !voiceMicTestActive;
-                          setVoiceMicTestActive(next);
-                          void voiceStartMicMonitor(next).catch(() => undefined);
-                        }}
-                      >
-                        <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
-                        {voiceMicTestActive ? "Stop Test" : "Let's Check"}
+                        <AppResetIcon size={13} />
+                        Refresh
                       </Button>
                     </div>
-                  </div>
-                  {voiceJoined && voiceMicTestActive && (
-                    <div className="text-[11px] text-warn leading-snug">
-                      Local mic test active — friends won&apos;t hear you until you stop testing.
-                    </div>
-                  )}
-
-                  <VoiceLevelMeter sensitivityDb={voiceSensitivityDb} />
-
-                  <Scrubber
-                    ariaLabel="Voice Input Sensitivity"
-                    min={-75}
-                    max={0}
-                    step={1}
-                    value={voiceSensitivityDb}
-                    alwaysShowThumb
-                    formatTooltip={(v) => `${Math.round(v)} dB`}
-                    onChange={(val) =>
-                      updateVoiceConfig({ sensitivityDb: Math.round(val), autoSensitivity: false })
-                    }
-                  />
-                  <ComfortSwitchRow
-                    title="Auto-Sensitivity"
-                    tip="Adapts mic threshold automatically to background noise"
-                    checked={voiceAutoSensitivity}
-                    onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
-                  />
-                </div>
-
-                <div className="px-3 py-2 space-y-2">
-                  <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">AI Noise Cancellation</div>
-                    <InfoTipDot tip="Off preserves raw audio; Balanced removes fans; Strong filters heavy noise" />
-                  </div>
-                  <SegmentedTabs<VoiceNoiseMode>
-                    ariaLabel="Noise Cancellation Mode"
-                    size="sm"
-                    fullWidth
-                    value={voiceNoiseMode}
-                    onChange={(m) => updateVoiceConfig({ noiseMode: m })}
-                    items={[
-                      { value: "off", label: "Off" },
-                      { value: "balanced", label: "Balanced" },
-                      { value: "strong", label: "Strong" },
-                    ]}
-                  />
-                </div>
-
-                <div className="px-3 py-2 space-y-2">
-                  <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">Movie Auto-Ducking</div>
-                    <InfoTipDot tip="Gently lowers movie volume while friends speak" />
-                  </div>
-                  <SegmentedTabs<VoiceDuckingMode>
-                    ariaLabel="Movie Auto-Ducking"
-                    size="sm"
-                    fullWidth
-                    value={voiceDuckingMode}
-                    onChange={(m) => updateVoiceConfig({ duckingMode: m })}
-                    items={[
-                      { value: "off", label: "Off" },
-                      { value: "subtle", label: "Subtle (-25%)" },
-                      { value: "strong", label: "Strong (-40%)" },
-                    ]}
-                  />
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={voiceAdvancedOpen}
-                    onClick={() => setVoiceAdvancedOpen((o) => !o)}
-                    className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-white">
-                        Advanced Audio &amp; Network
+                    <div className="grid grid-cols-1 gap-2">
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-secondary">Microphone (Input)</div>
+                        <SelectMenu
+                          ariaLabel="Voice Input Device"
+                          triggerIcon={<AppMicIcon size={13} />}
+                          value={voiceInputDevice}
+                          options={[
+                            {
+                              value: "default",
+                              label: voiceDevices?.defaultCommInput
+                                ? `Default (Communications · ${voiceDevices.defaultCommInput})`
+                                : "Default (Communications)",
+                            },
+                            ...(voiceDevices?.inputs ?? []).map((d) => ({
+                              value: d.id,
+                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                            })),
+                          ]}
+                          onChange={(val) => updateVoiceConfig({ inputDevice: val })}
+                        />
                       </div>
-                      <div className="text-[11px] text-muted">
-                        Echo protection, P2P relay &amp; Voice Health
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-secondary">Headphones / Speakers (Output)</div>
+                        <SelectMenu
+                          ariaLabel="Voice Output Device"
+                          triggerIcon={<AppHeadphonesIcon size={13} />}
+                          value={voiceOutputDevice}
+                          options={[
+                            {
+                              value: "default",
+                              label: voiceDevices?.defaultCommOutput
+                                ? `Default (Communications · ${voiceDevices.defaultCommOutput})`
+                                : "Default (Communications)",
+                            },
+                            ...(voiceDevices?.outputs ?? []).map((d) => ({
+                              value: d.id,
+                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                            })),
+                          ]}
+                          onChange={(val) => updateVoiceConfig({ outputDevice: val })}
+                        />
                       </div>
                     </div>
-                    <AppChevronIcon
-                      direction="right"
-                      size={14}
-                      className={`text-muted shrink-0 transition-transform duration-200 ${
-                        voiceAdvancedOpen ? "rotate-90" : ""
-                      }`}
-                    />
-                  </button>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-secondary">
+                          <AppSpeakerVolumeIcon muted={voiceMasterVolume === 0} size={13} />
+                          <span>Master Voice Volume</span>
+                        </span>
+                        <span className="num font-medium text-white">
+                          {Math.round(voiceMasterVolume * 100)}%
+                        </span>
+                      </div>
+                      <Scrubber
+                        ariaLabel="Master Voice Volume"
+                        min={0}
+                        max={200}
+                        step={5}
+                        value={Math.round(voiceMasterVolume * 100)}
+                        alwaysShowThumb
+                        formatTooltip={(v) => `${Math.round(v)}%`}
+                        onChange={(v) => updateVoiceConfig({ masterVolume: v / 100 })}
+                      />
+                    </div>
+                  </div>
 
-                  <AnimatedCollapse open={voiceAdvancedOpen} innerClassName="pt-2 space-y-2.5">
+                  {/* 2. Sound Processing */}
+                  <div className="ep-glass-tray rounded-2xl p-3 space-y-3">
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5">
-                        <div className="text-[12.5px] font-medium text-white">Voice Engine</div>
-                        <InfoTipDot tip="Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior." />
+                        <div className="text-[13px] font-medium text-white">AI Noise Cancellation</div>
+                        <InfoTipDot tip="Off preserves raw audio; Balanced removes fans; Strong filters heavy noise" />
                       </div>
-                      <SegmentedTabs<VoiceEngineMode>
-                        ariaLabel="Voice Engine"
+                      <SegmentedTabs<VoiceNoiseMode>
+                        ariaLabel="Noise Cancellation Mode"
                         size="sm"
                         fullWidth
-                        value={voiceEngineMode}
-                        onChange={(m) => updateVoiceConfig({ engineMode: m })}
+                        value={voiceNoiseMode}
+                        onChange={(m) => updateVoiceConfig({ noiseMode: m })}
                         items={[
-                          { value: "aura", label: "Epilod Aura (Recommended)" },
-                          { value: "classic", label: "Classic" },
+                          { value: "off", label: "Off" },
+                          { value: "balanced", label: "Balanced" },
+                          { value: "strong", label: "Strong" },
                         ]}
                       />
                     </div>
 
-                    <ComfortSwitchRow
-                      title="Echo Protection"
-                      tip="Detects speaker-to-mic leak and applies echo cancellation when speakers are active"
-                      checked={voiceEchoGuard}
-                      onChange={(v) => updateVoiceConfig({ echoGuardEnabled: v })}
-                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <div className="text-[13px] font-medium text-white">Movie Auto-Ducking</div>
+                        <InfoTipDot tip="Gently lowers movie volume while friends speak" />
+                      </div>
+                      <SegmentedTabs<VoiceDuckingMode>
+                        ariaLabel="Movie Auto-Ducking"
+                        size="sm"
+                        fullWidth
+                        value={voiceDuckingMode}
+                        onChange={(m) => updateVoiceConfig({ duckingMode: m })}
+                        items={[
+                          { value: "off", label: "Off" },
+                          { value: "subtle", label: "Subtle (-25%)" },
+                          { value: "strong", label: "Strong (-40%)" },
+                        ]}
+                      />
+                    </div>
+                  </div>
 
-                    <ComfortSwitchRow
-                      title="Windows Hardware AEC (Communications)"
-                      tip="Uses Windows Communications capture mode (may trigger OEM mic processing on some laptops)"
-                      checked={voiceUseWindowsCommAec}
-                      onChange={(v) => updateVoiceConfig({ useWindowsCommAec: v })}
-                    />
-
-                    <ComfortSwitchRow
-                      title="Allow P2P Voice Relay"
-                      tip="Relays encrypted voice through room peers if strict routers block direct connections"
-                      checked={voiceAllowRelayForOthers && voiceAllowRelayedVoice}
-                      onChange={(v) =>
-                        updateVoiceConfig({ allowRelayForOthers: v, allowRelayedVoice: v })
-                      }
-                    />
-
-                    <div className="ep-glass-tray rounded-xl px-3 py-2.5 space-y-2 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-white text-xs">Voice Health</span>
+                  {/* 3. Input Mode, Sensitivity & Mic Check */}
+                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[13px] font-medium text-white">Input Mode &amp; Mic Check</div>
+                      <div className="flex items-center gap-1.5">
                         <Button
                           variant="ghost"
                           size="sm"
+                          disabled={!voiceEnabled || (voiceCalibration !== null && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error")}
                           onClick={() => {
-                            void voiceGetReport()
-                              .then((rep) => navigator.clipboard?.writeText(rep))
-                              .then(() => pushNote("success", "Copied local voice health report."))
-                              .catch(() => pushNote("error", "Could not copy voice report."));
+                            setVoiceCalibration({ phase: "quiet", progress: 0 });
+                            void voiceStartCalibration().catch(() => undefined);
                           }}
                         >
-                          Copy Voice Report
+                          {voiceCalibration && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error"
+                            ? voiceCalibration.phase === "quiet"
+                              ? "Stay quiet…"
+                              : "Speak now…"
+                            : "Calibrate (3s)"}
+                        </Button>
+                        <Button
+                          variant={voiceMicTestActive ? "primary" : "secondary"}
+                          size="sm"
+                          disabled={!voiceEnabled}
+                          onClick={() => {
+                            const next = !voiceMicTestActive;
+                            setVoiceMicTestActive(next);
+                            void voiceStartMicMonitor(next).catch(() => undefined);
+                          }}
+                        >
+                          <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
+                          {voiceMicTestActive ? "Stop Test" : "Let's Check"}
                         </Button>
                       </div>
-                      {voiceDiag ? (
-                        <div className="space-y-1.5">
-                          <div className="text-secondary num">
-                            NAT: {voiceDiag.natMode} · Stream: {voiceDiag.streamStatus} · Capture:{" "}
-                            {voiceDiag.captureBackend} · AEC: {voiceDiag.aecBackend} · Bitrate:{" "}
-                            {voiceDiag.bitrateKbps} kbps · Relays:{" "}
-                            {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
-                          </div>
-                          <div className="text-secondary num">
-                            Targets: {voiceDiag.txTargetCount} · Avg Loss: {voiceDiag.avgLossPct.toFixed(1)}% ·
-                            Jitter: {voiceDiag.avgJitterMs} ms · Duck: {Math.round(voiceDiag.duckFactor * 100)}%
-                          </div>
-                          <div className="text-secondary num">
-                            DSP: {voiceDiag.dspAvgFrameUs} µs avg / {voiceDiag.dspMaxFrameUs} µs max (
-                            {voiceDiag.dspOverrunFrames} overruns) · TX drops:{" "}
-                            {voiceDiag.txFifoDroppedFrames} · Gate toggles:{" "}
-                            {voiceDiag.gateTransitions} · RX underruns: {voiceDiag.rxJitterUnderruns} ·
-                            Rate drops: {voiceDiag.rxRateLimitedDrops}
-                          </div>
-                          {voiceDiag.streamError && (
-                            <div className="text-bad">{voiceDiag.streamError}</div>
-                          )}
-                          {voiceDiag.peers.length > 0 && (
-                            <div className="space-y-1 pt-1">
-                              {voiceDiag.peers.map((peer) => (
-                                <div
-                                  key={peer.username}
-                                  className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 space-y-0.5"
+                    </div>
+
+                    <SegmentedTabs<VoiceInputMode>
+                      ariaLabel="Voice Input Mode"
+                      size="sm"
+                      fullWidth
+                      value={voiceInputMode}
+                      onChange={(m) => updateVoiceConfig({ inputMode: m })}
+                      items={[
+                        { value: "vad", label: "Voice Activity" },
+                        { value: "ptt", label: "Push-to-Talk" },
+                      ]}
+                    />
+
+                    {voiceJoined && voiceMicTestActive && (
+                      <div className="text-[11px] text-warn leading-snug">
+                        Local mic test active — friends won&apos;t hear you until you stop testing.
+                      </div>
+                    )}
+
+                    <VoiceLevelMeter
+                      sensitivityDb={voiceSensitivityDb}
+                      autoSensitivity={voiceAutoSensitivity && voiceInputMode === "vad"}
+                    />
+
+                    {voiceInputMode === "vad" ? (
+                      <>
+                        <div
+                          className={`transition-opacity ${
+                            voiceAutoSensitivity ? "opacity-60 hover:opacity-100" : ""
+                          }`}
+                        >
+                          <Scrubber
+                            ariaLabel="Voice Input Sensitivity"
+                            min={-75}
+                            max={0}
+                            step={1}
+                            value={voiceSensitivityDb}
+                            alwaysShowThumb
+                            formatTooltip={(v) => `${Math.round(v)} dB`}
+                            onChange={(val) =>
+                              updateVoiceConfig({ sensitivityDb: Math.round(val), autoSensitivity: false })
+                            }
+                          />
+                        </div>
+                        <ComfortSwitchRow
+                          flush
+                          title="Auto-Sensitivity"
+                          tip="Adapts mic threshold automatically to background noise"
+                          checked={voiceAutoSensitivity}
+                          onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
+                        />
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-2 text-xs">
+                        <span className="text-secondary">Hold key to transmit voice</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHotkeyMessage(null);
+                            setCapturingBind(capturingBind === "ptt" ? null : "ptt");
+                          }}
+                          className={`ep-press px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white font-medium num cursor-pointer ${
+                            capturingBind === "ptt" ? "ring-1 ring-accent-soft" : ""
+                          }`}
+                        >
+                          {capturingBind === "ptt"
+                            ? "Press key…"
+                            : formatVoiceHotkey(voicePttVk, voicePttMod)}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Voice Shortcuts */}
+                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
+                    <div className="text-[13px] font-medium text-white">Voice Shortcuts</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {([
+                        {
+                          key: "ptt" as const,
+                          label: "PTT Key",
+                          vk: voicePttVk,
+                          mod: voicePttMod,
+                          clear: () => updateVoiceConfig({ pttVk: 0, pttMod: 0 }),
+                        },
+                        {
+                          key: "mute" as const,
+                          label: "Toggle Mute",
+                          vk: voiceMuteVk,
+                          mod: voiceMuteMod,
+                          clear: () => updateVoiceConfig({ muteVk: 0, muteMod: 0 }),
+                        },
+                        {
+                          key: "deafen" as const,
+                          label: "Toggle Deafen",
+                          vk: voiceDeafenVk,
+                          mod: voiceDeafenMod,
+                          clear: () => updateVoiceConfig({ deafenVk: 0, deafenMod: 0 }),
+                        },
+                      ] as const).map((slot) => {
+                        const activeCap = capturingBind === slot.key;
+                        const isPttEmphasized = slot.key === "ptt" && voiceInputMode === "ptt";
+                        return (
+                          <div
+                            key={slot.key}
+                            onClick={() => {
+                              setHotkeyMessage(null);
+                              setCapturingBind(activeCap ? null : slot.key);
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setHotkeyMessage(null);
+                                setCapturingBind(activeCap ? null : slot.key);
+                              }
+                            }}
+                            className={`ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left cursor-pointer space-y-0.5 ${
+                              activeCap
+                                ? "ring-1 ring-accent-soft"
+                                : isPttEmphasized
+                                  ? "bg-accent/[0.08] ring-1 ring-accent-soft/30"
+                                  : ""
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10.5px] text-muted truncate">{slot.label}</span>
+                              {slot.vk > 0 && !activeCap && (
+                                <button
+                                  type="button"
+                                  aria-label={`Clear ${slot.label}`}
+                                  title="Unbind hotkey"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setHotkeyMessage(null);
+                                    slot.clear();
+                                  }}
+                                  className="ep-bar-icon-btn h-4 w-4 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
                                 >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-medium text-white truncate">
-                                      {peer.username}
-                                    </span>
-                                    <span className="text-secondary num">
-                                      {peer.transport === "relayed" && peer.relayVia
-                                        ? `Relayed via ${peer.relayVia}`
-                                        : peer.transport}{" "}
-                                      · {peer.rttMs ?? "—"} ms · {peer.lossPct.toFixed(1)}% loss ·{" "}
-                                      {peer.jitterMs} ms jitter · {peer.bitrateKbps} kbps ·{" "}
-                                      {peer.qualityBars}/4 bars
-                                    </span>
+                                  <AppCloseIcon size={9} />
+                                </button>
+                              )}
+                            </div>
+                            <div className="text-xs font-medium text-white truncate num">
+                              {activeCap ? "Press key…" : formatVoiceHotkey(slot.vk, slot.mod)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[10.5px] text-muted">
+                      Supports Ctrl/Alt/Shift combos, F-keys, or Mouse 4/5 · Esc cancels binding
+                    </div>
+                    {hotkeyMessage && (
+                      <div
+                        className={`text-[11px] leading-snug ${
+                          hotkeyMessage.kind === "error" ? "text-bad" : "text-warn"
+                        }`}
+                      >
+                        {hotkeyMessage.text}
+                      </div>
+                    )}
+                    <ComfortSwitchRow
+                      flush
+                      title="Only When Epilod Is Focused"
+                      tip="Limits push-to-talk, mute, and deafen hotkeys to when Epilod is active"
+                      checked={voiceHotkeyScope === "focused"}
+                      onChange={(v) => updateVoiceConfig({ hotkeyScope: v ? "focused" : "global" })}
+                    />
+                  </div>
+
+                  {/* 5. Collapsible Advanced Audio & Network */}
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={voiceAdvancedOpen}
+                      onClick={() => setVoiceAdvancedOpen((o) => !o)}
+                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-white">
+                          Advanced Audio &amp; Network
+                        </div>
+                        <div className="text-[11px] text-muted">
+                          Echo protection, P2P relay &amp; Voice Health
+                        </div>
+                      </div>
+                      <AppChevronIcon
+                        direction="right"
+                        size={14}
+                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                          voiceAdvancedOpen ? "rotate-90" : ""
+                        }`}
+                      />
+                    </button>
+
+                    <AnimatedCollapse open={voiceAdvancedOpen} innerClassName="px-3 pt-2 space-y-2.5">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <div className="text-[12.5px] font-medium text-white">Voice Engine</div>
+                          <InfoTipDot tip="Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior." />
+                        </div>
+                        <SegmentedTabs<VoiceEngineMode>
+                          ariaLabel="Voice Engine"
+                          size="sm"
+                          fullWidth
+                          value={voiceEngineMode}
+                          onChange={(m) => updateVoiceConfig({ engineMode: m })}
+                          items={[
+                            { value: "aura", label: "Epilod Aura (Recommended)" },
+                            { value: "classic", label: "Classic" },
+                          ]}
+                        />
+                      </div>
+
+                      <ComfortSwitchRow
+                        flush
+                        title="Echo Protection"
+                        tip="Detects speaker-to-mic leak and applies echo cancellation when speakers are active"
+                        checked={voiceEchoGuard}
+                        onChange={(v) => updateVoiceConfig({ echoGuardEnabled: v })}
+                      />
+
+                      <ComfortSwitchRow
+                        flush
+                        title="Windows Hardware AEC (Communications)"
+                        tip="Uses Windows Communications capture mode (may trigger OEM mic processing on some laptops)"
+                        checked={voiceUseWindowsCommAec}
+                        onChange={(v) => updateVoiceConfig({ useWindowsCommAec: v })}
+                      />
+
+                      <ComfortSwitchRow
+                        flush
+                        title="Allow P2P Voice Relay"
+                        tip="Relays encrypted voice through room peers if strict routers block direct connections"
+                        checked={voiceAllowRelayForOthers && voiceAllowRelayedVoice}
+                        onChange={(v) =>
+                          updateVoiceConfig({ allowRelayForOthers: v, allowRelayedVoice: v })
+                        }
+                      />
+
+                      <div className="ep-glass-tray rounded-2xl p-3 space-y-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-white text-xs">Voice Health</span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              void voiceGetReport()
+                                .then((rep) => navigator.clipboard?.writeText(rep))
+                                .then(() => pushNote("success", "Copied local voice health report."))
+                                .catch(() => pushNote("error", "Could not copy voice report."));
+                            }}
+                          >
+                            Copy Voice Report
+                          </Button>
+                        </div>
+                        {voiceDiag ? (
+                          <div className="space-y-1.5">
+                            <div className="text-secondary num">
+                              NAT: {voiceDiag.natMode} · Stream: {voiceDiag.streamStatus} · Capture:{" "}
+                              {voiceDiag.captureBackend} · AEC: {voiceDiag.aecBackend} · Bitrate:{" "}
+                              {voiceDiag.bitrateKbps} kbps · Relays:{" "}
+                              {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
+                            </div>
+                            <div className="text-secondary num">
+                              Targets: {voiceDiag.txTargetCount} · Avg Loss: {voiceDiag.avgLossPct.toFixed(1)}% ·
+                              Jitter: {voiceDiag.avgJitterMs} ms · Duck: {Math.round(voiceDiag.duckFactor * 100)}%
+                            </div>
+                            <div className="text-secondary num">
+                              DSP: {voiceDiag.dspAvgFrameUs} µs avg / {voiceDiag.dspMaxFrameUs} µs max (
+                              {voiceDiag.dspOverrunFrames} overruns) · TX drops:{" "}
+                              {voiceDiag.txFifoDroppedFrames} · Gate toggles:{" "}
+                              {voiceDiag.gateTransitions} · RX underruns: {voiceDiag.rxJitterUnderruns} ·
+                              Rate drops: {voiceDiag.rxRateLimitedDrops}
+                            </div>
+                            {voiceDiag.streamError && (
+                              <div className="text-bad">{voiceDiag.streamError}</div>
+                            )}
+                            {voiceDiag.peers.length > 0 && (
+                              <div className="space-y-1 pt-1">
+                                {voiceDiag.peers.map((peer) => (
+                                  <div
+                                    key={peer.username}
+                                    className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 space-y-0.5"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-medium text-white truncate">
+                                        {peer.username}
+                                      </span>
+                                      <span className="text-secondary num">
+                                        {peer.transport === "relayed" && peer.relayVia
+                                          ? `Relayed via ${peer.relayVia}`
+                                          : peer.transport}{" "}
+                                        · {peer.rttMs ?? "—"} ms · {peer.lossPct.toFixed(1)}% loss ·{" "}
+                                        {peer.jitterMs} ms jitter · {peer.bitrateKbps} kbps ·{" "}
+                                        {peer.qualityBars}/4 bars
+                                      </span>
+                                    </div>
+                                    {peer.healthReason && (
+                                      <div className="text-warn">{peer.healthReason}</div>
+                                    )}
+                                    {peer.healthFix && (
+                                      <div className="text-muted">Fix: {peer.healthFix}</div>
+                                    )}
                                   </div>
-                                  {peer.healthReason && (
-                                    <div className="text-warn">{peer.healthReason}</div>
-                                  )}
-                                  {peer.healthFix && (
-                                    <div className="text-muted">Fix: {peer.healthFix}</div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="text-muted">
-                          Voice diagnostics ready once connected or mic monitor starts.
-                        </div>
-                      )}
-                      <div className="pt-1.5 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-muted">
-                            Local only — never uploaded. Records up to 60s before &amp; after DSP.
-                          </span>
-                          {voiceDiagRecording ? (
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={diagBusy}
-                              onClick={() => {
-                                setDiagBusy(true);
-                                void voiceStopDiagnosticCapture()
-                                  .then((res) => {
-                                    setVoiceDiagRecording(false);
-                                    if (res) {
-                                      setVoiceDiagResult(res);
-                                      pushNote(
-                                        "success",
-                                        `Saved ${res.durationSec.toFixed(1)}s local voice diagnostic.`,
-                                      );
-                                    }
-                                  })
-                                  .catch((err) => {
-                                    setVoiceDiagRecording(false);
-                                    pushNote("error", String(err));
-                                  })
-                                  .finally(() => setDiagBusy(false));
-                              }}
-                            >
-                              Stop &amp; Save Recording
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              disabled={diagBusy || !isDesktop() || !voiceEnabled}
-                              onClick={() => {
-                                setDiagBusy(true);
-                                void voiceStartDiagnosticCapture(60)
-                                  .then(() => {
-                                    setVoiceDiagRecording(true);
-                                    setVoiceDiagResult(null);
-                                  })
-                                  .catch((err) => pushNote("error", String(err)))
-                                  .finally(() => setDiagBusy(false));
-                              }}
-                            >
-                              Record Local Voice Diagnostic (Raw vs Processed)
-                            </Button>
-                          )}
-                        </div>
-                        {voiceDiagResult && (
-                          <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 space-y-0.5 text-[10.5px] text-secondary break-words num">
-                            <div className="text-white font-medium">
-                              Saved {voiceDiagResult.durationSec.toFixed(1)}s @{" "}
-                              {voiceDiagResult.sampleRate} Hz:
-                            </div>
-                            <div>Raw: {voiceDiagResult.rawPath}</div>
-                            <div>Processed: {voiceDiagResult.processedPath}</div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-muted">
+                            Voice diagnostics ready once connected or mic monitor starts.
                           </div>
                         )}
+                        <div className="pt-1.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-muted">
+                              Local only — never uploaded. Records up to 60s before &amp; after DSP.
+                            </span>
+                            {voiceDiagRecording ? (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                disabled={diagBusy}
+                                onClick={() => {
+                                  setDiagBusy(true);
+                                  void voiceStopDiagnosticCapture()
+                                    .then((res) => {
+                                      setVoiceDiagRecording(false);
+                                      if (res) {
+                                        setVoiceDiagResult(res);
+                                        pushNote(
+                                          "success",
+                                          `Saved ${res.durationSec.toFixed(1)}s local voice diagnostic.`,
+                                        );
+                                      }
+                                    })
+                                    .catch((err) => {
+                                      setVoiceDiagRecording(false);
+                                      pushNote("error", String(err));
+                                    })
+                                    .finally(() => setDiagBusy(false));
+                                }}
+                              >
+                                Stop &amp; Save Recording
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={diagBusy || !isDesktop() || !voiceEnabled}
+                                onClick={() => {
+                                  setDiagBusy(true);
+                                  void voiceStartDiagnosticCapture(60)
+                                    .then(() => {
+                                      setVoiceDiagRecording(true);
+                                      setVoiceDiagResult(null);
+                                    })
+                                    .catch((err) => pushNote("error", String(err)))
+                                    .finally(() => setDiagBusy(false));
+                                }}
+                              >
+                                Record Local Voice Diagnostic (Raw vs Processed)
+                              </Button>
+                            )}
+                          </div>
+                          {voiceDiagResult && (
+                            <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 space-y-0.5 text-[10.5px] text-secondary break-words num">
+                              <div className="text-white font-medium">
+                                Saved {voiceDiagResult.durationSec.toFixed(1)}s @{" "}
+                                {voiceDiagResult.sampleRate} Hz:
+                              </div>
+                              <div>Raw: {voiceDiagResult.rawPath}</div>
+                              <div>Processed: {voiceDiagResult.processedPath}</div>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </AnimatedCollapse>
+                    </AnimatedCollapse>
+                  </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {tab === "storage" && (
               <div className="anim-tab-in space-y-4">
@@ -2636,7 +2751,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                 </div>
 
-                <div className="px-3 py-2 space-y-2.5">
+                <div className="py-2 space-y-2.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-[13px] font-medium text-white">Update Behavior</div>
                     <InfoTipDot tip="Auto installs updates in the background; Notify checks and lets you download manually" />
@@ -2700,6 +2815,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                 <div className="pt-1">
                   <ComfortSwitchRow
+                    flush
                     title="Allow Shared LAN Folders (UNC / SMB)"
                     description="Permit opening movies from mapped network paths on your home Wi-Fi."
                     checked={allowNetworkShares}

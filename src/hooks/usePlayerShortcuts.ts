@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import {
   mpvSeek,
+  mpvSetAudioDelay,
   mpvSetSpeed,
   mpvSetSubDelay,
   mpvSetSubStyle,
@@ -8,6 +9,12 @@ import {
   mpvSetVolume,
   safeMpvCall,
 } from "../lib/mpv";
+import {
+  AUDIO_DELAY_STEP_SECS,
+  clampAudioDelaySecs,
+  formatAudioDelayMs,
+  saveAudioDelayForFile,
+} from "../lib/audioDelay";
 import { skipActiveOrUpcomingIntro } from "../lib/introActions";
 import { toggleMutePlayback, togglePlayback, toggleReadyStatus } from "../lib/playerActions";
 import { toggleVoiceMute } from "../lib/voiceActions";
@@ -246,6 +253,26 @@ export function usePlayerShortcuts({
       if (e.code === "KeyM") {
         e.preventDefault();
         toggleMutePlayback();
+        return;
+      }
+
+      // Local Audio Delay nudge (Ctrl+[ / Ctrl+])
+      if (
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.code === "BracketLeft" || e.code === "BracketRight")
+      ) {
+        e.preventDefault();
+        onWakeChrome?.();
+        const delta = e.code === "BracketRight" ? AUDIO_DELAY_STEP_SECS : -AUDIO_DELAY_STEP_SECS;
+        const nextDelay = clampAudioDelaySecs(player.audioDelaySecs + delta);
+        player.setAudioDelaySecs(nextDelay);
+        if (player.durationSecs > 0) {
+          saveAudioDelayForFile(appState.selectedFileName, player.durationSecs, nextDelay);
+        }
+        player.flashFeedback(`Audio ${formatAudioDelayMs(nextDelay)}`);
+        safeMpvCall(mpvSetAudioDelay(nextDelay), "shortcut:mpvSetAudioDelay");
         return;
       }
 

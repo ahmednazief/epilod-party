@@ -310,6 +310,7 @@ export const RoomPanel = memo(function RoomPanel({
   const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
@@ -380,6 +381,7 @@ export const RoomPanel = memo(function RoomPanel({
     muted: voiceMuted,
     deafened: voiceDeafened,
     localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
   });
   const voiceControlsPresence = useAnimatedPresence(voiceEnabled && voiceJoined, 180);
@@ -879,6 +881,7 @@ export const RoomPanel = memo(function RoomPanel({
     muted: voiceMuted,
     deafened: voiceDeafened,
     localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
     speakingPeers: voiceSpeakingPeers,
     roster: voiceRoster,

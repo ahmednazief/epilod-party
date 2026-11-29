@@ -36,8 +36,14 @@ import {
 import { compressImageToWebP, formatBytesCompact } from "../lib/chatImages";
 import { captureCleanFrozenFrame, mpvSetVisible, safeMpvCall } from "../lib/mpv";
 import { getCachedSeekbarThumbnails, getThumbnailFrameStyle } from "../lib/thumbnails";
-import { filterEmojiCatalog } from "../lib/reactions";
+import {
+  EMOJI_CATEGORY_TABS,
+  filterEmojiCatalog,
+  isValidReactionEmoji,
+  type EmojiCategory,
+} from "../lib/reactions";
 import { formatInviteLink, formatRoomCodeClipboardText } from "../lib/inviteLinks";
+import { syncSendPollCreate, syncSendPollVote } from "../lib/syncplay";
 import { playSoundCue } from "../lib/soundEffects";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
@@ -49,6 +55,7 @@ import {
   type ChatMessage,
 } from "../store/useChatStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { usePollStore } from "../store/usePollStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { ChatVoiceStrip } from "./ChatVoiceStrip";
@@ -158,6 +165,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const username = useAppStore((s) => s.username);
   const localAvatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const recentEmojis = useAppStore((s) => s.recentEmojis);
   const reactionPresets = useAppStore((s) => s.reactionPresets);
@@ -189,7 +197,18 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
+  const [pollDraftOpen, setPollDraftOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState("");
+  const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
+  const [pollNowTick, setPollNowTick] = useState(() => Date.now());
+  const activePoll = usePollStore((s) => s.activePoll);
+  const createOrReceivePoll = usePollStore((s) => s.createOrReceivePoll);
+  const castOrReceiveVote = usePollStore((s) => s.castOrReceiveVote);
+  const dismissPoll = usePollStore((s) => s.dismissPoll);
   const [emojiQuery, setEmojiQuery] = useState("");
+  const [emojiCategory, setEmojiCategory] = useState<"all" | EmojiCategory>("all");
+  const [reactTargetMsgId, setReactTargetMsgId] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [voiceExpanded, setVoiceExpanded] = useState(false);
@@ -281,6 +300,38 @@ export const ChatSidebar = memo(function ChatSidebar({
           : null,
     [editTarget, replyTarget],
   );
+  useEffect(() => {
+    if (!activePoll || activePoll.closed) return;
+    setPollNowTick(Date.now());
+    const id = window.setInterval(() => setPollNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activePoll]);
+
+  const handleCreatePoll = async () => {
+    const q = pollQuestion.trim().slice(0, 80);
+    const opts = pollOptions.map((o) => o.trim().slice(0, 32)).filter(Boolean).slice(0, 4);
+    if (!q || opts.length < 2) return;
+    const pollId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    createOrReceivePoll({
+      id: pollId,
+      question: q,
+      options: opts,
+      ttlSecs: 30,
+      creator: effectiveUsername,
+    });
+    setPollDraftOpen(false);
+    setPollQuestion("");
+    setPollOptions(["", ""]);
+    await syncSendPollCreate({ id: pollId, question: q, options: opts, ttlSecs: 30 }).catch(
+      () => undefined,
+    );
+  };
+
+  const handleVotePoll = async (pollId: string, optionIdx: number) => {
+    castOrReceiveVote(pollId, effectiveUsername, optionIdx);
+    await syncSendPollVote(pollId, optionIdx).catch(() => undefined);
+  };
+
   const composerBanner = usePresencePayload(composerBannerPayload, 250);
 
   useEffect(() => {
@@ -318,17 +369,24 @@ export const ChatSidebar = memo(function ChatSidebar({
   }, [attachMenuOpen, optionsOpen]);
 
   useEffect(() => {
-    if (!attachMenuOpen) return;
+    if (!attachMenuOpen && !optionsOpen && !emojiOpen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setAttachMenuOpen(false);
+        if (attachMenuOpen) {
+          setAttachMenuOpen(false);
+        } else if (optionsOpen) {
+          setOptionsOpen(false);
+        } else if (emojiOpen) {
+          setEmojiOpen(false);
+          setReactTargetMsgId(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [attachMenuOpen]);
+  }, [attachMenuOpen, optionsOpen, emojiOpen]);
 
   const activeTypingNames = useMemo(() => {
     const now = Date.now();
@@ -724,9 +782,16 @@ export const ChatSidebar = memo(function ChatSidebar({
   const handleInsertEmoji = useCallback(
     (emoji: string) => {
       pushRecentEmoji(emoji);
+      if (reactTargetMsgId) {
+        togglePartyChatReaction(reactTargetMsgId, emoji);
+        setReactTargetMsgId(null);
+        setEmojiOpen(false);
+        setEmojiQuery("");
+        return;
+      }
       insertAtCursor(emoji);
     },
-    [insertAtCursor, pushRecentEmoji],
+    [insertAtCursor, pushRecentEmoji, reactTargetMsgId],
   );
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -774,6 +839,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         e.preventDefault();
         e.stopPropagation();
         setEmojiOpen(false);
+        setReactTargetMsgId(null);
         return;
       }
       if (editingMsgId) {
@@ -897,26 +963,40 @@ export const ChatSidebar = memo(function ChatSidebar({
     window.addEventListener("pointercancel", onUp);
   };
 
-  const filteredEmojis = useMemo(() => {
+  const filteredEmojiItems = useMemo(() => {
     const q = emojiQuery.trim();
-    if (!q) {
-      const merged: string[] = [];
+    const catalogHits = filterEmojiCatalog(q, emojiCategory);
+    if (!q && emojiCategory === "all") {
+      const seen = new Set<string>();
+      const merged: Array<{ emoji: string; name: string }> = [];
       for (const e of recentEmojis) {
-        if (!merged.includes(e)) merged.push(e);
+        if (!seen.has(e)) {
+          seen.add(e);
+          merged.push({ emoji: e, name: "Recent" });
+        }
       }
       for (const emoji of reactionPresets) {
-        if (!merged.includes(emoji)) merged.push(emoji);
+        if (!seen.has(emoji)) {
+          seen.add(emoji);
+          merged.push({ emoji, name: emoji });
+        }
       }
-      for (const item of filterEmojiCatalog("", "all")) {
-        if (!merged.includes(item.emoji)) merged.push(item.emoji);
-        if (merged.length >= 24) break;
+      for (const item of catalogHits) {
+        if (!seen.has(item.emoji)) {
+          seen.add(item.emoji);
+          merged.push({ emoji: item.emoji, name: item.name });
+        }
       }
       return merged;
     }
-    return filterEmojiCatalog(q, "all")
-      .slice(0, 24)
-      .map((item) => item.emoji);
-  }, [emojiQuery, recentEmojis, reactionPresets]);
+    return catalogHits.map((item) => ({ emoji: item.emoji, name: item.name }));
+  }, [emojiCategory, emojiQuery, recentEmojis, reactionPresets]);
+
+  const customChatEmoji = useMemo(() => {
+    const trimmed = emojiQuery.trim();
+    if (!isValidReactionEmoji(trimmed)) return null;
+    return filteredEmojiItems.some((item) => item.emoji === trimmed) ? null : trimmed;
+  }, [emojiQuery, filteredEmojiItems]);
 
   const trimmedDraftLen = Array.from(draft).length;
   const canSend =
@@ -960,6 +1040,28 @@ export const ChatSidebar = memo(function ChatSidebar({
             >
               @{tok.username}
             </span>
+          );
+        }
+        case "spoiler": {
+          const sKey = `${msg.id}:${i}`;
+          const revealed = Boolean(revealedSpoilers[sKey]);
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRevealedSpoilers((prev) => ({ ...prev, [sKey]: !prev[sKey] }));
+              }}
+              title={revealed ? "Hide spoiler" : "Spoiler · Click to reveal"}
+              className={`inline rounded px-1 py-0.2 mx-0.5 align-baseline cursor-pointer transition-[filter,background-color] duration-150 ${
+                revealed
+                  ? "bg-white/[0.10] text-inherit"
+                  : "bg-white/[0.16] text-transparent blur-[4px] select-none hover:bg-white/[0.22]"
+              }`}
+            >
+              {tok.value}
+            </button>
           );
         }
         case "url":
@@ -1083,7 +1185,8 @@ export const ChatSidebar = memo(function ChatSidebar({
 
           {optionsPresence.mounted && (
             <div
-              className={`ep-glass-submenu !bg-[#0c0c14]/[0.97] absolute right-0 top-8.5 z-30 w-58 rounded-2xl p-2.5 space-y-2.5 ${
+              style={{ backgroundColor: "rgba(10, 10, 16, 0.985)" }}
+              className={`ep-glass-submenu absolute right-0 top-8.5 z-30 w-58 rounded-2xl p-2.5 space-y-2.5 ${
                 optionsPresence.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
@@ -1233,7 +1336,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-2.5 pb-4 space-y-1"
+          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-7 pb-4 space-y-1"
         >
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
@@ -1278,10 +1381,21 @@ export const ChatSidebar = memo(function ChatSidebar({
               const groupPos = computeMessageGroupPosition(messages, idx);
               const showSenderHeader =
                 !msg.isSelf && (groupPos === "solo" || groupPos === "first");
+              const prevMsg = idx > 0 ? messages[idx - 1] : null;
+              const prevHasBottomChips = Boolean(
+                prevMsg &&
+                  ((prevMsg.kind === "message" &&
+                    Object.values(prevMsg.reactions).some((u) => u.length > 0)) ||
+                    (seenPeersByMsgId[prevMsg.id]?.length ?? 0) > 0),
+              );
               const spacerTop =
-                idx > 0 && (groupPos === "solo" || groupPos === "first")
-                  ? "mt-3.5"
-                  : "mt-0.5";
+                idx === 0
+                  ? ""
+                  : groupPos === "solo" || groupPos === "first"
+                    ? "mt-4"
+                    : prevHasBottomChips
+                      ? "mt-3.5"
+                      : "mt-1.5";
 
               const quotedMsg = msg.replyToId ? messageById.get(msg.replyToId) : null;
               const senderIsHost =
@@ -1290,7 +1404,9 @@ export const ChatSidebar = memo(function ChatSidebar({
               const resolvedAvatar = resolvePeerAvatarId(
                 msg.sender,
                 effectiveUsername,
-                msg.isSelf ? localAvatarId : msg.avatarId || undefined,
+                localAvatarId,
+                peerAvatars,
+                msg.avatarId,
               );
               const peerTint = hideParticipants
                 ? "text-secondary"
@@ -1325,10 +1441,77 @@ export const ChatSidebar = memo(function ChatSidebar({
                     ref={(el) => {
                       msgRefs.current[msg.id] = el;
                     }}
-                    className={`group/msg flex flex-col ${spacerTop} ${
+                    className={`group/msg relative flex flex-col ${spacerTop} ${
                       msg.isSelf ? "items-end" : "items-start"
                     }`}
                   >
+                    {/* Floating corner action pill anchored cleanly away from headers, quotes & bubble text */}
+                    <div
+                      className={`ep-chat-hover-pill w-max absolute z-20 rounded-full p-0.5 flex items-center gap-0.5 opacity-0 scale-95 translate-y-0.5 pointer-events-none group-hover/msg:opacity-100 group-hover/msg:scale-100 group-hover/msg:translate-y-0 group-hover/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-focus-within/msg:scale-100 group-focus-within/msg:translate-y-0 group-focus-within/msg:pointer-events-auto ${
+                        showSenderHeader
+                          ? "-top-0.5 right-0 flex-row"
+                          : msg.isSelf
+                            ? "-top-4 right-1 flex-row-reverse"
+                            : "-top-4 left-1 flex-row"
+                      }`}
+                    >
+                      <GlassHoverTip label="Reply" placement="top">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyToId(msg.id);
+                            textareaRef.current?.focus({ preventScroll: true });
+                          }}
+                          aria-label="Reply to message"
+                          className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
+                        >
+                          <PlayerReplyIcon size={11} />
+                        </button>
+                      </GlassHoverTip>
+                      {msg.isSelf && (
+                        <GlassHoverTip label="Edit" placement="top">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMsgId(msg.id)}
+                            aria-label="Edit message"
+                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
+                          >
+                            <PlayerEditIcon size={11} />
+                          </button>
+                        </GlassHoverTip>
+                      )}
+                      <div className="flex items-center">
+                        {MESSAGE_QUICK_REACTIONS.map((em) => (
+                          <GlassHoverTip key={em} label={`React ${em}`} placement="top">
+                            <button
+                              type="button"
+                              onClick={() => togglePartyChatReaction(msg.id, em)}
+                              aria-label={`React ${em}`}
+                              className="h-5 w-5 rounded-full flex items-center justify-center text-[11px] hover:bg-white/[0.12] hover:scale-110 transition-transform cursor-pointer"
+                            >
+                              {em}
+                            </button>
+                          </GlassHoverTip>
+                        ))}
+                        <GlassHoverTip label="More reactions" placement="top">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReactTargetMsgId((prev) => {
+                                const next = prev === msg.id && emojiOpen ? null : msg.id;
+                                setEmojiOpen(Boolean(next));
+                                return next;
+                              });
+                            }}
+                            aria-label="More reactions"
+                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
+                          >
+                            <PlayerSmileIcon size={11} />
+                          </button>
+                        </GlassHoverTip>
+                      </div>
+                    </div>
+
                     {showSenderHeader && (
                       <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
                         {!hideParticipants && (
@@ -1392,50 +1575,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                         msg.isSelf ? "items-end" : "items-start"
                       }`}
                     >
-                      {/* Floating corner action pill (anchored to grow inward into open chat space) */}
-                      <div
-                        className={`ep-chat-hover-pill w-max absolute -top-3 z-20 rounded-full p-0.5 flex items-center gap-0.5 opacity-0 scale-95 translate-y-0.5 pointer-events-none group-hover/msg:opacity-100 group-hover/msg:scale-100 group-hover/msg:translate-y-0 group-hover/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-focus-within/msg:scale-100 group-focus-within/msg:translate-y-0 group-focus-within/msg:pointer-events-auto ${
-                          msg.isSelf ? "right-1 flex-row-reverse" : "left-1 flex-row"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyToId(msg.id);
-                            textareaRef.current?.focus({ preventScroll: true });
-                          }}
-                          aria-label="Reply to message"
-                          title="Reply"
-                          className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                        >
-                          <PlayerReplyIcon size={11} />
-                        </button>
-                        {msg.isSelf && (
-                          <button
-                            type="button"
-                            onClick={() => setEditingMsgId(msg.id)}
-                            aria-label="Edit message"
-                            title="Edit"
-                            className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                          >
-                            <PlayerEditIcon size={11} />
-                          </button>
-                        )}
-                        <div className="flex items-center">
-                          {MESSAGE_QUICK_REACTIONS.slice(0, 3).map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => togglePartyChatReaction(msg.id, em)}
-                              title={`React ${em}`}
-                              className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-[11px] hover:bg-white/[0.12] hover:scale-110 transition-transform cursor-pointer"
-                            >
-                              {em}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
                       <div
                         title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
                         onDoubleClick={(e) => {
@@ -1598,7 +1737,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       {reactionEntries.length > 0 && (
                         <div
                           className={`relative z-10 flex flex-wrap items-center gap-1 px-1 ${
-                            isJumboEmoji ? "mt-0.5" : "-mt-2"
+                            isJumboEmoji ? "mt-0.5" : "-mt-1.5"
                           } ${msg.isSelf ? "justify-end" : ""}`}
                         >
                           {reactionEntries.map(([emoji, users]) => {
@@ -1607,20 +1746,33 @@ export const ChatSidebar = memo(function ChatSidebar({
                                 u.trim().toLowerCase() === effectiveUsername.trim().toLowerCase(),
                             );
                             return (
-                              <button
+                              <GlassHoverTip
                                 key={emoji}
-                                type="button"
-                                onClick={() => togglePartyChatReaction(msg.id, emoji)}
-                                title={hideParticipants ? `${users.length}` : users.join(", ")}
-                                className={`ep-chat-react-pop inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full text-[11px] cursor-pointer num shadow-[0_2px_8px_rgba(0,0,0,0.45)] ${
-                                  iReacted
-                                    ? "bg-accent text-white"
-                                    : "bg-[#171722] text-secondary hover:text-white hover:bg-[#222232]"
-                                }`}
+                                label={
+                                  hideParticipants
+                                    ? `${users.length} reacted`
+                                    : users.join(", ")
+                                }
+                                placement="top"
                               >
-                                <span className="leading-none">{emoji}</span>
-                                <span className="text-[10px] font-medium leading-none">{users.length}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => togglePartyChatReaction(msg.id, emoji)}
+                                  aria-label={
+                                    hideParticipants
+                                      ? `${emoji} reaction (${users.length})`
+                                      : `${emoji} reacted by ${users.join(", ")}`
+                                  }
+                                  className={`ep-chat-react-pop inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full border text-[11px] cursor-pointer num shadow-[0_2px_8px_rgba(0,0,0,0.45)] ${
+                                    iReacted
+                                      ? "bg-accent border-accent-soft/35 text-white"
+                                      : "bg-[#171722] border-white/10 text-secondary hover:text-white hover:bg-[#222232]"
+                                  }`}
+                                >
+                                  <span className="leading-none">{emoji}</span>
+                                  <span className="text-[10px] font-medium leading-none">{users.length}</span>
+                                </button>
+                              </GlassHoverTip>
                             );
                           })}
                         </div>
@@ -1657,11 +1809,21 @@ export const ChatSidebar = memo(function ChatSidebar({
                               placement="top"
                               className="inline-flex items-center cursor-default"
                             >
-                              <ProfileAvatar
-                                avatarId={resolvePeerAvatarId(peerName, effectiveUsername)}
-                                size={14}
-                                className="ring-1 ring-white/15 rounded-full transition-transform hover:scale-110"
-                              />
+                              <span
+                                aria-label={hideParticipants ? "Seen" : `Seen by ${peerName}`}
+                                className="inline-flex items-center"
+                              >
+                                <ProfileAvatar
+                                  avatarId={resolvePeerAvatarId(
+                                    peerName,
+                                    effectiveUsername,
+                                    localAvatarId,
+                                    peerAvatars,
+                                  )}
+                                  size={14}
+                                  className="ring-1 ring-white/15 rounded-full transition-transform hover:scale-110"
+                                />
+                              </span>
                             </GlassHoverTip>
                           ))}
                           {seenPeersByMsgId[msg.id].length > 4 && (
@@ -1674,7 +1836,14 @@ export const ChatSidebar = memo(function ChatSidebar({
                               placement="top"
                               className="inline-flex items-center cursor-default"
                             >
-                              <span className="pl-0.5 text-[10px] font-medium text-muted num leading-none">
+                              <span
+                                aria-label={
+                                  hideParticipants
+                                    ? `Seen by ${seenPeersByMsgId[msg.id].length - 4} more`
+                                    : `Seen by ${seenPeersByMsgId[msg.id].slice(4).join(", ")}`
+                                }
+                                className="pl-0.5 text-[10px] font-medium text-muted num leading-none"
+                              >
                                 +{seenPeersByMsgId[msg.id].length - 4}
                               </span>
                             </GlassHoverTip>
@@ -1738,15 +1907,32 @@ export const ChatSidebar = memo(function ChatSidebar({
       >
         <div className="ep-collapse-inner">
           <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-white/[0.05] space-y-2">
+            {reactTargetMsgId && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-accent/20 text-[11px] text-white">
+                <span className="font-medium truncate">Pick an emoji to react to message</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReactTargetMsgId(null);
+                    setEmojiOpen(false);
+                  }}
+                  aria-label="Cancel message reaction"
+                  className="h-4.5 w-4.5 rounded-full flex items-center justify-center text-white/75 hover:text-white cursor-pointer shrink-0"
+                >
+                  <AppCloseIcon size={10} />
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
               <AppSearchIcon size={12} className="text-muted shrink-0" />
               <input
                 id="chat-emoji-search"
                 name="chatEmojiSearch"
                 type="text"
+                dir="auto"
                 value={emojiQuery}
                 onChange={(e) => setEmojiQuery(e.target.value)}
-                placeholder="Search emoji…"
+                placeholder="Search emoji (e.g. gun, مسدس, fire)…"
                 className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
               />
               {emojiQuery && (
@@ -1760,17 +1946,45 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-8 gap-1">
-              {filteredEmojis.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => handleInsertEmoji(emoji)}
-                  className="ep-reaction-tile h-7.5 w-full rounded-lg flex items-center justify-center text-[16px] cursor-pointer"
-                >
-                  {emoji}
-                </button>
-              ))}
+            <SegmentedTabs
+              ariaLabel="Chat emoji category"
+              size="xs"
+              fullWidth
+              value={emojiCategory}
+              items={EMOJI_CATEGORY_TABS}
+              onChange={setEmojiCategory}
+            />
+            {customChatEmoji && (
+              <button
+                type="button"
+                onClick={() => handleInsertEmoji(customChatEmoji)}
+                className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
+              >
+                <span>{reactTargetMsgId ? "React with custom emoji" : "Insert custom emoji"}</span>
+                <span className="text-base leading-none">{customChatEmoji}</span>
+              </button>
+            )}
+            <div className="ep-menu-scroll ep-chat-feed-mask max-h-48 overflow-y-auto overflow-x-hidden pr-0.5 py-0.5">
+              {filteredEmojiItems.length > 0 ? (
+                <div className="grid grid-cols-8 gap-1">
+                  {filteredEmojiItems.map((item) => (
+                    <button
+                      key={item.emoji}
+                      type="button"
+                      title={item.name}
+                      aria-label={item.name}
+                      onClick={() => handleInsertEmoji(item.emoji)}
+                      className="ep-reaction-tile h-8 w-full rounded-lg flex items-center justify-center text-[17px] leading-none cursor-pointer"
+                    >
+                      {item.emoji}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-4 text-center text-[11px] text-muted">
+                  No matching emojis — paste any emoji above (Win + .)
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1800,6 +2014,159 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Comfortable, Cushioned Single-Surface Composer + Separate Send Button */}
       <div className="ep-chat-composer-zone px-4 pb-5 pt-2 shrink-0">
+        {activePoll && (() => {
+          const expired = activePoll.closed || pollNowTick >= activePoll.expiresAtMs;
+          const remSecs = Math.max(0, Math.ceil((activePoll.expiresAtMs - pollNowTick) / 1000));
+          const allVotes = Object.values(activePoll.votes);
+          const totalVotes = allVotes.length;
+          const myChoice = activePoll.votes[effectiveUsername.trim().toLowerCase()];
+          const canClose =
+            !expired &&
+            (activePoll.creator.trim().toLowerCase() === effectiveUsername.trim().toLowerCase() ||
+              (roomControl.hostUsername ?? "").trim().toLowerCase() ===
+                effectiveUsername.trim().toLowerCase());
+          return (
+            <div className="mb-2 rounded-2xl border border-white/12 bg-white/[0.05] px-3 py-2.5 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-accent-soft">
+                    Poll · {expired ? "Closed" : `${remSecs}s left`}
+                  </div>
+                  <div dir="auto" className="text-[12.5px] font-semibold text-white leading-snug mt-0.5">
+                    {activePoll.question}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {canClose && (
+                    <button
+                      type="button"
+                      onClick={() => void handleVotePoll(activePoll.id, 255)}
+                      className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={dismissPoll}
+                    aria-label="Dismiss poll"
+                    className="ep-press h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <AppCloseIcon size={10} />
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                {activePoll.options.map((opt, idx) => {
+                  const count = allVotes.filter((v) => v === idx).length;
+                  const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                  const selected = myChoice === idx;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={expired}
+                      onClick={() => void handleVotePoll(activePoll.id, idx)}
+                      className={`relative w-full overflow-hidden rounded-xl px-2.5 py-1.5 text-left text-[11.5px] flex items-center justify-between gap-2 border transition-colors ${
+                        selected
+                          ? "border-accent-soft/65 bg-accent/20 text-white font-medium"
+                          : "border-white/10 bg-white/[0.03] text-primary/90 hover:bg-white/[0.07]"
+                      } ${expired ? "cursor-default" : "cursor-pointer"}`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 left-0 bg-accent/22 pointer-events-none transition-[width] duration-200"
+                        style={{ width: `${pct}%` }}
+                      />
+                      <span dir="auto" className="relative z-10 truncate">
+                        {opt}
+                      </span>
+                      <span className="relative z-10 text-[10.5px] num text-secondary shrink-0">
+                        {count > 0 ? `${count} (${pct}%)` : "0"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {pollDraftOpen && (
+          <div className="mb-2 rounded-2xl border border-white/12 bg-white/[0.05] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-accent-soft">
+                New Quick Poll (30s)
+              </span>
+              <button
+                type="button"
+                onClick={() => setPollDraftOpen(false)}
+                aria-label="Cancel poll"
+                className="ep-press h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+              >
+                <AppCloseIcon size={10} />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={pollQuestion}
+              maxLength={80}
+              onChange={(e) => setPollQuestion(e.target.value)}
+              placeholder="Ask a question…"
+              className="ep-glass-input w-full h-8 px-2.5 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
+            />
+            <div className="space-y-1.5">
+              {pollOptions.map((opt, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={opt}
+                    maxLength={32}
+                    onChange={(e) =>
+                      setPollOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                    }
+                    placeholder={`Option ${idx + 1}`}
+                    className="ep-glass-input flex-1 h-7 px-2.5 rounded-lg text-[11.5px] text-white placeholder:text-muted focus:outline-none"
+                  />
+                  {pollOptions.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setPollOptions((prev) => prev.filter((_, i) => i !== idx))}
+                      className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-bad cursor-pointer"
+                    >
+                      <AppCloseIcon size={10} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              {pollOptions.length < 4 ? (
+                <button
+                  type="button"
+                  onClick={() => setPollOptions((prev) => [...prev, ""])}
+                  className="ep-bar-pill ep-press px-2.5 py-1 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
+                >
+                  + Option
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                disabled={
+                  !pollQuestion.trim() ||
+                  pollOptions.filter((o) => o.trim().length > 0).length < 2
+                }
+                onClick={() => void handleCreatePoll()}
+                className="ep-glass-primary-pill ep-press px-3 py-1 rounded-full text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
+              >
+                Send Poll
+              </button>
+            </div>
+          </div>
+        )}
+
         <AnimatedCollapse open={Boolean(composerBannerPayload)} innerClassName="pb-1.5">
           {composerBanner.value && (
             <div className="px-2.5 py-1 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
@@ -1919,9 +2286,12 @@ export const ChatSidebar = memo(function ChatSidebar({
             <button
               type="button"
               disabled={syncStatus.state !== "connected"}
-              onClick={() => setEmojiOpen((v) => !v)}
+              onClick={() => {
+                setReactTargetMsgId(null);
+                setEmojiOpen((v) => !v);
+              }}
               aria-label="Insert emoji"
-              aria-pressed={emojiOpen}
+              aria-pressed={emojiOpen && !reactTargetMsgId}
               title="Emoji"
               className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
                 emojiOpen
@@ -2041,6 +2411,21 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <PlayerClockIcon size={15} />
                     <span>Insert Scene Time</span>
                   </button>
+                  {!editingMsgId && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={syncStatus.state !== "connected"}
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        setPollDraftOpen((v) => !v);
+                      }}
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
+                    >
+                      <AppPlusIcon size={14} />
+                      <span>Create Quick Poll…</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

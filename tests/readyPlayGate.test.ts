@@ -339,19 +339,35 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
     assert.equal(usePlayerStore.getState().paused, false);
     assert.equal(calls.length, 0);
 
-    // 3. Local Syncplay outage (`connected` -> `reconnecting`) pauses once per outage
+    // 3. Local Syncplay outage (`connected` -> `reconnecting`):
+    //    attempt 1 (~500ms fast reconnect blip) stays playing; attempt 2+ pauses once per outage
     const tracker = new playerActions.SyncDisconnectTracker();
     assert.equal(tracker.onStatus(CONNECTED_ALICE, true), false);
 
     calls.length = 0;
     useNotificationStore.getState().clearAll();
     usePlayerStore.getState().setPaused(false);
+    assert.equal(
+      tracker.onStatus(
+        {
+          state: "reconnecting",
+          endpoint: "syncplay.pl:8999",
+          attempt: 1,
+          retryInSecs: 1,
+          suggestBackup: false,
+        },
+        true,
+      ),
+      false,
+    );
+    assert.equal(usePlayerStore.getState().paused, false);
+
     const pausedOnOutage = tracker.onStatus(
       {
         state: "reconnecting",
         endpoint: "syncplay.pl:8999",
-        attempt: 1,
-        retryInSecs: 1,
+        attempt: 2,
+        retryInSecs: 2,
         suggestBackup: false,
       },
       true,
@@ -372,7 +388,7 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
     calls.length = 0;
     usePlayerStore.getState().setPaused(false);
     assert.equal(
-      tracker.onStatus({ state: "connecting", endpoint: "syncplay.pl:8999", attempt: 2 }, true),
+      tracker.onStatus({ state: "connecting", endpoint: "syncplay.pl:8999", attempt: 3 }, true),
       false,
     );
     assert.equal(
@@ -380,8 +396,8 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
         {
           state: "reconnecting",
           endpoint: "syncplay.pl:8999",
-          attempt: 2,
-          retryInSecs: 2,
+          attempt: 3,
+          retryInSecs: 4,
           suggestBackup: false,
         },
         true,
@@ -404,7 +420,7 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
     assert.equal(usePlayerStore.getState().paused, false);
     assert.equal(calls.length, 0);
 
-    // Reconnecting resets tracker and clears disconnect warning; a second drop pauses again
+    // Reconnecting resets tracker and clears disconnect warning; a second sustained drop pauses again
     assert.equal(tracker.onStatus(CONNECTED_ALICE, true), false);
     assert.equal(
       useNotificationStore
@@ -417,8 +433,8 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
         {
           state: "reconnecting",
           endpoint: "syncplay.pl:8999",
-          attempt: 1,
-          retryInSecs: 1,
+          attempt: 2,
+          retryInSecs: 2,
           suggestBackup: false,
         },
         true,

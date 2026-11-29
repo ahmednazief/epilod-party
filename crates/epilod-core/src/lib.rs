@@ -1,4 +1,5 @@
 pub mod cloud_sync;
+pub mod dpdfnet_onnx;
 pub mod ed25519;
 pub mod intro_detect;
 pub mod logging;

@@ -40,7 +40,7 @@ function isDirectEmojiInput(raw: string): boolean {
   if (!trimmed || trimmed.length > 24 || /\s/.test(trimmed)) {
     return false;
   }
-  return /[\p{Extended_Pictographic}\u20E3]/u.test(trimmed);
+  return /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(trimmed);
 }
 
 interface EmojiHoldButtonProps {
@@ -570,7 +570,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
 
           <div
             className={`ep-menu-scroll ep-chat-feed-mask ${
-              customizing ? "max-h-36" : "max-h-44"
+              customizing ? "max-h-36" : "max-h-52"
             } overflow-y-auto overflow-x-hidden pr-1 py-0.5`}
           >
             {filteredCatalog.length > 0 ? (

@@ -224,7 +224,7 @@ export function OtpCodeInput({
 
   return (
     <div
-      className={`flex items-center ${compact ? "gap-2.5" : "gap-3.5"}`}
+      className={`px-1 py-1 flex items-center ${compact ? "gap-2.5" : "gap-3.5"}`}
       role="group"
       aria-label="6-digit Watch Party room code"
     >

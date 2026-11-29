@@ -20,6 +20,7 @@ import {
 import { DEFAULT_ENDPOINT } from "../lib/syncStatusDisplay";
 import { clampPartySidebarWidth, DEFAULT_PARTY_SIDEBAR_WIDTH } from "../lib/partyLayout";
 import { useChatStore } from "./useChatStore";
+import { usePollStore } from "./usePollStore";
 import { useRatingStore } from "./useRatingStore";
 import {
   sanitizeRoomCodeInput,
@@ -117,6 +118,7 @@ export type ChatTriggerPlacement = "playbar" | "edge";
 export type PartyDisplayMode = "popover" | "sidebar";
 export type ChatImageMode = "auto" | "tap" | "off";
 export type ChatImageRetention = "30m" | "session";
+export type PartyAutoOpenMode = "auto" | "ask";
 
 interface AppState {
   screen: AppScreen;
@@ -134,6 +136,7 @@ interface AppState {
   customLibraryFolders: string[];
   hideParticipants: boolean;
   hashFilenames: boolean;
+  partyAutoOpenMedia: PartyAutoOpenMode;
   autoFixFileMismatch: boolean;
   rememberPlaybackPosition: boolean;
   trackWatchedEpisodes: boolean;
@@ -190,6 +193,7 @@ interface AppState {
   removeCustomLibraryFolder: (folderPath: string) => void;
   setHideParticipants: (hide: boolean) => void;
   setHashFilenames: (hash: boolean) => void;
+  setPartyAutoOpenMedia: (mode: PartyAutoOpenMode) => void;
   setAutoFixFileMismatch: (enabled: boolean) => void;
   setRememberPlaybackPosition: (enabled: boolean) => void;
   setTrackWatchedEpisodes: (enabled: boolean) => void;
@@ -247,6 +251,8 @@ const initialAvatarId: AvatarId = isValidAvatarId(rawAvatarId) ? rawAvatarId : D
 const initialServer = DEFAULT_ENDPOINT;
 const initialHideParticipants = readStorage("ep.hideViewers", "false") === "true";
 const initialHashFilenames = readStorage("ep.hashFilenames", "false") === "true";
+const initialPartyAutoOpenMedia: PartyAutoOpenMode =
+  readStorage("ep.partyAutoOpenMedia", "auto") === "ask" ? "ask" : "auto";
 const initialAutoFixFileMismatch = readStorage("ep.autoFixFileMismatch", "true") !== "false";
 const initialRememberPlaybackPosition = readStorage("ep.rememberPlaybackPosition", "true") !== "false";
 const initialTrackWatchedEpisodes = readStorage("ep.trackWatchedEpisodes", "true") !== "false";
@@ -377,6 +383,7 @@ export const useAppStore = create<AppState>((set) => ({
   customLibraryFolders: initialCustomLibraryFolders,
   hideParticipants: initialHideParticipants,
   hashFilenames: initialHashFilenames,
+  partyAutoOpenMedia: initialPartyAutoOpenMedia,
   autoFixFileMismatch: initialAutoFixFileMismatch,
   rememberPlaybackPosition: initialRememberPlaybackPosition,
   trackWatchedEpisodes: initialTrackWatchedEpisodes,
@@ -511,6 +518,12 @@ export const useAppStore = create<AppState>((set) => ({
   setHashFilenames: (hashFilenames) => {
     writeStorage("ep.hashFilenames", hashFilenames ? "true" : "false");
     set({ hashFilenames });
+  },
+
+  setPartyAutoOpenMedia: (partyAutoOpenMedia) => {
+    const clean: PartyAutoOpenMode = partyAutoOpenMedia === "ask" ? "ask" : "auto";
+    writeStorage("ep.partyAutoOpenMedia", clean);
+    set({ partyAutoOpenMedia: clean });
   },
 
   setAutoFixFileMismatch: (autoFixFileMismatch) => {
@@ -781,6 +794,7 @@ export const useAppStore = create<AppState>((set) => ({
     usePlaylistStore.getState().clearPlaylist();
     useVoiceStore.getState().resetSession();
     useRatingStore.getState().resetSession();
+    usePollStore.getState().resetSession();
     set({
       screen: "home",
       roomCode: "",

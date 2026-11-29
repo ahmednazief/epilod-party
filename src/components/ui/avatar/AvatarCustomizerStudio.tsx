@@ -108,7 +108,7 @@ function ColorSwatchStrip({
           {colors[selectedIdx]?.label ?? ""}
         </span>
       </div>
-      <div className="flex justify-center py-0.5">
+      <div className="flex justify-center py-1.5 px-1.5">
         <div className={`inline-grid ${colsClass} gap-2.5`}>
           {colors.map((c, idx) => {
             const active = idx === selectedIdx;
@@ -488,7 +488,7 @@ export function AvatarCustomizerStudio({
       {/* Concise Scrollable Options Area with Smooth Edge Fade */}
       <div
         key={activeTab}
-        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
+        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
       >
         {activeTab === "skin" && (
           <div className="space-y-2">
@@ -765,6 +765,11 @@ export function AvatarCustomizerStudio({
                     );
                   })}
                 </div>
+                {isHijab && (
+                  <p className="text-[10.5px] text-secondary/80 text-center pt-0.5">
+                    Caps &amp; beanies are locked while wearing Hijab — clips, crowns &amp; headsets stay unlocked.
+                  </p>
+                )}
               </>
             ) : (
               <div className={`grid grid-cols-4 ${gridGapClass}`}>

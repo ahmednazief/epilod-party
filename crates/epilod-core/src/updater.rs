@@ -972,51 +972,57 @@ mod tests {
         let sha = "a".repeat(64);
         let url = "https://github.com/ahmednazief/epilod-party/releases/download/v0.2.0/Epilod.Party.Setup.exe";
 
-        let (_, avail, _) = parse_and_validate_manifest_with_signature(
+        let (_, avail, _) = parse_and_validate_manifest_with_pubkey(
             &sample_manifest_json("v0.2.0", url, &sha, 94_000_000, None),
             "0.1.0",
+            None,
         )
         .unwrap();
         assert_eq!(avail, UpdateAvailability::UpdateAvailable);
 
         // Same version -> UpToDate
-        let (_, same, _) = parse_and_validate_manifest_with_signature(
+        let (_, same, _) = parse_and_validate_manifest_with_pubkey(
             &sample_manifest_json("0.1.0", url, &sha, 94_000_000, None),
             "0.1.0",
+            None,
         )
         .unwrap();
         assert_eq!(same, UpdateAvailability::UpToDate);
 
         // Older version -> UpToDate (never downgrades automatically)
-        let (_, older, _) = parse_and_validate_manifest_with_signature(
+        let (_, older, _) = parse_and_validate_manifest_with_pubkey(
             &sample_manifest_json("0.0.9", url, &sha, 94_000_000, None),
             "0.1.0",
+            None,
         )
         .unwrap();
         assert_eq!(older, UpdateAvailability::UpToDate);
 
         // Enforce minSupportedVersion
-        let err = parse_and_validate_manifest_with_signature(
+        let err = parse_and_validate_manifest_with_pubkey(
             &sample_manifest_json("0.5.0", url, &sha, 94_000_000, Some("0.3.0")),
             "0.1.0",
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, UpdateError::UnsupportedDirectUpgrade { .. }));
 
         // Invalid checksum
         assert_eq!(
-            parse_and_validate_manifest_with_signature(
+            parse_and_validate_manifest_with_pubkey(
                 &sample_manifest_json("0.2.0", url, "bad", 94_000_000, None),
-                "0.1.0"
+                "0.1.0",
+                None,
             )
             .unwrap_err(),
             UpdateError::InvalidChecksum
         );
         // Too small
         assert_eq!(
-            parse_and_validate_manifest_with_signature(
+            parse_and_validate_manifest_with_pubkey(
                 &sample_manifest_json("0.2.0", url, &sha, 100, None),
-                "0.1.0"
+                "0.1.0",
+                None,
             )
             .unwrap_err(),
             UpdateError::InvalidSize(100)

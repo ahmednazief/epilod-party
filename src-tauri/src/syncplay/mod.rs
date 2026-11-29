@@ -6,11 +6,12 @@ use crate::voice::VoiceController;
 use epilod_core::matching::{analyze_files, FileIdentity, FileMatchStatus, SourceRelation};
 use epilod_core::mpv_ipc::{set_pause_cmd, set_speed_cmd};
 use epilod_core::p2p::{
-    decode_ep2_avatar, decode_epcr_chat_react, decode_epr_reaction, decode_ept_chat_chunk,
-    decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react, encode_epr_reaction,
-    encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket,
-    EptChatReassembler, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
-    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_RATING_CHAT_PREFIX,
+    decode_ep2_avatar, decode_epcr_chat_react, decode_epp_poll_create, decode_epq_poll_vote,
+    decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating, encode_ep2_avatar,
+    encode_epcr_chat_react, encode_epr_reaction, encode_ept_chat_chunks, encode_epv_rating,
+    ChatFallbackPacket, ChatReactFallbackPacket, EptChatReassembler, RatingVotePacket,
+    ReactionFallbackPacket, EP2_AVATAR_PREFIX, EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX,
+    EP_CHAT_TEXT_PREFIX, EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX,
     EP_REACTION_CHAT_PREFIX, MAX_REACTION_BURST_COUNT,
 };
 use epilod_core::room_code::{
@@ -2259,6 +2260,34 @@ where
                                     }),
                                 );
                             }
+                        } else if trimmed.starts_with(EP_POLL_CREATE_PREFIX)
+                            && !sender.eq_ignore_ascii_case(&active_username)
+                        {
+                            if let Some(pkt) = decode_epp_poll_create(trimmed) {
+                                let _ = app.emit(
+                                    "sync://poll-create",
+                                    serde_json::json!({
+                                        "id": pkt.id,
+                                        "question": pkt.question,
+                                        "options": pkt.options,
+                                        "ttlSecs": pkt.ttl_secs,
+                                        "creator": sender,
+                                    }),
+                                );
+                            }
+                        } else if trimmed.starts_with(EP_POLL_VOTE_PREFIX)
+                            && !sender.eq_ignore_ascii_case(&active_username)
+                        {
+                            if let Some(pkt) = decode_epq_poll_vote(trimmed) {
+                                let _ = app.emit(
+                                    "sync://poll-vote",
+                                    serde_json::json!({
+                                        "pollId": pkt.poll_id,
+                                        "optionIdx": pkt.option_idx,
+                                        "username": sender,
+                                    }),
+                                );
+                            }
                         } else if trimmed.starts_with(EP_CHAT_TEXT_PREFIX)
                             && !sender.eq_ignore_ascii_case(&active_username)
                         {
@@ -2284,6 +2313,19 @@ where
                                                     "via": "syncplay",
                                                 }),
                                             );
+                                        } else if pkt.text.trim_start().starts_with(EP_POLL_CREATE_PREFIX) {
+                                            if let Some(poll_pkt) = decode_epp_poll_create(pkt.text.trim()) {
+                                                let _ = app.emit(
+                                                    "sync://poll-create",
+                                                    serde_json::json!({
+                                                        "id": poll_pkt.id,
+                                                        "question": poll_pkt.question,
+                                                        "options": poll_pkt.options,
+                                                        "ttlSecs": poll_pkt.ttl_secs,
+                                                        "creator": sender,
+                                                    }),
+                                                );
+                                            }
                                         } else {
                                             let _ = app.emit(
                                                 "sync://chat",

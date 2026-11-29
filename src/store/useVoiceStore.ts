@@ -181,6 +181,7 @@ interface VoiceState {
   localLevelDb: number;
   localSpeechProb: number;
   localGateOpen: boolean;
+  localSpeaking: boolean;
   speakingPeers: string[];
   roster: VoicePeerRosterDto[];
   devices: VoiceDeviceListDto | null;
@@ -199,7 +200,7 @@ interface VoiceState {
   setMicTestActive: (active: boolean) => void;
   setCalibration: (cal: VoiceCalibrationPayload | null) => void;
   applyStatusPayload: (status: VoiceStatusPayload) => void;
-  setLocalLevel: (db: number, speechProb: number, gateOpen: boolean) => void;
+  setLocalLevel: (db: number, speechProb: number, gateOpen: boolean, speaking?: boolean) => void;
   setSpeakingPeers: (speakers: string[]) => void;
   setRoster: (roster: VoicePeerRosterDto[]) => void;
   setDevices: (devices: VoiceDeviceListDto | null) => void;
@@ -288,6 +289,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   localLevelDb: -90,
   localSpeechProb: 0,
   localGateOpen: false,
+  localSpeaking: false,
   speakingPeers: [],
   roster: [],
   devices: null,
@@ -370,8 +372,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       windowsCommAecActive: status.windowsCommAecActive,
       aecBackend: status.aecBackend,
     }),
-  setLocalLevel: (localLevelDb, localSpeechProb, localGateOpen) =>
-    set({ localLevelDb, localSpeechProb, localGateOpen }),
+  setLocalLevel: (localLevelDb, localSpeechProb, localGateOpen, localSpeaking) =>
+    set({
+      localLevelDb,
+      localSpeechProb,
+      localGateOpen,
+      localSpeaking: localSpeaking ?? localGateOpen,
+    }),
   setSpeakingPeers: (speakingPeers) => set({ speakingPeers }),
   setRoster: (roster) => set({ roster }),
   setDevices: (devices) => set({ devices }),
@@ -457,6 +464,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       preDeafenMuted: false,
       pttActive: false,
       localGateOpen: false,
+      localSpeaking: false,
       speakingPeers: [],
       roster: [],
       micCue: null,

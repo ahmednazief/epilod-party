@@ -1,11 +1,20 @@
 import { memo, useEffect, useMemo } from "react";
 import {
   mpvSetAspectMode,
+  mpvSetAudioDelay,
   mpvSetSpeed,
   mpvSetVolume,
   safeMpvCall,
   type AspectMode,
 } from "../lib/mpv";
+import {
+  AUDIO_DELAY_MAX_SECS,
+  AUDIO_DELAY_MIN_SECS,
+  AUDIO_DELAY_STEP_SECS,
+  clampAudioDelaySecs,
+  formatAudioDelayMs,
+  saveAudioDelayForFile,
+} from "../lib/audioDelay";
 import {
   selectAudioTrackOption,
   setMutePlayback,
@@ -16,6 +25,7 @@ import {
 import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildAudioTrackOptions } from "../lib/tracks";
+import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
@@ -41,12 +51,16 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const muted = usePlayerStore((s) => s.muted);
   const volume = usePlayerStore((s) => s.volume);
   const dialogueBoost = usePlayerStore((s) => s.dialogueBoost);
+  const audioDelaySecs = usePlayerStore((s) => s.audioDelaySecs);
+  const durationSecs = usePlayerStore((s) => s.durationSecs);
   const speed = usePlayerStore((s) => s.speed);
   const looping = usePlayerStore((s) => s.looping);
   const aspectMode = usePlayerStore((s) => s.aspectMode);
   const tracks = usePlayerStore((s) => s.tracks);
 
+  const selectedFileName = useAppStore((s) => s.selectedFileName);
   const setVolume = usePlayerStore((s) => s.setVolume);
+  const setAudioDelaySecs = usePlayerStore((s) => s.setAudioDelaySecs);
   const setSpeed = usePlayerStore((s) => s.setSpeed);
   const setAspectMode = usePlayerStore((s) => s.setAspectMode);
   const syncStatus = useSyncStore((s) => s.status);
@@ -62,7 +76,30 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
     [],
   );
 
-  useEffect(() => () => throttledVol.cancel(), [throttledVol]);
+  const throttledAudioDelay = useMemo(
+    () =>
+      createLeadingTrailingThrottle((delaySecs: number) => {
+        safeMpvCall(mpvSetAudioDelay(delaySecs), "mpvSetAudioDelay");
+      }, 60),
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      throttledVol.cancel();
+      throttledAudioDelay.cancel();
+    },
+    [throttledVol, throttledAudioDelay],
+  );
+
+  const applyAudioDelay = (nextRaw: number) => {
+    const next = clampAudioDelaySecs(nextRaw);
+    setAudioDelaySecs(next);
+    throttledAudioDelay.call(next);
+    if (durationSecs > 0) {
+      saveAudioDelayForFile(selectedFileName, durationSecs, next);
+    }
+  };
 
   const audioOptions = buildAudioTrackOptions(tracks);
   const audioCount = audioOptions.filter((o) => o.track !== null).length;
@@ -248,6 +285,70 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           }))}
           onChange={(val) => handleSpeedClick(Number(val))}
         />
+      </div>
+
+      <div className="space-y-2 px-3">
+        <div className="flex items-center justify-between gap-2">
+          <GlassHoverTip
+            label="Local audio offset"
+            detail="Only affects your audio (Ctrl+[ / Ctrl+])"
+          >
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45 cursor-default">
+              Audio Delay
+            </span>
+          </GlassHoverTip>
+          <span
+            className={`text-[11px] num ${
+              Math.abs(audioDelaySecs) >= 0.001 ? "text-accent-soft font-medium" : "text-muted"
+            }`}
+          >
+            {formatAudioDelayMs(audioDelaySecs)}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!loaded || audioDelaySecs <= AUDIO_DELAY_MIN_SECS}
+            onClick={() => applyAudioDelay(audioDelaySecs - AUDIO_DELAY_STEP_SECS)}
+            aria-label="Audio earlier by 50ms"
+            className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
+          >
+            -50ms
+          </button>
+          <Scrubber
+            className="flex-1"
+            ariaLabel="Audio delay"
+            value={audioDelaySecs}
+            min={AUDIO_DELAY_MIN_SECS}
+            max={AUDIO_DELAY_MAX_SECS}
+            step={AUDIO_DELAY_STEP_SECS}
+            disabled={!loaded}
+            tooltipPlacement="top"
+            tooltipVariant="plain"
+            formatTooltip={(v) => formatAudioDelayMs(v)}
+            onChange={(v) => applyAudioDelay(v)}
+          />
+          <button
+            type="button"
+            disabled={!loaded || audioDelaySecs >= AUDIO_DELAY_MAX_SECS}
+            onClick={() => applyAudioDelay(audioDelaySecs + AUDIO_DELAY_STEP_SECS)}
+            aria-label="Audio later by 50ms"
+            className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
+          >
+            +50ms
+          </button>
+          {Math.abs(audioDelaySecs) >= 0.001 && (
+            <button
+              type="button"
+              disabled={!loaded}
+              onClick={() => applyAudioDelay(0)}
+              aria-label="Reset audio delay"
+              className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
+            >
+              Reset
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="space-y-2">

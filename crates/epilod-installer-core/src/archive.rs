@@ -21,7 +21,7 @@ const CHUNK_SIZE: usize = 64 * 1024;
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const MAIN_DICT_MIN: u32 = 1 << 16;
 const MAIN_DICT_MAX: u32 = 256 << 20;
-const CALL_JUMP_DICT_MAX: u32 = 8 << 20;
+const CALL_JUMP_DICT_MAX: u32 = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
@@ -460,11 +460,13 @@ pub fn pack_directory_with_version(
         .clamp(MAIN_DICT_MIN, MAIN_DICT_MAX);
     let mut main_opts = Lzma2Options::with_preset(9);
     main_opts.lzma_options.dict_size = dict_size;
+    main_opts.lzma_options.nice_len = 273;
 
-    let mut addr_opts = LzmaOptions::with_preset(6);
+    let mut addr_opts = LzmaOptions::with_preset(9);
     addr_opts.lc = 0;
     addr_opts.lp = 2;
     addr_opts.pb = 2;
+    addr_opts.nice_len = 273;
     addr_opts.dict_size = (manifest.total_bytes.min(u64::from(CALL_JUMP_DICT_MAX)) as u32)
         .clamp(MAIN_DICT_MIN, CALL_JUMP_DICT_MAX);
 

@@ -159,17 +159,41 @@ export function resolvePeerAvatarId(
   localUsername?: string,
   localAvatarId: AvatarId | string = DEFAULT_AVATAR_ID,
   peerAvatars?: Record<string, AvatarId>,
+  explicitPeerAvatarId?: AvatarId | string | null,
 ): AvatarId {
-  const safeAvatarId = isValidAvatarId(localAvatarId) ? localAvatarId : DEFAULT_AVATAR_ID;
-  const cleanPeer = peerUsername.trim().toLowerCase();
+  const safeAvatarId = isValidAvatarId(localAvatarId)
+    ? localAvatarId
+    : explicitPeerAvatarId && isValidAvatarId(explicitPeerAvatarId)
+      ? explicitPeerAvatarId
+      : DEFAULT_AVATAR_ID;
+  const trimmedPeer = peerUsername.trim();
+  const cleanPeer = trimmedPeer.toLowerCase();
+  const basePeer = cleanPeer.replace(/\s*\(\d+\)$/, "").trim();
   const cleanLocal = (localUsername ?? "").trim().toLowerCase();
-  if (cleanPeer && cleanLocal && cleanPeer === cleanLocal) {
+  if (cleanPeer && cleanLocal && (cleanPeer === cleanLocal || (basePeer && basePeer === cleanLocal))) {
     return safeAvatarId;
   }
 
-  const synced = cleanPeer ? peerAvatars?.[cleanPeer] : undefined;
+  let synced = cleanPeer
+    ? peerAvatars?.[cleanPeer] ??
+      peerAvatars?.[trimmedPeer] ??
+      (basePeer ? peerAvatars?.[basePeer] : undefined)
+    : undefined;
+  if (!synced && cleanPeer && peerAvatars) {
+    for (const [key, val] of Object.entries(peerAvatars)) {
+      const k = key.trim().toLowerCase();
+      if (k === cleanPeer || (basePeer && k === basePeer)) {
+        synced = val;
+        break;
+      }
+    }
+  }
   if (synced && isValidAvatarId(synced)) {
     return synced;
+  }
+
+  if (explicitPeerAvatarId && isValidAvatarId(explicitPeerAvatarId)) {
+    return explicitPeerAvatarId;
   }
 
   // Natural defaults for common demo/friend names before deterministic hashing

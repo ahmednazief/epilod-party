@@ -102,6 +102,41 @@ export async function clearThumbnailCache(): Promise<number> {
   return safeInvoke<number>("clear_thumbnail_cache");
 }
 
+const lastResumeThumbCaptureAt = new Map<string, number>();
+
+export async function captureResumeThumbnail(
+  path: string | null | undefined,
+  positionSecs: number,
+  key: string | null | undefined,
+  force = false,
+): Promise<string | null> {
+  if (!isDesktop() || !path || !key || !Number.isFinite(positionSecs) || positionSecs < 30) {
+    return null;
+  }
+  const now = Date.now();
+  const prev = lastResumeThumbCaptureAt.get(key) ?? 0;
+  if (!force && now - prev < 60_000) {
+    return null;
+  }
+  lastResumeThumbCaptureAt.set(key, now);
+  return safeInvoke<string | null>("capture_resume_thumbnail", {
+    path,
+    positionSecs,
+    key,
+  }).catch(() => null);
+}
+
+export async function getResumeThumbnail(key: string | null | undefined): Promise<string | null> {
+  if (!isDesktop() || !key) return null;
+  return safeInvoke<string | null>("get_resume_thumbnail", { key }).catch(() => null);
+}
+
+export async function deleteResumeThumbnail(key: string | null | undefined): Promise<void> {
+  if (!isDesktop() || !key) return;
+  lastResumeThumbCaptureAt.delete(key);
+  await safeInvoke<void>("delete_resume_thumbnail", { key }).catch(() => undefined);
+}
+
 export function getThumbnailFrameStyle(
   sprite: ThumbnailSprite,
   timeSecs: number,

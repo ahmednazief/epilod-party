@@ -26,6 +26,7 @@ interface PlayerState {
   volume: number;
   muted: boolean;
   dialogueBoost: boolean;
+  audioDelaySecs: number;
   speed: number;
   looping: boolean;
   aspectMode: AspectMode;
@@ -45,6 +46,7 @@ interface PlayerState {
   setVolume: (vol: number) => void;
   setMuted: (muted: boolean) => void;
   setDialogueBoost: (enabled: boolean) => void;
+  setAudioDelaySecs: (delaySecs: number) => void;
   setSpeed: (speed: number) => void;
   setLooping: (looping: boolean) => void;
   setAspectMode: (aspect: AspectMode) => void;
@@ -97,6 +99,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   volume: 100,
   muted: false,
   dialogueBoost: readDialogueBoostStorage(),
+  audioDelaySecs: 0,
   speed: 1.0,
   looping: false,
   aspectMode: "auto",
@@ -124,6 +127,8 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     writeDialogueBoostStorage(dialogueBoost);
     set({ dialogueBoost });
   },
+  setAudioDelaySecs: (audioDelaySecs) =>
+    set({ audioDelaySecs: Math.max(-10, Math.min(10, Math.round(audioDelaySecs * 1000) / 1000)) }),
   setSpeed: (speed) => set({ speed }),
   setLooping: (looping) => set({ looping }),
   setAspectMode: (aspectMode) => set({ aspectMode }),
@@ -216,6 +221,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       paused: true,
       positionSecs: 0,
       durationSecs: 0,
+      audioDelaySecs: 0,
       speed: 1.0,
       looping: false,
       aspectMode: "auto",
@@ -240,6 +246,7 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       paused: true,
       positionSecs: 0,
       durationSecs: 0,
+      audioDelaySecs: 0,
       speed: 1.0,
       looping: false,
       aspectMode: "auto",

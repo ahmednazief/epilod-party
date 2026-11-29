@@ -270,6 +270,15 @@ pub fn set_sub_delay_cmd(request_id: u64, delay_secs: f64) -> String {
     set_property_cmd(request_id, "sub-delay", json!(clamped))
 }
 
+pub fn set_audio_delay_cmd(request_id: u64, delay_secs: f64) -> String {
+    let clamped = if delay_secs.is_finite() {
+        delay_secs.clamp(-10.0, 10.0)
+    } else {
+        0.0
+    };
+    set_property_cmd(request_id, "audio-delay", json!(clamped))
+}
+
 pub fn set_secondary_sub_track_cmd(request_id: u64, sid: Option<u64>) -> String {
     match sid {
         Some(id) => set_property_cmd(request_id, "secondary-sid", json!(id)),

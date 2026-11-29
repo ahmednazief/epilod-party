@@ -28,7 +28,7 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["P"], label: "Toggle party lounge (in room)", category: "Room & Window" },
   { keys: ["C"], label: "Toggle party chat (in room)", category: "Room & Window" },
   { keys: ["E"], label: "Toggle live reaction bar (in party)", category: "Room & Window" },
-  { keys: ["1–7"], label: "Send quick emoji reaction (❤️ 😂 😮 😱 😢 🔥 👏)", category: "Room & Window" },
+  { keys: ["1–7"], label: "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)", category: "Room & Window" },
   { keys: ["?"], label: "Open keyboard shortcuts", category: "Room & Window" },
 ];
 

@@ -67,7 +67,7 @@ export function GlassHoverTip({
     clearTimer();
     openTimerRef.current = window.setTimeout(() => {
       setOpen(true);
-    }, 180);
+    }, 140);
   }, [clearTimer, disabled]);
 
   const hideNow = useCallback(() => {
@@ -153,12 +153,30 @@ export function GlassHoverTip({
 
   const dotClass = ACCENT_DOT_CLASS[accent];
 
+  const handleFocusCapture = useCallback(
+    (e: React.FocusEvent<HTMLSpanElement>) => {
+      if (disabled) return;
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        try {
+          if (!target.matches(":focus-visible")) {
+            return;
+          }
+        } catch {
+          // Fallback if :focus-visible is unsupported
+        }
+      }
+      showSoon();
+    },
+    [disabled, showSoon],
+  );
+
   return (
     <span
       ref={anchorRef}
       onMouseEnter={showSoon}
       onMouseLeave={hideNow}
-      onFocusCapture={showSoon}
+      onFocusCapture={handleFocusCapture}
       onBlurCapture={hideNow}
       className={className}
     >
@@ -168,7 +186,8 @@ export function GlassHoverTip({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            aria-hidden="true"
+            role="tooltip"
+            aria-hidden={payload.exiting || !entered ? "true" : undefined}
             style={{
               left: `${payload.value.anchorX + nudgeX}px`,
               ...(payload.value.top !== undefined ? { top: `${payload.value.top}px` } : {}),

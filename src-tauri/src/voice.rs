@@ -15,9 +15,9 @@ use epilod_core::p2p::MAX_VOICE_OPUS_BYTES;
 use epilod_core::voice_dsp::{
     frame_dbfs, mix_mono_peers_to_stereo, soft_limit, AdaptiveBitrateController, BiquadHighPass,
     EchoCanceller, JitterPacket, NoiseSuppressionMode, NoopEchoCanceller, PeerJitterBuffer,
-    PeerRxLeveler, RxEchoSuppressor, SpeakerEchoDetector, VoiceCalibrator, VoiceCompressor, VoiceDenoiser, VoiceGate,
-    WebRtcAec3Canceller, WebRtcAgc2Leveler, WebRtcAgc2Params, VOICE_FRAME_10MS, VOICE_FRAME_20MS,
-    VOICE_SAMPLE_RATE,
+    PeerRxLeveler, RxEchoSuppressor, SpeakerEchoDetector, VoiceCalibrator, VoiceCompressor,
+    VoiceDenoiser, VoiceGate, WebRtcAec3Canceller, WebRtcAgc2Leveler, WebRtcAgc2Params,
+    VOICE_FRAME_10MS, VOICE_FRAME_20MS, VOICE_SAMPLE_RATE,
 };
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
@@ -794,9 +794,11 @@ struct SharedVoiceRuntime {
     gate_transitions: AtomicU64,
     rx_jitter_underruns: AtomicU64,
     diag_capture_active: AtomicBool,
+    #[allow(clippy::type_complexity)]
     diag_capture_tx: Mutex<
         Option<std::sync::mpsc::SyncSender<([f32; VOICE_FRAME_10MS], [f32; VOICE_FRAME_10MS])>>,
     >,
+    #[allow(clippy::type_complexity)]
     diag_capture_worker: Mutex<
         Option<(
             std::thread::JoinHandle<Result<DiagnosticCaptureResultDto, String>>,
@@ -1988,7 +1990,8 @@ fn setup_and_run_wasapi_comm_capture(
                     } else {
                         let byte_len = (frames_read as usize * 4).min(byte_buf.len());
                         for chunk in byte_buf[..byte_len].chunks_exact(4) {
-                            let sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                            let sample =
+                                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                             let _ = prod.try_push(sample);
                         }
                     }
@@ -2660,13 +2663,43 @@ impl DiagCaptureAligner {
     }
 }
 
+const LOCAL_SPEAKING_HOLD_MS: u64 = 140;
+const REMOTE_SPEAKING_HOLD_MS: u64 = 150;
+const REMOTE_SPEAKING_DB_THRESH: f32 = -48.0;
+
+/// Returns true when the current local 10 ms frame contains active speech for the visual speaking ring,
+/// independent of the longer 420 ms audio-transmission hangover and silent PTT key holds.
+fn is_local_speech_active(
+    db: f32,
+    speech_prob: f32,
+    eff_thresh_db: f32,
+    vad_assisted: bool,
+    ptt_active: Option<bool>,
+    muted: bool,
+    gate_open: bool,
+) -> bool {
+    if muted || !gate_open {
+        return false;
+    }
+    if vad_assisted {
+        let vad_speech = (speech_prob >= 0.30 && db >= -60.0)
+            || (speech_prob >= 0.20 && db >= (eff_thresh_db - 4.0));
+        if ptt_active == Some(true) {
+            vad_speech || db >= -44.0
+        } else {
+            vad_speech
+        }
+    } else {
+        db >= (eff_thresh_db - 2.0).max(-58.0)
+    }
+}
+
 fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     let mut hpf = BiquadHighPass::new_80hz_48k();
     let mut noop_aec = NoopEchoCanceller;
-    let mut webrtc_aec3 = WebRtcAec3Canceller::new();
     let mut echo_detector = SpeakerEchoDetector::new();
     let mut calibrator: Option<(VoiceCalibrator, Instant, u8)> = None;
     let initial_engine_mode = shared
@@ -2675,6 +2708,11 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
         .unwrap_or_else(|e| e.into_inner())
         .engine_mode;
     let mut last_engine_mode = initial_engine_mode;
+    let mut webrtc_aec3 = if initial_engine_mode == VoiceEngineModeWire::Aura {
+        WebRtcAec3Canceller::new_with_neural_res()
+    } else {
+        WebRtcAec3Canceller::new()
+    };
     let mut denoiser = if initial_engine_mode == VoiceEngineModeWire::Aura {
         VoiceDenoiser::new_aura()
     } else {
@@ -2742,6 +2780,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut ts_48k: u32 = 0;
     let mut eot_remaining: u8 = 0;
     let mut was_gate_open = false;
+    let mut was_local_speaking = false;
+    let mut local_speaking_until: Option<Instant> = None;
     let mut auto_noise_floor_db: f32 = -54.0;
     let mut last_level_emit = Instant::now();
     let mut last_dev_check = Instant::now();
@@ -2819,7 +2859,10 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             watchdog.record_callback(now_ms);
         } else if active_stream.is_some() && watchdog.is_stalled(now_ms) {
             shared.record_log("voice.input watchdog stall (>1500ms); reopening mic");
-            shared.set_stream_status("reconnecting", Some("Mic lost, reconnecting…".to_string()));
+            shared.set_stream_status(
+                "reconnecting",
+                Some("Mic lost, reconnectingâ€¦".to_string()),
+            );
             err_flag.store(true, Ordering::Release);
         }
 
@@ -2978,29 +3021,29 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             // Feed playback far-end reference: prefer system WASAPI render loopback (covers mpv movie + voice)
             // and fall back immediately to mixed peer voices (far_end_ref_fifo) whenever loopback has < 10 ms.
             let mut popped_peer_ref = None;
-            let far_frame = if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS
-            {
-                lb_empty_ticks = 0;
-                let mut f = [0.0f32; VOICE_FRAME_10MS];
-                for dst in &mut f {
-                    *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
-                }
-                // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
-                let _ = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                Some(f)
-            } else {
-                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                popped_peer_ref = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                popped_peer_ref
-            };
+            let far_frame =
+                if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
+                    lb_empty_ticks = 0;
+                    let mut f = [0.0f32; VOICE_FRAME_10MS];
+                    for dst in &mut f {
+                        *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
+                    }
+                    // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
+                    let _ = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    Some(f)
+                } else {
+                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                    popped_peer_ref = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    popped_peer_ref
+                };
             let _ = (lb_empty_ticks, popped_peer_ref);
             let far_rms = if let Some(ref f) = far_frame {
                 (f.iter().map(|s| s * s).sum::<f32>() / VOICE_FRAME_10MS as f32).sqrt()
@@ -3053,6 +3096,11 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
 
             if cfg.engine_mode != last_engine_mode {
                 last_engine_mode = cfg.engine_mode;
+                webrtc_aec3 = if is_aura {
+                    WebRtcAec3Canceller::new_with_neural_res()
+                } else {
+                    WebRtcAec3Canceller::new()
+                };
                 denoiser = if is_aura {
                     VoiceDenoiser::new_aura()
                 } else {
@@ -3184,11 +3232,32 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 )
             };
 
+            let active_voice = is_local_speech_active(
+                db,
+                speech_prob,
+                eff_thresh,
+                vad_assisted,
+                eff_ptt,
+                eff_muted,
+                is_open,
+            );
+            let now = Instant::now();
+            if active_voice {
+                local_speaking_until = Some(now + Duration::from_millis(LOCAL_SPEAKING_HOLD_MS));
+            } else if eff_muted || !is_open {
+                local_speaking_until = None;
+            }
+            let is_local_speaking =
+                !eff_muted && is_open && local_speaking_until.is_some_and(|until| now < until);
+
             if is_open != was_gate_open {
                 shared.gate_transitions.fetch_add(1, Ordering::Relaxed);
             }
-            if is_open != was_gate_open || last_level_emit.elapsed() >= Duration::from_millis(50) {
-                last_level_emit = Instant::now();
+            if is_open != was_gate_open
+                || is_local_speaking != was_local_speaking
+                || last_level_emit.elapsed() >= Duration::from_millis(50)
+            {
+                last_level_emit = now;
                 if let Some(ref app) = *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
                 {
                     let _ = app.emit(
@@ -3197,6 +3266,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                             "db": db,
                             "speechProb": speech_prob,
                             "gateOpen": is_open && !eff_muted,
+                            "speaking": is_local_speaking,
                         }),
                     );
                 }
@@ -3206,6 +3276,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 eot_remaining = 3; // 3x end-of-talk markers
             }
             was_gate_open = is_open;
+            was_local_speaking = is_local_speaking;
 
             {
                 // Loudness envelope of what we actually transmit, used by the RX echo suppressor.
@@ -3396,12 +3467,63 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     }
 }
 
+const RX_MIN_WINDOW_FRAMES: usize = 250; // 2.5 s of 10 ms active frames
+
+struct RxMinFloorTracker {
+    ring: [f32; RX_MIN_WINDOW_FRAMES],
+    head: usize,
+    est_db: f32,
+    was_active: bool,
+}
+
+impl RxMinFloorTracker {
+    fn new() -> Self {
+        Self {
+            ring: [-65.0; RX_MIN_WINDOW_FRAMES],
+            head: 0,
+            est_db: -65.0,
+            was_active: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.ring.fill(-65.0);
+        self.head = 0;
+        self.est_db = -65.0;
+        self.was_active = false;
+    }
+
+    /// Updates 2.5 s sliding minimum floor from a decoded 10 ms frame and returns wet mix `[0.0, 1.0]`.
+    /// Peers already running TX denoising dip below -55 dBFS on inter-syllable closures/hangover -> wet = 0.0
+    /// (zero double-denoising loss on reverberant/clipped speech and zero wasted RX ONNX CPU), while raw
+    /// uncleaned peers with constant >-48 dBFS background noise smoothly engage RX DPDFNet2 up to 1.0.
+    fn push_10ms_and_wet(&mut self, frame_10ms: &[f32; VOICE_FRAME_10MS], is_plc: bool) -> f32 {
+        if !is_plc {
+            let db = frame_dbfs(frame_10ms);
+            if db > -88.0 {
+                self.ring[self.head] = db;
+                self.head = (self.head + 1) % RX_MIN_WINDOW_FRAMES;
+                let win_min = self.ring.iter().copied().fold(0.0f32, f32::min);
+                if win_min < self.est_db {
+                    self.est_db = self.est_db * 0.50 + win_min * 0.50;
+                } else {
+                    self.est_db = self.est_db * 0.96 + win_min * 0.04;
+                }
+            }
+        }
+        ((self.est_db + 50.0) / 8.0).clamp(0.0, 1.0)
+    }
+}
+
 struct PeerDecoderState {
     username: String,
     jitter: PeerJitterBuffer,
     decoder: OpusDecoder,
     leveler: PeerRxLeveler,
     echo_sup: RxEchoSuppressor,
+    rx_cleaner: VoiceDenoiser,
+    rx_floor: RxMinFloorTracker,
+    last_audio_at: Option<Instant>,
     last_speaking_at: Option<Instant>,
     is_speaking: bool,
 }
@@ -3566,6 +3688,9 @@ fn run_mix_rx_thread(
                                 decoder,
                                 leveler: PeerRxLeveler::new(),
                                 echo_sup: RxEchoSuppressor::new(),
+                                rx_cleaner: VoiceDenoiser::new_aura_rx(),
+                                rx_floor: RxMinFloorTracker::new(),
+                                last_audio_at: None,
                                 last_speaking_at: None,
                                 is_speaking: false,
                             },
@@ -3672,6 +3797,7 @@ fn run_mix_rx_thread(
 
             let ov = overrides.get(key);
             let peer_muted = ov.is_some_and(|o| o.muted);
+            let is_plc_only = plc && pkt_opt.is_none();
 
             if has_audio && !peer_muted && !deafened {
                 // Remove our own voice coming back from this peer's speakers (works regardless of their app version).
@@ -3683,18 +3809,57 @@ fn run_mix_rx_thread(
                     .copied()
                     .collect();
                 state.echo_sup.process_20ms(&own_env, &mut decoded_buf);
-                let db = frame_dbfs(&decoded_buf);
-                if db > -52.0 {
-                    state.last_speaking_at = Some(Instant::now());
-                    state.is_speaking = true;
+                if is_aura && cfg.noise_mode != NoiseModeWire::Off {
+                    let gap_discontinuity = !is_plc_only
+                        && state
+                            .last_audio_at
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(240));
+                    if !is_plc_only {
+                        state.last_audio_at = Some(Instant::now());
+                    }
+                    let rx_ns_mode = cfg.noise_mode.into_core();
+                    let mut f_in = [0.0f32; VOICE_FRAME_10MS];
+                    let mut f_out = [0.0f32; VOICE_FRAME_10MS];
+
+                    for half in 0..2 {
+                        let range = (half * VOICE_FRAME_10MS)..((half + 1) * VOICE_FRAME_10MS);
+                        f_in.copy_from_slice(&decoded_buf[range.clone()]);
+                        let wet = state.rx_floor.push_10ms_and_wet(&f_in, is_plc_only);
+                        if wet > 0.01 {
+                            if !state.rx_floor.was_active || (half == 0 && gap_discontinuity) {
+                                state.rx_cleaner.flush_discontinuity();
+                            }
+                            state.rx_floor.was_active = true;
+                            let _ = state.rx_cleaner.process_10ms(rx_ns_mode, &f_in, &mut f_out);
+                            for (dst, &clean) in decoded_buf[range].iter_mut().zip(f_out.iter()) {
+                                *dst = *dst * (1.0 - wet) + clean * wet;
+                            }
+                        } else {
+                            state.rx_floor.was_active = false;
+                        }
+                    }
+                } else if !is_plc_only {
+                    state.last_audio_at = Some(Instant::now());
+                }
+                state
+                    .leveler
+                    .process_in_place_with_plc(&mut decoded_buf, is_plc_only, is_aura);
+                if !is_plc_only {
+                    let leveled_db = frame_dbfs(&decoded_buf);
+                    if leveled_db > REMOTE_SPEAKING_DB_THRESH {
+                        state.last_speaking_at = Some(Instant::now());
+                        state.is_speaking = true;
+                    }
                 }
             }
-            if peer_muted
-                || deafened
-                || !state.jitter.is_active()
-                || state
-                    .last_speaking_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(80))
+            if peer_muted || deafened {
+                state.rx_floor.reset();
+                state.last_audio_at = None;
+                state.last_speaking_at = None;
+                state.is_speaking = false;
+            } else if state
+                .last_speaking_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(REMOTE_SPEAKING_HOLD_MS))
             {
                 state.is_speaking = false;
             }
@@ -3706,11 +3871,6 @@ fn run_mix_rx_thread(
                 if peer_muted {
                     continue;
                 }
-                state.leveler.process_in_place_with_plc(
-                    &mut decoded_buf,
-                    plc && pkt_opt.is_none(),
-                    is_aura,
-                );
                 let master = cfg.master_volume.clamp(0.0, 2.0);
                 let gain = (ov.map_or(1.0, |o| o.volume) * master).clamp(0.0, 2.0);
                 let pan = if cfg.spatial_pan && total_peers > 1 {
@@ -4131,6 +4291,52 @@ mod tests {
         let (st_perm, denied_perm, _) = classify_audio_open_error("0x80070005 Access is denied");
         assert_eq!(st_perm, "permissionDenied");
         assert!(denied_perm);
+    }
+
+    #[test]
+    fn local_speech_indicator_rejects_silent_ptt_and_hangover_tails() {
+        // Muted or closed gate never lights up the speaking ring
+        assert!(!is_local_speech_active(
+            -20.0, 0.95, -42.0, true, None, true, true
+        ));
+        assert!(!is_local_speech_active(
+            -20.0, 0.95, -42.0, true, None, false, false
+        ));
+
+        // Silent PTT key hold (gate open, but no voice energy or speech probability) stays dark
+        assert!(!is_local_speech_active(
+            -62.0,
+            0.05,
+            -42.0,
+            true,
+            Some(true),
+            false,
+            true
+        ));
+
+        // Audio-gate 420 ms hangover tail (low speechProb + low dB) stays dark visually
+        assert!(!is_local_speech_active(
+            -58.0, 0.08, -42.0, true, None, false, true
+        ));
+
+        // Confident speech (even soft whisper) lights up immediately
+        assert!(is_local_speech_active(
+            -52.0, 0.65, -42.0, true, None, false, true
+        ));
+        assert!(is_local_speech_active(
+            -36.0, 0.25, -42.0, true, None, false, true
+        ));
+
+        // Loud sound during PTT (e.g., laugh) lights up even if neural speechProb is moderate
+        assert!(is_local_speech_active(
+            -32.0,
+            0.10,
+            -42.0,
+            true,
+            Some(true),
+            false,
+            true
+        ));
     }
 
     #[test]
@@ -4598,11 +4804,11 @@ mod tests {
         let mut tail_in_pow = 0.0f64;
         let mut tail_out_pow = 0.0f64;
         for _ in 0..2 {
-            for i in 0..VOICE_FRAME_10MS {
+            for mic_s in mic.iter_mut().take(VOICE_FRAME_10MS) {
                 let delayed = delay_ring[ring_idx];
                 delay_ring[ring_idx] = 0.0;
                 ring_idx = (ring_idx + 1) % delay_len;
-                mic[i] = delayed * 0.35;
+                *mic_s = delayed * 0.35;
             }
             aec3_tail.process_10ms(&mic, Some(&zero_ref), &mut aec_out);
             for (&m, &o) in mic.iter().zip(aec_out.iter()) {
@@ -4738,8 +4944,12 @@ mod tests {
                 let fan = (((rng >> 16) as f32 / 32768.0) - 1.0) * 0.02;
                 let t = ((f_idx * VOICE_FRAME_10MS + i) as f32) / (VOICE_SAMPLE_RATE as f32);
                 let speech = if f_idx >= 50 {
-                    0.08 * (0.6 * (2.0 * std::f32::consts::PI * 160.0 * t).sin()
-                        + 0.4 * (2.0 * std::f32::consts::PI * 420.0 * t).sin())
+                    let phase_mod = 6.0 * (2.0 * std::f32::consts::PI * 4.5 * t).sin();
+                    let f1 = 2.0 * std::f32::consts::PI * 165.0 * t + phase_mod;
+                    0.08 * (0.45 * f1.sin()
+                        + 0.30 * (2.0 * f1).sin()
+                        + 0.15 * (3.0 * f1).sin()
+                        + 0.10 * (5.0 * f1).sin())
                 } else {
                     0.0
                 };
@@ -4750,7 +4960,8 @@ mod tests {
             aec3.process_10ms(&mic, Some(&far), &mut aec_out);
             let prob = denoiser.process_10ms(NoiseSuppressionMode::Balanced, &aec_out, &mut ns_out);
             agc2.process_10ms(&ns_out, &mut leveled, true);
-            let (cnt, _, _) = gate.process_10ms_aura(&leveled, prob, -42.0, true, None, false, &mut gate_out);
+            let (cnt, _, _) =
+                gate.process_10ms_aura(&leveled, prob, -42.0, true, None, false, &mut gate_out);
             for g in gate_out.iter().take(cnt) {
                 encode_accum.extend_from_slice(g);
             }
@@ -4784,6 +4995,43 @@ mod tests {
         assert!(
             max_step <= 3.0,
             "Steady speech 100ms window gain step must stay <= 3.0 dB (no pumping); got {max_step:.2} dB"
+        );
+    }
+
+    #[test]
+    fn rx_min_floor_tracker_bypasses_clean_and_engages_on_noisy_peer() {
+        let mut tracker = RxMinFloorTracker::new();
+        let speech_frame = [0.08f32; VOICE_FRAME_10MS]; // ~ -21.9 dBFS
+        let clean_dip = [0.0005f32; VOICE_FRAME_10MS]; // ~ -66.0 dBFS hangover/closure dip
+        let noisy_floor = [0.02f32; VOICE_FRAME_10MS]; // ~ -34.0 dBFS constant fan floor
+
+        // Clean/Aura TX peer: speech bursts with brief inter-word clean dips stay at wet = 0.0
+        for i in 0..300 {
+            let f = if i % 40 == 39 {
+                &clean_dip
+            } else {
+                &speech_frame
+            };
+            let wet = tracker.push_10ms_and_wet(f, false);
+            assert_eq!(
+                wet, 0.0,
+                "Clean/Aura peer must bypass RX double-denoising at frame {i}"
+            );
+        }
+
+        // Raw uncleaned peer with constant -34 dBFS fan floor smoothly ramps wet to 1.0
+        let mut final_wet = 0.0;
+        for i in 0..320 {
+            let f = if i % 5 == 0 {
+                &noisy_floor
+            } else {
+                &speech_frame
+            };
+            final_wet = tracker.push_10ms_and_wet(f, false);
+        }
+        assert!(
+            final_wet >= 0.99,
+            "Raw noisy peer should engage RX denoiser cleanly; got wet={final_wet}"
         );
     }
 }

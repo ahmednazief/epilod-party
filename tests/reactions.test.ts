@@ -86,6 +86,17 @@ test("PRESET_REACTIONS includes scared emoji 😱, search finds cinema/scary emo
   const cinemaHits = reactions.filterEmojiCatalog("popcorn", "cinema");
   assert.equal(cinemaHits.some((item) => item.emoji === "🍿"), true);
 
+  // Full catalog size, uniqueness, pistol 🔫, flags, and Arabic keyword search
+  assert.ok(reactions.EMOJI_CATALOG.length >= 400, `Expected >=400 emojis, got ${reactions.EMOJI_CATALOG.length}`);
+  const uniqueSet = new Set(reactions.EMOJI_CATALOG.map((item) => item.emoji));
+  assert.equal(uniqueSet.size, reactions.EMOJI_CATALOG.length, "EMOJI_CATALOG must not contain duplicate emojis");
+  assert.equal(reactions.filterEmojiCatalog("gun", "all").some((item) => item.emoji === "🔫"), true);
+  assert.equal(reactions.filterEmojiCatalog("مسدس", "all").some((item) => item.emoji === "🔫"), true);
+  assert.equal(reactions.filterEmojiCatalog("مصر", "all").some((item) => item.emoji === "🇪🇬"), true);
+  assert.equal(reactions.filterEmojiCatalog("خرزة", "all").some((item) => item.emoji === "🧿"), true);
+  assert.equal(reactions.isValidReactionEmoji("🔫"), true);
+  assert.equal(reactions.isValidReactionEmoji("🇪🇬"), true);
+
   const app = appStore.useAppStore.getState();
   assert.equal(app.reactionsEnabled, true);
   app.setReactionsEnabled(false);

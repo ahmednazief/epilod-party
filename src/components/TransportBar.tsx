@@ -643,6 +643,7 @@ export const TransportBar = memo(function TransportBar({
   const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
@@ -655,6 +656,7 @@ export const TransportBar = memo(function TransportBar({
     muted: voiceMuted,
     deafened: voiceDeafened,
     localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
     speakingPeers: voiceSpeakingPeers,
     roster: voiceRoster,

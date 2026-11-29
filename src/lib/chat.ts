@@ -359,10 +359,11 @@ export type ChatTextToken =
   | { type: "text"; value: string }
   | { type: "timestamp"; label: string; secs: number }
   | { type: "mention"; username: string }
-  | { type: "url"; href: string; label: string };
+  | { type: "url"; href: string; label: string }
+  | { type: "spoiler"; value: string };
 
 const INLINE_SEGMENT_RE =
-  /(https?:\/\/[^\s<>"']+|(?:\b\d{1,2}:[0-5]\d:[0-5]\d\b|\b\d{1,2}:[0-5]\d\b)|(?:^|(?<=\s))@[A-Za-z0-9_.-]{2,24}\b)/g;
+  /(https?:\/\/[^\s<>"']+|(?:\b\d{1,2}:[0-5]\d:[0-5]\d\b|\b\d{1,2}:[0-5]\d\b)|(?:^|(?<=\s))@[A-Za-z0-9_.-]{2,24}\b|\|\|[^\n]+?\|\|)/g;
 
 export function parseChatTokens(text: string): ChatTextToken[] {
   if (!text) return [];
@@ -383,6 +384,8 @@ export function parseChatTokens(text: string): ChatTextToken[] {
       if (trailing) {
         out.push({ type: "text", value: trailing });
       }
+    } else if (raw.startsWith("||") && raw.endsWith("||") && raw.length > 4) {
+      out.push({ type: "spoiler", value: raw.slice(2, -2) });
     } else if (raw.startsWith("@")) {
       out.push({ type: "mention", username: raw.slice(1) });
     } else {
@@ -403,7 +406,8 @@ export function parseChatTokens(text: string): ChatTextToken[] {
   return out;
 }
 
-const PURE_EMOJI_SEGMENT_RE = /^\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*$/u;
+const PURE_EMOJI_SEGMENT_RE =
+  /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)$/u;
 
 const PEER_NAME_TINTS = [
   "text-[#C4B5FD]", // lavender

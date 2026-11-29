@@ -55,6 +55,22 @@ body,
   background-color: #0c0d11;
 }
 
+::selection {
+  background-color: rgba(167, 139, 250, 0.38);
+  color: #ffffff;
+}
+
+input::selection {
+  background-color: rgba(167, 139, 250, 0.46);
+  color: #ffffff;
+}
+
+button:focus-visible,
+[role="switch"]:focus-visible {
+  outline: 1.5px solid rgba(221, 214, 254, 0.65);
+  outline-offset: 2px;
+}
+
 body[data-tauri="true"],
 body[data-tauri="false"] {
   background-color: #0c0d11;

@@ -133,6 +133,7 @@ export interface VoiceLevelPayload {
   db: number;
   speechProb: number;
   gateOpen: boolean;
+  speaking?: boolean;
 }
 
 export interface VoiceLocalStatePayload {

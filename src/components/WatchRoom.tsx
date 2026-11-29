@@ -3,10 +3,12 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppChevronIcon,
+  AppCloseIcon,
   AppDownloadIcon,
   AppFolderIcon,
   AppKeyboardIcon,
   AppMicIcon,
+  AppPlusIcon,
   AppRepeatIcon,
   AppSeasonFolderIcon,
   AppSparkleIcon,
@@ -82,6 +84,7 @@ import {
   mpvLoadStreamUrl,
   mpvResize,
   mpvSeek,
+  mpvSetAudioDelay,
   mpvSetAudioTrack,
   mpvSetDialogueBoost,
   mpvSetPause,
@@ -131,11 +134,19 @@ import {
 } from "../lib/mpv";
 import { classifyMpvEnd } from "../lib/playbackEnd";
 import {
+  resolveAutoOpenPartyMedia,
+  updatePeerFileObservations,
+  type PeerFileObservation,
+} from "../lib/fileMismatch";
+import {
   autoEnableEmbeddedSubtitle,
   detectAndSyncLoopWrap,
   ensureSubtitlesOn,
   handleLoopPlaybackAtEof,
   handlePeerDisconnected,
+  isPeerLiveOnDirectMedia,
+  PEER_RECONNECT_GRACE_MS,
+  PEER_RECONNECT_LIVE_MEDIA_GRACE_MS,
   resetAutoSubtitleState,
   runWithHiddenMpvSurface,
   seekPlaybackRelative,
@@ -150,6 +161,8 @@ import {
 } from "../lib/playerActions";
 import { checkDropDuringDialog, handlePlayerCrashSync } from "../lib/playerLifecycle";
 import { resetMpvPlaybackDefaults } from "../lib/playbackReset";
+import { loadSavedAudioDelayForFile } from "../lib/audioDelay";
+import { captureResumeThumbnail } from "../lib/thumbnails";
 import {
   formatDisplayMediaTitle,
   matchPeerEpisodeInPlaylist,
@@ -182,6 +195,8 @@ import {
   formatPlayBlockedFeedback,
   getNotReadyPeers,
   getPlayBlockState,
+  isPeerStillPresentInRoom,
+  normalizePeerBaseKey,
   NOT_READY_TAG_PREFIX,
   PLAY_BLOCKED_TAG,
   peerDisconnectedTag,
@@ -189,6 +204,7 @@ import {
   shouldAutoReadyOnFileLoad,
 } from "../lib/syncReady";
 import { shouldResetSpeedForSync, canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
+import { sanitizeSyncStatusMessage } from "../lib/syncStatusDisplay";
 import {
   buildAudioTrackOptions,
   buildSubTrackOptions,
@@ -227,6 +243,8 @@ import {
   onSyncChatTyping,
   onSyncIntroSkipVote,
   onSyncPeerAvatar,
+  onSyncPollCreate,
+  onSyncPollVote,
   onSyncSubtitleShared,
   onSyncRoomControl,
   onSyncRoomRerolled,
@@ -288,6 +306,7 @@ import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
+import { usePollStore } from "../store/usePollStore";
 import {
   buildIntroSegmentKey,
   getEffectiveIntroSegments,
@@ -484,6 +503,7 @@ export function WatchRoom() {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const openSettings = useAppStore((s) => s.openSettings);
   const miniMode = useAppStore((s) => s.miniMode);
+  const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
   const startWhenAllReady = useAppStore((s) => s.startWhenAllReady);
   const lowPowerMode = useAppStore((s) => s.lowPowerMode);
   const skipIntroEnabled = useAppStore((s) => s.skipIntroMode !== "off");
@@ -608,6 +628,7 @@ export function WatchRoom() {
   const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
@@ -628,7 +649,12 @@ export function WatchRoom() {
     voiceStreamStatus !== "micBusy" &&
     voiceStreamStatus !== "reconnecting" &&
     voiceStreamStatus !== "permissionDenied";
-  const localVoiceSpeaking = voiceJoined && !voiceMuted && voiceGateOpen && voiceCaptureHealthy;
+  const localVoiceSpeaking =
+    voiceJoined &&
+    !voiceMuted &&
+    !voiceDeafened &&
+    (voiceLocalSpeaking ?? voiceGateOpen) &&
+    voiceCaptureHealthy;
 
   useEffect(() => {
     void voiceSetMoviePlaying(loaded && !paused).catch(() => undefined);
@@ -693,6 +719,9 @@ export function WatchRoom() {
   const autoLoadedPathRef = useRef<string | null>(null);
   const justAdvancedFromPathRef = useRef<string | null>(null);
   const recentLocalSwitchesRef = useRef<RecentEpisodeSwitch[]>([]);
+  const lastManualMediaOpenAtRef = useRef<number | null>(null);
+  const peerFileObservationsRef = useRef<Map<string, PeerFileObservation>>(new Map());
+  const handledAutoOpenKeysRef = useRef<Set<string>>(new Set());
   const recentFollowTimestampsRef = useRef<number[]>([]);
   const pendingPairedSubRef = useRef<{ videoPath: string; subPath: string } | null>(null);
   const loadSubtitlePathRef = useRef<((path: string) => Promise<void>) | null>(null);
@@ -749,6 +778,9 @@ export function WatchRoom() {
       fileName: appNow.selectedFileName,
       linkedRoomId,
     });
+    if (appNow.selectedFilePath && !useVoiceStore.getState().joined) {
+      void captureResumeThumbnail(appNow.selectedFilePath, pNow.positionSecs, key);
+    }
     lastResumeSaveAtRef.current = Date.now();
   }, []);
 
@@ -1457,9 +1489,12 @@ export function WatchRoom() {
   }, [selectEpisodeAtIndex]);
 
   const loadMediaInputs = useCallback(
-    async (paths: string[], options?: { append?: boolean }) => {
+    async (paths: string[], options?: { append?: boolean; autoOpened?: boolean }) => {
       const clean = paths.map((p) => p.trim()).filter(Boolean);
       if (clean.length === 0) return;
+      if (!options?.autoOpened) {
+        lastManualMediaOpenAtRef.current = Date.now();
+      }
       let scan: Awaited<ReturnType<typeof scanMediaPaths>>;
       try {
         scan = await scanMediaPaths(clean);
@@ -1603,6 +1638,61 @@ export function WatchRoom() {
     },
     [loadMediaInputs, pushNote],
   );
+
+  const playQueuedEntry = useCallback(
+    async (entryId?: string) => {
+      const pStore = usePlaylistStore.getState();
+      let target = null;
+      if (entryId) {
+        target = pStore.queue.find((q) => q.id === entryId) ?? null;
+        if (target) pStore.removeFromQueue(entryId);
+      } else {
+        target = pStore.shiftQueue();
+      }
+      if (!target) return;
+      await loadVideoPath(target.path);
+    },
+    [loadVideoPath],
+  );
+
+  const handleAddToQueue = useCallback(async () => {
+    if (!isDesktop()) {
+      pushNote("warn", "File dialog requires the Windows desktop app.");
+      return;
+    }
+    if (dialogOpenRef.current) return;
+    dialogOpenRef.current = true;
+    let picked: string[] = [];
+    try {
+      picked = await runWithHiddenMpvSurface(mpvStartedRef.current, async () => {
+        const chosen = await open({
+          multiple: true,
+          title: "Add Video File(s) to Queue",
+          filters: [
+            {
+              name: "Video Files",
+              extensions: ["mkv", "mp4", "ts", "m2ts", "avi", "webm", "flv", "wmv", "ogv", "3gp", "*"],
+            },
+          ],
+        });
+        return Array.isArray(chosen)
+          ? chosen
+          : typeof chosen === "string" && chosen
+            ? [chosen]
+            : [];
+      });
+    } finally {
+      dialogOpenRef.current = false;
+    }
+    if (picked.length > 0) {
+      const added = usePlaylistStore.getState().enqueueFiles(
+        picked.map((p) => ({ path: p, fileName: getFileDisplayName(p) })),
+      );
+      if (added > 0) {
+        pushNote("info", `Added ${added} file${added === 1 ? "" : "s"} to Up Next queue.`);
+      }
+    }
+  }, [pushNote, runWithHiddenMpvSurface]);
 
   const handleChooseSeasonFolder = useCallback(async () => {
     if (!isDesktop()) {
@@ -2088,6 +2178,7 @@ export function WatchRoom() {
     let active = true;
     const unlisteners: Array<() => void> = [];
     const peerNotReadyPauseTimers = new Set<number>();
+    const pendingPeerLeftTimers = new Map<string, { timerId: number; peerName: string }>();
     let blockedVoiceTimer: number | null = null;
     let blockedVoiceNotified = false;
     let reconnectingVoiceTimer: number | null = null;
@@ -2159,7 +2250,19 @@ export function WatchRoom() {
             if (active) setSeekSettledTick((t) => t + 1);
           }),
           onMpvDuration((duration) => {
-            if (active) usePlayerStore.getState().setDurationSecs(duration);
+            if (!active) return;
+            const p = usePlayerStore.getState();
+            p.setDurationSecs(duration);
+            if (duration > 0 && Math.abs(p.audioDelaySecs) < 0.001) {
+              const saved = loadSavedAudioDelayForFile(
+                useAppStore.getState().selectedFileName,
+                duration,
+              );
+              if (Math.abs(saved) >= 0.001) {
+                p.setAudioDelaySecs(saved);
+                safeMpvCall(mpvSetAudioDelay(saved), "restoreAudioDelay");
+              }
+            }
           }),
           onMpvPaused((paused) => {
             if (active) usePlayerStore.getState().setPaused(paused);
@@ -2243,6 +2346,18 @@ export function WatchRoom() {
                 const nextEp = playlist.items[eofCheck.nextIndex];
                 pushNote("info", `Up next: ${nextEp.episodeBadge ?? nextEp.cleanTitle}`);
                 void selectEpisodeAtIndexRef.current?.(eofCheck.nextIndex, "autoNext");
+              } else if (
+                playlist.queue.length > 0 &&
+                !lockNow.lockedForLocalUser &&
+                !loadInFlightRef.current &&
+                eofHandledLoadGenRef.current !== loadGenRef.current
+              ) {
+                const nextQ = playlist.shiftQueue();
+                if (nextQ) {
+                  eofHandledLoadGenRef.current = loadGenRef.current;
+                  pushNote("info", `Up next from queue: ${nextQ.fileName}`);
+                  void loadVideoPath(nextQ.path);
+                }
               }
             } else if (decision.kind === "error") {
               mpvStartedRef.current = false;
@@ -2343,6 +2458,10 @@ export function WatchRoom() {
               }
             } else {
               useNotificationStore.getState().dismissByTagPrefix(NOT_READY_TAG_PREFIX);
+              for (const pending of pendingPeerLeftTimers.values()) {
+                window.clearTimeout(pending.timerId);
+              }
+              pendingPeerLeftTimers.clear();
             }
             syncDisconnectTrackerRef.current.onStatus(
               status,
@@ -2377,6 +2496,12 @@ export function WatchRoom() {
               effUser,
             );
             const noteStore = useNotificationStore.getState();
+            for (const [baseKey, pending] of pendingPeerLeftTimers.entries()) {
+              if (isPeerStillPresentInRoom(pending.peerName, list, effUser)) {
+                window.clearTimeout(pending.timerId);
+                pendingPeerLeftTimers.delete(baseKey);
+              }
+            }
             for (const p of list) {
               noteStore.dismissByTag(peerDisconnectedTag(p.username));
             }
@@ -2404,7 +2529,7 @@ export function WatchRoom() {
           onSyncPeerNotReady(({ username: peerName, manual }) => {
             if (!active) return;
             const notice = formatPeerNotReadyNotice(peerName);
-            pushNote("warn", notice, 5500, peerNotReadyTag(peerName));
+            pushNote("warn", notice, 5500, peerNotReadyTag(peerName), undefined, peerName);
             const pState = usePlayerStore.getState();
             pState.flashFeedback(`${peerName.trim() || "Someone"} is not ready`);
 
@@ -2446,10 +2571,41 @@ export function WatchRoom() {
           }),
           onSyncPeerLeft(({ username: peerName }) => {
             if (!active) return;
-            handlePeerDisconnected(peerName);
-            if (useAppStore.getState().osdEnabled && usePlayerStore.getState().loaded) {
-              safeMpvCall(mpvShowOsdText(`${peerName} left`), "osd:peerLeft");
+            const cleanPeer = peerName.trim();
+            if (!cleanPeer || cleanPeer.startsWith("__ep_peek_")) return;
+            const syncNow = useSyncStore.getState();
+            const effSelf = resolveEffectiveUsername(
+              syncNow.status,
+              useAppStore.getState().username,
+            );
+            const baseKey = normalizePeerBaseKey(cleanPeer);
+            if (!baseKey || baseKey === normalizePeerBaseKey(effSelf)) return;
+            if (isPeerStillPresentInRoom(cleanPeer, syncNow.participants, effSelf)) {
+              return;
             }
+            const prevTimer = pendingPeerLeftTimers.get(baseKey);
+            if (prevTimer) {
+              window.clearTimeout(prevTimer.timerId);
+              pendingPeerLeftTimers.delete(baseKey);
+            }
+            const graceMs = isPeerLiveOnDirectMedia(cleanPeer)
+              ? PEER_RECONNECT_LIVE_MEDIA_GRACE_MS
+              : PEER_RECONNECT_GRACE_MS;
+            const timerId = window.setTimeout(() => {
+              pendingPeerLeftTimers.delete(baseKey);
+              if (!active || !useAppStore.getState().roomCode) return;
+              const sAfter = useSyncStore.getState();
+              if (sAfter.status.state !== "connected") return;
+              const selfAfter = resolveEffectiveUsername(
+                sAfter.status,
+                useAppStore.getState().username,
+              );
+              if (isPeerStillPresentInRoom(cleanPeer, sAfter.participants, selfAfter)) {
+                return;
+              }
+              handlePeerDisconnected(cleanPeer);
+            }, graceMs);
+            pendingPeerLeftTimers.set(baseKey, { timerId, peerName: cleanPeer });
           }),
           onSyncPlayBlocked(({ usernames }) => {
             if (!active) return;
@@ -2462,7 +2618,8 @@ export function WatchRoom() {
           }),
           onSyncError((msg) => {
             if (!active) return;
-            useSyncStore.getState().setLastError(msg);
+            const cleanMsg = sanitizeSyncStatusMessage(msg);
+            useSyncStore.getState().setLastError(cleanMsg);
             if (/password|auth/i.test(msg)) {
               const appNow = useAppStore.getState();
               if (appNow.roomCode) {
@@ -2474,7 +2631,7 @@ export function WatchRoom() {
                 useRecentRoomsStore.getState().setEncryptedPassword(roomId, undefined);
               }
             }
-            pushNote("error", msg);
+            pushNote("error", cleanMsg);
           }),
           onSyncServerOverride((setBy) => {
             if (!active) return;
@@ -2651,6 +2808,32 @@ export function WatchRoom() {
             if (!active) return;
             useAppStore.getState().setPeerAvatar(peerAv.username, peerAv.avatarId);
           }),
+          onSyncPollCreate((poll) => {
+            if (!active) return;
+            usePollStore.getState().createOrReceivePoll(poll);
+            const chatOpenNow = useChatStore.getState().chatOpen;
+            const effUserNow = resolveEffectiveUsername(
+              useSyncStore.getState().status,
+              useAppStore.getState().username,
+            );
+            if (!chatOpenNow && poll.creator.trim().toLowerCase() !== effUserNow.trim().toLowerCase()) {
+              pushNote(
+                "info",
+                `Poll from ${poll.creator}: ${poll.question}`,
+                5000,
+                "chat-poll",
+                {
+                  label: "Open Chat",
+                  onClick: () => setChatSidebarOpenSmooth(true),
+                },
+                poll.creator,
+              );
+            }
+          }),
+          onSyncPollVote((pv) => {
+            if (!active) return;
+            usePollStore.getState().castOrReceiveVote(pv.pollId, pv.username, pv.optionIdx);
+          }),
           onSyncChatImageMeta((meta) => {
             if (!active) return;
             const chatStore = useChatStore.getState();
@@ -2766,17 +2949,24 @@ export function WatchRoom() {
                   playSoundCue("peerVoiceJoined", { moviePlaying: moviePlayingNow });
                   if (nowMs - lastVoiceInviteToastAtRef.current > 12000) {
                     lastVoiceInviteToastAtRef.current = nowMs;
-                    pushNote("info", `${user} started voice chat`, 8000, "voice-peer-started", {
-                      label: "Join",
-                      onClick: () => {
-                        void joinVoiceSession().then((outcome) => {
-                          if (outcome === "needsBtConfirm") {
-                            setSideTab("room");
-                            setPanelOpen(true);
-                          }
-                        });
+                    pushNote(
+                      "info",
+                      `${user} started voice chat`,
+                      8000,
+                      "voice-peer-started",
+                      {
+                        label: "Join",
+                        onClick: () => {
+                          void joinVoiceSession().then((outcome) => {
+                            if (outcome === "needsBtConfirm") {
+                              setSideTab("room");
+                              setPanelOpen(true);
+                            }
+                          });
+                        },
                       },
-                    });
+                      user,
+                    );
                   }
                 }
               }
@@ -2832,7 +3022,9 @@ export function WatchRoom() {
           }),
           onVoiceLevel((lvl) => {
             if (!active) return;
-            useVoiceStore.getState().setLocalLevel(lvl.db, lvl.speechProb, lvl.gateOpen);
+            useVoiceStore
+              .getState()
+              .setLocalLevel(lvl.db, lvl.speechProb, lvl.gateOpen, lvl.speaking);
           }),
           onVoiceLocalState((st) => {
             if (!active) return;
@@ -2957,6 +3149,10 @@ export function WatchRoom() {
         window.clearTimeout(timerId);
       }
       peerNotReadyPauseTimers.clear();
+      for (const pending of pendingPeerLeftTimers.values()) {
+        window.clearTimeout(pending.timerId);
+      }
+      pendingPeerLeftTimers.clear();
       unlisteners.forEach((fn) => fn());
     };
   }, [hideChrome, pushNote, toggleFullscreen]);
@@ -3080,6 +3276,24 @@ export function WatchRoom() {
       safeMpvCall(mpvSetVisible(true), "mpvSetVisible");
     }
   }, [videoSurfacePaused, playerError, loaded, restoreLiveMpvSurfaceAfterPause]);
+
+  useEffect(() => {
+    const q = usePlaylistStore.getState().queue;
+    if (q.length === 0 || !isDesktop()) return;
+    let active = true;
+    const paths = q.map((item) => item.path);
+    void checkLocalFilesExist(paths).then((exists) => {
+      if (!active || exists.length !== paths.length) return;
+      const keep = new Set<string>();
+      for (let i = 0; i < paths.length; i += 1) {
+        if (exists[i]) keep.add(paths[i].trim().toLowerCase());
+      }
+      usePlaylistStore.getState().pruneMissingQueuePaths(keep);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Wake/auto-hide cinema chrome & allow Escape to close floating popover
   useEffect(() => {
@@ -3259,9 +3473,13 @@ export function WatchRoom() {
   useEffect(() => {
     soundTrackerRef.current.reset();
     syncDisconnectTrackerRef.current.reset();
+    peerFileObservationsRef.current.clear();
+    handledAutoOpenKeysRef.current.clear();
     return () => {
       soundTrackerRef.current.reset();
       syncDisconnectTrackerRef.current.reset();
+      peerFileObservationsRef.current.clear();
+      handledAutoOpenKeysRef.current.clear();
     };
   }, [roomCode]);
 
@@ -3540,21 +3758,104 @@ export function WatchRoom() {
   const fileMismatch = usePartyFileMismatch();
 
   const handleOpenLocalMatch = useCallback(
-    async (candidate: LocalMatchCandidate) => {
+    async (candidate: LocalMatchCandidate, options?: { autoOpened?: boolean }) => {
       try {
         const existsList = await checkLocalFilesExist([candidate.path]);
         if (isDesktop() && !existsList[0]) {
           fileMismatch.refreshLocalMatches();
-          pushNote("warn", "That file was moved or deleted — refreshing local matches.");
+          if (!options?.autoOpened) {
+            pushNote("warn", "That file was moved or deleted — refreshing local matches.");
+          }
           return;
         }
-        await loadMediaInputs([candidate.path]);
+        await loadMediaInputs([candidate.path], { autoOpened: options?.autoOpened });
       } catch (err) {
         pushNote("error", formatUserError(err, "Could not open matched video."));
       }
     },
     [fileMismatch, loadMediaInputs, pushNote],
   );
+
+  const autoOpenDecision = useMemo(() => {
+    const syncConnectedForAuto = syncStatus.state === "connected";
+    const effUserForAuto = resolveEffectiveUsername(syncStatus, username);
+    if (syncConnectedForAuto) {
+      peerFileObservationsRef.current = updatePeerFileObservations(
+        peerFileObservationsRef.current,
+        participants,
+        effUserForAuto,
+        Date.now(),
+      );
+    }
+    const lockForAuto = getControllerLockState(
+      syncConnectedForAuto,
+      participants,
+      effUserForAuto,
+      roomControl,
+    );
+    const lastSwitchAt =
+      recentLocalSwitchesRef.current.length > 0
+        ? recentLocalSwitchesRef.current[recentLocalSwitchesRef.current.length - 1].atMs
+        : null;
+    const latestManualAt = Math.max(
+      lastManualMediaOpenAtRef.current ?? 0,
+      lastSwitchAt ?? 0,
+    );
+    const lastLocalManualOpenAtMs = latestManualAt > 0 ? latestManualAt : null;
+
+    return resolveAutoOpenPartyMedia({
+      mode: partyAutoOpenMedia,
+      syncConnected: syncConnectedForAuto,
+      loadInFlight: loadingMedia || loadInFlightRef.current,
+      mismatch: fileMismatch.mismatch,
+      localMatches: fileMismatch.localMatches,
+      searchingLocalMatches: fileMismatch.searchingLocalMatches,
+      participants,
+      localUsername: effUserForAuto,
+      hostControlActive: lockForAuto.hostControlActive,
+      localIsController: lockForAuto.localIsController,
+      controllers: lockForAuto.controllers,
+      peerFileObservations: peerFileObservationsRef.current,
+      handledAutoOpenKeys: handledAutoOpenKeysRef.current,
+      lastLocalManualOpenAtMs,
+    });
+  }, [
+    fileMismatch.localMatches,
+    fileMismatch.mismatch,
+    fileMismatch.searchingLocalMatches,
+    loadingMedia,
+    participants,
+    partyAutoOpenMedia,
+    roomControl,
+    syncStatus,
+    username,
+  ]);
+
+  useEffect(() => {
+    if (syncStatus.state !== "connected") {
+      peerFileObservationsRef.current.clear();
+      return;
+    }
+    if (autoOpenDecision.action === "openPlaylist") {
+      handledAutoOpenKeysRef.current.add(autoOpenDecision.autoOpenKey);
+      pushNote(
+        "info",
+        `Opened “${autoOpenDecision.title}” automatically to sync with ${autoOpenDecision.leaderUsername}.`,
+        4500,
+        "party:auto-open",
+      );
+      void switchToPartyEpisode(autoOpenDecision.index, "follow");
+    } else if (autoOpenDecision.action === "openLocalMatch") {
+      handledAutoOpenKeysRef.current.add(autoOpenDecision.autoOpenKey);
+      pushNote(
+        "info",
+        `Opened “${autoOpenDecision.title}” automatically to sync with ${autoOpenDecision.leaderUsername}.`,
+        4500,
+        "party:auto-open",
+      );
+      void handleOpenLocalMatch(autoOpenDecision.candidate, { autoOpened: true });
+    }
+  }, [autoOpenDecision, handleOpenLocalMatch, pushNote, switchToPartyEpisode, syncStatus.state]);
 
   useEffect(() => {
     if (miniMode) {
@@ -3796,7 +4097,8 @@ export function WatchRoom() {
     !alignMode &&
     !settingsOpen &&
     !shortcutsOpen &&
-    !fileMismatch.dismissed
+    !fileMismatch.dismissed &&
+    !autoOpenDecision.suppressBanner
       ? fileMismatch.mismatch
       : null;
 
@@ -3811,12 +4113,6 @@ export function WatchRoom() {
       ? { tab: sideTab, pos: popoverPos }
       : null;
 
-  // Auto-close the duplicate bottom Watch Party popover when Party Lounge opens
-  useEffect(() => {
-    if (chatSidebarOpen && panelOpen && sideTab === "room") {
-      setPanelOpen(false);
-    }
-  }, [chatSidebarOpen, panelOpen, sideTab]);
   const popover = usePresencePayload(activePopover, 200);
   const seekCuePresence = usePresencePayload(seekCue, 240);
   const micCuePresence = usePresencePayload(micCue, 220);
@@ -3842,7 +4138,7 @@ export function WatchRoom() {
   });
   const activeFloatingIntro = activeFloatingIntroKey !== "";
   const ratingBarActive = useRatingStore(
-    (s) => outroRatingEnabled && s.open && Boolean(s.activeKey),
+    (s) => (outroRatingEnabled || s.manualOpen) && s.open && Boolean(s.activeKey),
   );
   const activeOutroWindow = usePlayerStore((s) => {
     if (!loaded || !outroNextEnabled || !hasFolderEpisodes || introLockedNow || popover.mounted) {
@@ -4191,6 +4487,12 @@ export function WatchRoom() {
       label: "Add Episode Files…",
       icon: <MenuAddFileIcon size={14} />,
       onSelect: () => void handleChooseFile(true),
+    },
+    {
+      id: "add-to-queue",
+      label: "Add File(s) to Queue…",
+      icon: <AppPlusIcon size={14} />,
+      onSelect: () => void handleAddToQueue(),
     },
   ];
 
@@ -4896,6 +5198,12 @@ export function WatchRoom() {
             })();
           }}
         />
+        <FloatingReactionsOverlay
+          enabled={Boolean(roomCode) && reactionsEnabled}
+          chromeVisible={showFloatingCapsule}
+          localUsername={effectiveUserNow}
+          dockOpen={popover.mounted && popover.value?.tab === "reactions"}
+        />
         {showVideoBackdrop && !panelOpen && (
           <div
             className={`absolute inset-0 z-10 ${
@@ -4941,8 +5249,8 @@ export function WatchRoom() {
           }}
           className={`${
             popover.value.tab === "reactions"
-              ? "pointer-events-none fixed z-40 select-none overflow-visible"
-              : "ep-glass-capsule ep-capsule-morph fixed z-40 select-none"
+              ? "pointer-events-none fixed z-[44] select-none overflow-visible"
+              : "ep-glass-capsule ep-capsule-morph fixed z-[44] select-none"
           } ${
             popover.exiting
               ? "ep-popover-bloom-out pointer-events-none"
@@ -4987,6 +5295,8 @@ export function WatchRoom() {
                   onSelectEpisode={(idx) => void selectEpisodeAtIndex(idx)}
                   onOpenSeasonFolder={() => void handleChooseSeasonFolder()}
                   onAddEpisodes={() => void handleChooseFile(true)}
+                  onPlayQueueItem={(id) => void playQueuedEntry(id)}
+                  onAddToQueue={() => void handleAddToQueue()}
                   onClose={() => setPanelOpen(false)}
                 />
               )}
@@ -5004,13 +5314,6 @@ export function WatchRoom() {
           wakeChrome();
           setChatSidebarOpenSmooth(true);
         }}
-      />
-
-      <FloatingReactionsOverlay
-        enabled={Boolean(roomCode) && reactionsEnabled}
-        chromeVisible={showFloatingCapsule}
-        localUsername={effectiveUserNow}
-        dockOpen={popover.mounted && popover.value?.tab === "reactions"}
       />
 
       <SkipIntroOverlay
@@ -5151,7 +5454,7 @@ export function WatchRoom() {
           role="dialog"
           aria-label="Open Stream URL"
           onClick={() => setStreamModalOpen(false)}
-          className="fixed inset-0 z-[85] bg-black/68 flex items-center justify-center p-4 anim-pop-in"
+          className="fixed inset-0 z-[85] ep-modal-backdrop flex items-center justify-center p-4 anim-backdrop-in"
         >
           <form
             onSubmit={(e) => {
@@ -5159,7 +5462,7 @@ export function WatchRoom() {
               void handleLoadStreamUrl();
             }}
             onClick={(e) => e.stopPropagation()}
-            className="ep-glass-sheet w-full max-w-md rounded-2xl p-4 space-y-3"
+            className="ep-glass-sheet w-full max-w-md rounded-2xl p-4 space-y-3 anim-modal-in"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -5172,9 +5475,9 @@ export function WatchRoom() {
                 type="button"
                 onClick={() => setStreamModalOpen(false)}
                 aria-label="Close stream dialog"
-                className="h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
               >
-                <span className="text-xs">✕</span>
+                <AppCloseIcon size={14} />
               </button>
             </div>
             <input
@@ -5183,7 +5486,7 @@ export function WatchRoom() {
               value={streamUrlInput}
               onChange={(e) => setStreamUrlInput(e.target.value)}
               placeholder="https://cdn.example.com/video.mp4"
-              className="w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white placeholder:text-muted/65 focus:outline-none focus:border-accent-soft/60"
+              className="ep-glass-input w-full h-10 px-3.5 rounded-xl text-sm text-primary placeholder:text-muted focus:outline-none"
             />
             {streamUrlError && (
               <p className="text-[11px] text-bad leading-snug">{streamUrlError}</p>

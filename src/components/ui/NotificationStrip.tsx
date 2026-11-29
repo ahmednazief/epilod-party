@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AppCloseIcon } from "./AppIcons";
+import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
+import { resolvePeerNameTint } from "../../lib/chat";
+import { resolveEffectiveUsername } from "../../lib/syncController";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
+import { useAppStore } from "../../store/useAppStore";
 import {
   useNotificationStore,
   type NotificationItem,
   type NotificationKind,
 } from "../../store/useNotificationStore";
+import { useSyncStore } from "../../store/useSyncStore";
 
 const KIND_STYLES: Record<NotificationKind, string> = {
   info: "text-primary",
@@ -30,6 +35,11 @@ export function NotificationStrip({
 }: NotificationStripProps = {}) {
   const items = useNotificationStore((s) => s.items);
   const dismiss = useNotificationStore((s) => s.dismiss);
+  const username = useAppStore((s) => s.username);
+  const localAvatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
+  const syncStatus = useSyncStore((s) => s.status);
+  const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
   const [entries, setEntries] = useState<RenderedNotification[]>(() =>
     items.map((item) => ({ item, exiting: false })),
   );
@@ -106,19 +116,57 @@ export function NotificationStrip({
             }`
       }
     >
-      {entries.map(({ item, exiting }) => (
-        <div
-          key={item.id}
-          role="status"
-          data-glass-region="true"
-          className={`${
-            exiting
-              ? "pointer-events-none anim-fade-slide-down"
-              : "pointer-events-auto anim-fade-slide-up"
-          } ep-glass-pill flex items-center justify-between gap-3 px-4 py-2 text-xs rounded-full ${KIND_STYLES[item.kind]}`}
-        >
-          <span className="truncate">{item.message}</span>
-          <div className="flex items-center gap-1.5 shrink-0">
+      {entries.map(({ item, exiting }) => {
+        const inferredPeer =
+          item.peerUsername ??
+          (item.tag?.startsWith("peer-left:")
+            ? item.tag.slice("peer-left:".length)
+            : item.tag?.startsWith("not-ready:")
+              ? item.tag.slice("not-ready:".length)
+              : undefined);
+        const peerName = inferredPeer?.trim() || undefined;
+        const peerAvatar = peerName
+          ? resolvePeerAvatarId(peerName, effectiveUsername, localAvatarId, peerAvatars)
+          : null;
+        const peerTint = peerName ? resolvePeerNameTint(peerName) : "";
+        const nameIdx = peerName
+          ? item.message.toLowerCase().indexOf(peerName.toLowerCase())
+          : -1;
+
+        return (
+          <div
+            key={item.id}
+            role="status"
+            data-glass-region="true"
+            className={`${
+              exiting
+                ? "pointer-events-none anim-fade-slide-down"
+                : "pointer-events-auto anim-fade-slide-up"
+            } ep-glass-pill flex items-center justify-between gap-2.5 px-3.5 py-1.5 text-xs rounded-full ${KIND_STYLES[item.kind]}`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {peerAvatar && (
+                <ProfileAvatar
+                  avatarId={peerAvatar}
+                  size={18}
+                  className="shrink-0 ring-1 ring-white/25"
+                />
+              )}
+              <span className="truncate">
+                {peerName && nameIdx !== -1 ? (
+                  <>
+                    {item.message.slice(0, nameIdx)}
+                    <span className={`font-semibold ${peerTint}`}>
+                      {item.message.slice(nameIdx, nameIdx + peerName.length)}
+                    </span>
+                    {item.message.slice(nameIdx + peerName.length)}
+                  </>
+                ) : (
+                  item.message
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
             {item.action && (
               <button
                 type="button"
@@ -140,9 +188,10 @@ export function NotificationStrip({
             >
               <AppCloseIcon size={12} />
             </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

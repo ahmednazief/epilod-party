@@ -204,11 +204,12 @@ mod windows_app {
     use crate::syncplay::{LocalFileMeta, SyncCommand, SyncController};
     use epilod_core::logging::{LogLevel, LogsSnapshot, RingLogger};
     use epilod_core::mpv_ipc::{
-        loadfile_cmd, set_aid_cmd, set_aspect_mode_cmds, set_dialogue_boost_cmd, set_loop_cmd,
-        set_mute_cmd, set_pause_cmd, set_secondary_sub_delay_cmd, set_secondary_sub_pos_cmd,
-        set_secondary_sub_track_cmd, set_sid_cmd, set_speed_cmd, set_sub_delay_cmd,
-        set_sub_style_cmds_with_bold, set_video_margin_left_cmd, set_video_margin_right_cmd,
-        set_volume_cmd, show_osd_text_cmd, sub_add_cmd_with_title, sub_remove_cmd,
+        loadfile_cmd, set_aid_cmd, set_aspect_mode_cmds, set_audio_delay_cmd,
+        set_dialogue_boost_cmd, set_loop_cmd, set_mute_cmd, set_pause_cmd,
+        set_secondary_sub_delay_cmd, set_secondary_sub_pos_cmd, set_secondary_sub_track_cmd,
+        set_sid_cmd, set_speed_cmd, set_sub_delay_cmd, set_sub_style_cmds_with_bold,
+        set_video_margin_left_cmd, set_video_margin_right_cmd, set_volume_cmd, show_osd_text_cmd,
+        sub_add_cmd_with_title, sub_remove_cmd,
     };
     use epilod_core::p2p::{
         sanitize_chat_id, sanitize_shared_subtitle_ext, sanitize_shared_subtitle_name,
@@ -748,6 +749,15 @@ mod windows_app {
     async fn mpv_set_sub_delay(state: State<'_, AppState>, delay_secs: f64) -> Result<(), String> {
         let req = state.mpv.next_request_id();
         state.mpv.send_command(set_sub_delay_cmd(req, delay_secs))
+    }
+
+    #[tauri::command]
+    async fn mpv_set_audio_delay(
+        state: State<'_, AppState>,
+        delay_secs: f64,
+    ) -> Result<(), String> {
+        let req = state.mpv.next_request_id();
+        state.mpv.send_command(set_audio_delay_cmd(req, delay_secs))
     }
 
     #[tauri::command]
@@ -1432,6 +1442,47 @@ mod windows_app {
             .ok_or_else(|| "Invalid rating key.".to_string())?;
         let clean_avatar = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));
         state.sync.send_rating_vote(clean_key, score, clean_avatar);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_poll_create(
+        state: State<'_, AppState>,
+        id: String,
+        question: String,
+        options: Vec<String>,
+        ttl_secs: Option<u16>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_poll_create", 6, Duration::from_secs(15))?;
+        let encoded =
+            epilod_core::p2p::encode_epp_poll_create(&epilod_core::p2p::PollCreatePacket {
+                id: id.clone(),
+                question,
+                options,
+                ttl_secs: ttl_secs.unwrap_or(30),
+            })
+            .ok_or_else(|| "Invalid poll parameters.".to_string())?;
+        state
+            .sync
+            .send_chat(format!("poll-{id}"), encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_poll_vote(
+        state: State<'_, AppState>,
+        poll_id: String,
+        option_idx: u8,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_poll_vote", 20, Duration::from_secs(5))?;
+        let encoded = epilod_core::p2p::encode_epq_poll_vote(&epilod_core::p2p::PollVotePacket {
+            poll_id: poll_id.clone(),
+            option_idx,
+        })
+        .ok_or_else(|| "Invalid poll vote.".to_string())?;
+        state
+            .sync
+            .send_chat(format!("pv-{poll_id}"), encoded, String::new(), None);
         Ok(())
     }
 
@@ -2168,6 +2219,35 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn capture_resume_thumbnail(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        path: String,
+        position_secs: f64,
+        key: String,
+    ) -> Result<Option<String>, String> {
+        let opts = state.network_policy.options();
+        state
+            .thumbnails
+            .capture_resume_frame(&app, &path, position_secs, &key, opts)
+            .await
+    }
+
+    #[tauri::command]
+    async fn get_resume_thumbnail(key: String) -> Result<Option<String>, String> {
+        tokio::task::spawn_blocking(move || crate::thumbnails::read_resume_thumbnail_data_url(&key))
+            .await
+            .map_err(|e| format!("Failed reading resume thumbnail: {e}"))
+    }
+
+    #[tauri::command]
+    async fn delete_resume_thumbnail(key: String) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || crate::thumbnails::delete_resume_thumbnail_file(&key))
+            .await
+            .map_err(|e| format!("Failed deleting resume thumbnail: {e}"))
+    }
+
+    #[tauri::command]
     async fn storage_read_all_domains() -> Result<std::collections::HashMap<String, String>, String>
     {
         tokio::task::spawn_blocking(|| {
@@ -2867,6 +2947,7 @@ mod windows_app {
                 mpv_remove_subtitle,
                 mpv_set_sub_style,
                 mpv_set_sub_delay,
+                mpv_set_audio_delay,
                 mpv_set_audio_track,
                 mpv_set_sub_track,
                 mpv_set_secondary_sub_track,
@@ -2905,6 +2986,8 @@ mod windows_app {
                 sync_run_p2p_auto_align,
                 sync_send_reaction,
                 sync_send_rating_vote,
+                sync_send_poll_create,
+                sync_send_poll_vote,
                 sync_send_avatar_presence,
                 sync_send_chat,
                 sync_send_chat_edit,
@@ -2923,6 +3006,9 @@ mod windows_app {
                 generate_seekbar_thumbnails,
                 cancel_seekbar_thumbnails,
                 clear_thumbnail_cache,
+                capture_resume_thumbnail,
+                get_resume_thumbnail,
+                delete_resume_thumbnail,
                 storage_read_all_domains,
                 storage_write_domain,
                 storage_get_stats,

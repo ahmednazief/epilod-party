@@ -34,6 +34,7 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.server",
   "ep.hideViewers",
   "ep.hashFilenames",
+  "ep.partyAutoOpenMedia",
   "ep.autoFixFileMismatch",
   "ep.rememberPlaybackPosition",
   "ep.trackWatchedEpisodes",

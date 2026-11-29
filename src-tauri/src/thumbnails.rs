@@ -175,8 +175,30 @@ pub fn prune_thumbnail_cache(dir: &Path, max_bytes: u64) -> u64 {
     freed
 }
 
+pub fn resume_thumbnail_dir() -> Option<PathBuf> {
+    thumbnail_cache_dir().map(|d| d.join("resume"))
+}
+
+pub fn resume_thumbnail_key_hash(key: &str) -> String {
+    let norm = key.trim().to_ascii_lowercase();
+    sha256_hex(&format!("resume-thumb-v1:{norm}"))
+}
+
+pub fn resume_thumbnail_path(key: &str) -> Option<PathBuf> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    resume_thumbnail_dir().map(|d| d.join(format!("{}.jpg", resume_thumbnail_key_hash(trimmed))))
+}
+
 pub fn clear_all_thumbnail_cache(dir: &Path) -> u64 {
-    prune_thumbnail_cache(dir, 0)
+    let mut freed = prune_thumbnail_cache(dir, 0);
+    let resume_dir = dir.join("resume");
+    if resume_dir.is_dir() {
+        freed = freed.saturating_add(prune_thumbnail_cache(&resume_dir, 0));
+    }
+    freed
 }
 
 /// Deletes sprites whose last use (mtime, refreshed on every cache hit) is older than `max_idle`.
@@ -377,6 +399,116 @@ impl ThumbnailController {
             frame_count: plan.frame_count,
         }))
     }
+
+    pub async fn capture_resume_frame(
+        &self,
+        app: &AppHandle,
+        path: &str,
+        position_secs: f64,
+        key: &str,
+        opts: LocalPathOptions,
+    ) -> Result<Option<String>, String> {
+        let Some(target_path) = resume_thumbnail_path(key) else {
+            return Ok(None);
+        };
+        let validated =
+            validate_existing_local_file_with_options(path, opts).map_err(|e| e.to_string())?;
+        let validated_str = validated.to_string_lossy();
+        let Some(ffmpeg_exe) = crate::mpv::process::resolve_ffmpeg_exe(app) else {
+            return Ok(None);
+        };
+        if let Some(parent) = target_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        let pos = if position_secs.is_finite() && position_secs > 1.0 {
+            position_secs
+        } else {
+            1.0
+        };
+        let tmp_path = target_path.with_extension(format!("{}.tmp.jpg", std::process::id()));
+
+        let mut cmd = Command::new(&ffmpeg_exe);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-ss",
+            &format!("{pos:.2}"),
+            "-i",
+            validated_str.as_ref(),
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:180:force_original_aspect_ratio=increase,crop=320:180",
+            "-q:v",
+            "8",
+        ])
+        .arg(&tmp_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => return Ok(None),
+        };
+        if let Some(pid) = child.id() {
+            crate::job_object::assign_pid_to_kill_job(pid);
+        }
+
+        let timed = tokio::time::timeout(Duration::from_secs(15), child.wait()).await;
+        match timed {
+            Ok(Ok(status)) if status.success() => {}
+            _ => {
+                let _ = child.kill().await;
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(None);
+            }
+        }
+
+        let bytes = match std::fs::read(&tmp_path) {
+            Ok(b) if !b.is_empty() => b,
+            _ => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(None);
+            }
+        };
+        let _ = std::fs::rename(&tmp_path, &target_path);
+        if let Some(dir) = resume_thumbnail_dir() {
+            prune_thumbnail_cache(&dir, 8 * 1024 * 1024);
+        }
+        Ok(Some(format!(
+            "data:image/jpeg;base64,{}",
+            encode_base64_std(&bytes)
+        )))
+    }
+}
+
+pub fn read_resume_thumbnail_data_url(key: &str) -> Option<String> {
+    let path = resume_thumbnail_path(key)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    touch_cache_file(&path);
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        encode_base64_std(&bytes)
+    ))
+}
+
+pub fn delete_resume_thumbnail_file(key: &str) {
+    if let Some(path) = resume_thumbnail_path(key) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -457,5 +589,13 @@ mod tests {
         assert!(!dir.join("a.jpg").exists());
         assert!(dir.join("b.jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_thumbnail_key_normalizes_and_rejects_empty() {
+        assert!(resume_thumbnail_path("   ").is_none());
+        let a = resume_thumbnail_key_hash("Movie.A.mkv::5400");
+        let b = resume_thumbnail_key_hash("  movie.a.mkv::5400 ");
+        assert_eq!(a, b);
     }
 }

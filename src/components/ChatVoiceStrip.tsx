@@ -53,6 +53,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
 }: ChatVoiceStripProps) {
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const openSettings = useAppStore((s) => s.openSettings);
 
@@ -72,6 +73,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
@@ -133,6 +135,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     muted: voiceMuted,
     deafened: voiceDeafened,
     localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
   });
 
@@ -346,6 +349,41 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     190,
   );
 
+  const [renderedVoiceMembers, setRenderedVoiceMembers] = useState<
+    Array<{ entry: (typeof voiceMembers)[number]; exiting: boolean }>
+  >(() => voiceMembers.map((entry) => ({ entry, exiting: false })));
+
+  useEffect(() => {
+    const activeKeys = new Set(voiceMembers.map((m) => m.meta.peerKey));
+    setRenderedVoiceMembers((prev) => {
+      const next: Array<{ entry: (typeof voiceMembers)[number]; exiting: boolean }> = [];
+      for (const item of prev) {
+        if (activeKeys.has(item.entry.meta.peerKey)) {
+          const fresh = voiceMembers.find((m) => m.meta.peerKey === item.entry.meta.peerKey)!;
+          next.push({ entry: fresh, exiting: false });
+        } else if (!item.exiting) {
+          next.push({ entry: item.entry, exiting: true });
+        } else {
+          next.push(item);
+        }
+      }
+      for (const m of voiceMembers) {
+        if (!prev.some((item) => item.entry.meta.peerKey === m.meta.peerKey)) {
+          next.push({ entry: m, exiting: false });
+        }
+      }
+      return next;
+    });
+  }, [voiceMembers]);
+
+  useEffect(() => {
+    if (!renderedVoiceMembers.some((m) => m.exiting)) return;
+    const timer = window.setTimeout(() => {
+      setRenderedVoiceMembers((prev) => prev.filter((m) => !m.exiting));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [renderedVoiceMembers]);
+
   if (!syncConnected) return null;
 
   const stripMode = !voiceEnabled ? "disabled" : !voiceJoined ? "lobby" : "joined";
@@ -440,7 +478,12 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       {voiceMembers.slice(0, 2).map(({ participant: p, meta }) => (
                         <PresenceAvatar
                           key={p.username}
-                          avatarId={resolvePeerAvatarId(p.username, effectiveUsername, avatarId)}
+                          avatarId={resolvePeerAvatarId(
+                            p.username,
+                            effectiveUsername,
+                            avatarId,
+                            peerAvatars,
+                          )}
                           size={20}
                           speaking={meta.peerSpeaking && !meta.peerLocallyMuted}
                           status={meta.voiceEntry?.deafened || meta.voiceEntry?.muted ? "muted" : "none"}
@@ -539,14 +582,19 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 }`}
               >
                 <div className="min-w-0 flex items-center gap-2">
-                  {!expanded && !hideParticipants && voiceMembers.length > 0 ? (
+                  {!expanded && !hideParticipants && renderedVoiceMembers.length > 0 ? (
                     <div className="flex items-center gap-2 shrink-0">
-                      {voiceMembers.slice(0, 2).map(({ participant: p, meta }) => (
+                      {renderedVoiceMembers.slice(0, 2).map(({ entry: { participant: p, meta }, exiting }) => (
                         <PresenceAvatar
                           key={p.username}
-                          avatarId={resolvePeerAvatarId(p.username, effectiveUsername, avatarId)}
+                          avatarId={resolvePeerAvatarId(
+                            p.username,
+                            effectiveUsername,
+                            avatarId,
+                            peerAvatars,
+                          )}
                           size={20}
-                          speaking={meta.peerSpeaking && !meta.peerLocallyMuted}
+                          speaking={!exiting && meta.peerSpeaking && !meta.peerLocallyMuted}
                           status={
                             meta.isSelf && !voiceCaptureHealthy
                               ? "alert"
@@ -554,7 +602,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                 ? "muted"
                                 : "none"
                           }
-                          className="ep-voice-avatar-pop"
+                          className={exiting ? "ep-voice-avatar-out pointer-events-none" : "ep-voice-avatar-pop"}
                           avatarClassName="ring-1 ring-[#0b0a14]"
                         />
                       ))}
@@ -617,13 +665,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             {/* Expandable Accordion: Discord-style Tile Grid for small rooms, clean list for larger rooms */}
             <AnimatedCollapse open={expanded} durationMs={320} variant="liquid">
               <div className="pt-0.5 space-y-2">
-                {!hideParticipants && voiceMembers.length > 0 && (
-                  voiceMembers.length <= 4 ? (
+                {!hideParticipants && renderedVoiceMembers.length > 0 && (
+                  renderedVoiceMembers.length <= 4 ? (
                     <div className="grid grid-cols-2 gap-2.5 px-0.5 py-1">
-                      {voiceMembers.map(({ participant: p, meta }, idx) => {
+                      {renderedVoiceMembers.map(({ entry: { participant: p, meta }, exiting }, idx) => {
                         const isMenuOpen =
                           memberMenuCoords?.peerKey === meta.peerKey && openMemberUser === meta.peerKey;
-                        const isTileSpeaking = meta.peerSpeaking && !meta.peerLocallyMuted;
+                        const isTileSpeaking = !exiting && meta.peerSpeaking && !meta.peerLocallyMuted;
                         const isTileMuted = Boolean(
                           meta.voiceEntry?.deafened || meta.voiceEntry?.muted || meta.peerLocallyMuted,
                         );
@@ -631,6 +679,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                           p.username,
                           effectiveUsername,
                           avatarId,
+                          peerAvatars,
                         );
                         const tileAccentRgb = resolveAvatarAccentRgb(tileAvatarId);
 
@@ -638,26 +687,28 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                           <div
                             key={p.username}
                             ref={(el) => {
-                              if (meta.hasMemberActions) {
+                              if (meta.hasMemberActions && !exiting) {
                                 memberAnchorRefs.current[meta.peerKey] = el;
                               }
                             }}
                             onClick={() => {
-                              if (!meta.hasMemberActions) return;
+                              if (!meta.hasMemberActions || exiting) return;
                               toggleMemberMenu(meta.peerKey);
                             }}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
-                              if (!meta.hasMemberActions) return;
+                              if (!meta.hasMemberActions || exiting) return;
                               toggleMemberMenu(meta.peerKey);
                             }}
                             style={{
-                              animationDelay: `${Math.min(idx, 5) * 30}ms`,
+                              animationDelay: exiting ? "0ms" : `${Math.min(idx, 5) * 30}ms`,
                               "--ep-tile-accent": tileAccentRgb,
                             } as CSSProperties}
                             data-speaking={isTileSpeaking ? "true" : "false"}
-                            className={`ep-voice-row-in ep-voice-tile group relative rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
+                            className={`${
+                              exiting ? "ep-voice-row-out pointer-events-none" : "ep-voice-row-in"
+                            } ep-voice-tile group relative rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
                               meta.hasMemberActions ? "cursor-pointer" : ""
                             }`}
                           >
@@ -777,7 +828,12 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <PresenceAvatar
-                              avatarId={resolvePeerAvatarId(p.username, effectiveUsername, avatarId)}
+                              avatarId={resolvePeerAvatarId(
+                                p.username,
+                                effectiveUsername,
+                                avatarId,
+                                peerAvatars,
+                              )}
                               size={24}
                               speaking={meta.peerSpeaking && !meta.peerLocallyMuted}
                               status={
@@ -912,6 +968,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           exiting={activeMenuPayload.exiting}
           effectiveUsername={effectiveUsername}
           avatarId={avatarId}
+          peerAvatars={peerAvatars}
           voiceEnabled={voiceEnabled}
           busyAdminUser={busyAdminUser}
           onTogglePeerAdmin={(u, grant) => void handleTogglePeerAdmin(u, grant)}

@@ -90,6 +90,7 @@ export function usePartyFileMismatch(): {
 
   const username = useAppStore((s) => s.username);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
+  const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
   const autoFixFileMismatch = useAppStore((s) => s.autoFixFileMismatch);
   const loaded = usePlayerStore((s) => s.loaded);
   const hasDuration = usePlayerStore((s) => s.durationSecs > 0);
@@ -154,14 +155,22 @@ export function usePartyFileMismatch(): {
       return;
     }
 
-    const delayMs =
-      rawMismatch?.kind === "notOpenOnPc" ? 80 : loaded && !hasDuration ? 750 : 300;
+    const fastAutoOpen =
+      partyAutoOpenMedia === "auto" &&
+      (rawMismatch?.kind === "notOpenOnPc" || rawMismatch?.kind === "differentFile");
+    const delayMs = fastAutoOpen
+      ? 80
+      : rawMismatch?.kind === "notOpenOnPc"
+        ? 80
+        : loaded && !hasDuration
+          ? 750
+          : 300;
     const timer = window.setTimeout(() => {
       setSettledMismatch(latestRawRef.current);
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [rawSig, loaded, hasDuration, settledMismatch?.signature]);
+  }, [rawSig, loaded, hasDuration, partyAutoOpenMedia, settledMismatch?.signature]);
 
   useEffect(() => {
     if (!rawSig && dismissedMismatchSig !== null) {
@@ -229,6 +238,7 @@ export function usePartyFileMismatch(): {
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
 
   const [localMatches, setLocalMatches] = useState<LocalMatchCandidate[]>([]);
+  const [resolvedCacheKey, setResolvedCacheKey] = useState<string | null>(null);
   const [searchingLocalMatches, setSearchingLocalMatches] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const consumedRefreshNonceRef = useRef(0);
@@ -262,31 +272,38 @@ export function usePartyFileMismatch(): {
     };
   }, [seriesMap, recentRooms, customLibraryFolders]);
 
+  const activeCacheKey = useMemo(() => {
+    if (!targetPeerFileName) return null;
+    const durBucket =
+      typeof targetPeerDurationSecs === "number" && Number.isFinite(targetPeerDurationSecs)
+        ? Math.round(targetPeerDurationSecs)
+        : 0;
+    return `${targetPeerFileName.toLowerCase()}|${durBucket}|${searchFolders.rootsSig}`;
+  }, [targetPeerFileName, targetPeerDurationSecs, searchFolders.rootsSig]);
+
   useEffect(() => {
-    if (!targetPeerFileName) {
+    if (!targetPeerFileName || !activeCacheKey) {
       searchGenRef.current += 1;
       setLocalMatches([]);
+      setResolvedCacheKey(null);
       setSearchingLocalMatches(false);
       return;
     }
 
     const gen = ++searchGenRef.current;
-    const durBucket =
-      typeof targetPeerDurationSecs === "number" && Number.isFinite(targetPeerDurationSecs)
-        ? Math.round(targetPeerDurationSecs)
-        : 0;
-    const cacheKey = `${targetPeerFileName.toLowerCase()}|${durBucket}|${searchFolders.rootsSig}`;
+    const cacheKey = activeCacheKey;
     const forceRefresh = refreshNonce > consumedRefreshNonceRef.current;
     consumedRefreshNonceRef.current = refreshNonce;
 
     if (!forceRefresh && localMatchCache.has(cacheKey)) {
       setLocalMatches(localMatchCache.get(cacheKey)!);
+      setResolvedCacheKey(cacheKey);
       setSearchingLocalMatches(false);
       return;
     }
 
     setSearchingLocalMatches(true);
-    const searchDebounceMs = isNotOpenOnPc ? 80 : 450;
+    const searchDebounceMs = isNotOpenOnPc || partyAutoOpenMedia === "auto" ? 60 : 450;
     const timer = window.setTimeout(() => {
       void fetchDeduplicatedLocalMatches(
         cacheKey,
@@ -300,10 +317,12 @@ export function usePartyFileMismatch(): {
         .then((matches) => {
           if (searchGenRef.current !== gen) return;
           setLocalMatches(matches);
+          setResolvedCacheKey(cacheKey);
         })
         .catch(() => {
           if (searchGenRef.current !== gen) return;
           setLocalMatches([]);
+          setResolvedCacheKey(cacheKey);
         })
         .finally(() => {
           if (searchGenRef.current === gen) {
@@ -315,10 +334,19 @@ export function usePartyFileMismatch(): {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [targetPeerFileName, targetPeerDurationSecs, isNotOpenOnPc, searchFolders, refreshNonce]);
+  }, [
+    targetPeerFileName,
+    activeCacheKey,
+    targetPeerDurationSecs,
+    isNotOpenOnPc,
+    partyAutoOpenMedia,
+    searchFolders,
+    refreshNonce,
+  ]);
 
   const refreshLocalMatches = useCallback(() => {
     clearLocalMatchCache();
+    setResolvedCacheKey(null);
     setRefreshNonce((n) => n + 1);
   }, []);
 
@@ -331,6 +359,15 @@ export function usePartyFileMismatch(): {
     isAutoFixedActive ||
     (Boolean(settledMismatch) && dismissedMismatchSig === settledMismatch?.signature);
 
+  const effectiveLocalMatches =
+    !isAutoFixedActive && activeCacheKey && resolvedCacheKey === activeCacheKey
+      ? localMatches
+      : [];
+  const effectiveSearchingLocalMatches =
+    !isAutoFixedActive &&
+    Boolean(activeCacheKey) &&
+    (searchingLocalMatches || resolvedCacheKey !== activeCacheKey);
+
   return {
     mismatch: isAutoFixedActive ? null : settledMismatch,
     dismissed,
@@ -339,8 +376,8 @@ export function usePartyFileMismatch(): {
         setDismissedMismatchSig(settledMismatch.signature);
       }
     },
-    localMatches: isAutoFixedActive ? [] : localMatches,
-    searchingLocalMatches,
+    localMatches: effectiveLocalMatches,
+    searchingLocalMatches: effectiveSearchingLocalMatches,
     refreshLocalMatches,
   };
 }

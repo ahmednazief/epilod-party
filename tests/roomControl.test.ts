@@ -10,16 +10,20 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 async function loadModules<T = Record<string, any>>(entryRelPath: string): Promise<T> {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-ctrl-test-"));
-  const outFile = path.join(outDir, "bundle.mjs");
-  buildSync({
-    entryPoints: [path.join(REPO_ROOT, entryRelPath)],
-    outfile: outFile,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-  });
-  return (await import(pathToFileURL(outFile).href)) as T;
+  try {
+    const outFile = path.join(outDir, "bundle.mjs");
+    buildSync({
+      entryPoints: [path.join(REPO_ROOT, entryRelPath)],
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+    });
+    return (await import(pathToFileURL(outFile).href)) as T;
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 }
 
 test("getControllerLockState respects Epilod host-only lock, admin grants, and revoke", async () => {
@@ -116,25 +120,26 @@ test("getControllerLockState respects Epilod host-only lock, admin grants, and r
 
 test("useAppStore and useSyncStore manage hostOnlyRoom and roomControl lifecycles cleanly", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-ctrl-stores-"));
-  const outFile = path.join(outDir, "stores.mjs");
-  buildSync({
-    stdin: {
-      contents: `export { useAppStore } from "./src/store/useAppStore.ts"; export { useSyncStore } from "./src/store/useSyncStore.ts";`,
-      resolveDir: REPO_ROOT,
-      loader: "ts",
-    },
-    outfile: outFile,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-  });
-  const { useAppStore, useSyncStore } = (await import(pathToFileURL(outFile).href)) as {
-    useAppStore: typeof import("../src/store/useAppStore")["useAppStore"];
-    useSyncStore: typeof import("../src/store/useSyncStore")["useSyncStore"];
-  };
+  try {
+    const outFile = path.join(outDir, "stores.mjs");
+    buildSync({
+      stdin: {
+        contents: `export { useAppStore } from "./src/store/useAppStore.ts"; export { useSyncStore } from "./src/store/useSyncStore.ts";`,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+    });
+    const { useAppStore, useSyncStore } = (await import(pathToFileURL(outFile).href)) as {
+      useAppStore: typeof import("../src/store/useAppStore")["useAppStore"];
+      useSyncStore: typeof import("../src/store/useSyncStore")["useSyncStore"];
+    };
 
-  assert.equal(useAppStore.getState().hostOnlyRoom, false);
+    assert.equal(useAppStore.getState().hostOnlyRoom, false);
   useAppStore.getState().enterRoom("482915", false, true);
   assert.equal(useAppStore.getState().screen, "room");
   assert.equal(useAppStore.getState().roomCode, "482915");
@@ -170,4 +175,7 @@ test("useAppStore and useSyncStore manage hostOnlyRoom and roomControl lifecycle
   // Literal room names never enter claim-on-create mode
   useAppStore.getState().enterRoom("MovieNight", true, false, true);
   assert.equal(useAppStore.getState().creatingRoom, false);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });

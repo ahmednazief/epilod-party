@@ -31,7 +31,9 @@ import {
   formatPeerDisconnectedFeedback,
   formatPeerDisconnectedNotice,
   getPlayBlockState,
+  isPeerStillPresentInRoom,
   LOCAL_DISCONNECT_TAG,
+  normalizePeerBaseKey,
   PLAY_BLOCKED_TAG,
   peerDisconnectedTag,
   peerNotReadyTag,
@@ -97,6 +99,7 @@ export async function runWithHiddenMpvSurface<T>(
 }
 import { buildSubStyleParams, useSubtitleStore } from "../store/useSubtitleStore";
 import { useSyncStore } from "../store/useSyncStore";
+import { useVoiceStore } from "../store/useVoiceStore";
 
 export interface AudioActionDeps {
   mpvSetMute?: (muted: boolean) => Promise<void>;
@@ -810,20 +813,60 @@ export function toggleReadyStatus(): void {
   }
 }
 
+export const PEER_RECONNECT_GRACE_MS = 4000;
+export const PEER_RECONNECT_LIVE_MEDIA_GRACE_MS = 6500;
+
+/**
+ * Returns true if the peer still has an active direct/relayed UDP voice or P2P media session,
+ * indicating a transient WebSocket reconnect rather than an actual room departure.
+ */
+export function isPeerLiveOnDirectMedia(peerName: string): boolean {
+  const baseKey = normalizePeerBaseKey(peerName);
+  if (!baseKey) return false;
+  const voiceRoster = useVoiceStore.getState().roster;
+  const inLiveVoice = voiceRoster.some(
+    (r) =>
+      normalizePeerBaseKey(r.username) === baseKey &&
+      r.inVoice &&
+      r.transport !== "blocked" &&
+      r.transport !== "unavailable",
+  );
+  if (inLiveVoice) return true;
+
+  const p2pPeers = useSyncStore.getState().p2pStatus?.peers ?? [];
+  return p2pPeers.some(
+    (p) =>
+      normalizePeerBaseKey(p.username) === baseKey &&
+      (p.transport === "directLan" || p.transport === "directWan"),
+  );
+}
+
 /**
  * Pause playback automatically when a peer disconnects from the Watch Party
- * (unless playback is locked to a remaining controller) and notify the room.
+ * (unless playback is locked to a remaining controller or the peer is still in the room)
+ * and notify the room.
  */
 export function handlePeerDisconnected(peerName: string): boolean {
-  const cleanName = peerName.trim() || "Someone";
-  const noteStore = useNotificationStore.getState();
-  noteStore.dismissByTag(peerNotReadyTag(cleanName));
+  const cleanName = peerName.trim();
+  if (!cleanName || cleanName.startsWith("__ep_peek_")) {
+    return false;
+  }
 
   const player = usePlayerStore.getState();
   const sync = useSyncStore.getState();
   const app = useAppStore.getState();
   const connected = sync.status.state === "connected";
   const effectiveUsername = resolveEffectiveUsername(sync.status, app.username);
+  if (normalizePeerBaseKey(cleanName) === normalizePeerBaseKey(effectiveUsername)) {
+    return false;
+  }
+  if (isPeerStillPresentInRoom(cleanName, sync.participants, effectiveUsername)) {
+    return false;
+  }
+
+  const noteStore = useNotificationStore.getState();
+  noteStore.dismissByTag(peerNotReadyTag(cleanName));
+
   const ctrlLock = getControllerLockState(
     connected,
     sync.participants,
@@ -841,6 +884,8 @@ export function handlePeerDisconnected(peerName: string): boolean {
     formatPeerDisconnectedNotice(cleanName, shouldPause),
     shouldPause ? 5500 : 4500,
     peerDisconnectedTag(cleanName),
+    undefined,
+    cleanName,
   );
   if (player.loaded) {
     player.flashFeedback(formatPeerDisconnectedFeedback(cleanName, shouldPause));
@@ -850,8 +895,8 @@ export function handlePeerDisconnected(peerName: string): boolean {
 
 /**
  * Tracks Syncplay connection outages so unexpected disconnects (`reconnecting` / `error`)
- * pause active Watch Party playback once per outage without fighting intentional solo mode
- * or spamming across retry ticks.
+ * pause active Watch Party playback once per outage without fighting intentional solo mode,
+ * sub-second `attempt 1` reconnect blips, or spamming across retry ticks.
  */
 export class SyncDisconnectTracker {
   private outageHandled = false;
@@ -880,6 +925,11 @@ export class SyncDisconnectTracker {
     }
 
     if (status.state === "connecting") {
+      return false;
+    }
+
+    // Allow the first fast reconnect attempt (~500ms) to complete silently without pausing the film.
+    if (status.state === "reconnecting" && status.attempt < 2) {
       return false;
     }
 

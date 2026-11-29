@@ -382,6 +382,10 @@ export async function mpvSetSubDelay(delaySecs: number): Promise<void> {
   await safeInvoke("mpv_set_sub_delay", { delaySecs });
 }
 
+export async function mpvSetAudioDelay(delaySecs: number): Promise<void> {
+  await safeInvoke("mpv_set_audio_delay", { delaySecs });
+}
+
 export async function mpvSetAudioTrack(aid: number | null): Promise<void> {
   await safeInvoke("mpv_set_audio_track", { aid });
 }

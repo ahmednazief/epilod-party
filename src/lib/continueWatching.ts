@@ -21,6 +21,7 @@ export interface ContinueWatchingItem {
   relatedSeriesKeys?: string[];
   resumeKey?: string;
   resumeEntry?: ResumeEntry;
+  thumbKey?: string;
   linkedRoom?: RecentRoomEntry;
 }
 
@@ -153,6 +154,7 @@ export function buildContinueWatchingItems(
       updatedAt: Math.max(entry.updatedAt, activeResume?.entry.updatedAt ?? 0),
       seriesEntry: entry,
       relatedSeriesKeys: [entry.seriesKey],
+      thumbKey: activeResume?.key,
       linkedRoom,
     };
 
@@ -203,6 +205,7 @@ export function buildContinueWatchingItems(
       updatedAt: entry.updatedAt,
       resumeKey,
       resumeEntry: entry,
+      thumbKey: resumeKey,
       linkedRoom,
     });
   }

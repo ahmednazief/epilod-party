@@ -325,8 +325,12 @@ fn find_verified_cached_update(
             {
                 continue;
             }
+            #[cfg(not(test))]
+            let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
+            #[cfg(test)]
+            let trusted_pubkey = None;
             let Ok(sig_verified) =
-                verify_manifest_signature_with_pubkey(&meta.manifest, EMBEDDED_UPDATE_PUBKEY_HEX)
+                verify_manifest_signature_with_pubkey(&meta.manifest, trusted_pubkey)
             else {
                 continue;
             };

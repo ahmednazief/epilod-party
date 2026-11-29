@@ -10,16 +10,20 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 async function loadModules<T = Record<string, any>>(entryRelPath: string): Promise<T> {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-sync-test-"));
-  const outFile = path.join(outDir, "bundle.mjs");
-  buildSync({
-    entryPoints: [path.join(REPO_ROOT, entryRelPath)],
-    outfile: outFile,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-  });
-  return (await import(pathToFileURL(outFile).href)) as T;
+  try {
+    const outFile = path.join(outDir, "bundle.mjs");
+    buildSync({
+      entryPoints: [path.join(REPO_ROOT, entryRelPath)],
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+    });
+    return (await import(pathToFileURL(outFile).href)) as T;
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 }
 
 test("computeRoomSyncHealth detects drift, ignores self and mismatched files, and flags error states", async () => {

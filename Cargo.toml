@@ -16,9 +16,6 @@ panic = "abort"
 strip = true
 
 # Keep neural voice denoising, FFTs, AEC3, and resampling at full SIMD speed in release builds.
-[profile.release.package.dfn3_rs]
-opt-level = 3
-
 [profile.release.package.realfft]
 opt-level = 3
 

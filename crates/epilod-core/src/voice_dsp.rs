@@ -1,18 +1,14 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::time::Duration;
+use std::time::Instant;
 
-use dfn3_rs::{Denoiser as Dfn3Denoiser, Model as Dfn3Model, WEIGHTS_SIZE as DFN3_WEIGHTS_SIZE};
-
-#[repr(C, align(64))]
-struct AlignedAuraWeights([u8; DFN3_WEIGHTS_SIZE]);
-
-static EPILOD_AURA_WEIGHTS: AlignedAuraWeights =
-    AlignedAuraWeights(*include_bytes!("../weights/epilod_aura.bin"));
+use crate::dpdfnet_onnx::{
+    DecIcassp2022Onnx, DpdfModelVariant, DpdfNetOnnxEngine, GtcrnDereverbOnnx,
+    OnnxBackendPreference, SileroVadOnnx,
+};
 use sonora::config::{
     AdaptiveDigital as SonoraAdaptiveDigitalConfig, EchoCanceller as SonoraEchoCancellerConfig,
     FixedDigital as SonoraFixedDigitalConfig, GainController2 as SonoraGainController2Config,
-    MaxProcessingRate as SonoraMaxProcessingRate,
-    NoiseSuppression as SonoraNoiseSuppressionConfig,
+    MaxProcessingRate as SonoraMaxProcessingRate, NoiseSuppression as SonoraNoiseSuppressionConfig,
     NoiseSuppressionLevel as SonoraNoiseSuppressionLevel, Pipeline as SonoraPipelineConfig,
 };
 use sonora::{AudioProcessing, Config as SonoraConfig, StreamConfig as SonoraStreamConfig};
@@ -287,10 +283,13 @@ impl EchoCanceller for AdaptiveNlmsEchoCanceller {
     }
 }
 
-/// WebRTC AEC3 acoustic echo canceller backed by pure-Rust `sonora` (48 kHz mono, 10 ms frames).
+/// WebRTC AEC3 acoustic echo canceller backed by pure-Rust `sonora` (48 kHz mono, 10 ms frames),
+/// optionally paired with `DecIcassp2022Onnx` for nonlinear speaker echo & double-talk.
 pub struct WebRtcAec3Canceller {
     apm: AudioProcessing,
     render_scratch: [f32; VOICE_FRAME_10MS],
+    aec_scratch: [f32; VOICE_FRAME_10MS],
+    dec_aec: Option<Box<DecIcassp2022Onnx>>,
 }
 
 impl Default for WebRtcAec3Canceller {
@@ -317,6 +316,17 @@ impl WebRtcAec3Canceller {
         Self {
             apm: Self::build_apm(),
             render_scratch: [0.0; VOICE_FRAME_10MS],
+            aec_scratch: [0.0; VOICE_FRAME_10MS],
+            dec_aec: None,
+        }
+    }
+
+    pub fn new_with_neural_res() -> Self {
+        Self {
+            apm: Self::build_apm(),
+            render_scratch: [0.0; VOICE_FRAME_10MS],
+            aec_scratch: [0.0; VOICE_FRAME_10MS],
+            dec_aec: DecIcassp2022Onnx::new().ok().map(Box::new),
         }
     }
 
@@ -333,6 +343,10 @@ impl EchoCanceller for WebRtcAec3Canceller {
         ref_48k: Option<&[f32; VOICE_FRAME_10MS]>,
         out_48k: &mut [f32; VOICE_FRAME_10MS],
     ) {
+        if let Some(ref mut dec) = self.dec_aec {
+            dec.process_10ms(mic_48k, ref_48k, out_48k);
+            return;
+        }
         if let Some(far) = ref_48k {
             let _ = self
                 .apm
@@ -340,16 +354,22 @@ impl EchoCanceller for WebRtcAec3Canceller {
         }
         if self
             .apm
-            .process_capture_f32(&[mic_48k.as_slice()], &mut [&mut out_48k[..]])
+            .process_capture_f32(&[mic_48k.as_slice()], &mut [&mut self.aec_scratch[..]])
             .is_err()
         {
             out_48k.copy_from_slice(mic_48k);
+        } else {
+            out_48k.copy_from_slice(&self.aec_scratch);
         }
     }
 
     fn reset(&mut self) {
         self.apm = Self::build_apm();
         self.render_scratch.fill(0.0);
+        self.aec_scratch.fill(0.0);
+        if let Some(ref mut dec) = self.dec_aec {
+            dec.reset();
+        }
     }
 }
 
@@ -705,7 +725,13 @@ impl VoiceDenoiserOptions {
 /// - Stage B: Quiet-mic pre-leveled 48 kHz DeepFilterNet3 neural core (32 dB Balanced / 60 dB Strong)
 /// - Stage C: WebRTC 24 kHz Neural RNN-VAD fused with DFN3 LSNR + gentle silence-only floor smoother
 pub struct VoiceDenoiser {
-    dfn: Dfn3Denoiser,
+    dpdf_engine: Option<Box<DpdfNetOnnxEngine>>,
+    dpdf_variant: Option<DpdfModelVariant>,
+    dpdf_avg_us: f64,
+    dpdf_overbudget_streak: u16,
+    dpdf_cpu_throttled: bool,
+    gtcrn_dereverb: Option<Box<GtcrnDereverbOnnx>>,
+    silero_vad: Option<Box<SileroVadOnnx>>,
     aura_post_ns: Option<AudioProcessing>,
     rnn_vad: VoiceActivityDetectorWrapper,
     options: VoiceDenoiserOptions,
@@ -713,6 +739,7 @@ pub struct VoiceDenoiser {
     last_mode: NoiseSuppressionMode,
     stage_a_buf: [f32; VOICE_FRAME_10MS],
     in_scaled: [f32; VOICE_FRAME_10MS],
+    dereverb_scratch: [f32; VOICE_FRAME_10MS],
     out_scaled: [f32; VOICE_FRAME_10MS],
     post_ns_scratch: [f32; VOICE_FRAME_10MS],
     vad_pcm_buf: [f32; VOICE_FRAME_10MS],
@@ -735,32 +762,39 @@ impl VoiceDenoiser {
     const TARGET_INPUT_RMS: f32 = 0.075; // ~ -22.5 dBFS pre-leveling sweet spot for distant laptop mics
     const MAX_PRE_GAIN: f32 = 4.0; // +12 dB SNR-guarded lift for quiet mics without amplifying loud fans
     const SUBFRAME_LEN: usize = 120; // 2.5 ms @ 48 kHz
-    const BALANCED_ATTEN_LIMIT_DB: f32 = 28.0;
-    const STRONG_ATTEN_LIMIT_DB: f32 = 45.0; // Deep Krisp-class neural suppression while preserving low-SNR speech
-    const AURA_BALANCED_ATTEN_LIMIT_DB: f32 = 38.0;
-    const AURA_STRONG_ATTEN_LIMIT_DB: f32 = 52.0;
 
     pub fn new() -> Self {
         Self::with_options(VoiceDenoiserOptions::default())
     }
 
     pub fn new_aura() -> Self {
-        Self::with_options_and_aura(VoiceDenoiserOptions::default(), true)
+        Self::with_options_and_aura_cascade(VoiceDenoiserOptions::default(), true, true)
+    }
+
+    /// Always-on ONNX cleaner (`DPDFNet2` in Balanced / `DPDFNet8` in Strong + `Silero VAD`)
+    /// for incoming (RX) peer audio so noisy/unupdated friends are cleaned from syllable #1
+    /// even when their TX Gate suppresses silent packets.
+    pub fn new_aura_rx() -> Self {
+        Self::with_options_and_aura_cascade(VoiceDenoiserOptions::default(), true, false)
     }
 
     pub fn with_options(options: VoiceDenoiserOptions) -> Self {
-        Self::with_options_and_aura(options, false)
+        Self::with_options_and_aura_cascade(options, false, false)
+    }
+
+    pub fn with_options_and_aura(options: VoiceDenoiserOptions, use_aura_weights: bool) -> Self {
+        Self::with_options_and_aura_cascade(options, use_aura_weights, use_aura_weights)
     }
 
     fn aura_post_ns_config(mode: NoiseSuppressionMode) -> SonoraConfig {
         let ns_cfg = match mode {
             NoiseSuppressionMode::Off => None,
             NoiseSuppressionMode::Balanced => Some(SonoraNoiseSuppressionConfig {
-                level: SonoraNoiseSuppressionLevel::Low,
+                level: SonoraNoiseSuppressionLevel::High,
                 analyze_linear_aec_output_when_available: false,
             }),
             NoiseSuppressionMode::Strong => Some(SonoraNoiseSuppressionConfig {
-                level: SonoraNoiseSuppressionLevel::High,
+                level: SonoraNoiseSuppressionLevel::VeryHigh,
                 analyze_linear_aec_output_when_available: false,
             }),
         };
@@ -785,24 +819,34 @@ impl VoiceDenoiser {
             .build()
     }
 
-    pub fn with_options_and_aura(options: VoiceDenoiserOptions, use_aura_weights: bool) -> Self {
-        let mut dfn = if use_aura_weights {
-            let mut d = match Dfn3Model::from_bytes(&EPILOD_AURA_WEIGHTS.0) {
-                Ok(model) => Dfn3Denoiser::with_model(model),
-                Err(_) => Dfn3Denoiser::new(),
-            };
-            // Disable LSNR-based stage skipping so Aura never leaks raw noise at low SNR or quiet mics
-            d.set_thresholds(-100.0, 100.0, 100.0);
-            d
+    pub fn with_options_and_aura_cascade(
+        options: VoiceDenoiserOptions,
+        use_aura_weights: bool,
+        use_dereverb_specialist: bool,
+    ) -> Self {
+        let initial_variant = if use_aura_weights && use_dereverb_specialist {
+            DpdfModelVariant::DpdfNet8
         } else {
-            Dfn3Denoiser::new()
+            DpdfModelVariant::DpdfNet2
         };
-        dfn.set_attenuation_limit(if use_aura_weights {
-            Self::AURA_BALANCED_ATTEN_LIMIT_DB
+        let (dpdf_engine, dpdf_variant) =
+            match DpdfNetOnnxEngine::new(initial_variant, OnnxBackendPreference::CpuOnly) {
+                Ok(engine) => (Some(Box::new(engine)), Some(initial_variant)),
+                Err(_) => (None, None),
+            };
+        let gtcrn_dereverb = if use_aura_weights && use_dereverb_specialist {
+            GtcrnDereverbOnnx::new().ok().map(Box::new)
         } else {
-            Self::BALANCED_ATTEN_LIMIT_DB
-        });
-        let aura_post_ns = if use_aura_weights {
+            None
+        };
+        let silero_vad = if use_aura_weights {
+            SileroVadOnnx::new().ok().map(Box::new)
+        } else {
+            None
+        };
+        let has_dpdf = dpdf_engine.is_some();
+
+        let aura_post_ns = if !has_dpdf {
             Some(Self::build_aura_post_ns(NoiseSuppressionMode::Balanced))
         } else {
             None
@@ -812,7 +856,13 @@ impl VoiceDenoiser {
             VOICE_SAMPLE_RATE as i32,
         );
         Self {
-            dfn,
+            dpdf_engine,
+            dpdf_variant,
+            dpdf_avg_us: 0.0,
+            dpdf_overbudget_streak: 0,
+            dpdf_cpu_throttled: false,
+            gtcrn_dereverb,
+            silero_vad,
             aura_post_ns,
             rnn_vad,
             options,
@@ -820,6 +870,7 @@ impl VoiceDenoiser {
             last_mode: NoiseSuppressionMode::Balanced,
             stage_a_buf: [0.0; VOICE_FRAME_10MS],
             in_scaled: [0.0; VOICE_FRAME_10MS],
+            dereverb_scratch: [0.0; VOICE_FRAME_10MS],
             out_scaled: [0.0; VOICE_FRAME_10MS],
             post_ns_scratch: [0.0; VOICE_FRAME_10MS],
             vad_pcm_buf: [0.0; VOICE_FRAME_10MS],
@@ -833,8 +884,16 @@ impl VoiceDenoiser {
     }
 
     pub fn reset(&mut self) {
-        self.dfn.reset();
-        if self.aura_mode {
+        if let Some(ref mut dpdf) = self.dpdf_engine {
+            dpdf.reset();
+        }
+        if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
+            gtcrn.reset();
+        }
+        if let Some(ref mut silero) = self.silero_vad {
+            silero.reset();
+        }
+        if self.dpdf_engine.is_none() {
             self.aura_post_ns = Some(Self::build_aura_post_ns(self.last_mode));
         }
         self.rnn_vad = VoiceActivityDetectorWrapper::new(
@@ -843,6 +902,7 @@ impl VoiceDenoiser {
         );
         self.stage_a_buf.fill(0.0);
         self.in_scaled.fill(0.0);
+        self.dereverb_scratch.fill(0.0);
         self.out_scaled.fill(0.0);
         self.post_ns_scratch.fill(0.0);
         self.vad_pcm_buf.fill(0.0);
@@ -852,6 +912,17 @@ impl VoiceDenoiser {
         self.hangover_frames = 0;
         self.post_gain_smooth = 1.0;
         self.prev_sub_rms = 0.005;
+    }
+
+    /// Flushes STFT overlap-add tail buffers after an RX packet silence gap without resetting
+    /// adaptive RNN/normalization states.
+    pub fn flush_discontinuity(&mut self) {
+        if let Some(ref mut dpdf) = self.dpdf_engine {
+            dpdf.flush_discontinuity();
+        }
+        if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
+            gtcrn.flush_discontinuity();
+        }
     }
 
     /// Processes a 10 ms 48 kHz mono frame in [-1.0, 1.0].
@@ -933,20 +1004,24 @@ impl VoiceDenoiser {
         }
 
         // Stage B: SNR-guarded pre-gain so quiet mics enter Classic DeepFilterNet3 near -24 dBFS without boosting loud fans.
-        // Aura weights are trained directly across -42..-13 dBFS whispers + reverb, so DFN3 receives unity level while RNN-VAD still gets pre-leveled audio.
+        // Aura ONNX (DPDFNet2/8) receives unity level while RNN-VAD/Silero still gets clean post-denoiser audio.
         if mode != self.last_mode {
-            let limit_db = match (self.aura_mode, mode) {
-                (true, NoiseSuppressionMode::Strong) => Self::AURA_STRONG_ATTEN_LIMIT_DB,
-                (true, NoiseSuppressionMode::Balanced | NoiseSuppressionMode::Off) => {
-                    Self::AURA_BALANCED_ATTEN_LIMIT_DB
+            if self.aura_mode && self.dpdf_engine.is_some() {
+                // TX (`gtcrn_dereverb.is_some()`) runs DPDFNet8 by default; RX stays on lightweight DPDFNet2 for multi-peer CPU safety.
+                let desired_variant = if self.dpdf_cpu_throttled || self.gtcrn_dereverb.is_none() {
+                    DpdfModelVariant::DpdfNet2
+                } else {
+                    DpdfModelVariant::DpdfNet8
+                };
+                if self.dpdf_variant != Some(desired_variant) {
+                    if let Ok(engine) =
+                        DpdfNetOnnxEngine::new(desired_variant, OnnxBackendPreference::CpuOnly)
+                    {
+                        self.dpdf_engine = Some(Box::new(engine));
+                        self.dpdf_variant = Some(desired_variant);
+                    }
                 }
-                (false, NoiseSuppressionMode::Strong) => Self::STRONG_ATTEN_LIMIT_DB,
-                (false, NoiseSuppressionMode::Balanced | NoiseSuppressionMode::Off) => {
-                    Self::BALANCED_ATTEN_LIMIT_DB
-                }
-            };
-            self.dfn
-                .set_attenuation_limit_smooth(limit_db, Duration::from_millis(20));
+            }
             if let Some(ref mut post_ns) = self.aura_post_ns {
                 post_ns.apply_config(Self::aura_post_ns_config(mode));
             }
@@ -980,23 +1055,104 @@ impl VoiceDenoiser {
             };
         }
 
-        let lsnr = self.dfn.process(&self.in_scaled, &mut self.out_scaled);
-        if let Some(ref mut post_ns) = self.aura_post_ns {
-            if post_ns
-                .process_capture_f32(
-                    &[self.out_scaled.as_slice()],
-                    &mut [&mut self.post_ns_scratch[..]],
-                )
-                .is_ok()
-            {
-                for (dst, &src) in self.out_scaled.iter_mut().zip(self.post_ns_scratch.iter()) {
-                    *dst = if src.is_finite() {
-                        src.clamp(-1.0, 1.0)
+        let mut used_dpdf = false;
+        let mut downshift_to_dpdf2 = false;
+        let mut lsnr: f32 = if let Some(ref mut dpdf) = self.dpdf_engine {
+            let t0 = Instant::now();
+            let ok = if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
+                if dpdf
+                    .process_frame(&self.in_scaled, &mut self.dereverb_scratch)
+                    .is_ok()
+                {
+                    gtcrn.process_48k_frame(&self.dereverb_scratch, &mut self.out_scaled);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
+                    .is_ok()
+            };
+            let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
+            if ok {
+                if self.dpdf_variant == Some(DpdfModelVariant::DpdfNet8) {
+                    self.dpdf_avg_us = if self.dpdf_avg_us == 0.0 {
+                        elapsed_us
                     } else {
-                        0.0
+                        self.dpdf_avg_us * 0.95 + elapsed_us * 0.05
                     };
+                    if self.dpdf_avg_us > 6500.0 {
+                        self.dpdf_overbudget_streak = self.dpdf_overbudget_streak.saturating_add(1);
+                        if self.dpdf_overbudget_streak >= 20 {
+                            downshift_to_dpdf2 = true;
+                        }
+                    } else {
+                        self.dpdf_overbudget_streak = 0;
+                    }
+                }
+                used_dpdf = true;
+                if !self.aura_mode
+                    && mode == NoiseSuppressionMode::Balanced
+                    && self.noise_rms_env < 0.0038
+                    && dry_rms < 0.025
+                    && !had_click_transient
+                {
+                    // In verified quiet rooms (< -48 dBFS noise floor) during Balanced Standard mode,
+                    // blend a protective floor so ultra-quiet steady signals are never over-suppressed.
+                    for (dst, &src) in self.out_scaled.iter_mut().zip(self.in_scaled.iter()) {
+                        *dst = *dst * 0.65 + src * 0.35;
+                    }
+                }
+                if self.aura_mode {
+                    4.0
+                } else {
+                    let out_rms = (self.out_scaled.iter().map(|s| s * s).sum::<f32>()
+                        / VOICE_FRAME_10MS as f32)
+                        .sqrt();
+                    let noise_ref = (self.noise_rms_env * dfn_pre_gain).max(0.0012);
+                    20.0 * (out_rms.max(1e-6) / noise_ref).log10()
+                }
+            } else {
+                self.out_scaled.copy_from_slice(&self.in_scaled);
+                0.0
+            }
+        } else {
+            self.out_scaled.copy_from_slice(&self.in_scaled);
+            0.0
+        };
+        if downshift_to_dpdf2 {
+            if let Ok(engine) =
+                DpdfNetOnnxEngine::new(DpdfModelVariant::DpdfNet2, OnnxBackendPreference::CpuOnly)
+            {
+                self.dpdf_engine = Some(Box::new(engine));
+                self.dpdf_variant = Some(DpdfModelVariant::DpdfNet2);
+                self.dpdf_cpu_throttled = true;
+                self.dpdf_overbudget_streak = 0;
+            }
+        }
+        if !used_dpdf {
+            if let Some(ref mut post_ns) = self.aura_post_ns {
+                if post_ns
+                    .process_capture_f32(
+                        &[self.out_scaled.as_slice()],
+                        &mut [&mut self.post_ns_scratch[..]],
+                    )
+                    .is_ok()
+                {
+                    for (dst, &src) in self.out_scaled.iter_mut().zip(self.post_ns_scratch.iter()) {
+                        *dst = if src.is_finite() {
+                            src.clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                    }
                 }
             }
+            let out_rms = (self.out_scaled.iter().map(|s| s * s).sum::<f32>()
+                / VOICE_FRAME_10MS as f32)
+                .sqrt();
+            let noise_ref = (self.noise_rms_env * dfn_pre_gain).max(0.0008);
+            lsnr = 20.0 * (out_rms.max(1e-6) / noise_ref).log10() - 6.0;
         }
         let lsnr_prob = if lsnr.is_finite() {
             ((lsnr + 6.0) / 14.0).clamp(0.0, 1.0)
@@ -1004,8 +1160,8 @@ impl VoiceDenoiser {
             0.0
         };
 
-        // In Aura mode, run WebRTC 24 kHz RNN-VAD on the leveled post-denoiser frame so steady
-        // fans/clicks are already suppressed before VAD while soft whispers get pre-leveled lift.
+        // In Aura mode, run WebRTC 24 kHz RNN-VAD + Silero VAD on the leveled post-denoiser frame
+        // so steady fans/clicks are already suppressed before VAD while soft whispers get pre-leveled lift.
         if self.aura_mode {
             for (dst, &src) in self.vad_pcm_buf.iter_mut().zip(self.out_scaled.iter()) {
                 *dst = if src.is_finite() {
@@ -1024,7 +1180,21 @@ impl VoiceDenoiser {
             }
         }
         let rnn_prob = self.rnn_vad.analyze(&self.vad_pcm_buf).clamp(0.0, 1.0);
-        let raw_prob = if had_click_transient && rnn_prob < 0.25 {
+        let silero_prob_opt = self
+            .silero_vad
+            .as_mut()
+            .map(|s| s.process_48k_frame(&self.out_scaled));
+        let raw_prob = if let Some(silero_prob) = silero_prob_opt {
+            if had_click_transient && silero_prob < 0.28 && rnn_prob < 0.25 {
+                silero_prob.min(0.12)
+            } else if silero_prob >= 0.45 || rnn_prob >= 0.45 {
+                silero_prob.max(rnn_prob * 0.90)
+            } else if silero_prob < 0.18 && rnn_prob < 0.30 {
+                (silero_prob * 0.70 + rnn_prob * 0.30).min(0.22)
+            } else {
+                (silero_prob * 0.55 + rnn_prob * 0.45).clamp(0.0, 1.0)
+            }
+        } else if had_click_transient && rnn_prob < 0.25 {
             rnn_prob.min(0.12)
         } else if rnn_prob >= 0.45 {
             rnn_prob.max(lsnr_prob)
@@ -1060,8 +1230,20 @@ impl VoiceDenoiser {
         // keeps Aura's silence floor gentle so AGC2 estimates stationary noise accurately without +34 dB jumps).
         let floor_gain = match mode {
             NoiseSuppressionMode::Off => 1.0,
-            NoiseSuppressionMode::Balanced => if self.aura_mode { 0.65 } else { 0.22 },
-            NoiseSuppressionMode::Strong => if self.aura_mode { 0.50 } else { 0.08 },
+            NoiseSuppressionMode::Balanced => {
+                if self.aura_mode {
+                    0.65
+                } else {
+                    0.22
+                }
+            }
+            NoiseSuppressionMode::Strong => {
+                if self.aura_mode {
+                    0.50
+                } else {
+                    0.08
+                }
+            }
         };
         let unity_thresh = if self.aura_mode { 0.12 } else { 0.20 };
         let target_post_gain = if self.hangover_frames > 0 || self.prob_smooth >= unity_thresh {
@@ -1475,8 +1657,8 @@ impl VoiceCompressor {
         } else {
             20.0 * self.env_rms.log10()
         };
-        const AURA_THRESH_DB: f32 = -15.0;
-        const AURA_RATIO: f32 = 2.0;
+        const AURA_THRESH_DB: f32 = -12.0;
+        const AURA_RATIO: f32 = 1.6;
         const AURA_KNEE_DB: f32 = 8.0;
         let over = env_db - AURA_THRESH_DB;
         let half_knee = AURA_KNEE_DB * 0.5;
@@ -1824,13 +2006,19 @@ impl RxEchoSuppressor {
             self.gain += (target - self.gain) * coef;
             gains[h] = self.gain;
         }
-        if (prev_gain - 1.0).abs() < 1e-4 && (gains[0] - 1.0).abs() < 1e-4 && (gains[1] - 1.0).abs() < 1e-4 {
+        if (prev_gain - 1.0).abs() < 1e-4
+            && (gains[0] - 1.0).abs() < 1e-4
+            && (gains[1] - 1.0).abs() < 1e-4
+        {
             return;
         }
         let mut g_prev = prev_gain;
-        for h in 0..2 {
-            let g_new = gains[h];
-            let seg = if h == 0 { &mut pcm[..half] } else { &mut pcm[half..] };
+        for (h, &g_new) in gains.iter().enumerate() {
+            let seg = if h == 0 {
+                &mut pcm[..half]
+            } else {
+                &mut pcm[half..]
+            };
             let len = seg.len() as f32;
             for (i, s) in seg.iter_mut().enumerate() {
                 let t = (i + 1) as f32 / len;
@@ -2509,7 +2697,10 @@ mod tests {
             }
         }
         let atten_db = 10.0 * (in_e / (out_e + 1e-12)).log10();
-        assert!(atten_db >= 12.0, "echo attenuation too weak: {atten_db:.1} dB");
+        assert!(
+            atten_db >= 12.0,
+            "echo attenuation too weak: {atten_db:.1} dB"
+        );
     }
 
     #[test]
@@ -2533,7 +2724,10 @@ mod tests {
             out_e += after;
         }
         let loss_db = 10.0 * (in_e / (out_e + 1e-12)).log10();
-        assert!(loss_db < 1.5, "independent speech must not be ducked: {loss_db:.2} dB");
+        assert!(
+            loss_db < 1.5,
+            "independent speech must not be ducked: {loss_db:.2} dB"
+        );
     }
 
     #[test]
@@ -3644,8 +3838,8 @@ mod tests {
             .map(|i| {
                 let mut nz = synth_fan_noise_frame(&mut seed, &mut lp, 0.06);
                 if i % 15 == 5 {
-                    for j in 20..36 {
-                        nz[j] = if j % 2 == 0 { 0.72 } else { -0.68 };
+                    for (j, s) in nz.iter_mut().enumerate().take(36).skip(20) {
+                        *s = if j % 2 == 0 { 0.72 } else { -0.68 };
                     }
                 }
                 nz
@@ -3706,69 +3900,6 @@ mod tests {
             max_out_db < -35.0,
             "Aura-trained model should suppress stationary fan noise cleanly, got {max_out_db:.1} dBFS"
         );
-    }
-
-    #[test]
-    fn aura_rust_vs_pytorch_parity_diagnostic() {
-        let noisy_path =
-            std::path::Path::new("C:/epilod-aura-lab/ablation_pairs/dry_n573_snr0.wav");
-        let clean_path =
-            std::path::Path::new("C:/epilod-aura-lab/samples/clean_freesound_33711.wav");
-        if !noisy_path.exists() || !clean_path.exists() {
-            return;
-        }
-        let (_, noisy) = crate::wav_io::read_wav_mono_f32(noisy_path).unwrap();
-        let (_, clean) = crate::wav_io::read_wav_mono_f32(clean_path).unwrap();
-        let si_sdr = |est: &[f32], ref_s: &[f32]| -> f32 {
-            let n = est.len().min(ref_s.len());
-            let me = est[..n].iter().sum::<f32>() / n as f32;
-            let mr = ref_s[..n].iter().sum::<f32>() / n as f32;
-            let mut dot = 0.0f64;
-            let mut re = 0.0f64;
-            for i in 0..n {
-                let e = (est[i] - me) as f64;
-                let r = (ref_s[i] - mr) as f64;
-                dot += e * r;
-                re += r * r;
-            }
-            let scale = dot / (re + 1e-10);
-            let mut s_en = 0.0f64;
-            let mut n_en = 0.0f64;
-            for i in 0..n {
-                let e = (est[i] - me) as f64;
-                let r = (ref_s[i] - mr) as f64;
-                let st = scale * r;
-                let en = e - st;
-                s_en += st * st;
-                n_en += en * en;
-            }
-            (10.0 * ((s_en + 1e-10) / (n_en + 1e-10)).log10()) as f32
-        };
-
-        for (label, use_aura, no_thresh) in [
-            ("Classic default-thresh", false, false),
-            ("Classic no-thresh(-100,100,100)", false, true),
-            ("Aura default-thresh", true, false),
-            ("Aura no-thresh(-100,100,100)", true, true),
-        ] {
-            let mut d = if use_aura {
-                Dfn3Denoiser::with_model(Dfn3Model::from_bytes(&EPILOD_AURA_WEIGHTS.0).unwrap())
-            } else {
-                Dfn3Denoiser::new()
-            };
-            d.set_attenuation_limit(100.0);
-            if no_thresh {
-                d.set_thresholds(-100.0, 100.0, 100.0);
-            }
-            let mut out = Vec::with_capacity(noisy.len());
-            let mut frame_out = [0.0f32; VOICE_FRAME_10MS];
-            for chunk in noisy.chunks_exact(VOICE_FRAME_10MS) {
-                d.process(chunk.try_into().unwrap(), &mut frame_out);
-                out.extend_from_slice(&frame_out);
-            }
-            let sdr = si_sdr(&out[1440..], &clean[..out.len() - 1440]);
-            println!("[PARITY] {label:32}: SI-SDR = {sdr:.2} dB");
-        }
     }
 
     #[test]

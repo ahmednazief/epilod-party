@@ -1104,6 +1104,32 @@ export class RoomDO extends DurableObject {
       }
     }
 
+    const stripDedupe = (name) =>
+      String(name || "")
+        .trim()
+        .replace(/\s+\(\d+\)$/, "")
+        .trim()
+        .toLowerCase();
+    const rawNameLower = stripDedupe(clampString(msg.username, MAX_USERNAME_CHARS) || "Guest");
+    const clientKeyNow = att.clientKey || "anon";
+    if (clientKeyNow !== "anon") {
+      for (const { ws: otherWs, att: otherAtt } of this.getActiveSockets()) {
+        if (otherWs === ws) continue;
+        if (
+          otherAtt.clientKey === clientKeyNow &&
+          stripDedupe(otherAtt.username) === rawNameLower
+        ) {
+          log("info", "socket.evicted_ghost", { room: att.room, username: otherAtt.username });
+          otherAtt.joined = false;
+          otherAtt.isHost = false;
+          this.saveAttachment(otherWs, otherAtt);
+          try {
+            otherWs.close(1001, "Superseded by reconnect");
+          } catch {}
+        }
+      }
+    }
+
     const reservedHostLower =
       !isEmptyReset &&
       !isValidHostReconnect &&
@@ -1239,7 +1265,22 @@ export class RoomDO extends DurableObject {
       await this.ctx.storage.setAlarm(nowMs + EMPTY_CLEANUP_ALARM_MS);
     } else {
       this.saveState(state);
-      this.broadcastJson({ type: "peerLeft", username: departedUsername });
+      const departedBase = String(departedUsername || "")
+        .trim()
+        .replace(/\s+\(\d+\)$/, "")
+        .trim()
+        .toLowerCase();
+      const stillPresent = remaining.some(
+        ({ att: rAtt }) =>
+          String(rAtt.username || "")
+            .trim()
+            .replace(/\s+\(\d+\)$/, "")
+            .trim()
+            .toLowerCase() === departedBase,
+      );
+      if (!stillPresent) {
+        this.broadcastJson({ type: "peerLeft", username: departedUsername });
+      }
       this.broadcastParticipants(roomName, state);
       await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
     }

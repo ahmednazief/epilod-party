@@ -200,6 +200,12 @@ interface ChatState {
   clearChat: () => void;
 }
 
+const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|CR|CS|C):/;
+
+export function isInternalWireChatPayload(text: string): boolean {
+  return INTERNAL_WIRE_CHAT_RE.test(text.trim());
+}
+
 export const useChatStore = create<ChatState>((set, get) => ({
   messages: [],
   unreadCount: 0,
@@ -281,6 +287,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }),
 
   receiveRemoteMessage: (msg, options) => {
+    if (!msg.text || isInternalWireChatPayload(msg.text)) {
+      return false;
+    }
     const state = get();
     const senderLower = msg.sender.trim().toLowerCase();
     if (
@@ -350,6 +359,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyMessageEdit: (msgId, actorUsername, newText, options) => {
+    if (!newText || isInternalWireChatPayload(newText)) {
+      return false;
+    }
     const state = get();
     const actorLower = actorUsername.trim().toLowerCase();
     let updated = false;

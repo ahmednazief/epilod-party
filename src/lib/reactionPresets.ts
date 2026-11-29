@@ -25,7 +25,7 @@ export function isValidReactionEmoji(raw: unknown): raw is string {
     clean.length > 0 &&
     clean.length <= 24 &&
     !/\s/.test(clean) &&
-    /[\p{Extended_Pictographic}\u20E3]/u.test(clean)
+    /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(clean)
   );
 }
 

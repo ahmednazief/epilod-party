@@ -1,13 +1,15 @@
 import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/window";
-import { PictureInPicture2, Pin } from "lucide-react";
 import {
   AppCloseIcon,
   AppDownloadIcon,
   AppMaximizeIcon,
   AppMinimizeIcon,
+  AppMiniPlayerIcon,
+  AppPinIcon,
   AppResetIcon,
   AppUpdateProgressIcon,
 } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { isDesktop } from "../lib/bridge";
 import { windowDragFromMaximized } from "../lib/mpv";
@@ -377,62 +379,77 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
         <div className="flex items-center gap-1 pl-1">
           {screen === "room" && (
-            <button
-              type="button"
-              aria-label={miniMode ? "Exit mini mode" : "Mini mode"}
-              aria-pressed={miniMode}
-              title={miniMode ? "Exit Mini Mode" : "Mini Mode (480×270)"}
-              onClick={() => void handleToggleMiniMode()}
-              className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
-                miniMode ? "text-accent-soft bg-white/[0.12]" : "text-white/70 hover:text-white"
-              }`}
+            <GlassHoverTip
+              label={miniMode ? "Exit Mini Mode" : "Mini Mode"}
+              detail={miniMode ? "Restore full window" : "480×270 compact window"}
+              placement="bottom"
+              accent={miniMode ? "admin" : "default"}
             >
-              <PictureInPicture2 size={13} />
-            </button>
+              <button
+                type="button"
+                aria-label={miniMode ? "Exit mini mode" : "Mini mode"}
+                aria-pressed={miniMode}
+                onClick={() => void handleToggleMiniMode()}
+                className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                  miniMode ? "text-accent-soft bg-white/[0.12]" : "text-white/70 hover:text-white"
+                }`}
+              >
+                <AppMiniPlayerIcon active={miniMode} size={13} />
+              </button>
+            </GlassHoverTip>
           )}
 
-          <button
-            type="button"
-            aria-label={alwaysOnTop ? "Unpin window from top" : "Keep window always on top"}
-            aria-pressed={alwaysOnTop}
-            title={alwaysOnTop ? "Always on top: On" : "Always on top"}
-            onClick={() => void handleToggleAlwaysOnTop()}
-            className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
-              alwaysOnTop ? "text-accent-soft bg-white/[0.12]" : "text-white/70 hover:text-white"
-            }`}
+          <GlassHoverTip
+            label={alwaysOnTop ? "Pinned on top" : "Always on top"}
+            detail={alwaysOnTop ? "Click to unpin window" : "Keep window above other apps"}
+            placement="bottom"
+            accent={alwaysOnTop ? "admin" : "default"}
           >
-            <Pin size={13} />
-          </button>
+            <button
+              type="button"
+              aria-label={alwaysOnTop ? "Unpin window from top" : "Keep window always on top"}
+              aria-pressed={alwaysOnTop}
+              onClick={() => void handleToggleAlwaysOnTop()}
+              className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                alwaysOnTop ? "text-accent-soft bg-white/[0.12]" : "text-white/70 hover:text-white"
+              }`}
+            >
+              <AppPinIcon pinned={alwaysOnTop} size={13} />
+            </button>
+          </GlassHoverTip>
 
-          <button
-            type="button"
-            aria-label="Minimize window"
-            title="Minimize"
-            onClick={() => void handleMinimize()}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
-          >
-            <AppMinimizeIcon size={14} />
-          </button>
+          <GlassHoverTip label="Minimize" placement="bottom">
+            <button
+              type="button"
+              aria-label="Minimize window"
+              onClick={() => void handleMinimize()}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+            >
+              <AppMinimizeIcon size={14} />
+            </button>
+          </GlassHoverTip>
 
-          <button
-            type="button"
-            aria-label={isMaximized ? "Restore window" : "Maximize window"}
-            title={isMaximized ? "Restore" : "Maximize"}
-            onClick={() => void handleToggleMaximize()}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
-          >
-            <AppMaximizeIcon restored={isMaximized} size={13} />
-          </button>
+          <GlassHoverTip label={isMaximized ? "Restore" : "Maximize"} placement="bottom">
+            <button
+              type="button"
+              aria-label={isMaximized ? "Restore window" : "Maximize window"}
+              onClick={() => void handleToggleMaximize()}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+            >
+              <AppMaximizeIcon restored={isMaximized} size={13} />
+            </button>
+          </GlassHoverTip>
 
-          <button
-            type="button"
-            aria-label="Close window"
-            title="Close"
-            onClick={() => void handleClose()}
-            className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
-          >
-            <AppCloseIcon size={14} />
-          </button>
+          <GlassHoverTip label="Close" placement="bottom" accent="bad">
+            <button
+              type="button"
+              aria-label="Close window"
+              onClick={() => void handleClose()}
+              className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
+            >
+              <AppCloseIcon size={14} />
+            </button>
+          </GlassHoverTip>
         </div>
       </div>
     </header>

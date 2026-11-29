@@ -6,7 +6,6 @@ import {
   type ReactionSpawnItem,
 } from "../store/useReactionStore";
 import {
-  isValidAvatarId,
   ProfileAvatar,
   resolvePeerAvatarId,
   type AvatarId,
@@ -95,6 +94,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const lowPowerMode = useAppStore((s) => s.lowPowerMode);
   const localAvatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
 
   const [requestedAvatars, setRequestedAvatars] = useState<AvatarId[]>([]);
@@ -115,6 +115,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
     fullWidthPlayBar,
     localUsername,
     localAvatarId,
+    peerAvatars,
   });
   configRef.current = {
     enabled,
@@ -126,6 +127,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
     fullWidthPlayBar,
     localUsername,
     localAvatarId,
+    peerAvatars,
   };
 
   // Rasterize any newly requested AvatarSvg DOM node into an offscreen bitmap
@@ -367,9 +369,13 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
       const cfg = configRef.current;
       if (!cfg.enabled || (typeof document !== "undefined" && document.hidden)) return;
 
-      const resolvedAvatar: AvatarId = isValidAvatarId(item.avatarId)
-        ? item.avatarId
-        : resolvePeerAvatarId(item.username, cfg.localUsername, cfg.localAvatarId);
+      const resolvedAvatar: AvatarId = resolvePeerAvatarId(
+        item.username,
+        cfg.localUsername,
+        cfg.localAvatarId,
+        cfg.peerAvatars,
+        item.avatarId,
+      );
       ensureAvatarRequested(resolvedAvatar);
 
       const cap = cfg.lowPowerMode ? MAX_PARTICLES_LOW_POWER : MAX_PARTICLES_NORMAL;
@@ -608,7 +614,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
       <canvas
         ref={canvasRef}
         aria-hidden="true"
-        className="absolute inset-0 z-[42] pointer-events-none w-full h-full"
+        className="absolute inset-0 z-[15] pointer-events-none w-full h-full"
       />
       {/* Hidden SVG source cache for crisp 1:1 ProfileAvatar rasterization into canvas bitmaps */}
       <div

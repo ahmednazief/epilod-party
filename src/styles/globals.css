@@ -44,6 +44,17 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  ::selection {
+    background-color: rgba(139, 92, 246, 0.38);
+    color: #ffffff;
+  }
+
+  input::selection,
+  textarea::selection {
+    background-color: rgba(139, 92, 246, 0.48);
+    color: #ffffff;
+  }
+
   @supports (-moz-appearance: none) {
     * {
       scrollbar-width: thin;
@@ -188,17 +199,25 @@ html.ep-video-active #root {
 .ep-glass-sheet {
   isolation: isolate;
   transform: translateZ(0);
-  background: linear-gradient(
+  background-color: rgba(20, 20, 30, 0.56);
+  background-image: linear-gradient(
     170deg,
-    rgba(22, 22, 32, 0.42) 0%,
-    rgba(16, 16, 24, 0.50) 36%,
-    rgba(10, 10, 16, 0.58) 100%
+    rgba(255, 255, 255, 0.105) 0%,
+    rgba(139, 92, 246, 0.032) 38%,
+    rgba(12, 12, 18, 0.22) 72%,
+    rgba(255, 255, 255, 0.045) 100%
   );
   background-clip: padding-box;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  -webkit-backdrop-filter: blur(24px) saturate(132%) brightness(0.96);
-  backdrop-filter: blur(24px) saturate(132%) brightness(0.96);
-  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(24px) saturate(132%) brightness(1.02);
+  backdrop-filter: blur(24px) saturate(132%) brightness(1.02);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0.5px 0 rgba(196, 181, 253, 0.12),
+    inset 1px 0 0.5px 0 rgba(255, 255, 255, 0.07),
+    inset -1px 0 0.5px 0 rgba(255, 255, 255, 0.07),
+    inset 0 18px 32px -20px rgba(255, 255, 255, 0.08),
+    0 24px 60px -18px rgba(0, 0, 0, 0.82);
 }
 
 .ep-glass-sheet.ep-settings-sheet {
@@ -454,7 +473,7 @@ button.ep-glass-pill:active:not(:disabled) {
 .ep-glass-reaction-sheet {
   position: relative;
   isolation: isolate;
-  background-color: rgba(12, 12, 18, 0.52);
+  background-color: rgba(11, 11, 18, 0.74);
   background-image: linear-gradient(
     176deg,
     rgba(255, 255, 255, 0.075) 0%,
@@ -1257,7 +1276,7 @@ button.ep-glass-pill:active:not(:disabled) {
 }
 
 :root[data-focus-mode="keyboard"] .ep-reaction-icon-btn:focus-visible {
-  outline: 1.5px solid rgba(253, 224, 71, 0.78);
+  outline: 1.5px solid rgba(196, 181, 253, 0.75);
   outline-offset: 2px;
 }
 
@@ -3095,14 +3114,14 @@ button:hover > .ep-avatar-more-orb {
   -webkit-mask-image: linear-gradient(
     180deg,
     transparent 0px,
-    #000 18px,
+    #000 12px,
     #000 calc(100% - 16px),
     transparent 100%
   );
   mask-image: linear-gradient(
     180deg,
     transparent 0px,
-    #000 18px,
+    #000 12px,
     #000 calc(100% - 16px),
     transparent 100%
   );
@@ -3396,6 +3415,28 @@ button:hover > .ep-avatar-more-orb {
   }
 }
 
+@keyframes ep-voice-avatar-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+}
+
+@keyframes ep-voice-row-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+}
+
 .ep-voice-strip-swap {
   animation: ep-voice-strip-swap 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -3404,8 +3445,16 @@ button:hover > .ep-avatar-more-orb {
   animation: ep-voice-avatar-pop 240ms var(--spring-fluid) both;
 }
 
+.ep-voice-avatar-out {
+  animation: ep-voice-avatar-out 200ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
 .ep-voice-row-in {
   animation: ep-voice-row-in 380ms var(--spring-fluid) both;
+}
+
+.ep-voice-row-out {
+  animation: ep-voice-row-out 220ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
 .ep-chat-composer-zone {
@@ -3688,13 +3737,22 @@ button:hover > .ep-avatar-more-orb {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background-color: rgba(14, 14, 22, 0.48);
+  background-color: rgba(12, 12, 20, 0.22);
+  background-image: linear-gradient(
+    170deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.02) 46%,
+    rgba(0, 0, 0, 0.08) 100%
+  );
   background-clip: padding-box;
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  -webkit-backdrop-filter: blur(20px) saturate(140%) brightness(0.90);
-  backdrop-filter: blur(20px) saturate(140%) brightness(0.90);
-  box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.62);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(18px) saturate(145%) brightness(1.04);
+  backdrop-filter: blur(18px) saturate(145%) brightness(1.04);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.08),
+    0 12px 28px -10px rgba(0, 0, 0, 0.55);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
   transition:
     background-color 130ms var(--ease-glass),
     border-color 130ms var(--ease-glass),
@@ -3702,12 +3760,12 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .ep-glass-peek-bubble:hover {
-  background-color: rgba(24, 22, 36, 0.60);
-  border-color: rgba(255, 255, 255, 0.34);
+  background-color: rgba(20, 18, 32, 0.36);
+  border-color: rgba(255, 255, 255, 0.36);
   box-shadow:
-    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -1px 0.5px 0 rgba(221, 214, 254, 0.18),
-    0 16px 36px -10px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.44),
+    inset 0 -1px 0.5px 0 rgba(221, 214, 254, 0.16),
+    0 14px 32px -10px rgba(0, 0, 0, 0.64);
 }
 
 .ep-peek-bubble-in {
@@ -3890,7 +3948,9 @@ button:hover > .ep-avatar-more-orb {
   .ep-chat-edge-rail,
   .ep-voice-strip-swap,
   .ep-voice-avatar-pop,
+  .ep-voice-avatar-out,
   .ep-voice-row-in,
+  .ep-voice-row-out,
   .ep-peek-bubble-in,
   .ep-peek-bubble-out,
   .ep-voice-wave-speaking .ep-voice-wave-bar,
@@ -3952,8 +4012,7 @@ html.ep-video-active .ep-glass-submenu:not(.ep-context-menu) {
 
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-sheet[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] aside.ep-glass-capsule[data-glass-region="true"],
-html.ep-video-active[data-webgl-glass="active"] .ep-context-menu[data-glass-region="true"],
-html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-sheet[data-glass-region="true"] {
+html.ep-video-active[data-webgl-glass="active"] .ep-context-menu[data-glass-region="true"] {
   background: linear-gradient(
     170deg,
     rgba(14, 14, 22, 0.24) 0%,
@@ -3963,6 +4022,20 @@ html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-sheet[data-gl
   box-shadow:
     inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.04),
     0 22px 54px -16px rgba(0, 0, 0, 0.78);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-sheet[data-glass-region="true"] {
+  background: linear-gradient(
+    170deg,
+    rgba(12, 12, 20, 0.72) 0%,
+    rgba(9, 9, 15, 0.78) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.08),
+    0 22px 54px -16px rgba(0, 0, 0, 0.84);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -3990,10 +4063,20 @@ html.ep-video-active[data-webgl-glass="active"] .ep-glass-bottom-bar[data-glass-
 }
 
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-pill[data-glass-region="true"],
+html.ep-video-active[data-webgl-glass="active"] .ep-glass-peek-bubble[data-glass-region="true"] {
+  background-color: rgba(10, 10, 16, 0.08);
+  background-image: none;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.22),
+    0 12px 28px -12px rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-liquid-pill[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-rating-bar[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-dock[data-glass-region="true"],
-html.ep-video-active[data-webgl-glass="active"] .ep-glass-peek-bubble[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-seek-bubble[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-thumb-preview[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-mic-cue[data-glass-region="true"] {

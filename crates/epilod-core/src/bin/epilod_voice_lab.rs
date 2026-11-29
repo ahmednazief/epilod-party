@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use epilod_core::voice_dsp::{
-    frame_dbfs, BiquadHighPass, NoiseSuppressionMode, VoiceCompressor, VoiceDenoiser,
-    VoiceDenoiserOptions, VoiceGate, WebRtcAgc2Leveler, WebRtcAgc2Params, VOICE_FRAME_10MS,
-    VOICE_FRAME_20MS, VOICE_SAMPLE_RATE,
+    frame_dbfs, BiquadHighPass, EchoCanceller, NoiseSuppressionMode, PeerRxLeveler,
+    VoiceCompressor, VoiceDenoiser, VoiceDenoiserOptions, VoiceGate, WebRtcAec3Canceller,
+    WebRtcAgc2Leveler, WebRtcAgc2Params, VOICE_FRAME_10MS, VOICE_FRAME_20MS, VOICE_SAMPLE_RATE,
 };
 use epilod_core::wav_io::{read_wav_mono_f32, write_wav_mono_i16};
 
@@ -127,6 +127,7 @@ fn print_usage() {
 
 struct CliArgs {
     input: PathBuf,
+    far_ref: Option<PathBuf>,
     output: Option<PathBuf>,
     profile: Profile,
     mode: NoiseSuppressionMode,
@@ -138,6 +139,7 @@ struct CliArgs {
     sensitivity_db: f32,
     auto_sensitivity: bool,
     compression: bool,
+    simulate_rx: bool,
     dump_stages: Option<PathBuf>,
 }
 
@@ -149,6 +151,7 @@ fn parse_args() -> Result<CliArgs, String> {
     }
 
     let mut input: Option<PathBuf> = None;
+    let mut far_ref: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut profile = Profile::Current;
     let mut mode = NoiseSuppressionMode::Balanced;
@@ -162,6 +165,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut sensitivity_db: f32 = -42.0;
     let mut auto_sensitivity = true;
     let mut compression = true;
+    let mut simulate_rx = false;
     let mut dump_stages: Option<PathBuf> = None;
 
     let mut i = 0usize;
@@ -175,6 +179,7 @@ fn parse_args() -> Result<CliArgs, String> {
         };
         match key {
             "--input" => input = Some(PathBuf::from(next_val(&mut i, "--input")?)),
+            "--far-ref" => far_ref = Some(PathBuf::from(next_val(&mut i, "--far-ref")?)),
             "--output" => output = Some(PathBuf::from(next_val(&mut i, "--output")?)),
             "--profile" => profile = Profile::parse(&next_val(&mut i, "--profile")?)?,
             "--mode" => {
@@ -232,6 +237,9 @@ fn parse_args() -> Result<CliArgs, String> {
             "--aura-weights" => {
                 aura_weights = parse_bool("--aura-weights", &next_val(&mut i, "--aura-weights")?)?;
             }
+            "--simulate-rx" => {
+                simulate_rx = parse_bool("--simulate-rx", &next_val(&mut i, "--simulate-rx")?)?;
+            }
             "--dump-stages" => {
                 dump_stages = Some(PathBuf::from(next_val(&mut i, "--dump-stages")?));
             }
@@ -260,6 +268,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let input = input.ok_or_else(|| "Missing required --input <path.wav>".to_string())?;
     Ok(CliArgs {
         input,
+        far_ref,
         output,
         profile,
         mode,
@@ -271,6 +280,7 @@ fn parse_args() -> Result<CliArgs, String> {
         sensitivity_db,
         auto_sensitivity,
         compression,
+        simulate_rx,
         dump_stages,
     })
 }
@@ -292,8 +302,10 @@ struct LabRunResult {
     overrun_frames_gt_8ms: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_samples(
     raw_mono: &[f32],
+    far_mono: Option<&[f32]>,
     profile: Profile,
     mode: NoiseSuppressionMode,
     denoiser_opts: VoiceDenoiserOptions,
@@ -302,6 +314,7 @@ fn process_samples(
     sensitivity_db: f32,
     auto_sensitivity: bool,
     compression: bool,
+    simulate_rx: bool,
     want_stages: bool,
 ) -> LabRunResult {
     let frames_10ms = raw_mono.len().div_ceil(VOICE_FRAME_10MS);
@@ -309,11 +322,30 @@ fn process_samples(
     padded_input.extend_from_slice(raw_mono);
     padded_input.resize(frames_10ms * VOICE_FRAME_10MS, 0.0);
 
+    let padded_far = far_mono.map(|far| {
+        let mut pf = Vec::with_capacity(frames_10ms * VOICE_FRAME_10MS);
+        let take_n = far.len().min(frames_10ms * VOICE_FRAME_10MS);
+        pf.extend_from_slice(&far[..take_n]);
+        pf.resize(frames_10ms * VOICE_FRAME_10MS, 0.0);
+        pf
+    });
+
     let mut hpf = BiquadHighPass::new_80hz_48k();
+    let mut aec3 = if aura_weights {
+        WebRtcAec3Canceller::new_with_neural_res()
+    } else {
+        WebRtcAec3Canceller::new()
+    };
     let mut denoiser = VoiceDenoiser::with_options_and_aura(denoiser_opts, aura_weights);
     let mut agc2 = WebRtcAgc2Leveler::with_params(agc2_params);
     let mut gate = VoiceGate::new();
     let mut comp = VoiceCompressor::new();
+    let mut rx_cleaner = if simulate_rx && aura_weights {
+        Some(VoiceDenoiser::new_aura_rx())
+    } else {
+        None
+    };
+    let mut rx_leveler = PeerRxLeveler::new();
 
     let mut auto_noise_floor_db: f32 = -54.0;
     let mut was_gate_open = false;
@@ -355,6 +387,7 @@ fn process_samples(
     let mut encode_accum: Vec<f32> = Vec::with_capacity(VOICE_FRAME_20MS * 2);
 
     let mut frame_10ms = [0.0f32; VOICE_FRAME_10MS];
+    let mut aec_out = [0.0f32; VOICE_FRAME_10MS];
     let mut ns_out = [0.0f32; VOICE_FRAME_10MS];
     let mut leveled_out = [0.0f32; VOICE_FRAME_10MS];
     let mut gate_out = [[0.0f32; VOICE_FRAME_10MS]; 3];
@@ -374,7 +407,15 @@ fn process_samples(
             stage_hpf.extend_from_slice(&frame_10ms);
         }
 
-        let speech_prob = denoiser.process_10ms(mode, &frame_10ms, &mut ns_out);
+        if let Some(ref far) = padded_far {
+            let mut far_10ms = [0.0f32; VOICE_FRAME_10MS];
+            far_10ms.copy_from_slice(&far[start..start + VOICE_FRAME_10MS]);
+            aec3.process_10ms(&frame_10ms, Some(&far_10ms), &mut aec_out);
+        } else {
+            aec_out.copy_from_slice(&frame_10ms);
+        }
+
+        let speech_prob = denoiser.process_10ms(mode, &aec_out, &mut ns_out);
         if want_stages {
             stage_denoised.extend_from_slice(&ns_out);
         }
@@ -492,6 +533,19 @@ fn process_samples(
             } else {
                 comp.process_with_speech_prob(&mut pcm20, speech_prob, compression);
             }
+            if let Some(ref mut rxc) = rx_cleaner {
+                if mode != NoiseSuppressionMode::Off {
+                    let mut rx_in = [0.0f32; VOICE_FRAME_10MS];
+                    let mut rx_out = [0.0f32; VOICE_FRAME_10MS];
+                    rx_in.copy_from_slice(&pcm20[..VOICE_FRAME_10MS]);
+                    let _ = rxc.process_10ms(mode, &rx_in, &mut rx_out);
+                    pcm20[..VOICE_FRAME_10MS].copy_from_slice(&rx_out);
+                    rx_in.copy_from_slice(&pcm20[VOICE_FRAME_10MS..VOICE_FRAME_20MS]);
+                    let _ = rxc.process_10ms(mode, &rx_in, &mut rx_out);
+                    pcm20[VOICE_FRAME_10MS..VOICE_FRAME_20MS].copy_from_slice(&rx_out);
+                }
+                rx_leveler.process_in_place_with_plc(&mut pcm20, false, is_aura);
+            }
 
             let valid_halves = if padded_tail && encode_accum.is_empty() {
                 1
@@ -588,9 +642,22 @@ fn run() -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| default_output_path(&cli.input));
 
+    let far_mono = if let Some(ref far_path) = cli.far_ref {
+        let (far_sr, far) = read_wav_mono_f32(far_path)?;
+        if far_sr != VOICE_SAMPLE_RATE as u32 {
+            return Err(format!(
+                "Unsupported far-ref WAV sample rate {far_sr} Hz (expected {VOICE_SAMPLE_RATE} Hz)"
+            ));
+        }
+        Some(far)
+    } else {
+        None
+    };
+
     let want_stages = cli.dump_stages.is_some();
     let res = process_samples(
         &raw_mono,
+        far_mono.as_deref(),
         cli.profile,
         cli.mode,
         cli.denoiser_opts,
@@ -599,6 +666,7 @@ fn run() -> Result<(), String> {
         cli.sensitivity_db,
         cli.auto_sensitivity,
         cli.compression,
+        cli.simulate_rx,
         want_stages,
     );
 
@@ -735,9 +803,14 @@ mod tests {
         let total_frames = 180usize;
         let mut input = vec![0.0f32; total_frames * VOICE_FRAME_10MS];
         for (start_f, end_f) in [(30usize, 60usize), (110usize, 140usize)] {
-            for i in (start_f * VOICE_FRAME_10MS)..(end_f * VOICE_FRAME_10MS) {
+            for (i, s) in input
+                .iter_mut()
+                .enumerate()
+                .take(end_f * VOICE_FRAME_10MS)
+                .skip(start_f * VOICE_FRAME_10MS)
+            {
                 let t = (i as f32) / (VOICE_SAMPLE_RATE as f32);
-                input[i] = 0.20 * (2.0 * std::f32::consts::PI * 160.0 * t).sin()
+                *s = 0.20 * (2.0 * std::f32::consts::PI * 160.0 * t).sin()
                     + 0.12 * (2.0 * std::f32::consts::PI * 650.0 * t).sin()
                     + 0.06 * (2.0 * std::f32::consts::PI * 1900.0 * t).sin();
             }
@@ -746,6 +819,7 @@ mod tests {
         // Test with NoiseSuppressionMode::Off so zero algorithmic delay isolates gate pre-roll alignment.
         let res = process_samples(
             &input,
+            None,
             Profile::Current,
             NoiseSuppressionMode::Off,
             VoiceDenoiserOptions::default(),
@@ -754,6 +828,7 @@ mod tests {
             -38.0,
             false,
             true,
+            false,
             true,
         );
 

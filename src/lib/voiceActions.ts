@@ -32,6 +32,7 @@ export interface VoiceSpeakingCheckInput {
   muted: boolean;
   deafened: boolean;
   localGateOpen: boolean;
+  localSpeaking?: boolean;
   streamStatus: string;
   speakingPeers: readonly string[];
   roster: readonly VoicePeerRosterDto[];
@@ -53,10 +54,16 @@ export function isCaptureHealthy(streamStatus: string): boolean {
 export function isLocalVoiceSpeaking(
   v: Pick<
     VoiceSpeakingCheckInput,
-    "joined" | "muted" | "deafened" | "localGateOpen" | "streamStatus"
+    "joined" | "muted" | "deafened" | "localGateOpen" | "localSpeaking" | "streamStatus"
   >,
 ): boolean {
-  return v.joined && !v.muted && !v.deafened && v.localGateOpen && isCaptureHealthy(v.streamStatus);
+  return (
+    v.joined &&
+    !v.muted &&
+    !v.deafened &&
+    (v.localSpeaking ?? v.localGateOpen) &&
+    isCaptureHealthy(v.streamStatus)
+  );
 }
 
 /**

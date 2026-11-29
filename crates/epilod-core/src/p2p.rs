@@ -15,6 +15,8 @@ pub const EP_RATING_CHAT_PREFIX: &str = "~EPV:";
 pub const EP_CHAT_TEXT_PREFIX: &str = "~EPT:";
 pub const EP_CHAT_REACT_PREFIX: &str = "~EPCR:";
 pub const EP_CHAT_SEEN_PREFIX: &str = "~EPCS:";
+pub const EP_POLL_CREATE_PREFIX: &str = "~EPP:";
+pub const EP_POLL_VOTE_PREFIX: &str = "~EPQ:";
 pub const MAX_CHAT_IMAGE_BYTES: usize = 200 * 1024;
 pub const MAX_CHAT_IMAGE_CAPTION_CHARS: usize = 220;
 pub const MAX_CHAT_BEACON_CHARS: usize = 144;
@@ -465,6 +467,176 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
         key,
         score,
         avatar_id,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollCreatePacket {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub ttl_secs: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollVotePacket {
+    pub poll_id: String,
+    pub option_idx: u8, // 0..4 for option vote, 255 for close early
+}
+
+pub fn sanitize_poll_id(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn sanitize_poll_text(raw: &str, max_chars: usize) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .take(max_chars)
+        .collect();
+    let trimmed = clean.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
+    let id = sanitize_poll_id(&packet.id)?;
+    let question = sanitize_poll_text(&packet.question, 80)?;
+    if !(2..=4).contains(&packet.options.len()) {
+        return None;
+    }
+    let mut clean_opts = Vec::with_capacity(packet.options.len());
+    for opt in &packet.options {
+        clean_opts.push(sanitize_poll_text(opt, 32)?);
+    }
+    let ttl = packet.ttl_secs.clamp(10, 120);
+    let id_b = id.as_bytes();
+    let q_b = question.as_bytes();
+    if id_b.len() > 24 || q_b.len() > 240 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(16 + q_b.len());
+    raw.push(1u8); // version
+    raw.extend_from_slice(&ttl.to_le_bytes());
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    raw.push(q_b.len() as u8);
+    raw.extend_from_slice(q_b);
+    raw.push(clean_opts.len() as u8);
+    for opt in &clean_opts {
+        let ob = opt.as_bytes();
+        if ob.len() > 128 {
+            return None;
+        }
+        raw.push(ob.len() as u8);
+        raw.extend_from_slice(ob);
+    }
+    let encoded = format!("{EP_POLL_CREATE_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_MESSAGE_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epp_poll_create(message: &str) -> Option<PollCreatePacket> {
+    let payload = message.trim().strip_prefix(EP_POLL_CREATE_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 8 || bytes[0] != 1 {
+        return None;
+    }
+    let ttl_secs = u16::from_le_bytes([bytes[1], bytes[2]]).clamp(10, 120);
+    let mut pos = 3usize;
+    let id_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if id_len == 0 || id_len > 24 || pos + id_len > bytes.len() {
+        return None;
+    }
+    let id = sanitize_poll_id(std::str::from_utf8(&bytes[pos..pos + id_len]).ok()?)?;
+    pos += id_len;
+    let q_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if q_len == 0 || q_len > 240 || pos + q_len > bytes.len() {
+        return None;
+    }
+    let question = sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + q_len]).ok()?, 80)?;
+    pos += q_len;
+    let opt_count = *bytes.get(pos)? as usize;
+    pos += 1;
+    if !(2..=4).contains(&opt_count) {
+        return None;
+    }
+    let mut options = Vec::with_capacity(opt_count);
+    for _ in 0..opt_count {
+        let ob_len = *bytes.get(pos)? as usize;
+        pos += 1;
+        if ob_len == 0 || ob_len > 128 || pos + ob_len > bytes.len() {
+            return None;
+        }
+        let opt = sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + ob_len]).ok()?, 32)?;
+        options.push(opt);
+        pos += ob_len;
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    Some(PollCreatePacket {
+        id,
+        question,
+        options,
+        ttl_secs,
+    })
+}
+
+pub fn encode_epq_poll_vote(packet: &PollVotePacket) -> Option<String> {
+    let poll_id = sanitize_poll_id(&packet.poll_id)?;
+    if packet.option_idx >= 4 && packet.option_idx != 255 {
+        return None;
+    }
+    let id_b = poll_id.as_bytes();
+    let mut raw = Vec::with_capacity(3 + id_b.len());
+    raw.push(1u8); // version
+    raw.push(packet.option_idx);
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    let encoded = format!("{EP_POLL_VOTE_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_REACTION_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
+    let payload = message.trim().strip_prefix(EP_POLL_VOTE_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 4 || bytes[0] != 1 {
+        return None;
+    }
+    let option_idx = bytes[1];
+    if option_idx >= 4 && option_idx != 255 {
+        return None;
+    }
+    let id_len = bytes[2] as usize;
+    if id_len == 0 || id_len > 24 || 3 + id_len != bytes.len() {
+        return None;
+    }
+    let poll_id = sanitize_poll_id(std::str::from_utf8(&bytes[3..]).ok()?)?;
+    Some(PollVotePacket {
+        poll_id,
+        option_idx,
     })
 }
 
@@ -2266,6 +2438,38 @@ mod tests {
             encode_base64_url(&[2, 8, 2, 107, 49, 0])
         );
         assert!(decode_epv_rating(&bad_ver).is_none());
+    }
+
+    #[test]
+    fn epp_poll_and_epq_vote_roundtrip_and_validate() {
+        let poll = PollCreatePacket {
+            id: "poll_123".to_string(),
+            question: "What should we watch next?".to_string(),
+            options: vec![
+                "Dune 2".to_string(),
+                "Interstellar".to_string(),
+                "Arrival".to_string(),
+            ],
+            ttl_secs: 30,
+        };
+        let encoded = encode_epp_poll_create(&poll).expect("encode poll");
+        assert!(encoded.starts_with(EP_POLL_CREATE_PREFIX));
+        assert_eq!(decode_epp_poll_create(&encoded), Some(poll));
+
+        let vote = PollVotePacket {
+            poll_id: "poll_123".to_string(),
+            option_idx: 1,
+        };
+        let v_enc = encode_epq_poll_vote(&vote).expect("encode poll vote");
+        assert!(v_enc.starts_with(EP_POLL_VOTE_PREFIX));
+        assert_eq!(decode_epq_poll_vote(&v_enc), Some(vote));
+
+        // Reject out-of-range option index
+        assert!(encode_epq_poll_vote(&PollVotePacket {
+            poll_id: "poll_123".to_string(),
+            option_idx: 4,
+        })
+        .is_none());
     }
 
     #[test]

@@ -185,6 +185,7 @@ export const PartySidebar = memo(function PartySidebar({
   const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
@@ -293,6 +294,7 @@ export const PartySidebar = memo(function PartySidebar({
     muted: voiceMuted,
     deafened: voiceDeafened,
     localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
   });
 
@@ -1141,7 +1143,7 @@ export const PartySidebar = memo(function PartySidebar({
 
           <GlassHoverTip
             label={copiedLink ? "Link Copied" : "Copy Invite Link"}
-            detail="epilod://join/…"
+            detail="One-click room invite"
           >
             <button
               type="button"
@@ -1763,7 +1765,7 @@ export const PartySidebar = memo(function PartySidebar({
 
       {/* Zone 4: Smoked-Amethyst 2-Row Voice & User Dock */}
       <div ref={podRef} className="ep-party-pod-zone shrink-0">
-        <AnimatedCollapse open={voiceEnabled && voiceJoined} durationMs={220}>
+        <AnimatedCollapse open={voiceEnabled && voiceJoined} durationMs={280} variant="liquid">
           <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2">
             <GlassHoverTip
               label={!voiceCaptureHealthy ? "Voice Issue" : "Voice Connected"}

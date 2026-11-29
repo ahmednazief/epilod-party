@@ -830,7 +830,9 @@ interface TrackedPeer {
 }
 
 function normalizePeerKey(name: string): string {
-  return name.trim().toLowerCase();
+  const clean = name.trim().toLowerCase();
+  if (!clean) return "";
+  return clean.replace(/(?:\s+\(\d+\)|_[2-9]|_1\d)$/, "").trim();
 }
 
 export class RoomSoundTracker {

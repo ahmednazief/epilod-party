@@ -373,8 +373,8 @@ export function VoiceQuickSettingsTray({
             onChange={(m) => updateConfig({ duckingMode: m })}
             items={[
               { value: "off", label: "Off" },
-              { value: "subtle", label: "Subtle" },
-              { value: "strong", label: "Strong" },
+              { value: "subtle", label: "Subtle", title: "Subtle (-25%)" },
+              { value: "strong", label: "Strong", title: "Strong (-40%)" },
             ]}
           />
         </div>

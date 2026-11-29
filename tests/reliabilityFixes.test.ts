@@ -10,16 +10,20 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 async function loadModules<T = Record<string, any>>(entryRelPath: string): Promise<T> {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-test-"));
-  const outFile = path.join(outDir, "bundle.mjs");
-  buildSync({
-    entryPoints: [path.join(REPO_ROOT, entryRelPath)],
-    outfile: outFile,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node22",
-  });
-  return (await import(pathToFileURL(outFile).href)) as T;
+  try {
+    const outFile = path.join(outDir, "bundle.mjs");
+    buildSync({
+      entryPoints: [path.join(REPO_ROOT, entryRelPath)],
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+    });
+    return (await import(pathToFileURL(outFile).href)) as T;
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 }
 
 test("Fix 02: syncFileAnnounce invalidates key on disconnect and deduplicates jitter", async () => {
@@ -1194,7 +1198,8 @@ test("Untagged subtitle detection probes only untagged text tracks, labels CCs c
 
 test("executeSkipIntro leaves Skip Intro available when rewinding back into the intro", async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-intro-test-"));
-  const outFile = path.join(outDir, "bundle.mjs");
+  try {
+    const outFile = path.join(outDir, "bundle.mjs");
   buildSync({
     stdin: {
       contents: `
@@ -1263,6 +1268,9 @@ test("executeSkipIntro leaves Skip Intro available when rewinding back into the 
   const skippedAgain = await executeSkipIntro(segment, { seekLocal: async () => undefined });
   assert.equal(skippedAgain, true);
   assert.equal(usePlayerStore.getState().positionSecs, 175);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test("useAppStore clamps playBarOpacity and scales floating and full-width bar CSS variables cleanly", async () => {

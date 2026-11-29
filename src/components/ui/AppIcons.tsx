@@ -1739,3 +1739,133 @@ export function AppMemberMenuArrowIcon({
     </svg>
   );
 }
+
+/**
+ * Custom sculpted crystal Storage Drive emblem for Data & Backup preferences.
+ */
+export function AppStorageCategoryIcon({
+  size = 15,
+  active = false,
+  className = "",
+}: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const plateId = `ep-stor-plate-${uid}`;
+  const trayId = `ep-stor-tray-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={plateId} x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity={active ? "0.26" : "0.11"} />
+          <stop offset="100%" stopColor="#A78BFA" stopOpacity={active ? "0.18" : "0.04"} />
+        </linearGradient>
+        <linearGradient id={trayId} x1="4" y1="13.5" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity={active ? "0.95" : "0.82"} />
+          <stop offset="100%" stopColor={active ? "#DDD6FE" : "#CBD5E1"} />
+        </linearGradient>
+      </defs>
+      <path
+        d="M5.6 5.5C6.1 4.6 7.0 4.0 8.0 4.0H16.0C17.0 4.0 17.9 4.6 18.4 5.5L20.6 12.2C20.9 13.0 21.0 13.8 21.0 14.6V17.4C21.0 18.8 19.9 20.0 18.4 20.0H5.6C4.1 20.0 3.0 18.8 3.0 17.4V14.6C3.0 13.8 3.1 13.0 3.4 12.2L5.6 5.5Z"
+        fill={`url(#${plateId})`}
+        stroke={active ? "#FFFFFF" : "currentColor"}
+        strokeOpacity={active ? "0.92" : "0.82"}
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="4.8"
+        y="13.4"
+        width="14.4"
+        height="4.8"
+        rx="1.8"
+        fill={`url(#${trayId})`}
+        fillOpacity={active ? "0.28" : "0.16"}
+        stroke={active ? "#EDE9FE" : "currentColor"}
+        strokeOpacity={active ? "0.88" : "0.52"}
+        strokeWidth="1.2"
+      />
+      <circle cx="8.2" cy="15.8" r="1.05" fill={active ? "#4ADE80" : "#C4B5FD"} />
+      <path
+        d="M12.2 15.8H16.6"
+        stroke={active ? "#FFFFFF" : "#DDD6FE"}
+        strokeOpacity="0.88"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom crystal push-pin icon for Always-on-Top window control and Pinned Rooms.
+ */
+export function AppPinIcon({
+  size = 13,
+  pinned = false,
+  className = "",
+}: AppIconProps & { pinned?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-pin-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="6" y1="3" x2="18" y2="17" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={pinned ? "#DDD6FE" : "#FFFFFF"} />
+          <stop offset="100%" stopColor={pinned ? "#8B5CF6" : "#CBD5E1"} />
+        </linearGradient>
+      </defs>
+      <path
+        d="M14.8 4.2L19.8 9.2L18.1 10.9L16.8 9.9L13.4 13.3L14.2 16.4L12.7 17.9L9.4 14.6L4.6 19.4M9.4 14.6L6.1 11.3L7.6 9.8L10.7 10.6L14.1 7.2L13.1 5.9L14.8 4.2Z"
+        fill={pinned ? `url(#${gradId})` : "currentColor"}
+        fillOpacity={pinned ? "0.34" : "0.08"}
+        stroke={pinned ? `url(#${gradId})` : "currentColor"}
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Picture-in-Picture / Mini Mode icon matching Epilod's glass player aesthetic.
+ */
+export function AppMiniPlayerIcon({
+  size = 13,
+  active = false,
+  className = "",
+}: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const pipId = `ep-pip-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={pipId} x1="12" y1="11" x2="21" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={active ? "#DDD6FE" : "#C4B5FD"} />
+          <stop offset="100%" stopColor="#7C3AED" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M11.5 19H5.6C4.16 19 3 17.84 3 16.4V7.6C3 6.16 4.16 5 5.6 5H18.4C19.84 5 21 6.16 21 7.6V10.8"
+        stroke="currentColor"
+        strokeOpacity="0.88"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      <rect
+        x="12.2"
+        y="12.2"
+        width="8.8"
+        height="6.8"
+        rx="2"
+        fill={`url(#${pipId})`}
+        fillOpacity={active ? "0.52" : "0.26"}
+        stroke={active ? "#EDE9FE" : "currentColor"}
+        strokeOpacity={active ? "0.95" : "0.86"}
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}

@@ -41,6 +41,7 @@ async function loadRatingModules() {
       stdin: {
         contents: `
           export * as ratings from "./src/lib/ratings.ts";
+          export * as ratingWindow from "./src/lib/ratingWindow.ts";
           export { useRatingStore } from "./src/store/useRatingStore.ts";
         `,
         resolveDir: REPO_ROOT,
@@ -55,6 +56,7 @@ async function loadRatingModules() {
     });
     return (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)) as {
       ratings: typeof import("../src/lib/ratings");
+      ratingWindow: typeof import("../src/lib/ratingWindow");
       useRatingStore: typeof import("../src/store/useRatingStore")["useRatingStore"];
     };
   } finally {
@@ -138,4 +140,60 @@ test("Ratings 2.0: reopenForKey bypasses dismiss, seeds saved votes, and persist
   assert.equal(rs.getState().myScoreByKey[key], 9);
   assert.equal(Object.keys(rs.getState().votesByKey[key] ?? {}).length, 2);
   assert.ok(store.get("epilod.v1.partyEpisodeRatings"));
+});
+
+test("resolveRatingWindowStart opens 3s before outro, credits chapter, or proportional movie tail", async () => {
+  installMockLocalStorage();
+  const m = await loadRatingModules();
+
+  // Short clip (< 60s) never auto-prompts
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 45,
+    }),
+    null,
+  );
+
+  // Detected outro opens exactly 3s before startSecs
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: {
+        startSecs: 1320,
+        endSecs: 1410,
+        skipTargetSecs: 1410,
+        source: "audioFingerprint",
+        confidence: 0.9,
+        kind: "outro",
+        label: "Next Episode",
+      },
+      chapters: [],
+      durationSecs: 1440,
+    }),
+    1317,
+  );
+
+  // Movie with named End Credits chapter opens 3s before chapter
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [
+        { title: "Opening", time: 0 },
+        { title: "End Credits", time: 6600 },
+      ],
+      durationSecs: 7200,
+    }),
+    6597,
+  );
+
+  // Movie with no outro or chapters uses proportional tail (~6% capped at 480s) minus 3s
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+    }),
+    7200 - 432 - 3,
+  );
 });
