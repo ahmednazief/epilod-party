@@ -340,6 +340,7 @@ export function AvatarCustomizerStudio({
     onClick: () => void,
     disabled = false,
     disabledTip?: string,
+    overlayLabel?: string,
   ) => (
     <button
       key={key}
@@ -349,7 +350,7 @@ export function AvatarCustomizerStudio({
       aria-label={label}
       aria-pressed={active}
       title={disabled && disabledTip ? disabledTip : label}
-      className={`ep-press rounded-2xl py-1.5 px-1 flex items-center justify-center transition-colors duration-150 ${
+      className={`ep-press relative rounded-2xl py-1.5 px-1 flex items-center justify-center transition-colors duration-150 ${
         disabled
           ? "opacity-30 cursor-not-allowed bg-white/[0.02]"
           : active
@@ -358,6 +359,11 @@ export function AvatarCustomizerStudio({
       }`}
     >
       <MiniRecipePreview recipe={candidate} size={tileAvatarSize} />
+      {overlayLabel && (
+        <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full bg-black/70 border border-white/15 text-[9px] font-semibold leading-tight text-white/90 whitespace-nowrap">
+          {overlayLabel}
+        </span>
+      )}
     </button>
   );
 
@@ -514,6 +520,36 @@ export function AvatarCustomizerStudio({
 
         {activeTab === "hair" && (
           <div className="space-y-2.5">
+            {recipe.headwear !== 0 && (
+              <div className="ep-glass-well rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-secondary truncate">
+                  Wearing{" "}
+                  <span className="text-white font-medium">
+                    {HEADWEAR_OPTIONS[recipe.headwear]?.label ?? "Headwear"}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("extras");
+                      setExtrasSubTab("headwear");
+                    }}
+                    className="ep-glass-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
+                  >
+                    Change
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField("headwear", 0)}
+                    className="ep-glass-pill-active ep-press h-6 px-2 rounded-full text-[10px] font-semibold text-white cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )}
+
             <SegmentedTabs
               ariaLabel="Hair and Hijab style type"
               size="sm"
@@ -552,6 +588,7 @@ export function AvatarCustomizerStudio({
                     recipe.hairStyle === idx,
                     {
                       ...recipe,
+                      headwear: 0,
                       hairStyle: idx,
                       hairOrHijabColor:
                         style.category === "hijab"
@@ -572,6 +609,33 @@ export function AvatarCustomizerStudio({
 
         {activeTab === "eyes" && (
           <div className="space-y-2.5">
+            {recipe.eyewear !== 0 && (
+              <div className="ep-glass-well rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-secondary truncate">
+                  Wearing{" "}
+                  <span className="text-white font-medium">
+                    {EYEWEAR_OPTIONS[recipe.eyewear]?.label ?? "Glasses"}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("glasses")}
+                    className="ep-glass-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
+                  >
+                    Change
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField("eyewear", 0)}
+                    className="ep-glass-pill-active ep-press h-6 px-2 rounded-full text-[10px] font-semibold text-white cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )}
+
             <SegmentedTabs
               ariaLabel="Eyes sub-category"
               size="sm"
@@ -598,7 +662,7 @@ export function AvatarCustomizerStudio({
                       eye.id,
                       eye.label,
                       recipe.eyeStyle === idx,
-                      { ...recipe, eyeStyle: idx },
+                      { ...recipe, eyewear: 0, eyeStyle: idx },
                       () => updateField("eyeStyle", idx),
                     ),
                   )}
@@ -611,8 +675,11 @@ export function AvatarCustomizerStudio({
                     brow.id,
                     brow.label,
                     recipe.browStyle === idx,
-                    { ...recipe, browStyle: idx },
+                    { ...recipe, eyewear: 0, browStyle: idx },
                     () => updateField("browStyle", idx),
+                    false,
+                    undefined,
+                    brow.id === "none" ? "None" : undefined,
                   ),
                 )}
               </div>
@@ -645,6 +712,9 @@ export function AvatarCustomizerStudio({
                     recipe.facialHair === idx,
                     { ...recipe, facialHair: idx },
                     () => updateField("facialHair", idx),
+                    false,
+                    undefined,
+                    fh.id === "none" ? "None" : undefined,
                   ),
                 )}
               </div>
@@ -700,6 +770,9 @@ export function AvatarCustomizerStudio({
                   recipe.eyewear === idx,
                   { ...recipe, eyewear: idx },
                   () => updateField("eyewear", idx),
+                  false,
+                  undefined,
+                  ew.id === "none" ? "None" : undefined,
                 );
               })}
             </div>
@@ -762,6 +835,7 @@ export function AvatarCustomizerStudio({
                       () => updateField("headwear", idx),
                       blocked,
                       "Not available with Hijab",
+                      hw.id === "none" ? "None" : undefined,
                     );
                   })}
                 </div>
