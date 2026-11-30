@@ -35,220 +35,350 @@ function BackHairLayer({
   styleId,
   color,
   accent,
-  isGirl,
 }: {
   styleId: string;
   color: string;
   accent: string;
-  isGirl: boolean;
+  isGirl?: boolean;
 }): ReactNode {
   switch (styleId) {
-    // ── SHORT HAIR (FEMININE CUTS WHEN GIRL, LAYERED CROWN WHEN BOY) ──────────
-    case "fade":
-      return isGirl ? (
-        // Sleek Pixie: soft tapered nape behind ears
-        <path
-          d="M15.5 31 C15.5 16 22.5 12.5 32 12.5 C41.5 12.5 48.5 16 48.5 31 C47.5 36.5 44.5 39.5 41 40.5 L23 40.5 C19.5 39.5 16.5 36.5 15.5 31 Z"
-          fill={color}
-        />
-      ) : (
-        <path
-          d="M16.2 29.5 C16.5 16 23.5 13 32 13 C40.5 13 47.5 16 47.8 29.5 Z"
-          fill={color}
-        />
+    // ── BOY SHORT (0..7) ─────────────────────────────────────────────────────
+    case "boy-fade":
+      return (
+        <g>
+          <path d="M16 30.5 C16 15.2 22.8 11.4 32 11.4 C41.2 11.4 48 15.2 48 30.5 C46.5 26 44 23 32 23 C20 23 17.5 26 16 30.5 Z" fill={color} />
+          <path d="M16 30.5 C16 15.2 22.8 11.4 32 11.4 C41.2 11.4 48 15.2 48 30.5" fill="none" stroke="#000000" strokeOpacity="0.16" strokeWidth="1.2" />
+        </g>
       );
-    case "spiky":
-      return isGirl ? (
-        // Tousled Pixie: airy crown + soft wispy nape
+    case "boy-textured":
+      return (
         <g>
           <path
-            d="M15 31 C15 15.5 22.5 12 32 12 C41.5 12 49 15.5 49 31 L46 39 L41.5 36 L22.5 36 L18 39 Z"
+            d="M15.6 31 C15.6 16 22 12 27.5 11.2 C29.5 9.2 33.5 9 36.2 11 C42 11.6 48.2 15.8 48.4 31 L46 33 L18 33 Z"
             fill={color}
           />
-          <path d="M23 14 L27 9.5 L31.5 13 L36 9.5 L40 14 Z" fill={color} />
+          <path d="M22 13.5 Q27 9.8 32 11.8 Q37.5 9.4 42.2 13.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.45" />
         </g>
-      ) : (
+      );
+    case "boy-curly":
+      return (
         <g>
           <path
-            d="M16 29 C16 15.5 23 12 32 12 C41 12 48 15.5 48 29 Z"
+            d="M15 30.5 C13.5 26 14.5 21 17.5 18.2 C18 14 21.5 11.2 25.8 11.5 C28.2 9.2 35.8 9.2 38.2 11.5 C42.5 11.2 46 14 46.5 18.2 C49.5 21 50.5 26 49 30.5 L45.5 34 L18.5 34 Z"
             fill={color}
           />
-          <path d="M21 15 L25 9.5 L30 13.5 L34.5 8.8 L39 13.8 L43 10.5 L45 17 Z" fill={color} />
+          <path d="M19.5 18 Q23 14.5 26.5 16.5 M30 14 Q34 11.5 38 14.5 M40 16.5 Q43.5 15.5 45.5 19" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
         </g>
       );
-    case "curly":
-      return isGirl ? (
-        // Fluffy Short Curls framing cheeks & crown
-        <g>
-          <circle cx="21" cy="17.5" r="6.2" fill={color} />
-          <circle cx="32" cy="14.5" r="7" fill={color} />
-          <circle cx="43" cy="17.5" r="6.2" fill={color} />
-          <circle cx="15.5" cy="26" r="5.8" fill={color} />
-          <circle cx="48.5" cy="26" r="5.8" fill={color} />
-          <circle cx="16.2" cy="35" r="5.2" fill={color} />
-          <circle cx="47.8" cy="35" r="5.2" fill={color} />
-          <circle cx="20" cy="40.5" r="4.2" fill={color} />
-          <circle cx="44" cy="40.5" r="4.2" fill={color} />
-        </g>
-      ) : (
-        <g>
-          <circle cx="22" cy="17.5" r="6" fill={color} />
-          <circle cx="32" cy="14.5" r="6.8" fill={color} />
-          <circle cx="42" cy="17.5" r="6" fill={color} />
-          <circle cx="16.8" cy="24.5" r="5.2" fill={color} />
-          <circle cx="47.2" cy="24.5" r="5.2" fill={color} />
-        </g>
-      );
-    case "swept":
-      return isGirl ? (
-        // Side-Swept Bob: tucked on one side, fuller curve on the other
-        <path
-          d="M14.5 32 C14.5 15.5 22 12 32 12 C42 12 49.5 15.5 49.5 32 C49.5 40.5 46 45 41.5 46 L21 45 C16.5 43.5 14.5 38.5 14.5 32 Z"
-          fill={color}
-        />
-      ) : (
-        <path
-          d="M16 29.5 C16.5 15.5 23.5 12 32.5 12 C41 12 47.5 16 48 29.5 Z"
-          fill={color}
-        />
-      );
-    case "parted":
-      return isGirl ? (
-        // Chin Bob: rounded jaw-length bob
-        <path
-          d="M14 34 C13.5 16 21.5 12 32 12 C42.5 12 50.5 16 50 34 C50.2 42 46.5 47 41.5 47.8 L22.5 47.8 C17.5 47 13.8 42 14 34 Z"
-          fill={color}
-        />
-      ) : (
-        <path
-          d="M16 30 C16.2 15.5 23 12.5 32 12.5 C41 12.5 47.8 15.5 48 30 Z"
-          fill={color}
-        />
-      );
-    case "buzz":
-      return isGirl ? (
-        // French Bob: sleek jaw-hugging cut with crisp bottom
-        <path
-          d="M14.5 33 C14.5 16 22 12.5 32 12.5 C42 12.5 49.5 16 49.5 33 L48 45.5 L16 45.5 Z"
-          fill={color}
-        />
-      ) : (
-        <path
-          d="M16.8 28 C17.2 16.5 24 13.5 32 13.5 C40 13.5 46.8 16.5 47.2 28 Z"
-          fill={color}
-        />
-      );
-    case "wavy-short":
-      return isGirl ? (
-        // Wavy Lob: soft wavy shoulder-grazing silhouette
-        <path
-          d="M13.5 32 C13.5 15.5 21.5 12 32 12 C42.5 12 50.5 15.5 50.5 32 C51.8 40 49 46 49.5 52 L14.5 52 C15 46 12.2 40 13.5 32 Z"
-          fill={color}
-        />
-      ) : (
-        <path
-          d="M16 29.5 C16.5 15.5 23 12 32 12 C41 12 47.5 15.5 48 29.5 Z"
-          fill={color}
-        />
-      );
-    case "undercut":
-      return isGirl ? (
-        // Wolf Cut: layered shag with feathered shoulder flicks
+    case "boy-side-part":
+      return (
         <g>
           <path
-            d="M14.5 31 C14.5 15 22 11.5 32 11.5 C42 11.5 49.5 15 49.5 31 L52 46 L46.5 45 L44.5 51 L19.5 51 L17.5 45 L12 46 Z"
+            d="M15.8 31 C15.8 14.8 22.8 11.2 32.8 11.2 C42 11.2 48.2 15.2 48.2 31 L46 34 L18 34 Z"
             fill={color}
           />
-          <path d="M22 13.5 L26 9.5 L31 12.2 L36 9.2 L41 13.5 Z" fill={color} />
+          <path d="M19 16.5 Q28 11.5 41 14" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.38" />
         </g>
-      ) : (
+      );
+    case "boy-curtains":
+      return (
+        <g>
+          <path
+            d="M14.8 34 C14.8 15.2 22.4 11.4 32 11.4 C41.6 11.4 49.2 15.2 49.2 34 C49.2 38.5 47 41.5 43.5 42.5 L20.5 42.5 C17 41.5 14.8 38.5 14.8 34 Z"
+            fill={color}
+          />
+          <path d="M14.8 34 C14.8 38.5 17 41.5 20.5 42.5 L43.5 42.5 C47 41.5 49.2 38.5 49.2 34 Z" fill="#000000" fillOpacity="0.22" />
+        </g>
+      );
+    case "boy-buzz":
+      return (
         <path
-          d="M16.2 28.5 C16.8 15 23.8 11.8 33 11.8 C41.8 11.8 47.5 15.5 47.8 28.5 Z"
+          d="M16.6 29.5 C16.8 16.2 23.6 13 32 13 C40.4 13 47.2 16.2 47.4 29.5 Z"
           fill={color}
         />
+      );
+    case "boy-wavy":
+      return (
+        <g>
+          <path
+            d="M15.2 31.5 C15 16 22 11.2 32 11.2 C42 11.2 49 16 48.8 31.5 L46 34 L18 34 Z"
+            fill={color}
+          />
+          <path d="M18.5 19 Q24 12.8 31 15 Q38 12.2 44.5 18" fill="none" stroke={accent} strokeWidth="1.35" strokeLinecap="round" opacity="0.4" />
+        </g>
+      );
+    case "boy-undercut":
+      return (
+        <g>
+          <path
+            d="M16 30 C16 15.5 22.8 10.6 33.2 10.6 C42.4 10.6 48 15.2 48 30 L45.5 32 L18.5 32 Z"
+            fill={color}
+          />
+          <path d="M21 15 C26.5 10.2 36 9.8 42.5 14.5" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.45" />
+        </g>
       );
 
-    // ── LONG / GIRL HAIR ─────────────────────────────────────────────────────
-    case "space-buns":
+    // ── BOY LONG (8..11) — unmistakably masculine medium/long cuts ───────────
+    case "boy-wolf":
       return (
         <g>
-          <circle cx="15" cy="19.5" r="8" fill={color} />
-          <circle cx="49" cy="19.5" r="8" fill={color} />
-          <circle cx="15" cy="19.5" r="3" fill={accent} opacity="0.85" />
-          <circle cx="49" cy="19.5" r="3" fill={accent} opacity="0.85" />
-          <path d="M16 30 C16.5 16 23 13 32 13 C41 13 47.5 16 48 30 Z" fill={color} />
+          {/* Modern Mullet: clean sides (ears visible) + tapered back-neck tail */}
+          <path d="M16 30 C16.2 15.2 23 11.4 32 11.4 C41 11.4 47.8 15.2 48 30 Z" fill={color} />
+          <path
+            d="M19.5 36 L44.5 36 L47 45.5 C44 44.2 42.5 45 40.5 47.2 C37.5 45.5 34.8 46 32 47.5 C29.2 46 26.5 45.5 23.5 47.2 C21.5 45 20 44.2 17 45.5 Z"
+            fill={color}
+          />
+          <path
+            d="M19.5 36 L44.5 36 L46.2 45.5 L17.8 45.5 Z"
+            fill="#000000"
+            fillOpacity="0.28"
+          />
         </g>
       );
-    case "long-wave":
+    case "boy-shoulder":
+      return (
+        <g>
+          {/* Slick Back Flow: tall swept crown + tapered nape behind neck only */}
+          <path
+            d="M15.8 30.5 C15.8 14 22.8 9.8 32 9.8 C41.2 9.8 48.2 14 48.2 30.5 Z"
+            fill={color}
+          />
+          <path
+            d="M18.5 35 L45.5 35 L47.2 44.5 C43.5 43.2 40 45 32 45 C24 45 20.5 43.2 16.8 44.5 Z"
+            fill={color}
+          />
+          <path d="M18.5 35 L45.5 35 L46.8 44 L17.2 44 Z" fill="#000000" fillOpacity="0.28" />
+        </g>
+      );
+    case "boy-manbun":
+      return (
+        <g>
+          {/* Samurai Knot: tight warrior knot + slicked undercut nape */}
+          <path d="M27.8 11.5 C27.8 7.6 29.8 6.8 32 6.8 C34.2 6.8 36.2 7.6 36.2 11.5 C35 13.4 29 13.4 27.8 11.5 Z" fill={color} />
+          <rect x="28.6" y="11.6" width="6.8" height="1.9" rx="0.95" fill={accent} />
+          <path d="M16.5 29 C17 15.5 23.5 12 32 12 C40.5 12 47 15.5 47.5 29 Z" fill={color} />
+          <path d="M20 35 L44 35 L45.2 42.5 L18.8 42.5 Z" fill={color} />
+          <path d="M20 35 L44 35 L45.2 42.5 L18.8 42.5 Z" fill="#000000" fillOpacity="0.28" />
+        </g>
+      );
+    case "boy-long-curl":
+      return (
+        <g>
+          {/* Surfer Flow: wavy medium-long nape tucked behind jawline & ears */}
+          <path
+            d="M15.4 31 C15.4 15 22.4 11 32 11 C41.6 11 48.6 15 48.6 31 Z"
+            fill={color}
+          />
+          <path
+            d="M18 35.5 L46 35.5 C48.2 38.5 48 42.5 45.5 44.5 C42.5 43.2 39.5 45 36 44.2 C33.5 45.5 30.5 45.5 28 44.2 C24.5 45 21.5 43.2 18.5 44.5 C16 42.5 15.8 38.5 18 35.5 Z"
+            fill={color}
+          />
+          <path d="M18 35.5 L46 35.5 L45.5 44 L18.5 44 Z" fill="#000000" fillOpacity="0.28" />
+        </g>
+      );
+    case "boy-dreads":
+      return (
+        <g>
+          {/* Locs Flow: rounded locs framing the crown & nape behind ears */}
+          <path
+            d="M15 31 C15 14.5 22 10.8 32 10.8 C42 10.8 49 14.5 49 31 Z"
+            fill={color}
+          />
+          <rect x="16.5" y="34" width="4.4" height="11" rx="2.2" fill={color} />
+          <rect x="21.5" y="35" width="4.4" height="11" rx="2.2" fill={color} />
+          <rect x="38.1" y="35" width="4.4" height="11" rx="2.2" fill={color} />
+          <rect x="43.1" y="34" width="4.4" height="11" rx="2.2" fill={color} />
+          <path d="M16.5 35 L47.5 35 L47.5 45 L16.5 45 Z" fill="#000000" fillOpacity="0.26" />
+        </g>
+      );
+    case "boy-curtain-long":
+      return (
+        <g>
+          {/* Long Curtains: swept parted nape behind ears & neck */}
+          <path
+            d="M14.8 32.5 C15 14.8 22.4 11 32 11 C41.6 11 49 14.8 49.2 32.5 Z"
+            fill={color}
+          />
+          <path
+            d="M17.5 35 L46.5 35 C47.8 40 46.5 44.5 43.5 46 C39.5 44.5 35.5 45.5 32 45.5 C28.5 45.5 24.5 44.5 20.5 46 C17.5 44.5 16.2 40 17.5 35 Z"
+            fill={color}
+          />
+          <path d="M17.5 35 L46.5 35 L44.5 45.5 L19.5 45.5 Z" fill="#000000" fillOpacity="0.26" />
+        </g>
+      );
+
+    // ── GIRL SHORT (12..17) ──────────────────────────────────────────────────
+    case "girl-pixie":
       return (
         <g>
           <path
-            d="M12.5 30 C12.5 14 21.5 11.5 32 11.5 C42.5 11.5 51.5 14 51.5 30 C52.8 41 51 52 52.5 62 L11.5 62 C13 52 11.2 41 12.5 30 Z"
+            d="M15 31.5 C15 15.2 22.2 11.4 32 11.4 C41.8 11.4 49 15.2 49 31.5 C48.2 37.5 45.2 40.8 41.2 41.6 L22.8 41.6 C18.8 40.8 15.8 37.5 15 31.5 Z"
             fill={color}
           />
-          <path d="M16 40 Q14 48 16.5 56" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.35" />
-          <path d="M48 40 Q50 48 47.5 56" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.35" />
+          <path d="M16 34 C17.5 39 20.5 41 23 41.5 L41 41.5 C43.5 41 46.5 39 48 34 Z" fill="#000000" fillOpacity="0.2" />
         </g>
       );
-    case "bob":
-      return (
-        <path
-          d="M13.5 35 C12.5 16.5 21 12 32 12 C43 12 51.5 16.5 50.5 35 C51.5 43.5 47 49.5 42.5 50.5 L21.5 50.5 C17 49.5 12.5 43.5 13.5 35 Z"
-          fill={color}
-        />
-      );
-    case "ponytail":
-      return (
-        <g>
-          <path d="M16 30 C16.5 16 23 13 32 13 C41 13 47.5 16 48 30 Z" fill={color} />
-          <path d="M35 14 C47.5 9.5 56 18 52.8 35 C49.5 28.5 44 25 39 24 Z" fill={color} />
-          <path d="M42 15.5 Q49 20 50.5 29" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.45" />
-          <circle cx="38" cy="16.5" r="3.2" fill={accent} />
-        </g>
-      );
-    case "braids":
-      return (
-        <g>
-          <path d="M16 31 C16.5 16 23 13 32 13 C41 13 47.5 16 48 31 Z" fill={color} />
-          <circle cx="15.5" cy="43" r="4.8" fill={color} />
-          <circle cx="14.5" cy="51" r="4.3" fill={color} />
-          <circle cx="14.2" cy="57.5" r="3.2" fill={accent} />
-          <circle cx="48.5" cy="43" r="4.8" fill={color} />
-          <circle cx="49.5" cy="51" r="4.3" fill={color} />
-          <circle cx="49.8" cy="57.5" r="3.2" fill={accent} />
-        </g>
-      );
-    case "half-up":
-      return (
-        <g>
-          <path d="M13.5 32 C13.5 14 22 12 32 12 C42 12 50.5 14 50.5 32 L51.5 58 L12.5 58 Z" fill={color} />
-          <circle cx="32" cy="12.8" r="5.2" fill={color} />
-          <circle cx="32" cy="14.2" r="2.1" fill={accent} opacity="0.7" />
-        </g>
-      );
-    case "long-curly":
-      return (
-        <g>
-          <circle cx="15.5" cy="27.5" r="7" fill={color} />
-          <circle cx="48.5" cy="27.5" r="7" fill={color} />
-          <circle cx="14" cy="38.5" r="7" fill={color} />
-          <circle cx="50" cy="38.5" r="7" fill={color} />
-          <circle cx="15" cy="49.5" r="6.5" fill={color} />
-          <circle cx="49" cy="49.5" r="6.5" fill={color} />
-          <path d="M15 26 C16 14 23 12 32 12 C41 12 48 14 49 26 L49 58 L15 58 Z" fill={color} />
-        </g>
-      );
-    case "straight-long":
+    case "girl-french-bob":
       return (
         <g>
           <path
-            d="M13.5 29 C13.5 14 22 12 32 12 C42 12 50.5 14 50.5 29 L51 64 L13 64 Z"
+            d="M13.6 33.5 C13.8 15.2 21.8 11.4 32 11.4 C42.2 11.4 50.2 15.2 50.4 33.5 C50.8 40.5 49 45.8 45.8 47.2 C43 46.2 40.5 47.2 32 47.2 C23.5 47.2 21 46.2 18.2 47.2 C15 45.8 13.2 40.5 13.6 33.5 Z"
             fill={color}
           />
-          <line x1="16.5" y1="36" x2="16" y2="59" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.3" />
-          <line x1="47.5" y1="36" x2="48" y2="59" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.3" />
+          <path d="M15 35 L49 35 L46 47 L18 47 Z" fill="#000000" fillOpacity="0.22" />
         </g>
       );
+    case "girl-chin-bob":
+      return (
+        <g>
+          <path
+            d="M13.4 34 C13.2 15.2 21.4 11.2 32 11.2 C42.6 11.2 50.8 15.2 50.6 34 C50.8 42.2 47.2 47.8 42 49 C38 48.2 26 48.2 22 49 C16.8 47.8 13.2 42.2 13.4 34 Z"
+            fill={color}
+          />
+          <path d="M14.5 35.5 L49.5 35.5 L44 48.5 L20 48.5 Z" fill="#000000" fillOpacity="0.22" />
+        </g>
+      );
+    case "girl-wavy-lob":
+      return (
+        <g>
+          <path
+            d="M13.2 32 C13 15 21.4 11.2 32 11.2 C42.6 11.2 51 15 50.8 32 C52.4 37.5 50.2 42 51.2 47 C51.8 50.5 49.5 53.5 47 54.2 L17 54.2 C14.5 53.5 12.2 50.5 12.8 47 C13.8 42 11.6 37.5 13.2 32 Z"
+            fill={color}
+          />
+          <path d="M14 35.5 L50 35.5 L47.5 54 L16.5 54 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M16 39 Q14 45 16.5 51 M48 39 Q50 45 47.5 51" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.38" />
+        </g>
+      );
+    case "girl-curly-bob":
+      return (
+        <g>
+          <path
+            d="M13.8 31 C11.8 26.5 12.8 20.5 16.5 17.5 C17.5 13.2 21.5 10.6 26.2 10.8 C29 8.8 35 8.8 37.8 10.8 C42.5 10.6 46.5 13.2 47.5 17.5 C51.2 20.5 52.2 26.5 50.2 31 C52.8 34.8 52.2 41 48.8 44 C49.5 47.5 46.5 50 42.5 49.5 L21.5 49.5 C17.5 50 14.5 47.5 15.2 44 C11.8 41 11.2 34.8 13.8 31 Z"
+            fill={color}
+          />
+          <path d="M15 35 L49 35 L44.5 49 L19.5 49 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M16.5 37 Q14.5 41 17 44.5 M47.5 37 Q49.5 41 47 44.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.38" />
+        </g>
+      );
+    case "girl-wolf":
+      return (
+        <g>
+          <path
+            d="M13.8 31.5 C14 14.8 21.8 11 32 11 C42.2 11 50 14.8 50.2 31.5 C51.5 38.5 53.5 44 51.5 48 C48.8 46.5 46.8 47 45 52.5 C41.5 50.5 37 52 32 52 C27 52 22.5 50.5 19 52.5 C17.2 47 15.2 46.5 12.5 48 C10.5 44 12.5 38.5 13.8 31.5 Z"
+            fill={color}
+          />
+          <path d="M14.5 35 L49.5 35 L45.5 51.5 L18.5 51.5 Z" fill="#000000" fillOpacity="0.22" />
+        </g>
+      );
+
+    // ── GIRL LONG (18..27) ───────────────────────────────────────────────────
+    case "girl-sleek":
+      return (
+        <g>
+          <path
+            d="M13 30 C13 13.5 21.8 11 32 11 C42.2 11 51 13.5 51 30 L52 64 L12 64 Z"
+            fill={color}
+          />
+          <path d="M13.5 34 L50.5 34 L51.5 64 L12.5 64 Z" fill="#000000" fillOpacity="0.22" />
+          <line x1="16" y1="36" x2="15.4" y2="60" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.36" />
+          <line x1="48" y1="36" x2="48.6" y2="60" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.36" />
+        </g>
+      );
+    case "girl-waves":
+      return (
+        <g>
+          <path
+            d="M12.2 30.5 C12.2 13.5 21.2 10.8 32 10.8 C42.8 10.8 51.8 13.5 51.8 30.5 C53.8 38 51 44.5 52.8 51.5 C54 56 52 60 51.5 64 L12.5 64 C12 60 10 56 11.2 51.5 C13 44.5 10.2 38 12.2 30.5 Z"
+            fill={color}
+          />
+          <path d="M13 34 L51 34 L51 64 L13 64 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M15.8 39 Q13.5 47 16.5 56 M48.2 39 Q50.5 47 47.5 56" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.38" />
+        </g>
+      );
+    case "girl-curls":
+      return (
+        <g>
+          <path
+            d="M13.2 29.5 C11.2 25 12.4 19.5 16 16.8 C17.4 12.8 21.5 10.4 26.2 10.6 C29 8.8 35 8.8 37.8 10.6 C42.5 10.4 46.6 12.8 48 16.8 C51.6 19.5 52.8 25 50.8 29.5 C53.6 33.8 53.2 39.8 50.2 43.2 C53 47 52.5 53 49.8 56.5 C51.2 59.5 50 62.5 48.2 64 L15.8 64 C14 62.5 12.8 59.5 14.2 56.5 C11.5 53 11 47 13.8 43.2 C10.8 39.8 10.4 33.8 13.2 29.5 Z"
+            fill={color}
+          />
+          <path d="M14 34 L50 34 L48 64 L16 64 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M15.5 38 Q13.5 42 16 45.5 M48.5 38 Q50.5 42 48 45.5 M16 50 Q14 54 16.5 58 M48 50 Q50 54 47.5 58" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.38" />
+        </g>
+      );
+    case "girl-ponytail":
+      return (
+        <g>
+          <path d="M15.6 30.5 C16.2 15.2 22.8 12 32 12 C41.2 12 47.8 15.2 48.4 30.5 Z" fill={color} />
+          <path d="M36 13.2 C48.5 8.5 57.5 18 53.5 38.5 C51.8 43.5 48.5 46.5 46.2 48 C48.2 40 48.5 31.5 44.5 26 C42.2 22.8 39.2 22 36.5 22 Z" fill={color} />
+          <path d="M41.5 15 Q49.5 21 50.5 33" fill="none" stroke={accent} strokeWidth="1.45" strokeLinecap="round" opacity="0.48" />
+          <ellipse cx="38.2" cy="15.8" rx="3.4" ry="2.6" fill={accent} />
+        </g>
+      );
+    case "girl-twintails":
+      return (
+        <g>
+          <path d="M15.6 30.5 C16.2 15.2 22.8 12 32 12 C41.2 12 47.8 15.2 48.4 30.5 Z" fill={color} />
+          <path d="M16.2 20.8 C8.2 20.5 5.5 36.5 9.8 56 C13.2 50 15.6 41 16.8 32.5 Z" fill={color} />
+          <path d="M47.8 20.8 C55.8 20.5 58.5 36.5 54.2 56 C50.8 50 48.4 41 47.2 32.5 Z" fill={color} />
+          <path d="M12.5 27 Q10 38 11.2 49 M51.5 27 Q54 38 52.8 49" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.4" />
+          <circle cx="15.4" cy="23.2" r="2.6" fill={accent} />
+          <circle cx="48.6" cy="23.2" r="2.6" fill={accent} />
+        </g>
+      );
+    case "girl-buns":
+      return (
+        <g>
+          <path d="M9 19 C9 13.5 13 10.5 17 11.5 C20.5 12.5 22 16 21 20.5 C19.5 24.5 14 25.5 11 23.5 C9.5 22.2 9 20.5 9 19 Z" fill={color} />
+          <path d="M55 19 C55 13.5 51 10.5 47 11.5 C43.5 12.5 42 16 43 20.5 C44.5 24.5 50 25.5 53 23.5 C54.5 22.2 55 20.5 55 19 Z" fill={color} />
+          <path d="M12.5 15 Q16 13.2 18.5 16.5 M51.5 15 Q48 13.2 45.5 16.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.52" />
+          <path d="M15.6 30.5 C16.2 15.2 22.8 12 32 12 C41.2 12 47.8 15.2 48.4 30.5 Z" fill={color} />
+        </g>
+      );
+    case "girl-braids":
+      return (
+        <g>
+          <path d="M15.5 31.5 C16 15.5 22.8 12 32 12 C41.2 12 48 15.5 48.5 31.5 Z" fill={color} />
+          <path d="M14.5 37 C11.5 38.5 11.5 42.5 14.8 43.8 C18 42.5 18 38.5 14.5 37 Z" fill={color} />
+          <path d="M14.2 43 C11.2 44.5 11.2 48.5 14.4 49.8 C17.5 48.5 17.5 44.5 14.2 43 Z" fill={color} />
+          <path d="M14 49 C11.4 50.5 11.4 54.2 14.2 55.4 C17 54.2 17 50.5 14 49 Z" fill={color} />
+          <path d="M12.5 55.2 L15.8 55.2 L14.2 60.5 Z" fill={color} />
+          <rect x="12.2" y="54.2" width="4" height="1.8" rx="0.9" fill={accent} />
+          <path d="M49.5 37 C52.5 38.5 52.5 42.5 49.2 43.8 C46 42.5 46 38.5 49.5 37 Z" fill={color} />
+          <path d="M49.8 43 C52.8 44.5 52.8 48.5 49.6 49.8 C46.5 48.5 46.5 44.5 49.8 43 Z" fill={color} />
+          <path d="M50 49 C52.6 50.5 52.6 54.2 49.8 55.4 C47 54.2 47 50.5 50 49 Z" fill={color} />
+          <path d="M48.2 55.2 L51.5 55.2 L49.8 60.5 Z" fill={color} />
+          <rect x="47.8" y="54.2" width="4" height="1.8" rx="0.9" fill={accent} />
+        </g>
+      );
+    case "girl-halfup":
+      return (
+        <g>
+          <path d="M13 32 C13 13.8 21.8 11.2 32 11.2 C42.2 11.2 51 13.8 51 32 L52.2 60 L11.8 60 Z" fill={color} />
+          <path d="M13.5 35 L50.5 35 L51.5 60 L12.5 60 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M26.5 12 C26.5 7.4 29 6.2 32 6.2 C35 6.2 37.5 7.4 37.5 12 C36 14.5 28 14.5 26.5 12 Z" fill={color} />
+          <rect x="28.2" y="11.8" width="7.6" height="2" rx="1" fill={accent} />
+        </g>
+      );
+    case "girl-hime":
+      return (
+        <g>
+          <path d="M12.8 31 C12.8 13.8 21.8 11 32 11 C42.2 11 51.2 13.8 51.2 31 L52 64 L12 64 Z" fill={color} />
+          <path d="M13.5 34 L50.5 34 L51.5 64 L12.5 64 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M14.2 28 L18.6 28 L18.2 45.5 C16.8 46.5 15 46.2 14.2 44.5 Z" fill={color} />
+          <path d="M45.4 28 L49.8 28 L49.8 44.5 C49 46.2 47.2 46.5 45.8 45.5 Z" fill={color} />
+        </g>
+      );
+    case "girl-side-sweep":
+      return (
+        <g>
+          <path d="M13.6 31 C14 14 22.2 11.2 32 11.2 C42 11.2 50.8 14.5 50.8 32 C52 43.5 49.5 54.5 46 63 L17.5 57.5 C14.5 49 13.2 39.5 13.6 31 Z" fill={color} />
+          <path d="M14.5 35 L50.5 35 L46 63 L17.5 57.5 Z" fill="#000000" fillOpacity="0.22" />
+          <path d="M46.5 34 Q49.5 45 45.5 57" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.45" />
+        </g>
+      );
+
+    // ── GIRL HIJAB (28..31) ──────────────────────────────────────────────────
     case "hijab-classic":
     case "hijab-modern":
     case "hijab-sport":
@@ -260,7 +390,12 @@ function BackHairLayer({
         />
       );
     default:
-      return null;
+      return (
+        <path
+          d="M15.8 30 C16 15.5 23 12.2 32 12.2 C41 12.2 48 15.5 48.2 30 Z"
+          fill={color}
+        />
+      );
   }
 }
 
@@ -827,16 +962,26 @@ function EyesAndBrowsLayer({
   );
 }
 
+function HairGlossSheen(_props: {
+  accent?: string;
+  glossId?: string;
+  y?: number;
+  split?: boolean;
+}): ReactNode {
+  return null;
+}
+
 function FrontHairOrHijabLayer({
   styleId,
   color,
   accent,
-  isGirl,
+  glossId,
 }: {
   styleId: string;
   color: string;
   accent: string;
-  isGirl: boolean;
+  glossId?: string;
+  isGirl?: boolean;
 }): ReactNode {
   switch (styleId) {
     // ── HIJAB FACE FRAMES ────────────────────────────────────────────────────
@@ -936,229 +1081,322 @@ function FrontHairOrHijabLayer({
         </g>
       );
 
-    // ── SHORT HAIR (ADAPTS TO GIRL / BOY) ─────────────────────────────────────
-    case "fade":
-      return isGirl ? (
-        // Sleek Pixie bangs + temple lock
+    // ── BOY SHORT (0..7) ─────────────────────────────────────────────────────
+    case "boy-fade":
+      return (
         <g>
           <path
-            d="M16.5 31 C17 17.5 24 14 32.5 14 C40.5 14 47 17.5 47.5 30.5 C44.5 24 39 21.5 31.5 22.5 C24.5 23.5 19.5 26 16.5 31 Z"
+            d="M16.4 29 C17 16.5 23.8 13.2 32 13.2 C40.2 13.2 47 16.5 47.6 29 C43.2 23 37.5 21.4 32 21.4 C26.5 21.4 20.8 23 16.4 29 Z"
             fill={color}
           />
-          <path d="M21 20 Q30 16.5 39 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.42" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M17 29 C17.5 17 24.5 14 32 14 C39.5 14 46.5 17 47 29 C42 23 36.5 21.5 32 21.5 C27.5 21.5 22 23 17 29 Z"
-            fill={color}
-          />
-          <path d="M23 18.5 Q32 16 41 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.2} />
         </g>
       );
-    case "spiky":
-      return isGirl ? (
-        // Tousled Pixie wispy bangs
+    case "boy-textured":
+      return (
         <g>
+          {/* Soft rounded double-wave fringe (zero sharp points) */}
           <path
-            d="M16.5 31 C17 17 24 14 32 14 C40 14 47 17 47.5 31 L43 24.5 L37.5 27 L32.5 22 L27 27 L21.5 24 Z"
+            d="M16.2 29.8 C16.6 16.2 23.8 12.8 32 12.8 C40.2 12.8 47.4 16.2 47.8 29.8 C44.5 25.2 40.5 23.2 36.2 24.8 C34 22.8 30.2 22.6 27.8 24.8 C23.5 23.2 19.5 25.2 16.2 29.8 Z"
             fill={color}
           />
-          <path d="M23 19 Q32 16.5 41 19" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M17 29 C17 17 25 14 33 14 C41 14 47 18 47 29 L43 24 L37 26 L32 21 L26 26 L21 23 Z"
-            fill={color}
-          />
-          <path d="M22 18.5 Q32 16 42 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.2} />
         </g>
       );
-    case "curly":
-      return isGirl ? (
-        // Fluffy Curls bangs + soft side curls
+    case "boy-curly":
+      return (
         <g>
           <path
-            d="M17 28.5 Q22.5 22 27.5 25 Q32 21 36.5 25 Q41.5 22 47 28.5 C44.5 17 19.5 17 17 28.5 Z"
+            d="M16.8 28 Q21.5 22 25.5 24.8 Q29 20.8 32 23.8 Q35 20.8 38.5 24.8 Q42.5 22 47.2 28 C45.5 15.8 18.5 15.8 16.8 28 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 16.8 42 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.42" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M18 26 Q23.5 21 28 24 Q33 20 38 24 Q42.5 21 46 26 C44 17.5 20 17.5 18 26 Z"
-            fill={color}
-          />
-          <path d="M22.5 19.5 Q32 17 41.5 19.5" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.8} />
         </g>
       );
-    case "swept":
-      return isGirl ? (
-        // Side-Swept Bob fringe + soft cheek curve
+    case "boy-side-part":
+      return (
         <g>
           <path
-            d="M16.5 32.5 C17 17.5 24 14.5 33 14.5 C41 14.5 47 18 47.5 31 C44.5 24.5 39 21.5 32 23.5 C25 25.5 20.5 27.5 16.5 32.5 Z"
+            d="M16.2 31 C16.8 16.2 24 13 32.6 13 C40.8 13 47.2 16.8 47.8 30 C44 23.8 38.5 21 31.2 23.2 C24.8 25.2 20 27 16.2 31 Z"
             fill={color}
           />
-          <path d="M22 20.5 Q32 17.2 42 20" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M17 30 L24 22.5 L31 26.5 L38 21.5 L47 29 C45.5 17 18.5 17 17 30 Z"
-            fill={color}
-          />
-          <path d="M22 19 Q32 16.5 42 19" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.2} />
         </g>
       );
-    case "parted":
-      return isGirl ? (
-        // Chin Bob center-parted curtain bangs
+    case "boy-curtains":
+      return (
         <g>
           <path
-            d="M16.5 33 C17 17.5 24 14.5 32 14.5 C40 14.5 47 17.5 47.5 33 C43.5 24.5 37 22 32 25.5 C27 22 20.5 24.5 16.5 33 Z"
+            d="M15.8 34.5 C16.2 16.5 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.5 48.2 34.5 C45.8 31 44.5 27.5 43.2 25 C40.5 22.8 36 22.2 32 26.8 C28 22.2 23.5 22.8 20.8 25 C19.5 27.5 18.2 31 15.8 34.5 Z"
             fill={color}
           />
-          <path d="M21.5 20 Q27 17.5 31.5 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
-          <path d="M42.5 20 Q37 17.5 32.5 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M17 30 C17 17 24 14 32 14 C40 14 47 17 47 30 C43 23 37 21 34 25 C31 20 22 22 17 30 Z"
-            fill={color}
-          />
-          <path d="M22 18.5 Q32 16 42 18.5" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.38" />
+          <HairGlossSheen glossId={glossId} y={18.8} split />
         </g>
       );
-    case "buzz":
-      return isGirl ? (
-        // French Bob neat straight bangs + cheek framing
+    case "boy-buzz":
+      return (
         <g>
           <path
-            d="M16.8 31.5 C17.2 17.5 24 14.5 32 14.5 C40 14.5 46.8 17.5 47.2 31.5 L44.5 23.5 L19.5 23.5 Z"
+            d="M17 27.5 C17.6 16.8 24.2 14 32 14 C39.8 14 46.4 16.8 47 27.5 C42.2 21.8 37 20.4 32 20.4 C27 20.4 21.8 21.8 17 27.5 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 17.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
-        </g>
-      ) : (
-        <path
-          d="M17.5 27.5 C18 17.5 24.5 14.5 32 14.5 C39.5 14.5 46 17.5 46.5 27.5 C42 22 37 20.5 32 20.5 C27 20.5 22 22 17.5 27.5 Z"
-          fill={color}
-        />
-      );
-    case "wavy-short":
-      return isGirl ? (
-        // Wavy Lob curtain bangs
-        <g>
-          <path
-            d="M16.5 32 C17 17.5 24 14.5 32 14.5 C40 14.5 47 17.5 47.5 32 C43 24.5 37 23 32 26.5 C27 23 21 24.5 16.5 32 Z"
-            fill={color}
-          />
-          <path d="M21.5 20.5 Q32 17.5 42.5 20.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
-        </g>
-      ) : (
-        <g>
-          <path
-            d="M17 29.5 C17.5 17 24 14 32 14 C40 14 46.5 17 47 29.5 C43.5 25 39 24.5 35.5 26.5 C31.5 22.5 26 26.5 22.5 25 C20 26 18.5 27.5 17 29.5 Z"
-            fill={color}
-          />
-          <path d="M22 19 Q32 16.5 42 19" fill="none" stroke={accent} strokeWidth="1.2" strokeLinecap="round" opacity="0.38" />
+          <HairGlossSheen glossId={glossId} y={18} />
         </g>
       );
-    case "undercut":
-      return isGirl ? (
-        // Wolf Cut wispy layered bangs
+    case "boy-wavy":
+      return (
         <g>
           <path
-            d="M16.5 32 C17 17 24 14 32 14 C40 14 47 17 47.5 32 L43.5 24.5 L38 26.8 L32 22 L26 26.8 L20.5 24.5 Z"
+            d="M16.2 30.5 C16.8 16.4 23.8 13.2 32 13.2 C40.2 13.2 47.2 16.4 47.8 30.5 C44 24.8 39.2 23.8 35.5 26 C31.5 21.8 26.2 26 22.5 24.4 C19.6 25.8 17.8 27.8 16.2 30.5 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 16.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.3" strokeLinecap="round" opacity="0.44" />
+          <HairGlossSheen glossId={glossId} y={18.4} />
         </g>
-      ) : (
+      );
+    case "boy-undercut":
+      return (
         <g>
           <path
-            d="M17.5 28.5 C18 16.5 24.5 13 33 13 C41.5 13 46.5 17 46.5 28.5 C41.5 21 34 20 27 23.5 C22.5 22.5 19.5 25 17.5 28.5 Z"
+            d="M16.5 29 C17.2 15.8 24.5 12.2 33 12.2 C41.2 12.2 46.8 16.2 47.5 29 C42.2 21.2 34.5 20 27.5 23.5 C22.5 22.6 19 25 16.5 29 Z"
             fill={color}
           />
-          <path d="M23 18 Q33 15.5 41.5 18.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={17.5} />
         </g>
       );
 
-    // ── LONG / GIRL HAIR ─────────────────────────────────────────────────────
-    case "space-buns":
+    // ── BOY LONG (8..11) — unmistakably masculine medium/long cuts ───────────
+    case "boy-wolf":
+      return (
+        <g>
+          {/* Modern Mullet: clean temples (ears visible) + choppy masculine fringe */}
+          <path
+            d="M16.6 29.5 C17.2 16.5 24 13.2 32 13.2 C40 13.2 46.8 16.5 47.4 29.5 C44.5 24.8 41.5 23.2 38.8 25.4 C36.2 22.8 33.8 22.4 32 24.8 C30.2 22.4 27.8 22.8 25.2 25.4 C22.5 23.2 19.5 24.8 16.6 29.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18} />
+        </g>
+      );
+    case "boy-shoulder":
+      return (
+        <g>
+          {/* Slick Back Flow: brushed-back hairline showing forehead */}
+          <path
+            d="M16.6 29 C17 15 24 11.2 32 11.2 C40 11.2 47 15 47.4 29 C44 21.5 38.5 19.2 32 19.6 C25.5 19.2 20 21.5 16.6 29 Z"
+            fill={color}
+          />
+          <path d="M22.5 15.8 Q32 12.2 41.5 15.8" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" opacity="0.5" />
+          <HairGlossSheen glossId={glossId} y={16.5} />
+        </g>
+      );
+    case "boy-manbun":
+      return (
+        <g>
+          {/* Samurai Knot: slicked-back undercut hairline */}
+          <path
+            d="M17.2 28.5 C17.8 16.5 24.4 13.2 32 13.2 C39.6 13.2 46.2 16.5 46.8 28.5 C43.2 21.8 37.8 20.2 32 20.2 C26.2 20.2 20.8 21.8 17.2 28.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={17.6} />
+        </g>
+      );
+    case "boy-long-curl":
+      return (
+        <g>
+          {/* Surfer Flow: asymmetric masculine swept fringe (no cheek flaps) */}
+          <path
+            d="M16.4 30 C16.8 16.2 23.8 12.8 32 12.8 C40.2 12.8 47.2 16.2 47.6 30 C44 24.2 39 21.5 32.5 24.5 C26.5 22 21 24.5 16.4 30 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18} />
+        </g>
+      );
+    case "boy-dreads":
+      return (
+        <g>
+          {/* Locs Flow: soft rounded locs framing forehead */}
+          <path
+            d="M16.2 29.5 C16.6 16 23.8 12.6 32 12.6 C40.2 12.6 47.4 16 47.8 29.5 C45 25 42.5 23.5 40 25.2 C37.5 23 34.8 23 32 25.2 C29.2 23 26.5 23 24 25.2 C21.5 23.5 19 25 16.2 29.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18} />
+        </g>
+      );
+    case "boy-curtain-long":
+      return (
+        <g>
+          {/* Long Curtains: smooth parted flow */}
+          <path
+            d="M16 32 C16.4 16.2 23.6 12.8 32 12.8 C40.4 12.8 47.6 16.2 48 32 C44.5 25.2 38.5 22 32 26.5 C25.5 22 19.5 25.2 16 32 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.2} split />
+        </g>
+      );
+
+    // ── GIRL SHORT (12..17) ──────────────────────────────────────────────────
+    case "girl-pixie":
       return (
         <g>
           <path
-            d="M16.5 30 C17.5 17 24.5 14.5 32 14.5 C39.5 14.5 46.5 17 47.5 30 C43.5 23 39 22 33 26 C29 22 21 23 16.5 30 Z"
+            d="M16 32.5 C16.5 16.5 23.5 13.2 32.4 13.2 C40.8 13.2 47.4 16.8 48 31.5 C45 24.2 39.2 21.4 31.5 22.8 C24 23.8 19 26.8 16 32.5 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.6} />
         </g>
       );
-    case "long-wave":
-    case "half-up":
+    case "girl-french-bob":
+      return (
+        <g>
+          {/* Wispy curved fringe + cheek framing */}
+          <path
+            d="M15.8 34.5 C16.2 16.8 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.8 48.2 34.5 C46 30.5 44.8 26.5 43.8 24.2 Q38 25.2 32 24.5 Q26 25.2 20.2 24.2 C19.2 26.5 18 30.5 15.8 34.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.8} />
+        </g>
+      );
+    case "girl-chin-bob":
       return (
         <g>
           <path
-            d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 24.5 36 22.5 32 26.5 C27 22.5 22 24.5 17 31 Z"
+            d="M15.8 35.5 C16.2 16.5 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.5 48.2 35.5 C45.6 31 44.2 26.8 42.8 24.5 C39.5 22.8 35.8 22.6 32 26.2 C28.2 22.6 24.5 22.8 21.2 24.5 C19.8 26.8 18.4 31 15.8 35.5 Z"
             fill={color}
           />
-          <path d="M22 20.5 Q32 17.5 42 20.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+          <HairGlossSheen glossId={glossId} y={18.8} split />
         </g>
       );
-    case "bob":
+    case "girl-wavy-lob":
       return (
         <g>
           <path
-            d="M17.5 30 C18.5 18 25.5 15.5 32 15.5 C38.5 15.5 45.5 18 46.5 30 C41.5 24.5 35.5 22.5 32 24.8 C28 22 22 24 17.5 30 Z"
+            d="M15.8 35 C16.2 16.5 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.5 48.2 35 C45.5 30.5 44.2 26.8 42.6 24.8 C39.2 23 35.5 23.4 32 26.8 C28.5 23.4 24.8 23 21.4 24.8 C19.8 26.8 18.5 30.5 15.8 35 Z"
             fill={color}
           />
-          <path d="M22 20 Q32 17.5 42 20" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+          <HairGlossSheen glossId={glossId} y={18.8} split />
         </g>
       );
-    case "ponytail":
+    case "girl-curly-bob":
       return (
         <g>
           <path
-            d="M17 31 C17.5 18 24 14.5 32 14.5 C40 14.5 46.5 18 47 31 C42 22 36 21 31 24.5 C25 21.5 20 24 17 31 Z"
+            d="M16 30.5 Q21.5 22.2 26.8 25.2 Q32 21 37.2 25.2 Q42.5 22.2 48 30.5 C45.8 15.8 18.2 15.8 16 30.5 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 16.5 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+          <HairGlossSheen glossId={glossId} y={18.8} />
         </g>
       );
-    case "braids":
+    case "girl-wolf":
       return (
         <g>
           <path
-            d="M17 31 C18 18.5 25 15.5 32 15.5 C39 15.5 46 18.5 47 31 C42 23 36 22 32 25 C27 22 22 23.5 17 31 Z"
+            d="M15.6 35.5 C16 16.5 23.5 13.2 32 13.2 C40.5 13.2 48 16.5 48.4 35.5 C46 31 44.6 27 43 24.6 C40.2 24.2 37.8 26.8 35.8 24 C33.8 22.4 30.2 22.4 28.2 24 C26.2 26.8 23.8 24.2 21 24.6 C19.4 27 18 31 15.6 35.5 Z"
             fill={color}
           />
-          <path d="M22 20 Q32 17.5 42 20" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.6} />
         </g>
       );
-    case "long-curly":
+
+    // ── GIRL LONG (18..27) ───────────────────────────────────────────────────
+    case "girl-sleek":
       return (
         <g>
           <path
-            d="M17 30 C18 18 24.5 15 32 15 C39.5 15 46 18 47 30 Q42.5 24 38 26 Q32 22 26 26 Q21.5 24 17 30 Z"
+            d="M15.8 35 C16.2 16.2 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.2 48.2 35 C45.8 30.5 44.5 26 43 23.8 C39.8 22.5 36 22.2 32 22.2 C28 22.2 24.2 22.5 21 23.8 C19.5 26 18.2 30.5 15.8 35 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.4" />
+          <HairGlossSheen glossId={glossId} y={18.6} />
         </g>
       );
-    case "straight-long":
+    case "girl-waves":
+    case "girl-halfup":
+      return (
+        <g>
+          <path
+            d="M15.8 35 C16.2 16.4 23.5 13.2 32 13.2 C40.5 13.2 47.8 16.4 48.2 35 C45.5 30.5 44 26.2 42.5 24.4 C39 22.6 35.5 22.8 32 26.2 C28.5 22.8 25 22.6 21.5 24.4 C20 26.2 18.5 30.5 15.8 35 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.8} split />
+        </g>
+      );
+    case "girl-curls":
+      return (
+        <g>
+          <path
+            d="M16 32 C16.8 16.4 23.8 13.2 32 13.2 C40.2 13.2 47.2 16.4 48 32 Q42.8 24 38 26.2 Q32 21.8 26 26.2 Q21.2 24 16 32 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} />
+        </g>
+      );
+    case "girl-ponytail":
+      return (
+        <g>
+          <path
+            d="M16 33 C16.6 16.5 23.6 13.2 32 13.2 C40.4 13.2 47.4 16.5 48 33 C45 27.5 43 24 41.2 22.8 C38 22 34.5 22.5 31.2 25.2 C26.2 22.2 21.2 24.2 16 33 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} />
+        </g>
+      );
+    case "girl-twintails":
+      return (
+        <g>
+          <path
+            d="M16 33 C16.5 16.5 23.6 13.2 32 13.2 C40.4 13.2 47.5 16.5 48 33 C45.2 28 43.8 25 42.2 24.2 C39.5 24 37.2 26.2 35.5 24 C33.5 22.4 30.5 22.4 28.5 24 C26.8 26.2 24.5 24 21.8 24.2 C20.2 25 18.8 28 16 33 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} />
+        </g>
+      );
+    case "girl-buns":
+      return (
+        <g>
+          <path
+            d="M16 32.5 C16.8 16.4 23.8 13.2 32 13.2 C40.2 13.2 47.2 16.4 48 32.5 C44.5 25.8 39.2 22.4 33 26.2 C28.5 22.2 20.5 23.8 16 32.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} />
+        </g>
+      );
+    case "girl-braids":
+      return (
+        <g>
+          <path
+            d="M15.8 33.5 C16.4 16.5 23.6 13.2 32 13.2 C40.4 13.2 47.6 16.5 48.2 33.5 C44.8 26.8 39 22.4 32 25.8 C25 22.4 19.2 26.8 15.8 33.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} split />
+        </g>
+      );
+    case "girl-hime":
+      return (
+        <g>
+          <path
+            d="M15.8 32.5 C16.4 16.4 23.5 13.2 32 13.2 C40.5 13.2 47.6 16.4 48.2 32.5 C46 28.5 44.8 25.8 44 24.2 Q38 24.8 32 24.4 Q26 24.8 20 24.2 C19.2 25.8 18 28.5 15.8 32.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.6} />
+        </g>
+      );
+    case "girl-side-sweep":
+      return (
+        <g>
+          <path
+            d="M15.8 34.5 C16.4 16.4 23.5 13.2 32.4 13.2 C40.6 13.2 47.4 16.8 48 33 C45 25.8 39 21.4 31.8 23.8 C24.6 26.2 19.4 29 15.8 34.5 Z"
+            fill={color}
+          />
+          <HairGlossSheen glossId={glossId} y={18.8} />
+        </g>
+      );
+
     default:
       return (
         <g>
           <path
-            d="M17 31 C17.5 17.5 24.5 15 32 15 C39.5 15 46.5 17.5 47 31 C42.5 23.5 37 22 32 22 C27 22 21.5 23.5 17 31 Z"
+            d="M16.4 31 C17 16.8 24 13.8 32 13.8 C40 13.8 47 16.8 47.6 31 C42.5 23.5 37 22 32 22 C27 22 21.5 23.5 16.4 31 Z"
             fill={color}
           />
-          <path d="M22 19.5 Q32 17 42 19.5" fill="none" stroke={accent} strokeWidth="1.25" strokeLinecap="round" opacity="0.42" />
+          <HairGlossSheen glossId={glossId} y={19} />
         </g>
       );
   }
@@ -1621,14 +1859,30 @@ export function CustomAvatarSvgContent({
     return content;
   }
 
+  const hairGradId = `${gradId}-hg`;
+  const glossGradId = `${gradId}-gloss`;
+  const hairFill = isHijab ? hairColor : `url(#${hairGradId})`;
+
   return (
     <>
+      <defs>
+        <linearGradient id={hairGradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={hairAccent} />
+          <stop offset="55%" stopColor={hairColor} />
+          <stop offset="100%" stopColor={hairColor} />
+        </linearGradient>
+        <linearGradient id={glossGradId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.30" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.04" />
+        </linearGradient>
+      </defs>
+
       {/* 1. Background */}
       <rect width="64" height="64" fill={bg.base} />
       <circle cx="48" cy="16" r="17" fill={bg.glow} opacity="0.38" />
 
       {/* 2. Back Hair / Back Hijab Silhouette */}
-      <BackHairLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
+      <BackHairLayer styleId={hairOpt.id} color={hairFill} accent={hairAccent} isGirl={isGirl} />
 
       {/* 3. Outfit Shoulders */}
       <OutfitLayer
@@ -1671,7 +1925,13 @@ export function CustomAvatarSvgContent({
       />
 
       {/* 10. Front Hair / Hijab Face-Frame */}
-      <FrontHairOrHijabLayer styleId={hairOpt.id} color={hairColor} accent={hairAccent} isGirl={isGirl} />
+      <FrontHairOrHijabLayer
+        styleId={hairOpt.id}
+        color={hairFill}
+        accent={hairAccent}
+        glossId={glossGradId}
+        isGirl={isGirl}
+      />
 
       {/* 11. Eyewear (always above front hair & hijab edges) */}
       <EyewearLayer

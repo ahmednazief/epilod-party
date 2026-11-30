@@ -1907,3 +1907,46 @@ export function EphemeralTimerRing({
     </svg>
   );
 }
+
+/**
+ * Fluid single/double checkmark receipt icon for chat message delivery & read states.
+ */
+export function PlayerMessageReceiptIcon({
+  size = 13,
+  status = "delivered",
+  className = "",
+}: {
+  size?: number;
+  status?: "sending" | "delivered" | "seen";
+  className?: string;
+}) {
+  const showDouble = status === "delivered" || status === "seen";
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 18 14"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d={showDouble ? "M1.6 7.5L4.6 10.5L10.8 3.6" : "M4 7.5L7.1 10.6L13.8 3.6"}
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {showDouble && (
+        <path
+          d="M6.4 7.5L9.4 10.5L15.8 3.6"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="ep-chat-receipt-check-2"
+        />
+      )}
+    </svg>
+  );
+}

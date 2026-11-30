@@ -3,6 +3,7 @@ import { loadJson, saveJson } from "../lib/persist";
 import {
   buildEpisodeRatingId,
   computeRatingSummary,
+  normalizeRatingScore,
   type PartyEpisodeRatingSummary,
   type RatingVoteEntry,
 } from "../lib/ratings";
@@ -25,7 +26,7 @@ function loadPersonalRatings(): Record<string, PersonalEpisodeRating> {
     const rec = v as Partial<PersonalEpisodeRating>;
     if (typeof rec.score !== "number" || !Number.isFinite(rec.score)) continue;
     out[k] = {
-      score: Math.max(1, Math.min(10, Math.round(rec.score))),
+      score: normalizeRatingScore(rec.score),
       updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     };
   }
@@ -50,7 +51,7 @@ function loadPartyRatings(): Record<string, PartyEpisodeRatingSummary> {
       voters.push({
         username: e.username.trim() || "Peer",
         avatarId: typeof e.avatarId === "string" ? e.avatarId : undefined,
-        score: Math.max(1, Math.min(10, Math.round(e.score))),
+        score: normalizeRatingScore(e.score),
         updatedAt: typeof e.updatedAt === "number" && Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
       });
     }
@@ -215,7 +216,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   },
 
   castLocalVote: (key, username, avatarId, score, fileName) => {
-    const cleanScore = Math.max(1, Math.min(10, Math.round(score)));
+    const cleanScore = normalizeRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
     set((s) => {
@@ -267,7 +268,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   },
 
   receivePeerVote: (key, username, avatarId, score, fileName) => {
-    const cleanScore = Math.max(1, Math.min(10, Math.round(score)));
+    const cleanScore = normalizeRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
     set((s) => {

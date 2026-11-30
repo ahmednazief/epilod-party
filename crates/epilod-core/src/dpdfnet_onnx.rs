@@ -652,29 +652,19 @@ impl DecIcassp2022Onnx {
 
     pub fn process_10ms(
         &mut self,
-        mic_480: &[f32; DPDF_HOP_SAMPLES],
-        far_480: Option<&[f32; DPDF_HOP_SAMPLES]>,
-        out_480: &mut [f32; DPDF_HOP_SAMPLES],
+        mic_48k: &[f32; DPDF_HOP_SAMPLES],
+        far_48k: Option<&[f32; DPDF_HOP_SAMPLES]>,
+        out_48k: &mut [f32; DPDF_HOP_SAMPLES],
     ) {
         self.mic_ring.copy_within(DPDF_HOP_SAMPLES.., 0);
-        self.mic_ring[DPDF_HOP_SAMPLES..].copy_from_slice(mic_480);
-        for i in 0..DPDF_N_FFT {
-            self.fft_in[i] = self.mic_ring[i] * self.vorbis_win[i];
-        }
-        if self
-            .r2c
-            .process_with_scratch(&mut self.fft_in, &mut self.mic_bins, &mut self.r2c_scratch)
-            .is_err()
-        {
-            out_480.copy_from_slice(mic_480);
-            return;
-        }
+        self.mic_ring[DPDF_HOP_SAMPLES..].copy_from_slice(mic_48k);
 
         self.far_ring.copy_within(DPDF_HOP_SAMPLES.., 0);
-        if let Some(far) = far_480 {
+        if let Some(far) = far_48k {
             self.far_ring[DPDF_HOP_SAMPLES..].copy_from_slice(far);
             let far_rms = (far.iter().map(|s| s * s).sum::<f32>() / DPDF_HOP_SAMPLES as f32).sqrt();
-            if far_rms > 1e-4 {
+            // Require audible far-end signal (> -54 dBFS) so silent WASAPI loopback dither never triggers neural masking.
+            if far_rms > 2e-3 {
                 self.far_hangover = 25; // 250 ms room-echo tail hangover
             } else if self.far_hangover > 0 {
                 self.far_hangover -= 1;
@@ -686,29 +676,46 @@ impl DecIcassp2022Onnx {
             }
         }
 
-        if self.far_hangover > 0 {
-            for i in 0..DPDF_N_FFT {
-                self.fft_in[i] = self.far_ring[i] * self.vorbis_win[i];
+        // Bypass STFT/ISTFT and neural masking completely when no far-end echo is active (e.g. headphones or silence).
+        if self.far_hangover == 0 {
+            self.ola_tail.copy_from_slice(&mic_48k[..DPDF_HOP_SAMPLES]);
+            out_48k.copy_from_slice(mic_48k);
+            return;
+        }
+
+        for i in 0..DPDF_N_FFT {
+            self.fft_in[i] = self.mic_ring[i] * self.vorbis_win[i];
+        }
+        if self
+            .r2c
+            .process_with_scratch(&mut self.fft_in, &mut self.mic_bins, &mut self.r2c_scratch)
+            .is_err()
+        {
+            out_48k.copy_from_slice(mic_48k);
+            return;
+        }
+
+        for i in 0..DPDF_N_FFT {
+            self.fft_in[i] = self.far_ring[i] * self.vorbis_win[i];
+        }
+        if self
+            .r2c
+            .process_with_scratch(&mut self.fft_in, &mut self.far_bins, &mut self.r2c_scratch)
+            .is_ok()
+        {
+            for k in 0..DEC_BINS {
+                let m_sq = ((self.mic_bins[k].re * self.mic_bins[k].re
+                    + self.mic_bins[k].im * self.mic_bins[k].im)
+                    / 9.0)
+                    .max(1e-12);
+                let f_sq = ((self.far_bins[k].re * self.far_bins[k].re
+                    + self.far_bins[k].im * self.far_bins[k].im)
+                    / 9.0)
+                    .max(1e-12);
+                self.feat_buf[k] = m_sq.log10() / 20.0;
+                self.feat_buf[DEC_BINS + k] = f_sq.log10() / 20.0;
             }
-            if self
-                .r2c
-                .process_with_scratch(&mut self.fft_in, &mut self.far_bins, &mut self.r2c_scratch)
-                .is_ok()
-            {
-                for k in 0..DEC_BINS {
-                    let m_sq = ((self.mic_bins[k].re * self.mic_bins[k].re
-                        + self.mic_bins[k].im * self.mic_bins[k].im)
-                        / 9.0)
-                        .max(1e-12);
-                    let f_sq = ((self.far_bins[k].re * self.far_bins[k].re
-                        + self.far_bins[k].im * self.far_bins[k].im)
-                        / 9.0)
-                        .max(1e-12);
-                    self.feat_buf[k] = m_sq.log10() / 20.0;
-                    self.feat_buf[DEC_BINS + k] = f_sq.log10() / 20.0;
-                }
-                self.apply_dec_mask();
-            }
+            self.apply_dec_mask();
         }
 
         self.mic_bins[0].im = 0.0;
@@ -722,12 +729,12 @@ impl DecIcassp2022Onnx {
             )
             .is_err()
         {
-            out_480.copy_from_slice(mic_480);
+            out_48k.copy_from_slice(mic_48k);
             return;
         }
 
         let inv_n = 1.0f32 / DPDF_N_FFT as f32;
-        for (i, out_s) in out_480.iter_mut().enumerate().take(DPDF_HOP_SAMPLES) {
+        for (i, out_s) in out_48k.iter_mut().enumerate().take(DPDF_HOP_SAMPLES) {
             let head = self.ifft_out[i] * inv_n * self.vorbis_win[i];
             let tail =
                 self.ifft_out[i + DPDF_HOP_SAMPLES] * inv_n * self.vorbis_win[i + DPDF_HOP_SAMPLES];

@@ -34,12 +34,70 @@ export interface PartyEpisodeRatingSummary {
 
 export type RatingTier = "low" | "mid" | "high" | "masterpiece";
 
+export function normalizeRatingScore(raw: number): number {
+  if (!Number.isFinite(raw)) return 1;
+  const clamped = Math.max(1, Math.min(10, raw));
+  return Math.round(clamped * 2) / 2;
+}
+
+export function formatRatingScore(score: number): string {
+  const norm = normalizeRatingScore(score);
+  return Number.isInteger(norm) ? String(norm) : norm.toFixed(1);
+}
+
 export function getRatingTier(score: number): RatingTier {
-  const s = Math.round(score);
+  const s = Math.round(normalizeRatingScore(score));
   if (s >= 10) return "masterpiece";
   if (s >= 8) return "high";
   if (s >= 5) return "mid";
   return "low";
+}
+
+const SCORE_COLOR_STOPS: ReadonlyArray<{ score: number; rgb: [number, number, number] }> = [
+  { score: 1.0, rgb: [244, 63, 94] },   // Rose Crimson
+  { score: 3.5, rgb: [249, 115, 22] },  // Warm Tangerine
+  { score: 5.5, rgb: [245, 158, 11] },  // Amber Gold
+  { score: 7.5, rgb: [16, 185, 129] },  // Emerald Mint
+  { score: 9.0, rgb: [6, 182, 212] },   // Electric Cyan
+  { score: 10.0, rgb: [168, 85, 247] }, // Royal Amethyst
+];
+
+/**
+ * Computes a smooth, continuous Liquid Glass color palette across 1.0..10.0
+ * so every score step shifts hue naturally without hard borders.
+ */
+export function getRatingScorePalette(score: number): {
+  top: string;
+  bottom: string;
+  glow: string;
+  text: string;
+  tintBg: string;
+} {
+  const s = normalizeRatingScore(score);
+  let lo = SCORE_COLOR_STOPS[0];
+  let hi = SCORE_COLOR_STOPS[SCORE_COLOR_STOPS.length - 1];
+  for (let i = 0; i < SCORE_COLOR_STOPS.length - 1; i += 1) {
+    if (s >= SCORE_COLOR_STOPS[i].score && s <= SCORE_COLOR_STOPS[i + 1].score) {
+      lo = SCORE_COLOR_STOPS[i];
+      hi = SCORE_COLOR_STOPS[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(0.001, hi.score - lo.score);
+  const t = Math.max(0, Math.min(1, (s - lo.score) / span));
+  const r = Math.round(lo.rgb[0] + (hi.rgb[0] - lo.rgb[0]) * t);
+  const g = Math.round(lo.rgb[1] + (hi.rgb[1] - lo.rgb[1]) * t);
+  const b = Math.round(lo.rgb[2] + (hi.rgb[2] - lo.rgb[2]) * t);
+  const lr = Math.min(255, Math.round(r + (255 - r) * 0.28));
+  const lg = Math.min(255, Math.round(g + (255 - g) * 0.28));
+  const lb = Math.min(255, Math.round(b + (255 - b) * 0.28));
+  return {
+    top: `rgba(${lr}, ${lg}, ${lb}, 0.56)`,
+    bottom: `rgba(${r}, ${g}, ${b}, 0.44)`,
+    glow: `rgba(${r}, ${g}, ${b}, 0.62)`,
+    text: `rgb(${lr}, ${lg}, ${lb})`,
+    tintBg: `rgba(${r}, ${g}, ${b}, 0.16)`,
+  };
 }
 
 export function computeConsensusBadge(voters: RatingVoteEntry[]): {
@@ -77,6 +135,12 @@ export const RATING_LABELS: Record<number, string> = {
   9: "Amazing",
   10: "Masterpiece",
 };
+
+export function getRatingLabel(score: number): string {
+  const s = normalizeRatingScore(score);
+  const base = Math.max(1, Math.min(10, Math.floor(s)));
+  return RATING_LABELS[base] ?? "Good";
+}
 
 function normalizeMediaStem(fileName: string | null | undefined): string {
   const cleanName = (fileName ?? "").trim();
@@ -156,10 +220,12 @@ export function computeRatingSummary(
   let sum = 0;
 
   for (const entry of Object.values(votes)) {
-    const s = Math.round(entry.score);
-    if (s < 1 || s > 10) continue;
+    if (typeof entry.score !== "number" || !Number.isFinite(entry.score)) continue;
+    if (entry.score < 0.75 || entry.score > 10.25) continue;
+    const s = normalizeRatingScore(entry.score);
     valid.push({ ...entry, score: s });
-    distribution[s - 1] += 1;
+    const bucket = Math.max(0, Math.min(9, Math.floor(s) - 1));
+    distribution[bucket] += 1;
     sum += s;
   }
 
@@ -192,7 +258,7 @@ export async function syncSendRatingVote(
   if (!isDesktop()) return;
   await safeInvoke("sync_send_rating_vote", {
     key,
-    score: Math.max(1, Math.min(10, Math.round(score))),
+    score: normalizeRatingScore(score),
     avatarId: avatarId || null,
   });
 }

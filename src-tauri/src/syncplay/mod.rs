@@ -112,7 +112,7 @@ pub enum SyncCommand {
     },
     SendRatingVote {
         key: String,
-        score: u8,
+        score: f32,
         avatar_id: String,
     },
     SendChat {
@@ -776,7 +776,7 @@ impl SyncController {
         });
     }
 
-    pub fn send_rating_vote(&self, key: String, score: u8, avatar_id: String) {
+    pub fn send_rating_vote(&self, key: String, score: f32, avatar_id: String) {
         self.try_send(SyncCommand::SendRatingVote {
             key,
             score,

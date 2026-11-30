@@ -197,3 +197,38 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     7200 - 432 - 3,
   );
 });
+
+test("Ratings 2.1: half-point scores (6.5, 7.5), normalization, summary, and 1..10 gradient palette", async () => {
+  installMockLocalStorage();
+  const m = await loadRatingModules();
+
+  assert.equal(m.ratings.normalizeRatingScore(6.5), 6.5);
+  assert.equal(m.ratings.normalizeRatingScore(7.5), 7.5);
+  assert.equal(m.ratings.normalizeRatingScore(7.49), 7.5);
+  assert.equal(m.ratings.normalizeRatingScore(0), 1);
+  assert.equal(m.ratings.normalizeRatingScore(12), 10);
+
+  assert.equal(m.ratings.formatRatingScore(6.5), "6.5");
+  assert.equal(m.ratings.formatRatingScore(8), "8");
+  assert.equal(m.ratings.getRatingLabel(6.5), "Decent");
+  assert.equal(m.ratings.getRatingLabel(7.5), "Good");
+
+  const p1 = m.ratings.getRatingScorePalette(1);
+  const p65 = m.ratings.getRatingScorePalette(6.5);
+  const p10 = m.ratings.getRatingScorePalette(10);
+  assert.notEqual(p1.top, p65.top);
+  assert.notEqual(p65.top, p10.top);
+  assert.notEqual(p1.top, p10.top);
+
+  const rs = m.useRatingStore;
+  const fileName = "Solo.Leveling.S02E01.1080p.mkv";
+  const key = m.ratings.buildRatingKey(fileName, 1440)!;
+  rs.getState().openForKey(key, "Solo Leveling S02E01", fileName);
+  rs.getState().castLocalVote(key, "Ahmed", "fox", 7.5, fileName);
+  rs.getState().receivePeerVote(key, "Sara", "luna", 6.5, fileName);
+
+  const summary = m.ratings.computeRatingSummary(rs.getState().votesByKey[key]);
+  assert.equal(summary.totalVotes, 2);
+  assert.equal(summary.average, 7);
+  assert.equal(rs.getState().myScoreByKey[key], 7.5);
+});

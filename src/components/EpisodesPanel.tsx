@@ -13,7 +13,7 @@ import {
   PlayerRatingStarIcon,
   PlayerWatchedCheckIcon,
 } from "./ui/PlayerIcons";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   buildEpisodeBadgeKey,
@@ -26,7 +26,8 @@ import {
   buildEpisodeRatingId,
   buildRatingKey,
   computeConsensusBadge,
-  getRatingTier,
+  formatRatingScore,
+  getRatingScorePalette,
   type PartyEpisodeRatingSummary,
 } from "../lib/ratings";
 import { playSoundCue } from "../lib/soundEffects";
@@ -413,7 +414,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   )}
                 </div>
 
-                {/* Clean centered episode title + compact subtitle & rating badges */}
+                {/* Clean episode title + subtitle & watch progress */}
                 <div className="min-w-0 flex-1 overflow-hidden">
                   <div
                     className={`text-[12.5px] leading-snug truncate ${
@@ -423,6 +424,39 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     {epTitle}
                   </div>
 
+                  {(item.subtitlePath || progressPct > 0) && (
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5 min-w-0 text-[10.5px] leading-none">
+                      {item.subtitlePath && (
+                        <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
+                          <PlayerCaptionsIcon size={11} />
+                          <span>Sub</span>
+                        </span>
+                      )}
+                      {item.subtitlePath && progressPct > 0 && (
+                        <span aria-hidden="true" className="text-white/25">·</span>
+                      )}
+                      {progressPct > 0 && (
+                        <span
+                          title={`${progressPct}% watched`}
+                          className="inline-flex items-center w-8 shrink-0"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="ep-episode-progress-track w-full"
+                          >
+                            <span
+                              className="ep-episode-progress-fill block"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right-aligned square Liquid Glass ratings + peer avatars + badge */}
+                <div className="shrink-0 flex items-center gap-1.5">
                   {(() => {
                     const badgeKey =
                       item.episodeBadge || buildEpisodeBadgeKey(item.season, item.episode);
@@ -433,17 +467,15 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     const mediaId = buildEpisodeRatingId(item.fileName);
                     const personalScore = mediaId ? personalByMediaId[mediaId]?.score ?? null : null;
                     const partySummary = mediaId ? partyByMediaId[mediaId] ?? null : null;
-                    const isSoloSelfVote =
-                      Boolean(
-                        partySummary &&
-                          partySummary.totalVotes === 1 &&
-                          partySummary.voters[0]?.username.trim().toLowerCase() ===
-                            effectiveUsername.trim().toLowerCase(),
-                      );
+                    const isSoloSelfVote = Boolean(
+                      partySummary &&
+                        partySummary.totalVotes === 1 &&
+                        partySummary.voters[0]?.username.trim().toLowerCase() ===
+                          effectiveUsername.trim().toLowerCase(),
+                    );
                     const hasPartyVotes = Boolean(
                       partySummary && partySummary.totalVotes > 0 && !isSoloSelfVote,
                     );
-                    const hasAnyUserOrParty = personalScore !== null || hasPartyVotes;
 
                     const openEpisodeRating = () => {
                       const key =
@@ -460,30 +492,19 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       onClose?.();
                     };
 
-                    if (
-                      !item.subtitlePath &&
-                      officialScore === null &&
-                      !hasAnyUserOrParty &&
-                      progressPct <= 0
-                    ) {
-                      return null;
-                    }
+                    const personalPalette =
+                      personalScore !== null ? getRatingScorePalette(personalScore) : null;
+                    const partyPalette =
+                      hasPartyVotes && partySummary
+                        ? getRatingScorePalette(partySummary.average)
+                        : null;
 
                     return (
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5 min-w-0 text-[10.5px] leading-none">
-                        {item.subtitlePath && (
-                          <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
-                            <PlayerCaptionsIcon size={11} />
-                            <span>Sub</span>
-                          </span>
-                        )}
-                        {item.subtitlePath && (officialScore !== null || hasAnyUserOrParty) && (
-                          <span aria-hidden="true" className="text-white/25">·</span>
-                        )}
-                        {personalScore !== null && (
+                      <>
+                        {personalScore !== null && personalPalette && (
                           <GlassHoverTip
                             label="Your rating"
-                            detail={`${personalScore} / 10 · Click to edit`}
+                            detail={`${formatRatingScore(personalScore)} / 10 · Click to edit`}
                             accent="admin"
                             className="inline-flex items-center shrink-0"
                           >
@@ -493,17 +514,21 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                                 e.stopPropagation();
                                 openEpisodeRating();
                               }}
-                              className="inline-flex items-center gap-0.5 font-semibold text-accent-soft hover:text-white transition-colors num cursor-pointer"
+                              style={
+                                {
+                                  "--rate-top": personalPalette.top,
+                                  "--rate-bot": personalPalette.bottom,
+                                  "--rate-glow": personalPalette.glow,
+                                } as CSSProperties
+                              }
+                              className="ep-playlist-rating-badge ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-bold text-white num cursor-pointer"
                             >
                               <PlayerRatingStarIcon size={9.5} active tone="personal" />
-                              <span>{personalScore}</span>
+                              <span>{formatRatingScore(personalScore)}</span>
                             </button>
                           </GlassHoverTip>
                         )}
-                        {personalScore !== null && hasPartyVotes && (
-                          <span aria-hidden="true" className="text-white/25">·</span>
-                        )}
-                        {hasPartyVotes && partySummary && (
+                        {hasPartyVotes && partySummary && partyPalette && (
                           <GlassHoverTip
                             label="Party average"
                             detail={`${partySummary.average.toFixed(1)} / 10 (${partySummary.totalVotes} ${
@@ -537,17 +562,21 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                                   personalScore,
                                 });
                               }}
-                              className="inline-flex items-center gap-1 font-semibold text-amber-300/90 hover:text-amber-200 transition-colors num cursor-pointer"
+                              style={
+                                {
+                                  "--rate-top": partyPalette.top,
+                                  "--rate-bot": partyPalette.bottom,
+                                  "--rate-glow": partyPalette.glow,
+                                } as CSSProperties
+                              }
+                              className="ep-playlist-rating-badge ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-bold text-white num cursor-pointer"
                             >
                               <PartyViewersIcon size={9.5} />
                               <span>{partySummary.average.toFixed(1)}</span>
                             </button>
                           </GlassHoverTip>
                         )}
-                        {(personalScore !== null || hasPartyVotes) && officialScore !== null && (
-                          <span aria-hidden="true" className="text-white/25">·</span>
-                        )}
-                        {officialScore !== null && (
+                        {officialScore !== null && personalScore === null && !hasPartyVotes && (
                           <GlassHoverTip
                             label="Official rating"
                             detail={`${officialScore.toFixed(1)} / 10 · Click to rate`}
@@ -560,44 +589,16 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                                 e.stopPropagation();
                                 openEpisodeRating();
                               }}
-                              className={`inline-flex items-center gap-0.5 transition-colors num cursor-pointer ${
-                                hasAnyUserOrParty
-                                  ? "text-white/40 hover:text-white/75"
-                                  : "text-white/55 group-hover:text-white/75 hover:text-white"
-                              }`}
+                              className="ep-playlist-rating-official ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-semibold text-white/75 hover:text-white num cursor-pointer"
                             >
                               <PlayerRatingStarIcon size={9.5} active tone="gold" />
                               <span>{officialScore.toFixed(1)}</span>
                             </button>
                           </GlassHoverTip>
                         )}
-                        {progressPct > 0 &&
-                          (item.subtitlePath || officialScore !== null || hasAnyUserOrParty) && (
-                            <span aria-hidden="true" className="text-white/25">·</span>
-                          )}
-                        {progressPct > 0 && (
-                          <span
-                            title={`${progressPct}% watched`}
-                            className="inline-flex items-center w-8 shrink-0"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="ep-episode-progress-track w-full"
-                            >
-                              <span
-                                className="ep-episode-progress-fill block"
-                                style={{ width: `${progressPct}%` }}
-                              />
-                            </span>
-                          </span>
-                        )}
-                      </div>
+                      </>
                     );
                   })()}
-                </div>
-
-                {/* Balanced right metadata cluster aligned cleanly on the row centerline */}
-                <div className="shrink-0 flex items-center gap-1.5">
                   {peersHere.length > 0 && (
                     <span className="flex items-center -space-x-1">
                       {peersHere.slice(0, 3).map((peer) => (
@@ -902,15 +903,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       hideParticipants ? undefined : peerAvatars,
                       voter.avatarId,
                     );
-                    const tier = getRatingTier(voter.score);
-                    const scoreColor =
-                      tier === "masterpiece"
-                        ? "text-amber-200"
-                        : tier === "high"
-                          ? "text-amber-300"
-                          : tier === "mid"
-                            ? "text-accent-soft"
-                            : "text-bad";
+                    const scorePalette = getRatingScorePalette(voter.score);
                     return (
                       <div
                         key={`${voter.username.toLowerCase()}-${vIdx}`}
@@ -920,8 +913,11 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         <span className="text-[11px] font-medium text-white/90 truncate flex-1 min-w-0">
                           {displayName}
                         </span>
-                        <span className={`text-[11.5px] font-semibold num shrink-0 ${scoreColor}`}>
-                          {voter.score}
+                        <span
+                          className="text-[11.5px] font-semibold num shrink-0"
+                          style={{ color: scorePalette.text }}
+                        >
+                          {formatRatingScore(voter.score)}
                         </span>
                       </div>
                     );

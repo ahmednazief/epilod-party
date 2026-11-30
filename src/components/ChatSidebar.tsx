@@ -88,6 +88,7 @@ import {
   PlayerCollapseRightIcon,
   PlayerEditIcon,
   PlayerImageIcon,
+  PlayerMessageReceiptIcon,
   PlayerMoreIcon,
   PlayerPlayIcon,
   PlayerReplyIcon,
@@ -649,6 +650,14 @@ export const ChatSidebar = memo(function ChatSidebar({
       notifyPartyChatSeen(latestFromPeer.id);
     }
   }, [atBottom, chatOpen, messages]);
+
+  const latestSelfMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.kind === "message" && m.isSelf) return m.id;
+    }
+    return null;
+  }, [messages]);
 
   const seenPeersByMsgId = useMemo(() => {
     const map: Record<string, string[]> = {};
@@ -1445,73 +1454,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                       msg.isSelf ? "items-end" : "items-start"
                     }`}
                   >
-                    {/* Floating corner action pill anchored cleanly away from headers, quotes & bubble text */}
-                    <div
-                      className={`ep-chat-hover-pill w-max absolute z-20 rounded-full p-0.5 flex items-center gap-0.5 opacity-0 scale-95 translate-y-0.5 pointer-events-none group-hover/msg:opacity-100 group-hover/msg:scale-100 group-hover/msg:translate-y-0 group-hover/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-focus-within/msg:scale-100 group-focus-within/msg:translate-y-0 group-focus-within/msg:pointer-events-auto ${
-                        showSenderHeader
-                          ? "-top-0.5 right-0 flex-row"
-                          : msg.isSelf
-                            ? "-top-4 right-1 flex-row-reverse"
-                            : "-top-4 left-1 flex-row"
-                      }`}
-                    >
-                      <GlassHoverTip label="Reply" placement="top">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyToId(msg.id);
-                            textareaRef.current?.focus({ preventScroll: true });
-                          }}
-                          aria-label="Reply to message"
-                          className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                        >
-                          <PlayerReplyIcon size={11} />
-                        </button>
-                      </GlassHoverTip>
-                      {msg.isSelf && (
-                        <GlassHoverTip label="Edit" placement="top">
-                          <button
-                            type="button"
-                            onClick={() => setEditingMsgId(msg.id)}
-                            aria-label="Edit message"
-                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                          >
-                            <PlayerEditIcon size={11} />
-                          </button>
-                        </GlassHoverTip>
-                      )}
-                      <div className="flex items-center">
-                        {MESSAGE_QUICK_REACTIONS.map((em) => (
-                          <GlassHoverTip key={em} label={`React ${em}`} placement="top">
-                            <button
-                              type="button"
-                              onClick={() => togglePartyChatReaction(msg.id, em)}
-                              aria-label={`React ${em}`}
-                              className="h-5 w-5 rounded-full flex items-center justify-center text-[11px] hover:bg-white/[0.12] hover:scale-110 transition-transform cursor-pointer"
-                            >
-                              {em}
-                            </button>
-                          </GlassHoverTip>
-                        ))}
-                        <GlassHoverTip label="More reactions" placement="top">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReactTargetMsgId((prev) => {
-                                const next = prev === msg.id && emojiOpen ? null : msg.id;
-                                setEmojiOpen(Boolean(next));
-                                return next;
-                              });
-                            }}
-                            aria-label="More reactions"
-                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
-                          >
-                            <PlayerSmileIcon size={11} />
-                          </button>
-                        </GlassHoverTip>
-                      </div>
-                    </div>
-
                     {showSenderHeader && (
                       <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
                         {!hideParticipants && (
@@ -1575,6 +1517,69 @@ export const ChatSidebar = memo(function ChatSidebar({
                         msg.isSelf ? "items-end" : "items-start"
                       }`}
                     >
+                      {/* Floating corner action pill anchored directly to this message bubble */}
+                      <div
+                        className={`ep-chat-hover-pill w-max absolute z-20 -top-3.5 rounded-full p-0.5 flex items-center gap-0.5 opacity-0 scale-95 translate-y-0.5 pointer-events-none group-hover/msg:opacity-100 group-hover/msg:scale-100 group-hover/msg:translate-y-0 group-hover/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-focus-within/msg:scale-100 group-focus-within/msg:translate-y-0 group-focus-within/msg:pointer-events-auto ${
+                          msg.isSelf ? "right-1 flex-row-reverse" : "left-1 flex-row"
+                        }`}
+                      >
+                        <GlassHoverTip label="Reply" placement="top">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyToId(msg.id);
+                              textareaRef.current?.focus({ preventScroll: true });
+                            }}
+                            aria-label="Reply to message"
+                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
+                          >
+                            <PlayerReplyIcon size={11} />
+                          </button>
+                        </GlassHoverTip>
+                        {msg.isSelf && (
+                          <GlassHoverTip label="Edit" placement="top">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMsgId(msg.id)}
+                              aria-label="Edit message"
+                              className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
+                            >
+                              <PlayerEditIcon size={11} />
+                            </button>
+                          </GlassHoverTip>
+                        )}
+                        <div className="flex items-center">
+                          {MESSAGE_QUICK_REACTIONS.map((em) => (
+                            <GlassHoverTip key={em} label={`React ${em}`} placement="top">
+                              <button
+                                type="button"
+                                onClick={() => togglePartyChatReaction(msg.id, em)}
+                                aria-label={`React ${em}`}
+                                className="h-5 w-5 rounded-full flex items-center justify-center text-[11px] hover:bg-white/[0.12] hover:scale-110 transition-transform cursor-pointer"
+                              >
+                                {em}
+                              </button>
+                            </GlassHoverTip>
+                          ))}
+                          <GlassHoverTip label="More reactions" placement="top">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReactTargetMsgId((prev) => {
+                                  const next = prev === msg.id && emojiOpen ? null : msg.id;
+                                  setEmojiOpen(Boolean(next));
+                                  return next;
+                                });
+                              }}
+                              aria-label="More reactions"
+                              className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
+                            >
+                              <PlayerSmileIcon size={11} />
+                            </button>
+                          </GlassHoverTip>
+                        </div>
+                      </div>
+
                       <div
                         title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
                         onDoubleClick={(e) => {
@@ -1779,12 +1784,22 @@ export const ChatSidebar = memo(function ChatSidebar({
                       )}
 
                       {msg.isSelf && msg.deliveryStatus === "sending" && (
-                        <div className="mt-1 flex items-center justify-end px-1">
-                          <span className="text-[10px] text-muted/80 leading-none">Sending…</span>
+                        <div className="ep-chat-receipt-pop mt-1 flex items-center justify-end gap-1 px-1 text-[10px] text-muted/80 leading-none">
+                          <PlayerMessageReceiptIcon size={12} status="sending" />
+                          <span>Sending…</span>
                         </div>
                       )}
+                      {msg.isSelf &&
+                        msg.id === latestSelfMsgId &&
+                        (msg.deliveryStatus === "delivered" || !msg.deliveryStatus) &&
+                        !(seenPeersByMsgId[msg.id]?.length) && (
+                          <div className="ep-chat-receipt-pop mt-1 flex items-center justify-end gap-1 px-1 text-[10px] text-secondary/75 leading-none">
+                            <PlayerMessageReceiptIcon size={13} status="delivered" />
+                            <span>Delivered</span>
+                          </div>
+                        )}
                       {msg.isSelf && msg.deliveryStatus === "failed" && (
-                        <div className="mt-1 flex items-center justify-end px-1">
+                        <div className="ep-chat-receipt-pop mt-1 flex items-center justify-end px-1">
                           <button
                             type="button"
                             onClick={() => retryPartyChatMessage(msg.id)}
@@ -1798,10 +1813,17 @@ export const ChatSidebar = memo(function ChatSidebar({
                       {/* Compact "Seen by" avatars under the latest message each peer read */}
                       {seenPeersByMsgId[msg.id]?.length ? (
                         <div
-                          className={`mt-1.5 flex items-center gap-1 px-1 ${
+                          className={`ep-chat-receipt-pop mt-1.5 flex items-center gap-1 px-1 ${
                             msg.isSelf ? "justify-end" : "justify-start"
                           }`}
                         >
+                          {msg.isSelf && (
+                            <PlayerMessageReceiptIcon
+                              size={13}
+                              status="seen"
+                              className="text-accent-soft mr-0.5 shrink-0"
+                            />
+                          )}
                           {seenPeersByMsgId[msg.id].slice(0, 4).map((peerName) => (
                             <GlassHoverTip
                               key={peerName}

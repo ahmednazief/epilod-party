@@ -284,12 +284,13 @@ impl EchoCanceller for AdaptiveNlmsEchoCanceller {
 }
 
 /// WebRTC AEC3 acoustic echo canceller backed by pure-Rust `sonora` (48 kHz mono, 10 ms frames),
-/// optionally paired with `DecIcassp2022Onnx` for nonlinear speaker echo & double-talk.
+/// optionally paired with `DecIcassp2022Onnx` when acoustic speaker leak is confirmed.
 pub struct WebRtcAec3Canceller {
     apm: AudioProcessing,
     render_scratch: [f32; VOICE_FRAME_10MS],
     aec_scratch: [f32; VOICE_FRAME_10MS],
     dec_aec: Option<Box<DecIcassp2022Onnx>>,
+    neural_res_active: bool,
 }
 
 impl Default for WebRtcAec3Canceller {
@@ -318,6 +319,7 @@ impl WebRtcAec3Canceller {
             render_scratch: [0.0; VOICE_FRAME_10MS],
             aec_scratch: [0.0; VOICE_FRAME_10MS],
             dec_aec: None,
+            neural_res_active: false,
         }
     }
 
@@ -327,7 +329,14 @@ impl WebRtcAec3Canceller {
             render_scratch: [0.0; VOICE_FRAME_10MS],
             aec_scratch: [0.0; VOICE_FRAME_10MS],
             dec_aec: DecIcassp2022Onnx::new().ok().map(Box::new),
+            neural_res_active: true,
         }
+    }
+
+    /// Enables or disables the nonlinear `DecIcassp2022Onnx` residual suppressor (only needed when
+    /// actual speaker acoustic leak is detected; 3.5mm headphones stay on transparent linear AEC3).
+    pub fn set_neural_res_active(&mut self, active: bool) {
+        self.neural_res_active = active;
     }
 
     /// Supplies estimated render-to-capture delay in milliseconds (`[0, 500]`).
@@ -343,9 +352,11 @@ impl EchoCanceller for WebRtcAec3Canceller {
         ref_48k: Option<&[f32; VOICE_FRAME_10MS]>,
         out_48k: &mut [f32; VOICE_FRAME_10MS],
     ) {
-        if let Some(ref mut dec) = self.dec_aec {
-            dec.process_10ms(mic_48k, ref_48k, out_48k);
-            return;
+        if self.neural_res_active {
+            if let Some(ref mut dec) = self.dec_aec {
+                dec.process_10ms(mic_48k, ref_48k, out_48k);
+                return;
+            }
         }
         if let Some(far) = ref_48k {
             let _ = self
@@ -1059,15 +1070,23 @@ impl VoiceDenoiser {
         let mut downshift_to_dpdf2 = false;
         let mut lsnr: f32 = if let Some(ref mut dpdf) = self.dpdf_engine {
             let t0 = Instant::now();
-            let ok = if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
-                if dpdf
-                    .process_frame(&self.in_scaled, &mut self.dereverb_scratch)
-                    .is_ok()
-                {
-                    gtcrn.process_48k_frame(&self.dereverb_scratch, &mut self.out_scaled);
-                    true
+            // Run 16 kHz GTCRN dereverb specialist only in Strong mode (echoey rooms);
+            // Balanced mode stays pure 48 kHz DPDFNet for crystal vocal clarity and zero +32 ms buffering delay.
+            let use_gtcrn_now = mode == NoiseSuppressionMode::Strong;
+            let ok = if use_gtcrn_now {
+                if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
+                    if dpdf
+                        .process_frame(&self.in_scaled, &mut self.dereverb_scratch)
+                        .is_ok()
+                    {
+                        gtcrn.process_48k_frame(&self.dereverb_scratch, &mut self.out_scaled);
+                        true
+                    } else {
+                        false
+                    }
                 } else {
-                    false
+                    dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
+                        .is_ok()
                 }
             } else {
                 dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
@@ -1180,21 +1199,26 @@ impl VoiceDenoiser {
             }
         }
         let rnn_prob = self.rnn_vad.analyze(&self.vad_pcm_buf).clamp(0.0, 1.0);
-        let silero_prob_opt = self
-            .silero_vad
-            .as_mut()
-            .map(|s| s.process_48k_frame(&self.out_scaled));
+        let silero_prob_opt = if let Some(ref mut silero) = self.silero_vad {
+            let mut silero_in = [0.0f32; VOICE_FRAME_10MS];
+            for (dst, &s) in silero_in.iter_mut().zip(self.vad_pcm_buf.iter()) {
+                *dst = s / 32768.0;
+            }
+            Some(silero.process_48k_frame(&silero_in))
+        } else {
+            None
+        };
         let raw_prob = if let Some(silero_prob) = silero_prob_opt {
-            if had_click_transient && silero_prob < 0.28 && rnn_prob < 0.25 {
+            if had_click_transient && silero_prob < 0.20 && rnn_prob < 0.20 {
                 silero_prob.min(0.12)
-            } else if silero_prob >= 0.45 || rnn_prob >= 0.45 {
+            } else if silero_prob >= 0.45 || rnn_prob >= 0.35 {
                 silero_prob.max(rnn_prob * 0.90)
-            } else if silero_prob < 0.18 && rnn_prob < 0.30 {
+            } else if silero_prob < 0.18 && rnn_prob < 0.28 {
                 (silero_prob * 0.70 + rnn_prob * 0.30).min(0.22)
             } else {
                 (silero_prob * 0.55 + rnn_prob * 0.45).clamp(0.0, 1.0)
             }
-        } else if had_click_transient && rnn_prob < 0.25 {
+        } else if had_click_transient && rnn_prob < 0.20 {
             rnn_prob.min(0.12)
         } else if rnn_prob >= 0.45 {
             rnn_prob.max(lsnr_prob)
@@ -1394,11 +1418,37 @@ impl VoiceGate {
         muted: bool,
         out_frames: &mut [[f32; VOICE_FRAME_10MS]; 3],
     ) -> (usize, bool, f32) {
-        self.process_10ms_with_mode(
+        self.process_10ms_aura_with_manual(
             frame,
             speech_prob,
             threshold_db,
             vad_assisted,
+            false,
+            ptt_active,
+            muted,
+            out_frames,
+        )
+    }
+
+    /// Processes one 10 ms denoised frame in Aura mode with explicit manual-vs-auto sensitivity control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_10ms_aura_with_manual(
+        &mut self,
+        frame: &[f32; VOICE_FRAME_10MS],
+        speech_prob: f32,
+        threshold_db: f32,
+        vad_assisted: bool,
+        manual_sensitivity: bool,
+        ptt_active: Option<bool>,
+        muted: bool,
+        out_frames: &mut [[f32; VOICE_FRAME_10MS]; 3],
+    ) -> (usize, bool, f32) {
+        self.process_10ms_with_mode_inner(
+            frame,
+            speech_prob,
+            threshold_db,
+            vad_assisted,
+            manual_sensitivity,
             ptt_active,
             muted,
             true,
@@ -1420,11 +1470,43 @@ impl VoiceGate {
         aura_mode: bool,
         out_frames: &mut [[f32; VOICE_FRAME_10MS]; 3],
     ) -> (usize, bool, f32) {
+        self.process_10ms_with_mode_inner(
+            frame,
+            speech_prob,
+            threshold_db,
+            vad_assisted,
+            false,
+            ptt_active,
+            muted,
+            aura_mode,
+            out_frames,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_10ms_with_mode_inner(
+        &mut self,
+        frame: &[f32; VOICE_FRAME_10MS],
+        speech_prob: f32,
+        threshold_db: f32,
+        vad_assisted: bool,
+        manual_sensitivity: bool,
+        ptt_active: Option<bool>,
+        muted: bool,
+        aura_mode: bool,
+        out_frames: &mut [[f32; VOICE_FRAME_10MS]; 3],
+    ) -> (usize, bool, f32) {
         let db = frame_dbfs(frame);
         let hangover_target = if aura_mode {
             Self::AURA_HANGOVER_TARGET_FRAMES
         } else {
             Self::HANGOVER_TARGET_FRAMES
+        };
+        let open_mic_floor = threshold_db <= -68.0;
+        let energy_override_thresh = if manual_sensitivity {
+            threshold_db
+        } else {
+            (threshold_db + 10.0).min(-18.0)
         };
         let wants_open = if muted {
             self.speech_streak = 0;
@@ -1432,17 +1514,23 @@ impl VoiceGate {
         } else if let Some(ptt) = ptt_active {
             self.speech_streak = 0;
             ptt
+        } else if open_mic_floor {
+            self.speech_streak = 0;
+            true
         } else if self.is_open {
             self.speech_streak = 0;
             let hold_ok = if aura_mode && vad_assisted {
-                // Keep open on neural speech activity (even soft whispers down to -62 dBFS),
-                // but never hold open on pure non-speech fan/room noise when speech_prob < 0.14.
-                (speech_prob >= 0.22 && db >= -62.0)
-                    || (speech_prob >= 0.14 && db >= (threshold_db - 4.0))
+                // Keep open on neural speech activity OR when energy exceeds the active threshold
+                (speech_prob >= 0.20 && db >= -62.0)
+                    || (speech_prob >= 0.12 && db >= (threshold_db - 4.0))
+                    || (manual_sensitivity && db >= (threshold_db - 4.0))
+                    || db >= (threshold_db + 4.0).min(-20.0)
             } else if vad_assisted {
                 (speech_prob >= 0.35 && db >= (threshold_db - 4.0))
                     || (speech_prob >= 0.20 && db >= (threshold_db + 2.0))
                     || (speech_prob >= 0.58 && db >= (threshold_db - 9.5))
+                    || (manual_sensitivity && db >= (threshold_db - 4.0))
+                    || db >= (threshold_db + 6.0).min(-20.0)
             } else {
                 db >= (threshold_db - 4.0)
             };
@@ -1459,16 +1547,16 @@ impl VoiceGate {
             self.speech_streak = 0;
             db >= threshold_db
         } else if aura_mode {
-            // Discord-style Auto-Sensitivity: neural VAD opens immediately for confident speech even on whispers,
-            // rescues soft speech resuming during the 25 ms release fade, or opens after 20 ms confirmation for softer onsets
-            // while rejecting single-frame 10 ms keyboard/mouse clicks.
-            if (speech_prob >= 0.62 && db >= -60.0)
-                || (self.current_gain > 0.05 && speech_prob >= 0.28 && db >= -60.0)
+            // Open immediately on confident neural speech OR strong manual-energy onset;
+            // use 20 ms confirmation for softer onsets or threshold-crossing energy so 10 ms clicks are still rejected.
+            if (speech_prob >= 0.60 && db >= -60.0)
+                || (self.current_gain > 0.05 && speech_prob >= 0.25 && db >= -60.0)
             {
                 self.speech_streak = 0;
                 true
-            } else if (speech_prob >= 0.30 && db >= -62.0)
-                || (speech_prob >= 0.24 && db >= threshold_db)
+            } else if (speech_prob >= 0.28 && db >= -62.0)
+                || (speech_prob >= 0.22 && db >= threshold_db)
+                || db >= energy_override_thresh
             {
                 self.speech_streak = self.speech_streak.saturating_add(1);
                 if self.speech_streak >= 2 {
@@ -1487,7 +1575,9 @@ impl VoiceGate {
             // Immediate open on confident speech onset (still rejects 10 ms clicks)
             self.speech_streak = 0;
             true
-        } else if speech_prob >= 0.40 && db >= (threshold_db - 4.0) {
+        } else if (speech_prob >= 0.40 && db >= (threshold_db - 4.0))
+            || db >= energy_override_thresh
+        {
             // 20 ms confirmation rejects 10 ms keyboard/mouse clicks while catching soft/quiet mics
             self.speech_streak = self.speech_streak.saturating_add(1);
             if self.speech_streak >= 2 {
@@ -4015,6 +4105,139 @@ mod tests {
         assert!(
             pow_s < pow_b,
             "Strong mode must leave lower residual stationary noise than Balanced: strong={pow_s:.6}, balanced={pow_b:.6}"
+        );
+    }
+
+    #[test]
+    fn aura_manual_sensitivity_opens_on_energy_and_rejects_single_frame_click() {
+        let mut gate = VoiceGate::new();
+        let mut out = [[0.0f32; VOICE_FRAME_10MS]; 3];
+        let quiet = [0.0001f32; VOICE_FRAME_10MS];
+        let speech = [0.04f32; VOICE_FRAME_10MS]; // ~ -28 dBFS
+
+        // 1. Single 10 ms click at -28 dBFS with -42 dB threshold (and low speech_prob) is rejected
+        let (_, open_click, _) = gate
+            .process_10ms_aura_with_manual(&speech, 0.05, -42.0, true, true, None, false, &mut out);
+        assert!(!open_click, "single 10 ms click must not open gate");
+        let (_, open_after, _) = gate
+            .process_10ms_aura_with_manual(&quiet, 0.05, -42.0, true, true, None, false, &mut out);
+        assert!(!open_after);
+
+        // 2. Sustained speech (20 ms+) at -28 dBFS opens on energy even when neural speech_prob is low
+        let (_, open_1, _) = gate
+            .process_10ms_aura_with_manual(&speech, 0.05, -36.0, true, true, None, false, &mut out);
+        assert!(
+            !open_1,
+            "first 10 ms frame waits for 20 ms confirmation when speech_prob is low"
+        );
+        let (_, open_2, _) = gate
+            .process_10ms_aura_with_manual(&speech, 0.05, -36.0, true, true, None, false, &mut out);
+        assert!(
+            open_2,
+            "manual sensitivity must open on 20 ms sustained energy"
+        );
+
+        // 3. Open-mic floor (-75 dB) opens unconditionally even on quiet frames
+        let mut open_mic_gate = VoiceGate::new();
+        let (cnt, open_floor, _) = open_mic_gate
+            .process_10ms_aura_with_manual(&quiet, 0.0, -75.0, true, true, None, false, &mut out);
+        assert!(
+            open_floor && cnt > 0,
+            "minimum sensitivity (-75 dB) must stay open"
+        );
+    }
+
+    #[test]
+    fn quiet_headset_mic_with_far_end_preserves_speech_and_respects_sensitivity() {
+        // Simulate a quiet 3.5mm headset mic (-42 dBFS speech + -60 dBFS analog self-noise)
+        // while far-end movie/peer audio (-18 dBFS) plays in headphones (detected_leak = false).
+        let mut aec_before = WebRtcAec3Canceller::new_with_neural_res(); // neural_res_active = true (v0.2.1)
+        let mut aec_after = NoopEchoCanceller; // detected_leak = false on 3.5mm headphones -> bypasses AEC
+
+        let mut agc_after = WebRtcAgc2Leveler::with_params(WebRtcAgc2Params::aura());
+        let mut gate_after = VoiceGate::new();
+
+        let mut seed = 0x9876_5432u32;
+        let mut aec_out_b = [0.0f32; VOICE_FRAME_10MS];
+        let mut aec_out_a = [0.0f32; VOICE_FRAME_10MS];
+        let mut lev_a = [0.0f32; VOICE_FRAME_10MS];
+        let mut gate_out = [[0.0f32; VOICE_FRAME_10MS]; 3];
+
+        let mut speech_in_pow = 0.0f64;
+        let mut speech_out_b_pow = 0.0f64;
+        let mut speech_out_a_pow = 0.0f64;
+        let mut open_frames_a = 0usize;
+        let mut active_frames = 0usize;
+
+        for f in 0..200 {
+            let mut mic = [0.0f32; VOICE_FRAME_10MS];
+            let mut far = [0.0f32; VOICE_FRAME_10MS];
+            let speaking = (20..180).contains(&f);
+            for (i, (m, r)) in mic.iter_mut().zip(far.iter_mut()).enumerate() {
+                let t = ((f * VOICE_FRAME_10MS + i) as f32) / 48_000.0;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let hiss = (((seed >> 9) as f32 / ((1u32 << 23) as f32)) * 2.0 - 1.0) * 0.001;
+                let voice = if speaking {
+                    0.008 * (2.0 * std::f32::consts::PI * 210.0 * t).sin()
+                        + 0.005 * (2.0 * std::f32::consts::PI * 620.0 * t).sin()
+                } else {
+                    0.0
+                };
+                *m = voice + hiss;
+                // Far-end movie / peer voice (-18 dBFS, uncorrelated with mic)
+                *r = 0.12 * (2.0 * std::f32::consts::PI * 330.0 * t).sin();
+            }
+
+            aec_before.process_10ms(&mic, Some(&far), &mut aec_out_b);
+            aec_after.process_10ms(&mic, None, &mut aec_out_a);
+
+            agc_after.process_10ms(&aec_out_a, &mut lev_a, true);
+            let (_, open_a, _) = gate_after.process_10ms_aura_with_manual(
+                &lev_a,
+                0.08,
+                -50.0,
+                true,
+                true,
+                None,
+                false,
+                &mut gate_out,
+            );
+
+            if speaking && f >= 40 {
+                active_frames += 1;
+                if open_a {
+                    open_frames_a += 1;
+                }
+                speech_in_pow += mic.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>();
+                speech_out_b_pow += aec_out_b
+                    .iter()
+                    .map(|&x| (x as f64) * (x as f64))
+                    .sum::<f64>();
+                speech_out_a_pow += aec_out_a
+                    .iter()
+                    .map(|&x| (x as f64) * (x as f64))
+                    .sum::<f64>();
+            }
+        }
+
+        let survival_b_db = 10.0 * ((speech_out_b_pow + 1e-12) / (speech_in_pow + 1e-12)).log10();
+        let survival_a_db = 10.0 * ((speech_out_a_pow + 1e-12) / (speech_in_pow + 1e-12)).log10();
+        let open_pct = (open_frames_a as f64 / active_frames as f64) * 100.0;
+        println!(
+            "3.5mm headset test: v0.2.1 AEC delta={survival_b_db:.1} dB | fixed AEC delta={survival_a_db:.1} dB | gate_open={open_pct:.1}%"
+        );
+
+        assert!(
+            survival_b_db < -15.0,
+            "Regression baseline: unbypassed neural AEC crushed quiet headset mic ({survival_b_db:.1} dB)"
+        );
+        assert!(
+            survival_a_db > -0.5,
+            "Fixed path must preserve quiet headset mic cleanly; got {survival_a_db:.1} dB"
+        );
+        assert!(
+            open_pct >= 98.0,
+            "Quiet headset mic must stay open reliably; got {open_pct:.1}%"
         );
     }
 }

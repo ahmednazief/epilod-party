@@ -392,11 +392,22 @@ pub fn encode_epr_reaction(packet: &ReactionFallbackPacket) -> Option<String> {
     Some(encoded)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RatingVotePacket {
     pub key: String,
-    pub score: u8,
+    pub score: f32,
     pub avatar_id: String,
+}
+
+pub fn normalize_rating_score(raw: f32) -> Option<f32> {
+    if !raw.is_finite() {
+        return None;
+    }
+    let x2 = (raw * 2.0).round();
+    if !(2.0..=20.0).contains(&x2) {
+        return None;
+    }
+    Some(x2 * 0.5)
 }
 
 pub fn sanitize_rating_key(raw: &str) -> Option<String> {
@@ -414,9 +425,8 @@ pub fn sanitize_rating_key(raw: &str) -> Option<String> {
 }
 
 pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
-    if !(1..=10).contains(&packet.score) {
-        return None;
-    }
+    let norm = normalize_rating_score(packet.score)?;
+    let x2 = (norm * 2.0).round() as u8;
     let key = sanitize_rating_key(&packet.key)?;
     let avatar_id = sanitize_avatar_id(&packet.avatar_id);
     let key_bytes = key.as_bytes();
@@ -425,8 +435,13 @@ pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
         return None;
     }
     let mut raw = Vec::with_capacity(4 + key_bytes.len() + avatar_bytes.len());
-    raw.push(1u8); // version
-    raw.push(packet.score);
+    if x2.is_multiple_of(2) {
+        raw.push(1u8); // v1: whole-number 1..=10 (backwards-compatible)
+        raw.push(x2 / 2);
+    } else {
+        raw.push(2u8); // v2: half-point 1.5..=9.5 encoded as 2x (3..=19)
+        raw.push(x2);
+    }
     raw.push(key_bytes.len() as u8);
     raw.extend_from_slice(key_bytes);
     raw.push(avatar_bytes.len() as u8);
@@ -441,13 +456,26 @@ pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
 pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
     let payload = message.trim().strip_prefix(EP_RATING_CHAT_PREFIX)?;
     let bytes = decode_base64_url(payload)?;
-    if bytes.len() < 5 || bytes[0] != 1 {
+    if bytes.len() < 5 {
         return None;
     }
-    let score = bytes[1];
-    if !(1..=10).contains(&score) {
-        return None;
-    }
+    let score = match bytes[0] {
+        1 => {
+            let s = bytes[1];
+            if !(1..=10).contains(&s) {
+                return None;
+            }
+            s as f32
+        }
+        2 => {
+            let x2 = bytes[1];
+            if !(2..=20).contains(&x2) {
+                return None;
+            }
+            (x2 as f32) * 0.5
+        }
+        _ => return None,
+    };
     let key_len = bytes[2] as usize;
     let mut pos = 3usize;
     if key_len == 0 || key_len > 48 || pos + key_len + 1 > bytes.len() {
@@ -2414,28 +2442,38 @@ mod tests {
     fn epv_rating_roundtrips_and_rejects_bad_scores_or_versions() {
         let pkt = RatingVotePacket {
             key: "ep_s01e04_abc123".to_string(),
-            score: 9,
+            score: 9.0,
             avatar_id: "fox".to_string(),
         };
         let encoded = encode_epv_rating(&pkt).expect("encode");
         assert!(encoded.starts_with(EP_RATING_CHAT_PREFIX));
         assert_eq!(decode_epv_rating(&encoded), Some(pkt));
 
+        for half in [6.5f32, 7.5f32, 1.5f32, 9.5f32] {
+            let half_pkt = RatingVotePacket {
+                key: "ep_s01e05_half".to_string(),
+                score: half,
+                avatar_id: "luna".to_string(),
+            };
+            let enc = encode_epv_rating(&half_pkt).expect("encode half");
+            assert_eq!(decode_epv_rating(&enc), Some(half_pkt));
+        }
+
         assert!(encode_epv_rating(&RatingVotePacket {
             key: "k1".to_string(),
-            score: 0,
+            score: 0.0,
             avatar_id: "fox".to_string(),
         })
         .is_none());
         assert!(encode_epv_rating(&RatingVotePacket {
             key: "k1".to_string(),
-            score: 11,
+            score: 11.0,
             avatar_id: "fox".to_string(),
         })
         .is_none());
         let bad_ver = format!(
             "{EP_RATING_CHAT_PREFIX}{}",
-            encode_base64_url(&[2, 8, 2, 107, 49, 0])
+            encode_base64_url(&[99, 8, 2, 107, 49, 0])
         );
         assert!(decode_epv_rating(&bad_ver).is_none());
     }

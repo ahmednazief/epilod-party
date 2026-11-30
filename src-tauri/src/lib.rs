@@ -1431,17 +1431,18 @@ mod windows_app {
     async fn sync_send_rating_vote(
         state: State<'_, AppState>,
         key: String,
-        score: u8,
+        score: f32,
         avatar_id: Option<String>,
     ) -> Result<(), String> {
         check_rate(&state, "sync_rating_vote", 20, Duration::from_secs(5))?;
-        if !(1..=10).contains(&score) {
-            return Err("Rating score must be between 1 and 10.".to_string());
-        }
+        let clean_score = epilod_core::p2p::normalize_rating_score(score)
+            .ok_or_else(|| "Rating score must be between 1 and 10.".to_string())?;
         let clean_key = epilod_core::p2p::sanitize_rating_key(&key)
             .ok_or_else(|| "Invalid rating key.".to_string())?;
         let clean_avatar = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));
-        state.sync.send_rating_vote(clean_key, score, clean_avatar);
+        state
+            .sync
+            .send_rating_vote(clean_key, clean_score, clean_avatar);
         Ok(())
     }
 

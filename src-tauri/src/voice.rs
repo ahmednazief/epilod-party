@@ -3073,10 +3073,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 shared.emit_status_snapshot();
             }
 
-            let use_aec = cfg.aec_enabled || cfg.echo_guard_enabled;
+            let use_aec =
+                (cfg.aec_enabled || cfg.echo_guard_enabled) && !out_is_headphone && detected_leak;
             if use_aec {
-                let ref_slice = far_frame.unwrap_or([0.0; VOICE_FRAME_10MS]);
-                webrtc_aec3.process_10ms(&frame_10ms, Some(&ref_slice), &mut aec_out);
+                webrtc_aec3.set_neural_res_active(true);
+                let ref_opt = far_frame.as_ref();
+                webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
             } else {
                 noop_aec.process_10ms(&frame_10ms, None, &mut aec_out);
             }
@@ -3211,11 +3213,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             let vad_assisted = ns_mode != NoiseSuppressionMode::Off;
 
             let (out_cnt, is_open, db) = if is_aura {
-                gate.process_10ms_aura(
+                gate.process_10ms_aura_with_manual(
                     &leveled_out,
                     speech_prob,
                     eff_thresh,
                     vad_assisted,
+                    !cfg.auto_sensitivity,
                     eff_ptt,
                     eff_muted,
                     &mut gate_out,
@@ -3272,7 +3275,9 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 }
             }
 
-            if was_gate_open && !is_open {
+            if is_open {
+                eot_remaining = 0;
+            } else if was_gate_open {
                 eot_remaining = 3; // 3x end-of-talk markers
             }
             was_gate_open = is_open;
@@ -3472,6 +3477,7 @@ const RX_MIN_WINDOW_FRAMES: usize = 250; // 2.5 s of 10 ms active frames
 struct RxMinFloorTracker {
     ring: [f32; RX_MIN_WINDOW_FRAMES],
     head: usize,
+    filled: usize,
     est_db: f32,
     was_active: bool,
 }
@@ -3481,6 +3487,7 @@ impl RxMinFloorTracker {
         Self {
             ring: [-65.0; RX_MIN_WINDOW_FRAMES],
             head: 0,
+            filled: 0,
             est_db: -65.0,
             was_active: false,
         }
@@ -3489,25 +3496,34 @@ impl RxMinFloorTracker {
     fn reset(&mut self) {
         self.ring.fill(-65.0);
         self.head = 0;
+        self.filled = 0;
         self.est_db = -65.0;
         self.was_active = false;
     }
 
-    /// Updates 2.5 s sliding minimum floor from a decoded 10 ms frame and returns wet mix `[0.0, 1.0]`.
+    /// Updates 5.0 s sliding minimum floor from a decoded 10 ms frame and returns wet mix `[0.0, 1.0]`.
     /// Peers already running TX denoising dip below -55 dBFS on inter-syllable closures/hangover -> wet = 0.0
-    /// (zero double-denoising loss on reverberant/clipped speech and zero wasted RX ONNX CPU), while raw
-    /// uncleaned peers with constant >-48 dBFS background noise smoothly engage RX DPDFNet2 up to 1.0.
+    /// (zero double-denoising loss on long sentences/reverberant speech and zero wasted RX ONNX CPU), while raw
+    /// uncleaned peers with constant >-48 dBFS background noise engage RX DPDFNet2 within ~200 ms up to 1.0.
     fn push_10ms_and_wet(&mut self, frame_10ms: &[f32; VOICE_FRAME_10MS], is_plc: bool) -> f32 {
         if !is_plc {
             let db = frame_dbfs(frame_10ms);
             if db > -88.0 {
                 self.ring[self.head] = db;
                 self.head = (self.head + 1) % RX_MIN_WINDOW_FRAMES;
-                let win_min = self.ring.iter().copied().fold(0.0f32, f32::min);
-                if win_min < self.est_db {
-                    self.est_db = self.est_db * 0.50 + win_min * 0.50;
-                } else {
-                    self.est_db = self.est_db * 0.96 + win_min * 0.04;
+                if self.filled < RX_MIN_WINDOW_FRAMES {
+                    self.filled += 1;
+                }
+                if self.filled >= 50 {
+                    let win_min = self.ring[..self.filled]
+                        .iter()
+                        .copied()
+                        .fold(0.0f32, f32::min);
+                    if win_min < self.est_db {
+                        self.est_db = self.est_db * 0.50 + win_min * 0.50;
+                    } else {
+                        self.est_db = self.est_db * 0.96 + win_min * 0.04;
+                    }
                 }
             }
         }

@@ -15,8 +15,7 @@ export type HairCategory = "short" | "long" | "hijab";
 export interface HairStyleOption {
   id: string;
   label: string;
-  /** Optional feminine-cut label when base is Girl */
-  girlLabel?: string;
+  gender: AvatarBase;
   category: HairCategory;
   /** Covers ears naturally (e.g. hijab or full bob), so side ears are hidden */
   hidesEars?: boolean;
@@ -90,29 +89,45 @@ export const SKIN_TONES: readonly SkinToneOption[] = [
 ] as const;
 
 export const HAIR_STYLES: readonly HairStyleOption[] = [
-  // 8 Short (0..7) — Boy cuts & feminine Girl short cuts
-  { id: "fade", label: "Clean Fade", girlLabel: "Sleek Pixie", category: "short" },
-  { id: "spiky", label: "Tousled Spiky", girlLabel: "Tousled Pixie", category: "short" },
-  { id: "curly", label: "Curly Crown", girlLabel: "Fluffy Curls", category: "short" },
-  { id: "swept", label: "Side Swept", girlLabel: "Side-Swept Bob", category: "short" },
-  { id: "parted", label: "Soft Parted", girlLabel: "Chin Bob", category: "short", hidesEars: true },
-  { id: "buzz", label: "Neat Buzz", girlLabel: "French Bob", category: "short" },
-  { id: "wavy-short", label: "Wavy Fringe", girlLabel: "Wavy Lob", category: "short", hidesEars: true },
-  { id: "undercut", label: "Flow Undercut", girlLabel: "Wolf Cut", category: "short" },
-  // 8 Long / Girl (8..15)
-  { id: "space-buns", label: "Space Buns", category: "long" },
-  { id: "long-wave", label: "Long Waves", category: "long" },
-  { id: "bob", label: "Classic Bob", category: "long", hidesEars: true },
-  { id: "ponytail", label: "High Ponytail", category: "long" },
-  { id: "braids", label: "Twin Braids", category: "long", hidesEars: true },
-  { id: "half-up", label: "Half-Up", category: "long" },
-  { id: "long-curly", label: "Long Curls", category: "long", hidesEars: true },
-  { id: "straight-long", label: "Sleek Long", category: "long" },
-  // 4 Hijab (16..19)
-  { id: "hijab-classic", label: "Classic Hijab", category: "hijab", hidesEars: true },
-  { id: "hijab-modern", label: "Modern Wrap", category: "hijab", hidesEars: true },
-  { id: "hijab-sport", label: "Sport Hijab", category: "hijab", hidesEars: true },
-  { id: "hijab-pleated", label: "Pleated Hijab", category: "hijab", hidesEars: true },
+  // ── BOY SHORT (0..7) ─────────────────────────────────────────────────────
+  { id: "boy-fade", label: "Clean Fade", gender: "boy", category: "short" },
+  { id: "boy-textured", label: "Textured Crop", gender: "boy", category: "short" },
+  { id: "boy-curly", label: "Curly Crown", gender: "boy", category: "short" },
+  { id: "boy-side-part", label: "Side Part", gender: "boy", category: "short" },
+  { id: "boy-curtains", label: "Curtain Flow", gender: "boy", category: "short", hidesEars: true },
+  { id: "boy-buzz", label: "Sharp Buzz", gender: "boy", category: "short" },
+  { id: "boy-wavy", label: "Wavy Fringe", gender: "boy", category: "short" },
+  { id: "boy-undercut", label: "Slick Undercut", gender: "boy", category: "short" },
+  // ── BOY LONG (8..13) — strictly masculine medium/long cuts ───────────────
+  { id: "boy-wolf", label: "Modern Mullet", gender: "boy", category: "long" },
+  { id: "boy-shoulder", label: "Slick Back Flow", gender: "boy", category: "long" },
+  { id: "boy-manbun", label: "Samurai Knot", gender: "boy", category: "long" },
+  { id: "boy-long-curl", label: "Surfer Flow", gender: "boy", category: "long" },
+  { id: "boy-dreads", label: "Locs Flow", gender: "boy", category: "long" },
+  { id: "boy-curtain-long", label: "Long Curtains", gender: "boy", category: "long" },
+  // ── GIRL SHORT (12..17) — strictly feminine short cuts ───────────────────
+  { id: "girl-pixie", label: "Sleek Pixie", gender: "girl", category: "short" },
+  { id: "girl-french-bob", label: "French Bob", gender: "girl", category: "short", hidesEars: true },
+  { id: "girl-chin-bob", label: "Chin Bob", gender: "girl", category: "short", hidesEars: true },
+  { id: "girl-wavy-lob", label: "Wavy Lob", gender: "girl", category: "short", hidesEars: true },
+  { id: "girl-curly-bob", label: "Fluffy Curls", gender: "girl", category: "short", hidesEars: true },
+  { id: "girl-wolf", label: "Soft Wolf Cut", gender: "girl", category: "short", hidesEars: true },
+  // ── GIRL LONG (18..27) — strictly feminine long cuts ─────────────────────
+  { id: "girl-sleek", label: "Sleek Long", gender: "girl", category: "long" },
+  { id: "girl-waves", label: "Long Waves", gender: "girl", category: "long", hidesEars: true },
+  { id: "girl-curls", label: "Long Curls", gender: "girl", category: "long", hidesEars: true },
+  { id: "girl-ponytail", label: "High Ponytail", gender: "girl", category: "long" },
+  { id: "girl-twintails", label: "Twin Tails", gender: "girl", category: "long" },
+  { id: "girl-buns", label: "Space Buns", gender: "girl", category: "long" },
+  { id: "girl-braids", label: "Twin Braids", gender: "girl", category: "long", hidesEars: true },
+  { id: "girl-halfup", label: "Half-Up", gender: "girl", category: "long" },
+  { id: "girl-hime", label: "Hime Cut", gender: "girl", category: "long", hidesEars: true },
+  { id: "girl-side-sweep", label: "Glam Sweep", gender: "girl", category: "long", hidesEars: true },
+  // ── GIRL HIJAB (28..31) ──────────────────────────────────────────────────
+  { id: "hijab-classic", label: "Classic Hijab", gender: "girl", category: "hijab", hidesEars: true },
+  { id: "hijab-modern", label: "Modern Wrap", gender: "girl", category: "hijab", hidesEars: true },
+  { id: "hijab-sport", label: "Sport Hijab", gender: "girl", category: "hijab", hidesEars: true },
+  { id: "hijab-pleated", label: "Pleated Hijab", gender: "girl", category: "hijab", hidesEars: true },
 ] as const;
 
 export const HAIR_COLORS: readonly ColorOption[] = [
@@ -315,9 +330,24 @@ export function isHijabStyle(hairStyleIdx: number): boolean {
   return style.category === "hijab";
 }
 
-export function getHairStyleLabel(hairStyleIdx: number, isGirl: boolean): string {
+export function getHairStyleLabel(hairStyleIdx: number, _isGirl?: boolean): string {
   const style = HAIR_STYLES[clampIndex(hairStyleIdx, HAIR_STYLES.length)];
-  return isGirl && style.girlLabel ? style.girlLabel : style.label;
+  return style.label;
+}
+
+export function getDefaultHairForBase(base: AvatarBase, category?: HairCategory): number {
+  const idx = HAIR_STYLES.findIndex(
+    (h) => h.gender === base && (category ? h.category === category : true),
+  );
+  if (idx >= 0) return idx;
+  return base === "girl" ? 18 : 0;
+}
+
+export function coerceHairForBase(hairStyleIdx: number, base: AvatarBase): number {
+  const clamped = clampIndex(hairStyleIdx, HAIR_STYLES.length);
+  const current = HAIR_STYLES[clamped];
+  if (current && current.gender === base) return clamped;
+  return getDefaultHairForBase(base, current?.category === "hijab" && base === "boy" ? "short" : current?.category);
 }
 
 export function isHeadwearCompatibleWithHijab(headwearIdx: number): boolean {
@@ -387,10 +417,11 @@ export function decodeCustomAvatar(raw: string): CustomAvatarRecipe {
     if (!Number.isFinite(parsed) || parsed < 0) return fallback;
     return clampIndex(parsed, SLOT_LIMITS[idx]);
   };
+  const base = slot(0, 0);
   return {
-    base: slot(0, 0),
+    base,
     skinTone: slot(1, 1),
-    hairStyle: slot(2, 8),
+    hairStyle: coerceHairForBase(slot(2, base === 1 ? 0 : 18), base === 1 ? "boy" : "girl"),
     hairOrHijabColor: slot(3, 0),
     eyeStyle: slot(4, 0),
     eyeColor: slot(5, 0),
@@ -410,7 +441,7 @@ export function presetToStartingRecipe(presetId: string): CustomAvatarRecipe {
   const baseRecipe: CustomAvatarRecipe = {
     base: 0,
     skinTone: 1,
-    hairStyle: 8,
+    hairStyle: 18,
     hairOrHijabColor: 0,
     eyeStyle: 0,
     eyeColor: 0,
@@ -427,21 +458,21 @@ export function presetToStartingRecipe(presetId: string): CustomAvatarRecipe {
 
   switch (presetId) {
     case "nova":
-      return { ...baseRecipe, base: 0, skinTone: 1, hairStyle: 8, hairOrHijabColor: 0, outfitStyle: 0, outfitColor: 0, bgTheme: 0 };
+      return { ...baseRecipe, base: 0, skinTone: 1, hairStyle: 23, hairOrHijabColor: 0, outfitStyle: 0, outfitColor: 0, bgTheme: 0 };
     case "nova-star":
-      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 8, hairOrHijabColor: 9, eyeStyle: 1, outfitStyle: 0, outfitColor: 2, headwear: 7, accColor: 1, bgTheme: 1 };
+      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 23, hairOrHijabColor: 9, eyeStyle: 1, outfitStyle: 0, outfitColor: 2, headwear: 7, accColor: 1, bgTheme: 1 };
     case "luna":
-      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 9, hairOrHijabColor: 9, outfitStyle: 2, outfitColor: 1, headwear: 2, accColor: 4, bgTheme: 1 };
+      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 19, hairOrHijabColor: 9, outfitStyle: 2, outfitColor: 1, headwear: 2, accColor: 4, bgTheme: 1 };
     case "luna-mint":
-      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 9, hairOrHijabColor: 6, eyeColor: 5, outfitStyle: 2, outfitColor: 3, headwear: 2, accColor: 10, bgTheme: 12 };
+      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 19, hairOrHijabColor: 6, eyeColor: 5, outfitStyle: 2, outfitColor: 3, headwear: 2, accColor: 10, bgTheme: 12 };
     case "sakura":
-      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 10, hairOrHijabColor: 8, outfitStyle: 4, outfitColor: 5, eyewear: 1, headwear: 8, accColor: 3, bgTheme: 2 };
+      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 14, hairOrHijabColor: 8, outfitStyle: 4, outfitColor: 5, eyewear: 1, headwear: 8, accColor: 3, bgTheme: 2 };
     case "sakura-gold":
-      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 10, hairOrHijabColor: 3, eyeStyle: 1, eyeColor: 1, outfitStyle: 4, outfitColor: 11, headwear: 8, accColor: 1, bgTheme: 2 };
+      return { ...baseRecipe, base: 0, skinTone: 0, hairStyle: 14, hairOrHijabColor: 3, eyeStyle: 1, eyeColor: 1, outfitStyle: 4, outfitColor: 11, headwear: 8, accColor: 1, bgTheme: 2 };
     case "maya":
-      return { ...baseRecipe, base: 0, skinTone: 4, hairStyle: 11, hairOrHijabColor: 0, eyeStyle: 1, mouthAndBlush: 2, outfitStyle: 6, outfitColor: 10, bgTheme: 3 };
+      return { ...baseRecipe, base: 0, skinTone: 4, hairStyle: 21, hairOrHijabColor: 0, eyeStyle: 1, mouthAndBlush: 2, outfitStyle: 6, outfitColor: 10, bgTheme: 3 };
     case "aria-beret":
-      return { ...baseRecipe, base: 0, skinTone: 3, hairStyle: 12, hairOrHijabColor: 3, eyeColor: 1, outfitStyle: 3, outfitColor: 9, headwear: 6, accColor: 9, bgTheme: 10 };
+      return { ...baseRecipe, base: 0, skinTone: 3, hairStyle: 24, hairOrHijabColor: 3, eyeColor: 1, outfitStyle: 3, outfitColor: 9, headwear: 6, accColor: 9, bgTheme: 10 };
     case "leo":
       return { ...baseRecipe, base: 1, skinTone: 2, hairStyle: 1, hairOrHijabColor: 15, outfitStyle: 0, outfitColor: 2, headwear: 1, accColor: 4, bgTheme: 4 };
     case "leo-amber":
@@ -467,9 +498,7 @@ export function randomizeCustomRecipe(base: AvatarBase = "girl"): CustomAvatarRe
   const pick = <T,>(arr: readonly T[]) => Math.floor(Math.random() * arr.length);
   const isBoy = base === "boy";
 
-  const shortIndices = HAIR_STYLES.map((h, i) => (h.category === "short" ? i : -1)).filter((i) => i >= 0);
-  const girlIndices = HAIR_STYLES.map((h, i) => (h.category !== "short" ? i : -1)).filter((i) => i >= 0);
-  const hairPool = isBoy ? shortIndices : girlIndices;
+  const hairPool = HAIR_STYLES.map((h, i) => (h.gender === base ? i : -1)).filter((i) => i >= 0);
   const hairStyle = hairPool[Math.floor(Math.random() * hairPool.length)];
   const hijab = isHijabStyle(hairStyle);
 

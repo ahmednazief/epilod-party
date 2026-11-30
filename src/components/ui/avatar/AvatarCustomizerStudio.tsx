@@ -18,6 +18,7 @@ import {
   ACC_COLORS,
   BG_THEMES,
   BROW_STYLES,
+  coerceHairForBase,
   decodeCustomAvatar,
   encodeCustomAvatar,
   EYE_COLORS,
@@ -175,10 +176,7 @@ export function AvatarCustomizerStudio({
     decodeCustomAvatar(initialId),
   );
   const [activeTab, setActiveTab] = useState<StudioTab>("hair");
-  const [hairFilter, setHairFilter] = useState<HairCategory>(() => {
-    const start = HAIR_STYLES[decodeCustomAvatar(initialId).hairStyle];
-    return start?.category ?? "long";
-  });
+  const [hairFilter, setHairFilter] = useState<"all" | HairCategory>("all");
   const [eyesSubTab, setEyesSubTab] = useState<"shape" | "brows">("shape");
   const [faceSubTab, setFaceSubTab] = useState<"mood" | "beard">("mood");
   const [eyewearFilter, setEyewearFilter] = useState<"optical" | "sun">("optical");
@@ -187,10 +185,10 @@ export function AvatarCustomizerStudio({
   const [shuffleSpin, setShuffleSpin] = useState(false);
 
   const draftGirlHairRef = useRef<number>(
-    recipe.base === 0 ? recipe.hairStyle : 8,
+    recipe.base === 0 ? coerceHairForBase(recipe.hairStyle, "girl") : 18,
   );
   const draftBoyHairRef = useRef<number>(
-    recipe.base === 1 ? recipe.hairStyle : 1,
+    recipe.base === 1 ? coerceHairForBase(recipe.hairStyle, "boy") : 1,
   );
   const draftHairColorRef = useRef<number>(
     isHijabStyle(recipe.hairStyle) ? 0 : recipe.hairOrHijabColor,
@@ -246,8 +244,10 @@ export function AvatarCustomizerStudio({
       draftBoyHairRef.current = recipe.hairStyle;
     }
 
-    const targetHair =
-      nextBase === "boy" ? draftBoyHairRef.current : draftGirlHairRef.current;
+    const targetHair = coerceHairForBase(
+      nextBase === "boy" ? draftBoyHairRef.current : draftGirlHairRef.current,
+      nextBase,
+    );
     const targetHijab = isHijabStyle(targetHair);
     const targetColor = targetHijab
       ? draftHijabColorRef.current
@@ -258,8 +258,9 @@ export function AvatarCustomizerStudio({
     const nextFacialHair =
       nextBase === "boy" && !targetHijab ? draftFacialHairRef.current : 0;
 
-    const targetCategory = HAIR_STYLES[targetHair]?.category ?? (nextBase === "boy" ? "short" : "long");
-    setHairFilter(targetCategory);
+    if (nextBase === "boy" && hairFilter === "hijab") {
+      setHairFilter("all");
+    }
     if (nextBase === "girl") setFaceSubTab("mood");
 
     commitRecipe({
@@ -313,15 +314,11 @@ export function AvatarCustomizerStudio({
       draftHairColorRef.current = next.hairOrHijabColor;
     }
     draftFacialHairRef.current = next.facialHair;
-    const cat = HAIR_STYLES[next.hairStyle]?.category;
-    if (cat) setHairFilter(cat);
     commitRecipe(next);
   };
 
   const handleReset = () => {
     const base = initialRecipeRef.current;
-    const cat = HAIR_STYLES[base.hairStyle]?.category;
-    if (cat) setHairFilter(cat);
     commitRecipe(base);
   };
 
@@ -344,7 +341,7 @@ export function AvatarCustomizerStudio({
     disabled = false,
     disabledTip?: string,
     overlayLabel?: string,
-    mannequinMode?: AvatarMannequinMode,
+    _mannequinMode?: AvatarMannequinMode,
   ) => (
     <button
       key={key}
@@ -362,7 +359,7 @@ export function AvatarCustomizerStudio({
             : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
       }`}
     >
-      <MiniRecipePreview recipe={candidate} size={tileAvatarSize} mannequinMode={mannequinMode} />
+      <MiniRecipePreview recipe={candidate} size={tileAvatarSize} />
       {overlayLabel && (
         <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full bg-black/70 border border-white/15 text-[9px] font-semibold leading-tight text-white/90 whitespace-nowrap">
           {overlayLabel}
@@ -558,19 +555,6 @@ export function AvatarCustomizerStudio({
               </div>
             )}
 
-            <SegmentedTabs
-              ariaLabel="Hair and Hijab style type"
-              size="sm"
-              fullWidth
-              value={hairFilter}
-              items={[
-                { value: "short", label: "Short" },
-                { value: "long", label: "Long" },
-                { value: "hijab", label: "Hijab" },
-              ]}
-              onChange={setHairFilter}
-            />
-
             <ColorSwatchStrip
               label={hairFilter === "hijab" || isHijab ? "Hijab Color" : "Hair Color"}
               colors={hairFilter === "hijab" || isHijab ? HIJAB_COLORS : HAIR_COLORS}
@@ -578,44 +562,112 @@ export function AvatarCustomizerStudio({
               onSelect={(idx) => updateField("hairOrHijabColor", idx)}
             />
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-0.5">
-                <span className="text-[11px] font-medium text-secondary">
-                  {hairFilter === "hijab" ? "Hijab Style" : "Hair Style"}
-                </span>
-                <span className="text-[10.5px] font-medium text-muted">
-                  {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
-                </span>
-              </div>
-              <div className={`grid grid-cols-4 ${gridGapClass}`}>
-                {HAIR_STYLES.map((style, idx) => {
-                  if (style.category !== hairFilter) return null;
-                  const styleLabel = getHairStyleLabel(idx, recipe.base === 0);
-                  return renderTileButton(
-                    style.id,
-                    styleLabel,
-                    recipe.hairStyle === idx,
-                    {
-                      ...recipe,
-                      headwear: 0,
-                      hairStyle: idx,
-                      hairOrHijabColor:
-                        style.category === "hijab"
-                          ? isHijab
-                            ? recipe.hairOrHijabColor
-                            : draftHijabColorRef.current
-                          : isHijab
-                            ? draftHairColorRef.current
-                            : recipe.hairOrHijabColor,
-                    },
-                    () => handleSelectHair(idx),
-                    false,
-                    undefined,
-                    undefined,
-                    "hair",
+            {/* Compact inline filter bar right above hair sections */}
+            <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
+              <span className="text-[11px] font-medium text-white/85 truncate">
+                {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
+              </span>
+              <div
+                role="tablist"
+                aria-label="Filter hairstyles"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.045] shrink-0"
+              >
+                {(
+                  recipe.base === 0
+                    ? ([
+                        { value: "all", label: "All" },
+                        { value: "short", label: "Short" },
+                        { value: "long", label: "Long" },
+                        { value: "hijab", label: "Hijab" },
+                      ] as const)
+                    : ([
+                        { value: "all", label: "All" },
+                        { value: "short", label: "Short" },
+                        { value: "long", label: "Long" },
+                      ] as const)
+                ).map((opt) => {
+                  const selected =
+                    (recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter) ===
+                    opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setHairFilter(opt.value)}
+                      className={`ep-press h-5 px-2 rounded-full text-[10px] font-medium cursor-pointer ${
+                        selected
+                          ? "ep-glass-pill-active text-white"
+                          : "text-muted hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
                   );
                 })}
               </div>
+            </div>
+
+            <div className="space-y-3">
+              {(
+                recipe.base === 0
+                  ? ([
+                      { cat: "short", title: "Short Hair" },
+                      { cat: "long", title: "Long Hair" },
+                      { cat: "hijab", title: "Hijab" },
+                    ] as const)
+                  : ([
+                      { cat: "short", title: "Short Hair" },
+                      { cat: "long", title: "Long Hair" },
+                    ] as const)
+              ).map((section) => {
+                const effectiveFilter =
+                  recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter;
+                if (effectiveFilter !== "all" && effectiveFilter !== section.cat) return null;
+                const activeGender = recipe.base === 1 ? "boy" : "girl";
+                const items = HAIR_STYLES.map((style, idx) => ({ style, idx })).filter(
+                  ({ style }) => style.gender === activeGender && style.category === section.cat,
+                );
+                if (items.length === 0) return null;
+                return (
+                  <div key={section.cat} className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                        {section.title}
+                      </span>
+                      <span className="text-[10px] text-muted/60 num">{items.length}</span>
+                    </div>
+                    <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                      {items.map(({ style, idx }) =>
+                        renderTileButton(
+                          style.id,
+                          getHairStyleLabel(idx, recipe.base === 0),
+                          recipe.hairStyle === idx,
+                          {
+                            ...recipe,
+                            headwear: 0,
+                            hairStyle: idx,
+                            hairOrHijabColor:
+                              style.category === "hijab"
+                                ? isHijab
+                                  ? recipe.hairOrHijabColor
+                                  : draftHijabColorRef.current
+                                : isHijab
+                                  ? draftHairColorRef.current
+                                  : recipe.hairOrHijabColor,
+                          },
+                          () => handleSelectHair(idx),
+                          false,
+                          undefined,
+                          undefined,
+                          "hair",
+                        ),
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
