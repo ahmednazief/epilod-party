@@ -300,3 +300,13 @@ test("Source files use bespoke custom SVG icons with zero lucide-react imports",
     );
   }
 });
+
+test("Close series/video action lives in the right-click context menu instead of the play bar", () => {
+  const transportBar = readRepoFile("src/components/TransportBar.tsx");
+  assert.equal(transportBar.includes("onCloseMedia"), false);
+  assert.equal(transportBar.includes("Close current video"), false);
+
+  const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
+  assert.equal(watchRoom.includes('id: "close-media"'), true);
+  assert.equal(watchRoom.includes('hasFolderEpisodes ? "Close Series" : "Close Video"'), true);
+});

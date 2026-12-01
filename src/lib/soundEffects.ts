@@ -10,6 +10,8 @@ export type SoundCue =
   | "allReady"
   | "codeCopied"
   | "reactionPop"
+  | "loungeOpen"
+  | "loungeClose"
   | "chatMessage"
   | "voiceJoined"
   | "voiceLeft"
@@ -214,6 +216,54 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
         delayMs: 0,
         durationMs: 74,
         gain: 0.028,
+      },
+    ],
+  },
+  // Whisper-soft ascending glass slide for opening Party Lounge
+  loungeOpen: {
+    cutoffHz: 1120,
+    ambienceWet: 0.12,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        pan: 0.14,
+        delayMs: 0,
+        durationMs: 75,
+        gain: 0.02,
+      },
+      {
+        startFreqHz: 440.0,
+        freqHz: 493.88,
+        harmonicFreqHz: 739.99,
+        harmonicRatio: 0.1,
+        pan: 0.22,
+        delayMs: 34,
+        durationMs: 110,
+        gain: 0.022,
+      },
+    ],
+  },
+  // Whisper-soft descending glass slide for closing Party Lounge
+  loungeClose: {
+    cutoffHz: 940,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 440.0,
+        pan: 0.2,
+        delayMs: 0,
+        durationMs: 70,
+        gain: 0.018,
+      },
+      {
+        startFreqHz: 349.23,
+        freqHz: 329.63,
+        pan: 0.12,
+        delayMs: 30,
+        durationMs: 100,
+        gain: 0.016,
       },
     ],
   },

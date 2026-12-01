@@ -1,6 +1,6 @@
 import { type CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppCloseIcon } from "./ui/AppIcons";
-import { PlayerRatingStarIcon } from "./ui/PlayerIcons";
+import { PlayerRatingHeartIcon, PlayerRatingStarIcon } from "./ui/PlayerIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import {
   buildRatingKey,
@@ -24,8 +24,10 @@ const SCORES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
 export const RatingOverlay = memo(function RatingOverlay({
   popoverOpen = false,
+  contextMenuOpen = false,
 }: {
   popoverOpen?: boolean;
+  contextMenuOpen?: boolean;
 }) {
   const enabled = useAppStore((s) => s.outroRatingEnabled);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
@@ -53,6 +55,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   const activeFileName = useRatingStore((s) => s.activeFileName);
   const votesByKey = useRatingStore((s) => s.votesByKey);
   const myScoreByKey = useRatingStore((s) => s.myScoreByKey);
+  const myHeartByKey = useRatingStore((s) => s.myHeartByKey);
   const openForKey = useRatingStore((s) => s.openForKey);
   const close = useRatingStore((s) => s.close);
   const castLocalVote = useRatingStore((s) => s.castLocalVote);
@@ -91,6 +94,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     [activeKey, votesByKey],
   );
   const myScore = activeKey ? myScoreByKey[activeKey] ?? null : null;
+  const myHearted = activeKey ? Boolean(myHeartByKey[activeKey]) : false;
   const summary = useMemo(() => computeRatingSummary(votes), [votes]);
 
   useEffect(() => {
@@ -105,23 +109,26 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
   }, [activeKey, close, currentKey, inOutroWindow, manualOpen, myScore, open]);
 
-  const submitScore = (score: number) => {
+  const submitScore = (score: number, heartedOverride?: boolean) => {
     if (!activeKey) return;
+    const nextHearted = heartedOverride !== undefined ? heartedOverride : myHearted;
     castLocalVote(
       activeKey,
       effectiveUsername,
       localAvatarId,
       score,
       activeFileName ?? selectedFileName,
+      nextHearted,
     );
     if (syncStatus.state === "connected" && activeKey === currentKey) {
-      void syncSendRatingVote(activeKey, score, localAvatarId).catch(() => undefined);
+      void syncSendRatingVote(activeKey, score, localAvatarId, nextHearted).catch(() => undefined);
     }
   };
   const submitScoreRef = useRef(submitScore);
   submitScoreRef.current = submitScore;
 
-  const modalOrMiniBlocked = (popoverOpen && !manualOpen) || settingsOpen || shortcutsOpen || miniMode;
+  const modalOrMiniBlocked =
+    popoverOpen || contextMenuOpen || settingsOpen || shortcutsOpen || miniMode;
 
   useEffect(() => {
     if (!open || !activeKey || modalOrMiniBlocked) return;
@@ -178,9 +185,9 @@ export const RatingOverlay = memo(function RatingOverlay({
       myScore !== null &&
       syncStatus.state === "connected"
     ) {
-      void syncSendRatingVote(activeKey, myScore, localAvatarId).catch(() => undefined);
+      void syncSendRatingVote(activeKey, myScore, localAvatarId, myHearted).catch(() => undefined);
     }
-  }, [activeKey, localAvatarId, myScore, open, participantCount, syncStatus.state]);
+  }, [activeKey, localAvatarId, myHearted, myScore, open, participantCount, syncStatus.state]);
 
   const visible = open && Boolean(activeKey) && !modalOrMiniBlocked;
   const presence = useAnimatedPresence(visible, 220);
@@ -234,8 +241,6 @@ export const RatingOverlay = memo(function RatingOverlay({
   const activePalette = myScore !== null ? getRatingScorePalette(myScore) : null;
   const hoverPalette = hoverScore !== null ? getRatingScorePalette(hoverScore) : null;
   const displayPalette = displayScore !== null ? getRatingScorePalette(displayScore) : null;
-  const canToggleHalf = myScore !== null && myScore < 10;
-  const isHalfScore = myScore !== null && !Number.isInteger(myScore);
   const dropletStyle = activePalette
     ? ({
         "--rate-top": activePalette.top,
@@ -277,18 +282,26 @@ export const RatingOverlay = memo(function RatingOverlay({
               : "Rate this watch"
           }
         >
-          <PlayerRatingStarIcon
-            size={15}
-            active={summary.totalVotes > 0}
-            tone={myScore !== null ? "personal" : "gold"}
-            className={
-              myScore !== null
-                ? "drop-shadow-[0_0_8px_rgba(167,139,250,0.78)] shrink-0"
-                : summary.totalVotes > 0
-                  ? "drop-shadow-[0_0_8px_rgba(251,191,36,0.72)] shrink-0"
-                  : "shrink-0"
-            }
-          />
+          {myHearted ? (
+            <PlayerRatingHeartIcon
+              size={15}
+              active
+              className="drop-shadow-[0_0_8px_rgba(244,63,94,0.78)] shrink-0"
+            />
+          ) : (
+            <PlayerRatingStarIcon
+              size={15}
+              active={summary.totalVotes > 0}
+              tone={myScore !== null ? "personal" : "gold"}
+              className={
+                myScore !== null
+                  ? "drop-shadow-[0_0_8px_rgba(167,139,250,0.78)] shrink-0"
+                  : summary.totalVotes > 0
+                    ? "drop-shadow-[0_0_8px_rgba(251,191,36,0.72)] shrink-0"
+                    : "shrink-0"
+              }
+            />
+          )}
           <span
             className={`text-[13px] font-bold num leading-none ${
               summary.totalVotes > 0 ? "text-white" : "text-white/55"
@@ -335,9 +348,6 @@ export const RatingOverlay = memo(function RatingOverlay({
           )}
           {SCORES.map((n) => {
             const active = myScore !== null && Math.floor(myScore) === n;
-            const activeHalf = active && isHalfScore;
-            const nextClickScore =
-              myScore === n && n < 10 ? n + 0.5 : myScore === n + 0.5 ? n : n;
             const isMajority =
               summary.totalVotes > 1 &&
               summary.majorityScore !== null &&
@@ -349,9 +359,9 @@ export const RatingOverlay = memo(function RatingOverlay({
                   btnRefs.current[n] = el;
                 }}
                 type="button"
-                aria-label={`Rate ${formatRatingScore(nextClickScore)} out of 10 (${getRatingLabel(nextClickScore)})`}
+                aria-label={`Rate ${n} out of 10 (${getRatingLabel(n)})`}
                 aria-pressed={active}
-                title={n < 10 ? `Click for ${n} · click again for ${n}.5` : "10"}
+                title={`Rate ${n}/10 · ${getRatingLabel(n)}`}
                 onMouseEnter={() =>
                   setHoverScore(active ? myScore : n)
                 }
@@ -363,11 +373,9 @@ export const RatingOverlay = memo(function RatingOverlay({
                 }
                 onClick={() => {
                   triggerRatingSound();
-                  submitScore(nextClickScore);
+                  submitScore(n);
                 }}
-                className={`ep-press relative z-10 w-7.5 h-7 rounded-lg num flex items-center justify-center transition-colors duration-150 cursor-pointer ${
-                  activeHalf ? "text-[10.5px] tracking-tight" : "text-[11.5px]"
-                } ${
+                className={`ep-press relative z-10 w-7.5 h-7 rounded-lg num text-[11.5px] flex items-center justify-center transition-colors duration-150 cursor-pointer ${
                   active
                     ? "text-white font-bold"
                     : isMajority
@@ -375,48 +383,61 @@ export const RatingOverlay = memo(function RatingOverlay({
                       : "text-white/75 font-medium hover:text-white"
                 }`}
               >
-                {activeHalf ? formatRatingScore(myScore) : n}
+                {n}
               </button>
             );
           })}
         </div>
 
-        {/* Compact .5 half-point toggle */}
+        {/* Heart toggle next to rating */}
         <button
           type="button"
-          disabled={!canToggleHalf}
-          data-active={isHalfScore ? "true" : undefined}
-          style={isHalfScore ? dropletStyle : undefined}
-          aria-pressed={isHalfScore}
-          aria-label="Toggle half point (.5)"
+          disabled={myScore === null}
+          data-active={myHearted ? "true" : undefined}
+          style={
+            myHearted
+              ? ({
+                  "--rate-top": "rgba(251, 113, 133, 0.58)",
+                  "--rate-bot": "rgba(225, 29, 72, 0.48)",
+                  "--rate-glow": "rgba(244, 63, 94, 0.65)",
+                } as CSSProperties)
+              : undefined
+          }
+          aria-pressed={myHearted}
+          aria-label={myHearted ? "Remove heart from rating" : "Add heart to rating"}
           title={
-            canToggleHalf
-              ? isHalfScore
-                ? `Switch to ${Math.floor(myScore!)}`
-                : `Add .5 (${Math.floor(myScore!)}.5)`
-              : "Pick 1–9 to add .5"
+            myScore !== null
+              ? myHearted
+                ? "Remove heart"
+                : "Add a heart next to your rating"
+              : "Pick 1–10 to add a heart"
           }
           onClick={() => {
-            if (!canToggleHalf || myScore === null) return;
-            const toggled = isHalfScore ? Math.floor(myScore) : Math.floor(myScore) + 0.5;
+            if (myScore === null) return;
             triggerRatingSound();
-            submitScore(toggled);
+            submitScore(myScore, !myHearted);
           }}
-          className={`ep-press ep-rating-half-pill h-7 px-2 rounded-lg text-[10.5px] font-semibold num transition-all duration-150 shrink-0 ${
-            canToggleHalf
-              ? isHalfScore
+          className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 ${
+            myScore !== null
+              ? myHearted
                 ? "text-white cursor-pointer"
                 : "text-white/75 hover:text-white cursor-pointer"
-              : "text-white/25 cursor-default"
+              : "opacity-40 cursor-default"
           }`}
         >
-          .5
+          <PlayerRatingHeartIcon size={13} active={myHearted} />
         </button>
 
-        {/* Constant-width label slot: zero horizontal jitter when hovering/unhovering */}
-        <div className="hidden sm:flex items-center justify-start w-[114px] shrink-0 pl-0.5">
+        {/* Exact-width label slot sized to longest rating word: zero horizontal jitter and no dead gap */}
+        <div className="hidden sm:grid items-center shrink-0 pl-0.5">
           <span
-            className="text-[11px] font-medium truncate num transition-colors duration-150 text-white/45"
+            aria-hidden="true"
+            className="col-start-1 row-start-1 text-[11px] font-medium num invisible pointer-events-none select-none whitespace-nowrap"
+          >
+            10 · Masterpiece
+          </span>
+          <span
+            className="col-start-1 row-start-1 text-[11px] font-medium truncate num transition-colors duration-150 text-white/45"
             style={displayPalette ? { color: displayPalette.text } : undefined}
           >
             {displayScore !== null
@@ -463,6 +484,7 @@ export const RatingOverlay = memo(function RatingOverlay({
                 <span className="font-bold num" style={{ color: voterPalette.text }}>
                   {formatRatingScore(v.score)}
                 </span>
+                {v.hearted && <PlayerRatingHeartIcon size={10} active className="shrink-0" />}
               </span>
             );
           })}

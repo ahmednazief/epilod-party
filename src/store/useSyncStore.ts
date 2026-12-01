@@ -13,9 +13,25 @@ import type {
   SyncStatusPayload,
 } from "../lib/syncplay";
 
+export function formatRoomDuration(
+  sessionStartedAtMs: number | null | undefined,
+  nowMs = Date.now(),
+): string {
+  if (!sessionStartedAtMs || !Number.isFinite(sessionStartedAtMs)) return "00:00";
+  const totalSecs = Math.max(0, Math.floor((nowMs - sessionStartedAtMs) / 1000));
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
 interface SyncState {
   status: SyncStatusPayload;
   participants: Participant[];
+  sessionStartedAt: number | null;
+  participantJoinedAt: Record<string, number>;
   roomControl: RoomControlState;
   localReady: boolean;
   lastError: string | null;
@@ -53,6 +69,8 @@ interface SyncState {
 export const useSyncStore = create<SyncState>((set) => ({
   status: { state: "disconnected" },
   participants: [],
+  sessionStartedAt: null,
+  participantJoinedAt: {},
   roomControl: { ...EMPTY_ROOM_CONTROL, adminUsernames: [] },
   // Fix 08: never claim Ready before media is loaded
   localReady: false,
@@ -71,8 +89,40 @@ export const useSyncStore = create<SyncState>((set) => ({
   liveRoomPaused: true,
 
   setStatus: (status) => set({ status }),
-  setParticipants: (participants) => set({ participants }),
-  setRoomControl: (roomControl) => set({ roomControl }),
+  setParticipants: (participants) =>
+    set((s) => {
+      const now = Date.now();
+      const nextSessionStartedAt =
+        participants.length === 0 ? null : (s.sessionStartedAt ?? now);
+      const nextJoinedAt: Record<string, number> = {};
+      for (const p of participants) {
+        const key = p.username.trim().toLowerCase();
+        if (!key) continue;
+        nextJoinedAt[key] = s.participantJoinedAt[key] ?? (s.participants.length === 0 ? (nextSessionStartedAt ?? now) : now);
+      }
+      return {
+        participants,
+        sessionStartedAt: nextSessionStartedAt,
+        participantJoinedAt: nextJoinedAt,
+      };
+    }),
+  setRoomControl: (roomControl) =>
+    set((s) => {
+      let nextSessionStartedAt = s.sessionStartedAt;
+      if (
+        typeof roomControl.sessionElapsedMs === "number" &&
+        Number.isFinite(roomControl.sessionElapsedMs)
+      ) {
+        const computed = Date.now() - Math.max(0, roomControl.sessionElapsedMs);
+        if (
+          nextSessionStartedAt === null ||
+          Math.abs(computed - nextSessionStartedAt) > 2500
+        ) {
+          nextSessionStartedAt = computed;
+        }
+      }
+      return { roomControl, sessionStartedAt: nextSessionStartedAt };
+    }),
   setLocalReady: (localReady) => set({ localReady }),
   setLastError: (lastError) => set({ lastError }),
   setServerOverrideNotice: (serverOverrideNotice) => set({ serverOverrideNotice }),
@@ -125,6 +175,8 @@ export const useSyncStore = create<SyncState>((set) => ({
     set({
       status: { state: "disconnected" },
       participants: [],
+      sessionStartedAt: null,
+      participantJoinedAt: {},
       roomControl: { ...EMPTY_ROOM_CONTROL, adminUsernames: [] },
       localReady: false,
       lastError: null,

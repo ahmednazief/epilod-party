@@ -544,6 +544,8 @@ pub struct CloudRoomControl {
     pub host_username: Option<String>,
     #[serde(default)]
     pub admin_usernames: Vec<String>,
+    #[serde(default)]
+    pub session_elapsed_ms: Option<u64>,
 }
 
 impl From<CloudRoomControl> for RoomControlSummary {
@@ -554,6 +556,7 @@ impl From<CloudRoomControl> for RoomControlSummary {
             local_is_admin: c.local_is_admin,
             host_username: c.host_username,
             admin_usernames: c.admin_usernames,
+            session_elapsed_ms: c.session_elapsed_ms,
         }
     }
 }
@@ -599,6 +602,8 @@ pub enum CloudClientMsg {
         peek_proof_hash: Option<String>,
         #[serde(rename = "clientMs", skip_serializing_if = "Option::is_none")]
         client_ms: Option<f64>,
+        #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     Ping {
         #[serde(rename = "clientMs")]
@@ -656,6 +661,11 @@ pub enum CloudClientMsg {
         #[serde(rename = "targetMsgId")]
         target_msg_id: String,
         text: String,
+    },
+    #[serde(rename = "chatDelete")]
+    ChatDelete {
+        #[serde(rename = "targetMsgId")]
+        target_msg_id: String,
     },
     #[serde(rename = "chatReact")]
     ChatReact {
@@ -770,6 +780,12 @@ pub enum CloudServerMsg {
         target_msg_id: String,
         username: String,
         text: String,
+    },
+    #[serde(rename = "chatDelete")]
+    ChatDelete {
+        #[serde(rename = "targetMsgId")]
+        target_msg_id: String,
+        username: String,
     },
     #[serde(rename = "chatReact")]
     ChatReact {
@@ -933,6 +949,10 @@ mod tests {
                 |m| matches!(m, CloudServerMsg::ChatEdit { .. }),
             ),
             (
+                r#"{"type":"chatDelete","targetMsgId":"m1","username":"Alice"}"#,
+                |m| matches!(m, CloudServerMsg::ChatDelete { .. }),
+            ),
+            (
                 r#"{"type":"chatReact","targetMsgId":"m1","username":"Alice","emoji":"👍"}"#,
                 |m| matches!(m, CloudServerMsg::ChatReact { .. }),
             ),
@@ -990,9 +1010,11 @@ mod tests {
             client_version: Some("1.0.0".into()),
             peek_proof_hash: None,
             client_ms: Some(1234.5),
+            client_id: Some("abcd1234abcd1234abcd1234abcd1234".into()),
         });
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["clientMs"], 1234.5);
+        assert_eq!(hello["clientId"], "abcd1234abcd1234abcd1234abcd1234");
         assert_eq!(hello["claimEmpty"], true);
         assert_eq!(hello["hostOnly"], true);
         assert_eq!(hello["hostToken"], "tok");
@@ -1073,6 +1095,12 @@ mod tests {
                 text: "t".into()
             })["targetMsgId"],
             "i"
+        );
+        assert_eq!(
+            v(&CloudClientMsg::ChatDelete {
+                target_msg_id: "i".into(),
+            })["type"],
+            "chatDelete"
         );
         assert_eq!(
             v(&CloudClientMsg::ChatReact {

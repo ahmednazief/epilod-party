@@ -338,6 +338,11 @@ test("Voice UX overhaul removes 4-peer Listen Only gate, unlocks in-call mic tes
   assert.equal(settingsModal.includes("Master Voice Volume"), true);
   assert.equal(settingsModal.includes("Advanced Audio &amp; Network"), true);
   assert.equal(settingsModal.includes("disabled={voiceJoined || !voiceEnabled}"), false);
+  const voiceBlock = settingsModal.slice(
+    settingsModal.indexOf('tab === "voice"'),
+    settingsModal.indexOf('tab === "storage"'),
+  );
+  assert.equal(voiceBlock.includes("ep-glass-tray"), false);
   assert.equal(quickTray.includes("Voice Chat Volume"), true);
   assert.equal(quickTray.includes("disabled={!voiceEnabled || joined}"), false);
   assert.equal(stageOverlay.includes("localMuted"), true);
@@ -539,7 +544,7 @@ test("clicking or pressing mute does not wake the hidden play bar", () => {
   assert.equal(
     watchRoomSrc.split('closest(\'[data-docked-sidebar="true"], [data-sidebar-surface="true"]\')')
       .length - 1,
-    2,
+    3,
   );
 
   // Mic mute button stops pointerDown propagation

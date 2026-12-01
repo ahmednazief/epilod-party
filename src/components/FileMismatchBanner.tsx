@@ -9,6 +9,7 @@ import {
   AppChevronIcon,
   AppCloseIcon,
   AppFolderIcon,
+  AppResetIcon,
   AppSeasonFolderIcon,
 } from "./ui/AppIcons";
 import {
@@ -22,12 +23,15 @@ interface FileMismatchBannerProps {
   mismatch: PartyFileMismatch | null;
   localMatches?: LocalMatchCandidate[];
   searchingLocalMatches?: boolean;
+  partyAutoOpenMedia?: "auto" | "ask";
   showWindowBar: boolean;
   inline?: boolean;
   onChooseFile: () => void;
   onChooseFolder?: () => void;
   onSwitchEpisode?: (index: number) => void;
   onOpenLocalMatch?: (candidate: LocalMatchCandidate) => void;
+  onRescanLocalMatches?: () => void;
+  onEnableAutoOpen?: () => void;
   onMatchFps?: (scale: number, label: string | null) => void;
   onAlignScene?: () => void;
   onDismiss: () => void;
@@ -37,12 +41,15 @@ export function FileMismatchBanner({
   mismatch,
   localMatches = [],
   searchingLocalMatches = false,
+  partyAutoOpenMedia,
   showWindowBar,
   inline = false,
   onChooseFile,
   onChooseFolder,
   onSwitchEpisode,
   onOpenLocalMatch,
+  onRescanLocalMatches,
+  onEnableAutoOpen,
   onMatchFps,
   onAlignScene,
   onDismiss,
@@ -240,8 +247,34 @@ export function FileMismatchBanner({
                     <span>Season Folder…</span>
                   </button>
                 )}
+                {!searchingLocalMatches &&
+                  onRescanLocalMatches &&
+                  (item.kind === "notOpenOnPc" || item.kind === "differentFile") && (
+                    <button
+                      type="button"
+                      title="Re-scan your media folders for a newly downloaded file"
+                      onClick={onRescanLocalMatches}
+                      className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+                    >
+                      <AppResetIcon size={11} />
+                      <span>Rescan</span>
+                    </button>
+                  )}
               </>
             )}
+
+            {partyAutoOpenMedia === "ask" &&
+              (activeLocalMatch || item.matchedPlaylistItem) &&
+              onEnableAutoOpen && (
+                <button
+                  type="button"
+                  title="Automatically open matching party videos without asking"
+                  onClick={onEnableAutoOpen}
+                  className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                >
+                  <span>Always auto-open</span>
+                </button>
+              )}
 
             {hasSecondaryDetails && (
               <button

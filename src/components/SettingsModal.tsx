@@ -12,7 +12,6 @@ import {
   AppPlaybackCategoryIcon,
   AppProfileCategoryIcon,
   AppResetIcon,
-  AppShieldIcon,
   AppSlidersIcon,
   AppSpeakerVolumeIcon,
   AppStorageCategoryIcon,
@@ -233,9 +232,9 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({
   const voiceLevelDb = useVoiceStore((s) => s.localLevelDb);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
   return (
-    <>
-      {/* Live dBFS meter with sensitivity marker */}
-      <div className="relative h-2.5 rounded-full bg-white/10 overflow-hidden">
+    <div className="space-y-1.5">
+      {/* Live dBFS meter */}
+      <div className="relative h-2 rounded-full bg-white/10 overflow-hidden">
         <div
           className={`h-full transition-[width] duration-75 ${
             voiceGateOpen ? "bg-ok" : "bg-white/35"
@@ -244,25 +243,28 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({
             width: `${Math.max(0, Math.min(100, ((voiceLevelDb + 75) / 75) * 100))}%`,
           }}
         />
-        <div
-          className="absolute top-0 bottom-0 w-0.5 bg-accent-soft"
-          style={{
-            left: `${Math.max(0, Math.min(100, ((sensitivityDb + 75) / 75) * 100))}%`,
-          }}
-        />
+        {!autoSensitivity && (
+          <div
+            className="absolute top-0 bottom-0 w-0.5 bg-accent-soft"
+            style={{
+              left: `${Math.max(0, Math.min(100, ((sensitivityDb + 75) / 75) * 100))}%`,
+            }}
+          />
+        )}
       </div>
 
       <div className="flex items-center justify-between text-[11px] text-secondary">
         <span>
           {autoSensitivity
-            ? `Auto threshold (${sensitivityDb} dB · drag to set manually)`
-            : `Threshold: ${sensitivityDb} dB`}
+            ? "Auto-adjusting to your room"
+            : `Manual threshold: ${sensitivityDb} dB`}
         </span>
         <span className={voiceGateOpen ? "text-ok font-medium" : "text-muted"}>
-          {voiceGateOpen ? "Speaking" : "Gated"} ({Math.round(voiceLevelDb)} dB)
+          {voiceGateOpen ? "Speaking" : "Quiet"}
+          {!autoSensitivity && ` (${Math.round(voiceLevelDb)} dB)`}
         </span>
       </div>
-    </>
+    </div>
   );
 });
 
@@ -1068,275 +1070,293 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             )}
 
             {tab === "playback" && (
-              <div className="anim-tab-in space-y-1">
-                <div className="px-3 py-3 space-y-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">Skip Intro</div>
-                    <InfoTipDot tip="Detects opening credits to show a skip pill or skip automatically" />
+              <div className="anim-tab-in space-y-4">
+                {/* 1. Playback & Episodes */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
+                    Playback &amp; Episodes
                   </div>
-                  <SegmentedTabs<SkipIntroMode>
-                    ariaLabel="Skip Intro mode"
-                    size="sm"
-                    fullWidth
-                    value={skipIntroMode}
-                    onChange={setSkipIntroMode}
-                    items={[
-                      { value: "off", label: "Off" },
-                      { value: "manual", label: "Manual" },
-                      { value: "auto", label: "Auto-Skip" },
-                    ]}
-                  />
-                </div>
-
-                <div className="px-3 py-3 space-y-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">Next Episode on Outro</div>
-                    <InfoTipDot tip="Detects end credits to offer Next Episode or advance automatically" />
-                  </div>
-                  <SegmentedTabs<OutroNextMode>
-                    ariaLabel="Next Episode on Outro mode"
-                    size="sm"
-                    fullWidth
-                    value={outroNextMode}
-                    onChange={setOutroNextMode}
-                    items={[
-                      { value: "off", label: "Off" },
-                      { value: "manual", label: "Manual" },
-                      { value: "auto", label: "Auto-Next" },
-                    ]}
-                  />
-                </div>
-
-                <ComfortSwitchRow
-                  title="Remember playback position"
-                  tip="Resumes solo videos from where you left off"
-                  checked={rememberPlaybackPosition}
-                  onChange={setRememberPlaybackPosition}
-                />
-
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex-1 min-w-0">
-                    <ComfortSwitchRow
-                      title="Seekbar thumbnail previews"
-                      tip="Shows video frame previews when hovering the seekbar"
-                      checked={seekbarThumbnails}
-                      onChange={setSeekbarThumbnails}
+                  <div className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <div className="text-[13px] font-medium text-white">Skip Intro</div>
+                      <InfoTipDot tip="Detects opening credits to show a skip pill or skip automatically" />
+                    </div>
+                    <SegmentedTabs<SkipIntroMode>
+                      ariaLabel="Skip Intro mode"
+                      size="sm"
+                      fullWidth
+                      value={skipIntroMode}
+                      onChange={setSkipIntroMode}
+                      items={[
+                        { value: "off", label: "Off" },
+                        { value: "manual", label: "Manual" },
+                        { value: "auto", label: "Auto-Skip" },
+                      ]}
                     />
                   </div>
-                  {isDesktop() && (
+
+                  <div className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <div className="text-[13px] font-medium text-white">Next Episode on Outro</div>
+                      <InfoTipDot tip="Detects end credits to offer Next Episode or advance automatically" />
+                    </div>
+                    <SegmentedTabs<OutroNextMode>
+                      ariaLabel="Next Episode on Outro mode"
+                      size="sm"
+                      fullWidth
+                      value={outroNextMode}
+                      onChange={setOutroNextMode}
+                      items={[
+                        { value: "off", label: "Off" },
+                        { value: "manual", label: "Manual" },
+                        { value: "auto", label: "Auto-Next" },
+                      ]}
+                    />
+                  </div>
+
+                  <ComfortSwitchRow
+                    title="Remember playback position"
+                    tip="Resumes solo videos from where you left off"
+                    checked={rememberPlaybackPosition}
+                    onChange={setRememberPlaybackPosition}
+                  />
+
+                  <ComfortSwitchRow
+                    title="Track watched episodes"
+                    tip="Marks episodes watched after 90% locally"
+                    checked={trackWatchedEpisodes}
+                    onChange={setTrackWatchedEpisodes}
+                  />
+
+                  <ComfortSwitchRow
+                    title="Outro rating vote (1–10)"
+                    tip="Shows a room rating card at the end of movies and episodes"
+                    checked={outroRatingEnabled}
+                    onChange={setOutroRatingEnabled}
+                  />
+
+                  <div className="flex items-center justify-between gap-2 pr-3">
+                    <div className="flex-1 min-w-0">
+                      <ComfortSwitchRow
+                        title="Seekbar thumbnail previews"
+                        tip="Shows video frame previews when hovering the seekbar"
+                        checked={seekbarThumbnails}
+                        onChange={setSeekbarThumbnails}
+                      />
+                    </div>
+                    {isDesktop() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void clearThumbnailCache().then((bytes) => {
+                            const mb = (bytes / (1024 * 1024)).toFixed(1);
+                            useNotificationStore
+                              .getState()
+                              .push("info", bytes > 0 ? `Cleared ${mb} MB of thumbnail cache.` : "Thumbnail cache is already empty.");
+                          });
+                        }}
+                        className="shrink-0 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-secondary hover:text-white transition-colors cursor-pointer"
+                      >
+                        Clear cache
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Subtitles */}
+                <div className="pt-2 space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
+                    Subtitles
+                  </div>
+                  <div className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <div className="text-[13px] font-medium text-white">
+                        Auto-Fetch Online Subtitles
+                      </div>
+                      <InfoTipDot tip="Automatically finds matching subtitles when opening a video" />
+                    </div>
+                    <SegmentedTabs<AutoFetchSubtitleMode>
+                      ariaLabel="Auto-Fetch Subtitles mode"
+                      size="sm"
+                      fullWidth
+                      value={autoFetchSubtitles}
+                      onChange={setAutoFetchSubtitles}
+                      items={[
+                        { value: "off", label: "Off" },
+                        { value: "missing", label: "Missing Subs" },
+                        { value: "language", label: "Preferred Lang" },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="px-3 py-2.5 space-y-2">
+                    <div className="text-[13px] font-medium text-white">
+                      Preferred Subtitle Language
+                    </div>
+                    <SelectMenu
+                      ariaLabel="Preferred Subtitle Language"
+                      placement="top"
+                      triggerIcon={<MenuEncodingIcon size={13} />}
+                      value={preferredSubtitleLangs}
+                      options={PREFERRED_SUBTITLE_LANG_OPTIONS}
+                      onChange={setPreferredSubtitleLangs}
+                    />
+                  </div>
+
+                  <div className="px-3 py-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[13px] font-medium text-white">Subtitle Vertical Position</div>
+                      <span className="text-xs num text-secondary">{subPos}%</span>
+                    </div>
+                    <Scrubber
+                      ariaLabel="Subtitle Vertical Position"
+                      value={subPos}
+                      min={20}
+                      max={100}
+                      step={1}
+                      alwaysShowThumb
+                      onChange={(val) => {
+                        setSubPos(val);
+                        throttledApplySubStyle.call();
+                      }}
+                      onCommit={() => throttledApplySubStyle.flush()}
+                    />
+                  </div>
+
+                  <ComfortSwitchRow
+                    title="Bold Subtitle Font"
+                    checked={boldSubtitles}
+                    onChange={(enabled) => {
+                      setBoldSubtitles(enabled);
+                      if (usePlayerStore.getState().loaded) {
+                        safeMpvCall(
+                          mpvSetSubStyle(
+                            buildSubStyleParams(useSubtitleStore.getState(), { bold: enabled }),
+                          ),
+                          "settings:mpvSetSubStyle",
+                        );
+                      }
+                    }}
+                  />
+
+                  <ComfortSwitchRow
+                    title="Override Styled Fansubs"
+                    tip="Applies Epilod's font, size, and color over custom anime ASS/SSA styles"
+                    checked={overrideAssStyle}
+                    onChange={(enabled) => {
+                      setOverrideAssStyle(enabled);
+                      if (usePlayerStore.getState().loaded) {
+                        safeMpvCall(
+                          mpvSetSubStyle(
+                            buildSubStyleParams(useSubtitleStore.getState(), { overrideAss: enabled }),
+                          ),
+                          "settings:mpvSetSubStyle",
+                        );
+                      }
+                    }}
+                  />
+
+                  <ComfortSwitchRow
+                    title="Fix Arabic punctuation"
+                    tip="Keeps punctuation and mixed numbers ordered in Arabic subtitles"
+                    checked={fixArabicPunctuation}
+                    onChange={setFixArabicPunctuation}
+                  />
+
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={playbackAdvancedOpen}
+                      onClick={() => setPlaybackAdvancedOpen((o) => !o)}
+                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <span className="text-[12.5px] font-medium text-secondary">
+                        Advanced
+                      </span>
+                      <AppChevronIcon
+                        direction="right"
+                        size={14}
+                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                          playbackAdvancedOpen ? "rotate-90" : ""
+                        }`}
+                      />
+                    </button>
+                    <AnimatedCollapse open={playbackAdvancedOpen} innerClassName="px-3 pt-2 pb-1">
+                      <TextField
+                        label="OpenSubtitles API Key (Optional)"
+                        type="password"
+                        value={openSubtitlesApiKey}
+                        onChange={(e) => setOpenSubtitlesApiKey(e.target.value)}
+                        placeholder="Not required — built-in search works automatically"
+                        hint="Personal opensubtitles.com REST key for extra results."
+                      />
+                    </AnimatedCollapse>
+                  </div>
+                </div>
+
+                {/* 3. Controls & History */}
+                <div className="pt-2 space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
+                    Controls &amp; History
+                  </div>
+                  <ComfortSwitchRow
+                    title="Global shortcuts (Ctrl+Alt+Space / ← / →)"
+                    tip="Play/pause and seek 10s even when Epilod Party is in the background"
+                    checked={globalShortcutsEnabled}
+                    onChange={(enabled) => {
+                      setGlobalShortcutsEnabled(enabled);
+                      if (!isDesktop()) return;
+                      void safeInvoke("set_global_shortcuts_enabled", { enabled }).catch((err) => {
+                        setGlobalShortcutsEnabled(!enabled);
+                        pushNote("error", err instanceof Error ? err.message : String(err));
+                      });
+                    }}
+                  />
+
+                  <ComfortSwitchRow
+                    title="On-screen video notices (OSD)"
+                    tip="Shows brief text on video when friends join, leave, or pause"
+                    checked={osdEnabled}
+                    onChange={setOsdEnabled}
+                  />
+
+                  <div className="px-3 py-2 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="text-[13px] font-medium text-white">Watch history</div>
+                      <InfoTipDot tip="Clears saved resume positions and watched episode marks" />
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
-                        void clearThumbnailCache().then((bytes) => {
-                          const mb = (bytes / (1024 * 1024)).toFixed(1);
-                          useNotificationStore
-                            .getState()
-                            .push("info", bytes > 0 ? `Cleared ${mb} MB of thumbnail cache.` : "Thumbnail cache is already empty.");
-                        });
+                        useResumeStore.getState().clearAll();
+                        useSeriesProgressStore.getState().clearAll();
+                        useRecentRoomsStore.getState().clearSeriesLinks();
+                        setHistoryCleared(true);
+                        if (historyTimerRef.current !== null) {
+                          window.clearTimeout(historyTimerRef.current);
+                        }
+                        historyTimerRef.current = window.setTimeout(() => {
+                          setHistoryCleared(false);
+                          historyTimerRef.current = null;
+                        }, 2200);
+                        pushNote("success", "Watch history cleared.");
                       }}
-                      className="shrink-0 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 text-white/75 hover:text-white border border-white/10 transition-colors cursor-pointer"
-                    >
-                      Clear cache
-                    </button>
-                  )}
-                </div>
-
-                <ComfortSwitchRow
-                  title="Track watched episodes"
-                  tip="Marks episodes watched after 90% locally"
-                  checked={trackWatchedEpisodes}
-                  onChange={setTrackWatchedEpisodes}
-                />
-
-                <ComfortSwitchRow
-                  title="Outro rating vote (1–10)"
-                  tip="Shows a room rating card at the end of movies and episodes"
-                  checked={outroRatingEnabled}
-                  onChange={setOutroRatingEnabled}
-                />
-
-                <ComfortSwitchRow
-                  title="Fix Arabic punctuation"
-                  tip="Keeps punctuation and mixed numbers ordered in Arabic subtitles"
-                  checked={fixArabicPunctuation}
-                  onChange={setFixArabicPunctuation}
-                />
-
-                <ComfortSwitchRow
-                  title="Global shortcuts (Ctrl+Alt+Space / ← / →)"
-                  tip="Play/pause and seek 10s even when Epilod Party is in the background"
-                  checked={globalShortcutsEnabled}
-                  onChange={(enabled) => {
-                    setGlobalShortcutsEnabled(enabled);
-                    if (!isDesktop()) return;
-                    void safeInvoke("set_global_shortcuts_enabled", { enabled }).catch((err) => {
-                      setGlobalShortcutsEnabled(!enabled);
-                      pushNote("error", err instanceof Error ? err.message : String(err));
-                    });
-                  }}
-                />
-
-                <ComfortSwitchRow
-                  title="On-screen video notices (OSD)"
-                  tip="Shows brief text on video when friends join, leave, or pause"
-                  checked={osdEnabled}
-                  onChange={setOsdEnabled}
-                />
-
-                <div className="px-3 py-2 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <div className="text-[13px] font-medium text-white">Watch history</div>
-                    <InfoTipDot tip="Clears saved resume positions and watched episode marks" />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useResumeStore.getState().clearAll();
-                      useSeriesProgressStore.getState().clearAll();
-                      useRecentRoomsStore.getState().clearSeriesLinks();
-                      setHistoryCleared(true);
-                      if (historyTimerRef.current !== null) {
-                        window.clearTimeout(historyTimerRef.current);
-                      }
-                      historyTimerRef.current = window.setTimeout(() => {
-                        setHistoryCleared(false);
-                        historyTimerRef.current = null;
-                      }, 2200);
-                      pushNote("success", "Watch history cleared.");
-                    }}
-                    className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer transition-colors duration-200 ${
-                      historyCleared
-                        ? "bg-ok/15 border border-ok/35 text-ok"
-                        : "bg-white/[0.08] hover:bg-white/[0.14] border border-transparent text-secondary hover:text-white"
-                    }`}
-                  >
-                    {historyCleared ? (
-                      <>
-                        <AppCheckIcon size={13} className="anim-pop-in" />
-                        <span>Cleared</span>
-                      </>
-                    ) : (
-                      "Clear watch history"
-                    )}
-                  </button>
-                </div>
-
-                <ComfortSwitchRow
-                  title="Bold Subtitle Font"
-                  checked={boldSubtitles}
-                  onChange={(enabled) => {
-                    setBoldSubtitles(enabled);
-                    if (usePlayerStore.getState().loaded) {
-                      safeMpvCall(
-                        mpvSetSubStyle(
-                          buildSubStyleParams(useSubtitleStore.getState(), { bold: enabled }),
-                        ),
-                        "settings:mpvSetSubStyle",
-                      );
-                    }
-                  }}
-                />
-
-                <ComfortSwitchRow
-                  title="Override Styled Fansubs"
-                  tip="Applies Epilod's font, size, and color over custom anime ASS/SSA styles"
-                  checked={overrideAssStyle}
-                  onChange={(enabled) => {
-                    setOverrideAssStyle(enabled);
-                    if (usePlayerStore.getState().loaded) {
-                      safeMpvCall(
-                        mpvSetSubStyle(
-                          buildSubStyleParams(useSubtitleStore.getState(), { overrideAss: enabled }),
-                        ),
-                        "settings:mpvSetSubStyle",
-                      );
-                    }
-                  }}
-                />
-
-                <div className="px-3 py-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[13px] font-medium text-white">Subtitle Vertical Position</div>
-                    <span className="text-xs num text-secondary">{subPos}%</span>
-                  </div>
-                  <Scrubber
-                    ariaLabel="Subtitle Vertical Position"
-                    value={subPos}
-                    min={20}
-                    max={100}
-                    step={1}
-                    alwaysShowThumb
-                    onChange={(val) => {
-                      setSubPos(val);
-                      throttledApplySubStyle.call();
-                    }}
-                    onCommit={() => throttledApplySubStyle.flush()}
-                  />
-                </div>
-
-                <div className="px-3 py-3 space-y-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">
-                      Auto-Fetch Online Subtitles
-                    </div>
-                    <InfoTipDot tip="Automatically finds matching subtitles when opening a video" />
-                  </div>
-                  <SegmentedTabs<AutoFetchSubtitleMode>
-                    ariaLabel="Auto-Fetch Subtitles mode"
-                    size="sm"
-                    fullWidth
-                    value={autoFetchSubtitles}
-                    onChange={setAutoFetchSubtitles}
-                    items={[
-                      { value: "off", label: "Off" },
-                      { value: "missing", label: "Missing Subs" },
-                      { value: "language", label: "Preferred Lang" },
-                    ]}
-                  />
-                </div>
-
-                <div className="px-3 py-3 space-y-2">
-                  <div className="text-[13px] font-medium text-white">
-                    Preferred Subtitle Language
-                  </div>
-                  <SelectMenu
-                    ariaLabel="Preferred Subtitle Language"
-                    placement="top"
-                    triggerIcon={<MenuEncodingIcon size={13} />}
-                    value={preferredSubtitleLangs}
-                    options={PREFERRED_SUBTITLE_LANG_OPTIONS}
-                    onChange={setPreferredSubtitleLangs}
-                  />
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={playbackAdvancedOpen}
-                    onClick={() => setPlaybackAdvancedOpen((o) => !o)}
-                    className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
-                  >
-                    <span className="text-[12.5px] font-medium text-secondary">
-                      Advanced
-                    </span>
-                    <AppChevronIcon
-                      direction="right"
-                      size={14}
-                      className={`text-muted shrink-0 transition-transform duration-200 ${
-                        playbackAdvancedOpen ? "rotate-90" : ""
+                      className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer transition-colors duration-200 ${
+                        historyCleared
+                          ? "bg-ok/15 border border-ok/35 text-ok"
+                          : "bg-white/[0.08] hover:bg-white/[0.14] border border-transparent text-secondary hover:text-white"
                       }`}
-                    />
-                  </button>
-                  <AnimatedCollapse open={playbackAdvancedOpen} innerClassName="px-3 pt-2 pb-1">
-                    <TextField
-                      label="OpenSubtitles API Key (Optional)"
-                      type="password"
-                      value={openSubtitlesApiKey}
-                      onChange={(e) => setOpenSubtitlesApiKey(e.target.value)}
-                      placeholder="Not required — built-in search works automatically"
-                      hint="Personal opensubtitles.com REST key for extra results."
-                    />
-                  </AnimatedCollapse>
+                    >
+                      {historyCleared ? (
+                        <>
+                          <AppCheckIcon size={13} className="anim-pop-in" />
+                          <span>Cleared</span>
+                        </>
+                      ) : (
+                        "Clear watch history"
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1488,7 +1508,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   : voiceDevices?.bluetoothSplitNotice ?? null;
 
               return (
-              <div className="anim-tab-in space-y-2.5">
+              <div className="anim-tab-in space-y-1">
                 <ComfortSwitchRow
                   title="Enable Voice Chat"
                   checked={voiceEnabled}
@@ -1496,12 +1516,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 />
 
                 <div
-                  className={`space-y-2.5 transition-opacity duration-200 ${
+                  className={`space-y-4 transition-opacity duration-200 ${
                     voiceEnabled ? "" : "opacity-50 pointer-events-none"
                   }`}
                 >
                   {voiceDevices?.permissionDenied && (
-                    <div className="ep-glass-tray rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="rounded-xl bg-bad/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                       <span className="text-bad font-medium">
                         Microphone permission blocked by Windows Privacy Settings.
                       </span>
@@ -1518,7 +1538,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     voiceStreamStatus === "reconnecting" ||
                     voiceSpeakerLeak ||
                     Boolean(bluetoothNoticeText)) && (
-                    <div className="ep-glass-tray rounded-2xl px-3 py-2.5 space-y-1.5 text-xs">
+                    <div className="rounded-xl bg-white/[0.04] px-3 py-2.5 space-y-1.5 text-xs">
                       {voiceStreamStatus === "micBusy" && (
                         <div className="text-bad font-medium">
                           {voiceStreamError ?? "Mic in use by another app."}
@@ -1552,25 +1572,27 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   )}
 
                   {/* 1. Audio Devices & Master Volume */}
-                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
+                  <div className="pt-2 px-3 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="text-[13px] font-medium text-white">Audio Devices</div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        Audio Devices
+                      </span>
+                      <button
+                        type="button"
                         onClick={() =>
                           void voiceListDevices(voiceInputDevice, voiceOutputDevice)
                             .then((d) => setVoiceDevices(d))
                             .catch(() => undefined)
                         }
+                        className="ep-press inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                       >
-                        <AppResetIcon size={13} />
-                        Refresh
-                      </Button>
+                        <AppResetIcon size={12} />
+                        <span>Refresh</span>
+                      </button>
                     </div>
-                    <div className="grid grid-cols-1 gap-2">
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-secondary">Microphone (Input)</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="text-xs text-secondary">Microphone</div>
                         <SelectMenu
                           ariaLabel="Voice Input Device"
                           triggerIcon={<AppMicIcon size={13} />}
@@ -1579,7 +1601,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             {
                               value: "default",
                               label: voiceDevices?.defaultCommInput
-                                ? `Default (Communications · ${voiceDevices.defaultCommInput})`
+                                ? `Default (${voiceDevices.defaultCommInput})`
                                 : "Default (Communications)",
                             },
                             ...(voiceDevices?.inputs ?? []).map((d) => ({
@@ -1590,8 +1612,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           onChange={(val) => updateVoiceConfig({ inputDevice: val })}
                         />
                       </div>
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-secondary">Headphones / Speakers (Output)</div>
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="text-xs text-secondary">Output</div>
                         <SelectMenu
                           ariaLabel="Voice Output Device"
                           triggerIcon={<AppHeadphonesIcon size={13} />}
@@ -1600,7 +1622,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             {
                               value: "default",
                               label: voiceDevices?.defaultCommOutput
-                                ? `Default (Communications · ${voiceDevices.defaultCommOutput})`
+                                ? `Default (${voiceDevices.defaultCommOutput})`
                                 : "Default (Communications)",
                             },
                             ...(voiceDevices?.outputs ?? []).map((d) => ({
@@ -1612,13 +1634,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         />
                       </div>
                     </div>
-                    <div className="space-y-1.5 pt-1">
+                    <div className="space-y-1.5 pt-0.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="inline-flex items-center gap-1.5 text-secondary">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-white">
                           <AppSpeakerVolumeIcon muted={voiceMasterVolume === 0} size={13} />
                           <span>Master Voice Volume</span>
                         </span>
-                        <span className="num font-medium text-white">
+                        <span className="num font-medium text-secondary">
                           {Math.round(voiceMasterVolume * 100)}%
                         </span>
                       </div>
@@ -1635,8 +1657,118 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                   </div>
 
-                  {/* 2. Sound Processing */}
-                  <div className="ep-glass-tray rounded-2xl p-3 space-y-3">
+                  {/* 2. Input Mode, Sensitivity & Mic Check */}
+                  <div className="pt-2 px-3 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        Input Mode &amp; Mic Check
+                      </span>
+                      <Button
+                        variant={voiceMicTestActive ? "primary" : "secondary"}
+                        size="sm"
+                        disabled={!voiceEnabled}
+                        onClick={() => {
+                          const next = !voiceMicTestActive;
+                          setVoiceMicTestActive(next);
+                          void voiceStartMicMonitor(next).catch(() => undefined);
+                        }}
+                      >
+                        <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
+                        {voiceMicTestActive ? "Stop Test" : "Let's Check"}
+                      </Button>
+                    </div>
+
+                    <SegmentedTabs<VoiceInputMode>
+                      ariaLabel="Voice Input Mode"
+                      size="sm"
+                      fullWidth
+                      value={voiceInputMode}
+                      onChange={(m) => updateVoiceConfig({ inputMode: m })}
+                      items={[
+                        { value: "vad", label: "Voice Activity" },
+                        { value: "ptt", label: "Push-to-Talk" },
+                      ]}
+                    />
+
+                    {voiceJoined && voiceMicTestActive && (
+                      <div className="text-[11px] text-warn leading-snug">
+                        Local mic test active — friends won&apos;t hear you until you stop testing.
+                      </div>
+                    )}
+
+                    <VoiceLevelMeter
+                      sensitivityDb={voiceSensitivityDb}
+                      autoSensitivity={voiceAutoSensitivity && voiceInputMode === "vad"}
+                    />
+
+                    {voiceInputMode === "vad" ? (
+                      <div className="space-y-1">
+                        <ComfortSwitchRow
+                          flush
+                          title="Auto-Sensitivity"
+                          tip="Automatically adapts mic threshold to your room"
+                          checked={voiceAutoSensitivity}
+                          onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
+                        />
+                        <AnimatedCollapse open={!voiceAutoSensitivity} innerClassName="pt-2 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-secondary">Manual Sensitivity</span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={!voiceEnabled || (voiceCalibration !== null && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error")}
+                              onClick={() => {
+                                setVoiceCalibration({ phase: "quiet", progress: 0 });
+                                void voiceStartCalibration().catch(() => undefined);
+                              }}
+                            >
+                              {voiceCalibration && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error"
+                                ? voiceCalibration.phase === "quiet"
+                                  ? "Stay quiet…"
+                                  : "Speak now…"
+                                : "Calibrate (3s)"}
+                            </Button>
+                          </div>
+                          <Scrubber
+                            ariaLabel="Voice Input Sensitivity"
+                            min={-75}
+                            max={0}
+                            step={1}
+                            value={voiceSensitivityDb}
+                            alwaysShowThumb
+                            formatTooltip={(v) => `${Math.round(v)} dB`}
+                            onChange={(val) =>
+                              updateVoiceConfig({ sensitivityDb: Math.round(val), autoSensitivity: false })
+                            }
+                          />
+                        </AnimatedCollapse>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 py-1 text-xs">
+                        <span className="text-secondary">Hold key to transmit voice</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHotkeyMessage(null);
+                            setCapturingBind(capturingBind === "ptt" ? null : "ptt");
+                          }}
+                          className={`ep-press px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white font-medium num cursor-pointer ${
+                            capturingBind === "ptt" ? "ring-1 ring-accent-soft" : ""
+                          }`}
+                        >
+                          {capturingBind === "ptt"
+                            ? "Press key…"
+                            : formatVoiceHotkey(voicePttVk, voicePttMod)}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Sound Processing */}
+                  <div className="pt-2 px-3 space-y-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      Sound Processing
+                    </div>
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5">
                         <div className="text-[13px] font-medium text-white">AI Noise Cancellation</div>
@@ -1676,122 +1808,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                   </div>
 
-                  {/* 3. Input Mode, Sensitivity & Mic Check */}
-                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-[13px] font-medium text-white">Input Mode &amp; Mic Check</div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={!voiceEnabled || (voiceCalibration !== null && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error")}
-                          onClick={() => {
-                            setVoiceCalibration({ phase: "quiet", progress: 0 });
-                            void voiceStartCalibration().catch(() => undefined);
-                          }}
-                        >
-                          {voiceCalibration && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error"
-                            ? voiceCalibration.phase === "quiet"
-                              ? "Stay quiet…"
-                              : "Speak now…"
-                            : "Calibrate (3s)"}
-                        </Button>
-                        <Button
-                          variant={voiceMicTestActive ? "primary" : "secondary"}
-                          size="sm"
-                          disabled={!voiceEnabled}
-                          onClick={() => {
-                            const next = !voiceMicTestActive;
-                            setVoiceMicTestActive(next);
-                            void voiceStartMicMonitor(next).catch(() => undefined);
-                          }}
-                        >
-                          <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
-                          {voiceMicTestActive ? "Stop Test" : "Let's Check"}
-                        </Button>
-                      </div>
-                    </div>
-
-                    <SegmentedTabs<VoiceInputMode>
-                      ariaLabel="Voice Input Mode"
-                      size="sm"
-                      fullWidth
-                      value={voiceInputMode}
-                      onChange={(m) => updateVoiceConfig({ inputMode: m })}
-                      items={[
-                        { value: "vad", label: "Voice Activity" },
-                        { value: "ptt", label: "Push-to-Talk" },
-                      ]}
-                    />
-
-                    {voiceJoined && voiceMicTestActive && (
-                      <div className="text-[11px] text-warn leading-snug">
-                        Local mic test active — friends won&apos;t hear you until you stop testing.
-                      </div>
-                    )}
-
-                    <VoiceLevelMeter
-                      sensitivityDb={voiceSensitivityDb}
-                      autoSensitivity={voiceAutoSensitivity && voiceInputMode === "vad"}
-                    />
-
-                    {voiceInputMode === "vad" ? (
-                      <>
-                        <div
-                          className={`transition-opacity ${
-                            voiceAutoSensitivity ? "opacity-60 hover:opacity-100" : ""
-                          }`}
-                        >
-                          <Scrubber
-                            ariaLabel="Voice Input Sensitivity"
-                            min={-75}
-                            max={0}
-                            step={1}
-                            value={voiceSensitivityDb}
-                            alwaysShowThumb
-                            formatTooltip={(v) => `${Math.round(v)} dB`}
-                            onChange={(val) =>
-                              updateVoiceConfig({ sensitivityDb: Math.round(val), autoSensitivity: false })
-                            }
-                          />
-                        </div>
-                        <ComfortSwitchRow
-                          flush
-                          title="Auto-Sensitivity"
-                          tip="Adapts mic threshold automatically to background noise"
-                          checked={voiceAutoSensitivity}
-                          onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
-                        />
-                      </>
-                    ) : (
-                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-2 text-xs">
-                        <span className="text-secondary">Hold key to transmit voice</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHotkeyMessage(null);
-                            setCapturingBind(capturingBind === "ptt" ? null : "ptt");
-                          }}
-                          className={`ep-press px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white font-medium num cursor-pointer ${
-                            capturingBind === "ptt" ? "ring-1 ring-accent-soft" : ""
-                          }`}
-                        >
-                          {capturingBind === "ptt"
-                            ? "Press key…"
-                            : formatVoiceHotkey(voicePttVk, voicePttMod)}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
                   {/* 4. Voice Shortcuts */}
-                  <div className="ep-glass-tray rounded-2xl p-3 space-y-2.5">
-                    <div className="text-[13px] font-medium text-white">Voice Shortcuts</div>
-                    <div className="grid grid-cols-3 gap-2">
+                  <div className="pt-2 px-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        Shortcuts
+                      </span>
+                      <span className="text-[10.5px] text-muted">
+                        Combos, F-keys, or Mouse 4/5
+                      </span>
+                    </div>
+                    <div className="divide-y divide-white/[0.05]">
                       {([
                         {
                           key: "ptt" as const,
-                          label: "PTT Key",
+                          label: "Push-to-Talk Key",
                           vk: voicePttVk,
                           mod: voicePttMod,
                           clear: () => updateVoiceConfig({ pttVk: 0, pttMod: 0 }),
@@ -1812,58 +1843,45 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         },
                       ] as const).map((slot) => {
                         const activeCap = capturingBind === slot.key;
-                        const isPttEmphasized = slot.key === "ptt" && voiceInputMode === "ptt";
                         return (
                           <div
                             key={slot.key}
-                            onClick={() => {
-                              setHotkeyMessage(null);
-                              setCapturingBind(activeCap ? null : slot.key);
-                            }}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                setHotkeyMessage(null);
-                                setCapturingBind(activeCap ? null : slot.key);
-                              }
-                            }}
-                            className={`ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left cursor-pointer space-y-0.5 ${
-                              activeCap
-                                ? "ring-1 ring-accent-soft"
-                                : isPttEmphasized
-                                  ? "bg-accent/[0.08] ring-1 ring-accent-soft/30"
-                                  : ""
-                            }`}
+                            className="py-2 flex items-center justify-between gap-3"
                           >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10.5px] text-muted truncate">{slot.label}</span>
+                            <span className="text-[13px] font-medium text-white truncate">
+                              {slot.label}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHotkeyMessage(null);
+                                  setCapturingBind(activeCap ? null : slot.key);
+                                }}
+                                className={`ep-press px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-xs font-medium text-white num cursor-pointer ${
+                                  activeCap ? "ring-1 ring-accent-soft" : ""
+                                }`}
+                              >
+                                {activeCap ? "Press key…" : formatVoiceHotkey(slot.vk, slot.mod)}
+                              </button>
                               {slot.vk > 0 && !activeCap && (
                                 <button
                                   type="button"
                                   aria-label={`Clear ${slot.label}`}
                                   title="Unbind hotkey"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
+                                  onClick={() => {
                                     setHotkeyMessage(null);
                                     slot.clear();
                                   }}
-                                  className="ep-bar-icon-btn h-4 w-4 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+                                  className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
                                 >
-                                  <AppCloseIcon size={9} />
+                                  <AppCloseIcon size={10} />
                                 </button>
                               )}
-                            </div>
-                            <div className="text-xs font-medium text-white truncate num">
-                              {activeCap ? "Press key…" : formatVoiceHotkey(slot.vk, slot.mod)}
                             </div>
                           </div>
                         );
                       })}
-                    </div>
-                    <div className="text-[10.5px] text-muted">
-                      Supports Ctrl/Alt/Shift combos, F-keys, or Mouse 4/5 · Esc cancels binding
                     </div>
                     {hotkeyMessage && (
                       <div
@@ -1884,7 +1902,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   </div>
 
                   {/* 5. Collapsible Advanced Audio & Network */}
-                  <div className="pt-0.5">
+                  <div className="pt-1">
                     <button
                       type="button"
                       aria-expanded={voiceAdvancedOpen}
@@ -1953,7 +1971,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         }
                       />
 
-                      <div className="ep-glass-tray rounded-2xl p-3 space-y-2 text-[11px]">
+                      <div className="rounded-xl bg-white/[0.03] p-3 space-y-2 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-white text-xs">Voice Health</span>
                           <Button
@@ -2543,68 +2561,156 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             )}
 
             {tab === "updates" && (
-              <div className="anim-tab-in space-y-3.5">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+              <div className="anim-tab-in space-y-5 px-3">
+                {/* 1. Version Status & Primary Action Header */}
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <span
-                        className={`inline-block h-2 w-2 rounded-full ${
+                        className={`inline-block h-2 w-2 rounded-full shrink-0 ${
                           availability === "downloadedReady"
                             ? "bg-ok"
                             : availability === "updateAvailable"
                               ? "bg-accent"
                               : availability === "unsupportedUpgrade"
                                 ? "bg-bad"
-                                : "bg-muted"
+                                : "bg-ok/75"
                         }`}
                       />
-                      <span className="text-xs font-medium text-white">
-                        Installed: v{updateStatus?.currentVersion ?? "0.1.0"}
+                      <span className="text-[14px] font-semibold text-white">
+                        Epilod Party v{updateStatus?.currentVersion ?? "0.1.0"}
                       </span>
                     </div>
-                    <span className="text-[11px] text-muted">
-                      {lastCheckedLabel ? `Checked at ${lastCheckedLabel}` : "Official GitHub Releases"}
-                    </span>
+                    <p className="text-xs text-secondary leading-relaxed">
+                      {availability === "downloadedReady" && availableRelease
+                        ? `Version ${availableRelease.version} is ready to install`
+                        : availability === "updateAvailable" && availableRelease
+                          ? `Version ${availableRelease.version} is available · ${formatBytesCompact(availableRelease.sizeBytes)}`
+                          : updateStatus?.message ?? "You’re on the latest version"}
+                      {!availableRelease && lastCheckedLabel && (
+                        <span className="text-muted"> · Checked at {lastCheckedLabel}</span>
+                      )}
+                    </p>
                   </div>
 
-                  <p className="text-xs text-secondary leading-relaxed">
-                    {updateStatus?.message ?? "Check GitHub Releases for verified updates."}
-                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {availability === "downloadedReady" && availableRelease ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={isApplyingUpdate}
+                        onClick={() => void applyAndRestartUpdate()}
+                      >
+                        <AppResetIcon
+                          clockwise
+                          size={14}
+                          className={isApplyingUpdate ? "animate-spin" : ""}
+                        />
+                        {isApplyingUpdate
+                          ? "Launching Updater..."
+                          : `Restart & Update to v${availableRelease.version}`}
+                      </Button>
+                    ) : isDownloadingUpdate ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void cancelUpdateDownload()}
+                      >
+                        <PlayerPauseIcon size={14} />
+                        Pause
+                      </Button>
+                    ) : availability === "updateAvailable" && availableRelease ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => void startUpdateDownload()}
+                      >
+                        <AppDownloadIcon size={14} />
+                        {isUpdatePaused ? "Resume" : `Download v${availableRelease.version}`}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isCheckingUpdates || isApplyingUpdate}
+                        onClick={() => void checkForUpdates(false)}
+                      >
+                        <AppResetIcon
+                          clockwise
+                          size={14}
+                          className={isCheckingUpdates ? "animate-spin" : ""}
+                        />
+                        {isCheckingUpdates ? "Checking..." : "Check for Updates"}
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
-                {availableRelease && (
-                  <div className="ep-glass-well rounded-2xl p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs font-semibold text-white truncate">
-                          Epilod Party v{availableRelease.version}
+                {/* 2. Sleek Unboxed Download Progress */}
+                {(isDownloadingUpdate || isUpdatePaused || updateProgress?.stage === "verifying") &&
+                  updateProgress && (
+                    <div className="space-y-1.5">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
+                          style={{ transform: `scaleX(${progressFraction})` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-secondary truncate num">
+                          {updateProgress.totalBytes > 0
+                            ? `${formatBytesCompact(updateProgress.downloadedBytes)} of ${formatBytesCompact(updateProgress.totalBytes)}`
+                            : updateProgress.message}
+                          {updateProgress.speedBps > 0 && (
+                            <span className="text-muted"> · {formatTransferSpeed(updateProgress.speedBps)}</span>
+                          )}
                         </span>
-                        <span className="text-[11px] font-medium text-accent-soft shrink-0">
-                          · What’s New
+                        <span className="num font-semibold text-accent-soft shrink-0">
+                          {Math.round(updateProgress.percent)}%
                         </span>
                       </div>
-                      <span className="text-[11px] num text-muted shrink-0">
-                        {formatBytesCompact(availableRelease.sizeBytes)}
-                      </span>
                     </div>
-                    {releaseNoteItems.length > 0 && (
-                      <ul className="ep-menu-scroll max-h-32 overflow-y-auto pr-1 space-y-1.5">
-                        {releaseNoteItems.map((item, idx) => (
-                          <li
-                            key={`${idx}-${item.title ?? item.body.slice(0, 16)}`}
-                            className="flex items-start gap-2 text-[11.5px] leading-snug text-secondary"
-                          >
-                            <span
-                              className="mt-[6px] h-1.5 w-1.5 rounded-full bg-accent-soft/85 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span className="min-w-0">
-                              {item.title && (
-                                <span className="font-semibold text-white">
-                                  {item.title}
-                                  {item.body ? ": " : ""}
-                                </span>
-                              )}
+                  )}
+
+                {updateError && (
+                  <p className="text-xs text-bad bg-bad/10 rounded-xl px-3 py-2">
+                    {updateError}
+                  </p>
+                )}
+
+                {/* 3. Open, Readable Release Notes */}
+                {availableRelease && releaseNoteItems.length > 0 && (
+                  <div className="pt-2 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        What’s New in v{availableRelease.version}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isCheckingUpdates || isDownloadingUpdate || isApplyingUpdate}
+                        onClick={() => void checkForUpdates(false)}
+                        className="ep-press text-[11px] font-medium text-secondary hover:text-white cursor-pointer disabled:opacity-45"
+                      >
+                        {isCheckingUpdates ? "Checking…" : "Check again"}
+                      </button>
+                    </div>
+                    <ul className="space-y-2.5">
+                      {releaseNoteItems.map((item, idx) => (
+                        <li
+                          key={`${idx}-${item.title ?? item.body.slice(0, 16)}`}
+                          className="flex items-start gap-2.5"
+                        >
+                          <span
+                            className="mt-[7px] h-1.5 w-1.5 rounded-full bg-accent-soft shrink-0"
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            {item.title && (
+                              <div className="text-[13px] font-medium text-white leading-snug">
+                                {item.title}
+                              </div>
+                            )}
+                            <div className="text-xs text-secondary leading-relaxed">
                               {item.segments.map((seg, segIdx) =>
                                 seg.bold ? (
                                   <strong key={segIdx} className="font-semibold text-white">
@@ -2614,146 +2720,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   <span key={segIdx}>{seg.text}</span>
                                 ),
                               )}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    <div className="flex items-center gap-1.5 text-[10.5px] num text-muted">
-                      <AppShieldIcon size={12} className="text-ok shrink-0" />
-                      <span className="truncate">
-                        {updateStatus?.signatureVerified
-                          ? `Ed25519 Signed · SHA-256: ${availableRelease.sha256.slice(0, 16)}...`
-                          : `SHA-256 Verified: ${availableRelease.sha256.slice(0, 16)}...`}
-                      </span>
-                    </div>
-
-                    {(isDownloadingUpdate || isUpdatePaused || updateProgress?.stage === "verifying") &&
-                      updateProgress && (
-                        <div className="pt-2 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="text-secondary truncate">{updateProgress.message}</span>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {updateProgress.speedBps > 0 && (
-                                <span className="num text-muted">
-                                  {formatTransferSpeed(updateProgress.speedBps)}
-                                </span>
-                              )}
-                              <span className="num text-[11.5px] font-semibold text-accent-soft">
-                                {Math.round(updateProgress.percent)}%
-                              </span>
                             </div>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/12">
-                            <div
-                              className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
-                              style={{ transform: `scaleX(${progressFraction})` }}
-                            />
-                          </div>
-                          {updateProgress.totalBytes > 0 && (
-                            <div className="flex justify-between text-[10.5px] num text-muted">
-                              <span>{formatBytesCompact(updateProgress.downloadedBytes)}</span>
-                              <span>{formatBytesCompact(updateProgress.totalBytes)}</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
 
-                {!availableRelease &&
-                  (isDownloadingUpdate || isUpdatePaused || updateProgress?.stage === "verifying") &&
-                  updateProgress && (
-                    <div className="ep-glass-well rounded-2xl p-3.5 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-secondary truncate">{updateProgress.message}</span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {updateProgress.speedBps > 0 && (
-                            <span className="num text-muted">
-                              {formatTransferSpeed(updateProgress.speedBps)}
-                            </span>
-                          )}
-                          <span className="num text-[11.5px] font-semibold text-accent-soft">
-                            {Math.round(updateProgress.percent)}%
-                          </span>
-                        </div>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/12">
-                        <div
-                          className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
-                          style={{ transform: `scaleX(${progressFraction})` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                {updateError && (
-                  <p className="text-[11px] text-bad bg-bad/10 rounded-xl px-3 py-2">
-                    {updateError}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isCheckingUpdates || isDownloadingUpdate || isApplyingUpdate}
-                      onClick={() => void checkForUpdates(false)}
-                    >
-                      <AppResetIcon
-                        clockwise
-                        size={14}
-                        className={isCheckingUpdates ? "animate-spin" : ""}
-                      />
-                      {isCheckingUpdates ? "Checking..." : "Check for Updates"}
-                    </Button>
-
-                    <div className="flex items-center gap-2">
-                      {isDownloadingUpdate && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void cancelUpdateDownload()}
-                        >
-                          <PlayerPauseIcon size={14} />
-                          Pause
-                        </Button>
-                      )}
-
-                      {!isDownloadingUpdate && availability === "updateAvailable" && availableRelease && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => void startUpdateDownload()}
-                        >
-                          <AppDownloadIcon size={14} />
-                          {isUpdatePaused ? "Resume Download" : "Download Update"}
-                        </Button>
-                      )}
-
-                      {availability === "downloadedReady" && availableRelease && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={isApplyingUpdate}
-                          onClick={() => void applyAndRestartUpdate()}
-                        >
-                          <AppResetIcon
-                            clockwise
-                            size={14}
-                            className={isApplyingUpdate ? "animate-spin" : ""}
-                          />
-                          {isApplyingUpdate
-                            ? "Launching Updater..."
-                            : `Restart & Update to v${availableRelease.version}`}
-                        </Button>
-                      )}
-                    </div>
-                </div>
-
-                <div className="py-2 space-y-2.5">
+                {/* 4. Automatic Updates */}
+                <div className="pt-2 space-y-2.5">
                   <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">Update Behavior</div>
+                    <div className="text-[13px] font-medium text-white">Automatic Updates</div>
                     <InfoTipDot tip="Auto installs updates in the background; Notify checks and lets you download manually" />
                   </div>
                   <SegmentedTabs<"auto" | "notify" | "manual">

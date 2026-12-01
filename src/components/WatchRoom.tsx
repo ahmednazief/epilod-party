@@ -28,7 +28,6 @@ import {
   PartyCopyIcon,
   PartyCreateIcon,
   PartyLeaveIcon,
-  PartyViewersIcon,
   PlayerAudioIcon,
   PlayerCaptionsIcon,
   PlayerChatIcon,
@@ -37,6 +36,7 @@ import {
   PlayerFullscreenIcon,
   PlayerPauseIcon,
   PlayerPlayIcon,
+  PlayerRatingHeartIcon,
   PlayerRatingStarIcon,
   PlayerReactionsIcon,
   PlayerReadyIcon,
@@ -198,6 +198,7 @@ import {
   isPeerStillPresentInRoom,
   normalizePeerBaseKey,
   NOT_READY_TAG_PREFIX,
+  PEER_LEFT_TAG_PREFIX,
   PLAY_BLOCKED_TAG,
   peerDisconnectedTag,
   peerNotReadyTag,
@@ -218,7 +219,6 @@ import {
   formatSignedOffset,
   isIdentityTransform,
   loadSavedSourceAlignment,
-  saveSourceAlignment,
 } from "../lib/sourceAlignment";
 import { playSoundCue, RoomSoundTracker } from "../lib/soundEffects";
 import {
@@ -234,6 +234,7 @@ import {
   onSyncPlayBlocked,
   onSyncReaction,
   onSyncChat,
+  onSyncChatDelete,
   onSyncChatEdit,
   onSyncChatImageData,
   onSyncChatImageMeta,
@@ -318,8 +319,8 @@ import {
   hasMatchingSubtitleTrack,
   useSubtitleStore,
 } from "../store/useSubtitleStore";
-import { enqueueReactionBurst } from "../store/useReactionStore";
-import { useChatStore } from "../store/useChatStore";
+import { enqueueReactionBurst, clearReactions } from "../store/useReactionStore";
+import { clearPartyChat, useChatStore } from "../store/useChatStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import {
@@ -504,6 +505,7 @@ export function WatchRoom() {
   const openSettings = useAppStore((s) => s.openSettings);
   const miniMode = useAppStore((s) => s.miniMode);
   const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
+  const setPartyAutoOpenMedia = useAppStore((s) => s.setPartyAutoOpenMedia);
   const startWhenAllReady = useAppStore((s) => s.startWhenAllReady);
   const lowPowerMode = useAppStore((s) => s.lowPowerMode);
   const skipIntroEnabled = useAppStore((s) => s.skipIntroMode !== "off");
@@ -1002,6 +1004,9 @@ export function WatchRoom() {
         !playerNow.playerError;
 
       setChatOpen(nextOpen);
+      playSoundCue(nextOpen ? "loungeOpen" : "loungeClose", {
+        moviePlaying: playerNow.loaded && !playerNow.paused,
+      });
       if (!liveMarginAnimate) return;
 
       setChatLayoutTransitioning(true);
@@ -1021,13 +1026,17 @@ export function WatchRoom() {
 
   const toggleOrFocusPartyLounge = useCallback(() => {
     wakeChrome();
+    if (useAppStore.getState().roomCode) {
+      setChatSidebarOpenSmooth(!useChatStore.getState().chatOpen);
+      return;
+    }
     if (panelOpenRef.current && sideTabRef.current === "room") {
       setPanelOpen(false);
     } else {
       setSideTab("room");
       setPanelOpen(true);
     }
-  }, [wakeChrome]);
+  }, [setChatSidebarOpenSmooth, wakeChrome]);
 
   // Pump live video-margin-ratio-right updates on every frame during dock springs / handle drags
   useEffect(() => {
@@ -1064,6 +1073,18 @@ export function WatchRoom() {
 
   const setChatSidebarOpenSmoothRef = useRef(setChatSidebarOpenSmooth);
   setChatSidebarOpenSmoothRef.current = setChatSidebarOpenSmooth;
+
+  const prevRoomCodeRef = useRef<string>(roomCode);
+  useEffect(() => {
+    const prev = prevRoomCodeRef.current;
+    prevRoomCodeRef.current = roomCode;
+    if (!prev && roomCode) {
+      if (panelOpenRef.current && sideTabRef.current === "room") {
+        setPanelOpen(false);
+      }
+      setChatSidebarOpenSmoothRef.current(true);
+    }
+  }, [roomCode]);
 
   const toggleChatSidebar = useCallback(() => {
     wakeChrome();
@@ -1375,6 +1396,8 @@ export function WatchRoom() {
               localUsername: effUserNow,
               targetFileName: displayName,
               targetPath: path,
+              targetDurationSecs: usePlayerStore.getState().durationSecs,
+              hadPreviousFile: Boolean(prevSelectedPath),
               playlistItems: pQueue.items,
               trigger,
               wasPlayingBeforeLoad,
@@ -1599,6 +1622,39 @@ export function WatchRoom() {
     },
     [loadSubtitlePath, loadVideoPath, pushNote],
   );
+
+  const handleCloseMedia = useCallback(async () => {
+    loadGenRef.current += 1;
+    loadInFlightRef.current = false;
+    autoLoadedPathRef.current = null;
+    usePlayerStore.getState().setEngineSurfaceVisible(false);
+    mpvLifecycleActiveRef.current = false;
+    mpvStartedRef.current = false;
+    mpvStartPromiseRef.current = null;
+    viewportTrackerRef.current.markInvalidated();
+
+    if (isDesktop()) {
+      await enqueueMpvLifecycle(async () => {
+        await mpvStop().catch(() => undefined);
+      });
+    }
+
+    useAppStore.getState().setSelectedFile(null, null);
+    usePlaylistStore.getState().clearPlaylist();
+    usePlaylistStore.getState().clearQueue();
+    usePlayerStore.getState().reset();
+    useIntroStore.getState().resetForVideo(null);
+    useSubtitleStore.getState().clearLoadedTrack();
+    useSubtitleStore.getState().clearSecondaryTrack();
+    useRatingStore.getState().close(false);
+    useSyncStore.getState().setLocalReady(false);
+    useSyncStore.getState().resetTimelineAlignment();
+
+    if (useSyncStore.getState().status.state === "connected") {
+      void syncSetReady(false).catch(() => undefined);
+      void syncSetFile({ name: "", durationSecs: 0 }).catch(() => undefined);
+    }
+  }, [enqueueMpvLifecycle]);
 
   const handleChooseFile = useCallback(
     async (append = false) => {
@@ -2646,17 +2702,6 @@ export function WatchRoom() {
             if (syncStore.status.state === "connected") {
               usePlayerStore.getState().setSpeed(tx.scale);
             }
-            const appNow = useAppStore.getState();
-            const playerNow = usePlayerStore.getState();
-            const effUser = resolveEffectiveUsername(syncStore.status, appNow.username);
-            const targetPeer = findAlignmentTargetPeer(syncStore.participants, effUser);
-            const pairKey = buildAlignmentPairKey(
-              appNow.selectedFileName,
-              playerNow.durationSecs,
-              targetPeer?.fileName,
-              targetPeer?.fileDuration,
-            );
-            saveSourceAlignment(pairKey, tx);
           }),
           onSyncRoomState(({ position, paused: roomPaused }) => {
             if (!active) return;
@@ -2713,6 +2758,7 @@ export function WatchRoom() {
               vote.avatarId,
               vote.score,
               localKey === vote.key ? currentFileName : null,
+              Boolean(vote.hearted),
             );
             if (localKey && localKey !== vote.key) {
               const peer = useSyncStore
@@ -2727,6 +2773,7 @@ export function WatchRoom() {
                   vote.avatarId,
                   vote.score,
                   currentFileName,
+                  Boolean(vote.hearted),
                 );
               }
             }
@@ -2778,6 +2825,12 @@ export function WatchRoom() {
             useChatStore
               .getState()
               .applyMessageEdit(edit.targetMsgId, edit.username, edit.text, { isSelf: false });
+          }),
+          onSyncChatDelete((del) => {
+            if (!active) return;
+            useChatStore
+              .getState()
+              .applyMessageDelete(del.targetMsgId, del.username, { isSelf: false });
           }),
           onSyncChatReact((react) => {
             if (!active) return;
@@ -2959,8 +3012,8 @@ export function WatchRoom() {
                         onClick: () => {
                           void joinVoiceSession().then((outcome) => {
                             if (outcome === "needsBtConfirm") {
-                              setSideTab("room");
-                              setPanelOpen(true);
+                              useVoiceStore.getState().setBtConfirmPending(true);
+                              setChatSidebarOpenSmoothRef.current(true);
                             }
                           });
                         },
@@ -3758,7 +3811,7 @@ export function WatchRoom() {
   const fileMismatch = usePartyFileMismatch();
 
   const handleOpenLocalMatch = useCallback(
-    async (candidate: LocalMatchCandidate, options?: { autoOpened?: boolean }) => {
+    async (candidate: LocalMatchCandidate, options?: { autoOpened?: boolean }): Promise<boolean> => {
       try {
         const existsList = await checkLocalFilesExist([candidate.path]);
         if (isDesktop() && !existsList[0]) {
@@ -3766,11 +3819,13 @@ export function WatchRoom() {
           if (!options?.autoOpened) {
             pushNote("warn", "That file was moved or deleted — refreshing local matches.");
           }
-          return;
+          return false;
         }
         await loadMediaInputs([candidate.path], { autoOpened: options?.autoOpened });
+        return true;
       } catch (err) {
         pushNote("error", formatUserError(err, "Could not open matched video."));
+        return false;
       }
     },
     [fileMismatch, loadMediaInputs, pushNote],
@@ -3846,14 +3901,19 @@ export function WatchRoom() {
       );
       void switchToPartyEpisode(autoOpenDecision.index, "follow");
     } else if (autoOpenDecision.action === "openLocalMatch") {
-      handledAutoOpenKeysRef.current.add(autoOpenDecision.autoOpenKey);
+      const { autoOpenKey } = autoOpenDecision;
+      handledAutoOpenKeysRef.current.add(autoOpenKey);
       pushNote(
         "info",
         `Opened “${autoOpenDecision.title}” automatically to sync with ${autoOpenDecision.leaderUsername}.`,
         4500,
         "party:auto-open",
       );
-      void handleOpenLocalMatch(autoOpenDecision.candidate, { autoOpened: true });
+      void handleOpenLocalMatch(autoOpenDecision.candidate, { autoOpened: true }).then((opened) => {
+        if (!opened) {
+          handledAutoOpenKeysRef.current.delete(autoOpenKey);
+        }
+      });
     }
   }, [autoOpenDecision, handleOpenLocalMatch, pushNote, switchToPartyEpisode, syncStatus.state]);
 
@@ -4209,6 +4269,22 @@ export function WatchRoom() {
     leaveRoom();
   };
 
+  const handleLeavePartyFromLounge = useCallback(() => {
+    const app = useAppStore.getState();
+    app.setHostOnlyRoom(false);
+    app.setRoomCode("");
+    useSyncStore.getState().reset();
+    useVoiceStore.getState().resetSession();
+    clearPartyChat();
+    clearReactions();
+    useSubtitleStore.getState().clearSharedSubtitles();
+    const noteStore = useNotificationStore.getState();
+    noteStore.dismissByTagPrefix(NOT_READY_TAG_PREFIX);
+    noteStore.dismissByTagPrefix(PEER_LEFT_TAG_PREFIX);
+    noteStore.dismissByTag("local-disconnect");
+    pushNote("info", "Left Watch Party — continuing solo playback.");
+  }, [pushNote]);
+
   const hasPrevEpisodeNow = playlistItems.length > 1 && playlistIndex > 0;
   const hasNextEpisodeNow =
     playlistItems.length > 1 && playlistIndex >= 0 && playlistIndex < playlistItems.length - 1;
@@ -4494,6 +4570,17 @@ export function WatchRoom() {
       icon: <AppPlusIcon size={14} />,
       onSelect: () => void handleAddToQueue(),
     },
+    ...(loaded || Boolean(selectedFilePath) || Boolean(selectedFileName) || hasFolderEpisodes
+      ? ([
+          { type: "divider", id: "sub-div-close-media" },
+          {
+            id: "sub-close-media",
+            label: hasFolderEpisodes ? "Close Series" : "Close Video",
+            icon: <AppCloseIcon size={14} />,
+            onSelect: () => void handleCloseMedia(),
+          },
+        ] satisfies ContextMenuEntry[])
+      : []),
   ];
 
   const episodesSubmenuEntries: ContextMenuEntry[] = [
@@ -4676,6 +4763,16 @@ export function WatchRoom() {
       icon: <AppFolderIcon size={14} />,
       children: mediaOpenSubmenuEntries,
     },
+    ...(loaded || Boolean(selectedFilePath) || Boolean(selectedFileName) || hasFolderEpisodes
+      ? ([
+          {
+            id: "close-media",
+            label: hasFolderEpisodes ? "Close Series" : "Close Video",
+            icon: <AppCloseIcon size={14} />,
+            onSelect: () => void handleCloseMedia(),
+          },
+        ] satisfies ContextMenuEntry[])
+      : []),
     ...(hasFolderEpisodes
       ? ([
           {
@@ -4759,19 +4856,10 @@ export function WatchRoom() {
               { type: "divider", id: "sub-div-party-lounge" },
               {
                 id: "party-lounge",
-                label: "Party Lounge & Source Sync…",
-                shortcut: "P",
-                icon: <PartyViewersIcon size={14} />,
-                onSelect: toggleOrFocusPartyLounge,
-              },
-              {
-                id: "open-chat",
-                label: "Party Chat…",
+                label: "Party Lounge",
                 shortcut: "C",
-                icon: <PlayerChatIcon size={14} />,
-                onSelect: () => {
-                  setChatSidebarOpenSmooth(true);
-                },
+                icon: <WatchPartyIcon bare size={14} />,
+                onSelect: toggleChatSidebar,
               },
               ...(reactionsEnabled
                 ? ([
@@ -4811,12 +4899,17 @@ export function WatchRoom() {
           const currentScore =
             rState.myScoreByKey[ratingKey] ??
             (mediaId ? rState.personalByMediaId[mediaId]?.score ?? null : null);
+          const currentHearted =
+            rState.myHeartByKey[ratingKey] ??
+            (mediaId ? Boolean(rState.personalByMediaId[mediaId]?.hearted) : false);
           return [
             {
               id: "rate-current-watch",
               label: hasFolderEpisodes ? "Rate Episode…" : "Rate This Video…",
-              badge: currentScore !== null ? `★ ${currentScore}` : undefined,
-              icon: (
+              badge: currentScore !== null ? `${currentHearted ? "♥" : "★"} ${currentScore}` : undefined,
+              icon: currentHearted ? (
+                <PlayerRatingHeartIcon size={14} active />
+              ) : (
                 <PlayerRatingStarIcon
                   size={14}
                   active={currentScore !== null}
@@ -4893,6 +4986,14 @@ export function WatchRoom() {
       }}
       onContextMenu={(e) => {
         if (isTextEntryElement(e.target)) return;
+        if (
+          e.target instanceof Element &&
+          e.target.closest('[data-docked-sidebar="true"], [data-sidebar-surface="true"]')
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         wakeChrome();
@@ -5122,11 +5223,14 @@ export function WatchRoom() {
           mismatch={visibleFileMismatch}
           localMatches={fileMismatch.localMatches}
           searchingLocalMatches={fileMismatch.searchingLocalMatches}
+          partyAutoOpenMedia={partyAutoOpenMedia}
           showWindowBar={showWindowBar}
           onChooseFile={() => void handleChooseFile()}
           onChooseFolder={() => void handleChooseSeasonFolder()}
           onSwitchEpisode={(idx) => void switchToPartyEpisode(idx)}
           onOpenLocalMatch={(cand) => void handleOpenLocalMatch(cand)}
+          onRescanLocalMatches={fileMismatch.refreshLocalMatches}
+          onEnableAutoOpen={() => setPartyAutoOpenMedia("auto")}
           onMatchFps={(scale, label) => {
             void applyTimelineTransform(
               { offsetSecs: timelineOffsetSecs, scale },
@@ -5281,7 +5385,7 @@ export function WatchRoom() {
                   : "anim-tab-in"
               }
             >
-              {popover.value.tab === "room" && (
+              {popover.value.tab === "room" && !roomCode && (
                 <RoomPanel
                   onClose={() => setPanelOpen(false)}
                   onChooseFile={() => void handleChooseFile()}
@@ -5327,7 +5431,7 @@ export function WatchRoom() {
         onNextEpisode={handleOutroNextEpisode}
       />
 
-      <RatingOverlay popoverOpen={popover.mounted} />
+      <RatingOverlay popoverOpen={popover.mounted} contextMenuOpen={Boolean(contextMenu)} />
 
       <StageSpeakerOverlay
         enabled={
@@ -5423,6 +5527,7 @@ export function WatchRoom() {
           width={effectiveChatWidth}
           topChromeOffset={!isFullscreen}
           onClose={() => setChatSidebarOpenSmooth(false)}
+          onLeaveRoom={handleLeavePartyFromLounge}
           onSeekToTimestamp={handleSeekToChatTimestamp}
           onResizingChange={setChatResizing}
           onDockTransitionEnd={() => finishChatLayoutTransition()}

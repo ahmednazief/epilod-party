@@ -683,6 +683,7 @@ test("Non-context menus omit unnecessary separating strokes while right-click Co
     "src/components/PlaybackPanel.tsx",
     "src/components/SubtitlePanel.tsx",
     "src/components/RoomPanel.tsx",
+    "src/components/PartyViewersStrip.tsx",
     "src/components/EpisodesPanel.tsx",
     "src/components/ReactionPopover.tsx",
     "src/components/SettingsModal.tsx",
@@ -928,9 +929,9 @@ test("TransportBar party avatar dock aligns concentrically with custom chevron a
   const iconsSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/ui/PlayerIcons.tsx"), "utf8");
   const watchSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
 
-  // Users pill aligns avatar concentrically (pl-1 + 1px border - 2px ring = 3px margin) and displays custom chevron arrow
-  assert.match(transportSrc, /!hideParticipants && visiblePeers\.length > 0[\s\S]*?pl-\[5px\] pr-2\.5 gap-2/);
-  assert.match(transportSrc, /<PlayerPartyChevronIcon\s+open=\{activeTab === "room"\}/);
+  // Users pill aligns avatar concentrically (pl-[5px] pr-2.5) inside the unified Party Lounge pill
+  assert.match(transportSrc, /showInlineAvatars[\s\S]*?pl-\[5px\] pr-2\.5/);
+  assert.match(transportSrc, /data-capsule-anchor="chat"[\s\S]*?<PlayerChatIcon/);
   assert.equal(iconsSrc.includes("export function PlayerPartyChevronIcon"), true);
   assert.equal(transportSrc.includes("ep-reaction-icon-btn"), true);
   assert.equal(transportSrc.includes("ep-orb-reaction"), false);
@@ -981,7 +982,7 @@ test("SubtitlePanel renders Font Family and Text Encoding as inline Liquid Glass
   );
 });
 
-test("TransportBar party pill stays stationary without press scale or layer-promotion shift", () => {
+test("TransportBar unified Party Lounge pill stays stationary without press scale or layer-promotion shift", () => {
   const transportSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
@@ -993,12 +994,16 @@ test("TransportBar party pill stays stationary without press scale or layer-prom
     /data-capsule-anchor="room"[\s\S]*?ep-bar-pill ep-party-pill[\s\S]*?activeTab === "room"\s*\?\s*"ep-droplet-indicator text-white font-semibold"/,
   );
   assert.match(
-    globalsCss,
-    /\.ep-bar-pill\.ep-party-pill:active:not\(:disabled\)\s*\{[^}]*transform:\s*none;/,
+    transportSrc,
+    /data-capsule-anchor="chat"[\s\S]*?ep-bar-pill ep-party-pill[\s\S]*?chatOpen\s*\?\s*"text-white font-semibold"/,
   );
   assert.match(
     globalsCss,
-    /\.ep-bar-pill\.ep-party-pill\.ep-droplet-indicator\s*\{[^}]*will-change:\s*auto;/,
+    /\.ep-bar-pill\.ep-party-pill:active:not\(:disabled\)\s*\{[^}]*transform:\s*scale\(0\.94\);/,
+  );
+  assert.match(
+    globalsCss,
+    /\.ep-bar-pill\.ep-party-pill\s*\{[^}]*will-change:\s*auto;/,
   );
 });
 
@@ -1180,7 +1185,7 @@ test("TransportBar, PlaybackPanel, SkipIntroOverlay, and WatchRoom adapt cleanly
   assert.match(watchSrc, /data-stage-container="true"/);
 });
 
-test("Default play bar is full-width and TransportBar renders separate circular chat and reactions pills after users", () => {
+test("Default play bar is full-width and TransportBar merges avatars into the Party Lounge pill followed by reactions", () => {
   const appStoreSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/store/useAppStore.ts"),
     "utf8",
@@ -1194,11 +1199,9 @@ test("Default play bar is full-width and TransportBar renders separate circular 
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  const roomIdx = transportSrc.indexOf('data-capsule-anchor="room"');
   const chatIdx = transportSrc.indexOf('data-capsule-anchor="chat"');
   const reactionsIdx = transportSrc.indexOf('data-capsule-anchor="reactions"');
-  assert.ok(roomIdx !== -1 && chatIdx > roomIdx, "Chat pill should follow the party/users pill");
-  assert.ok(reactionsIdx > chatIdx, "Reactions circular pill should follow Chat circular pill");
+  assert.ok(chatIdx !== -1 && reactionsIdx > chatIdx, "Reactions circular pill should follow unified Party Lounge pill");
   assert.equal(transportSrc.includes("ep-party-social-pill"), false);
 });
 

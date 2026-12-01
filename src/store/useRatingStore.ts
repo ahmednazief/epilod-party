@@ -10,6 +10,7 @@ import {
 
 export interface PersonalEpisodeRating {
   score: number;
+  hearted?: boolean;
   updatedAt: number;
 }
 
@@ -27,6 +28,7 @@ function loadPersonalRatings(): Record<string, PersonalEpisodeRating> {
     if (typeof rec.score !== "number" || !Number.isFinite(rec.score)) continue;
     out[k] = {
       score: normalizeRatingScore(rec.score),
+      hearted: Boolean(rec.hearted),
       updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     };
   }
@@ -52,6 +54,7 @@ function loadPartyRatings(): Record<string, PartyEpisodeRatingSummary> {
         username: e.username.trim() || "Peer",
         avatarId: typeof e.avatarId === "string" ? e.avatarId : undefined,
         score: normalizeRatingScore(e.score),
+        hearted: Boolean(e.hearted),
         updatedAt: typeof e.updatedAt === "number" && Number.isFinite(e.updatedAt) ? e.updatedAt : 0,
       });
     }
@@ -87,6 +90,7 @@ interface RatingState {
   dismissedKeys: Record<string, true>;
   votesByKey: Record<string, Record<string, RatingVoteEntry>>;
   myScoreByKey: Record<string, number>;
+  myHeartByKey: Record<string, boolean>;
   mediaIdByKey: Record<string, string>;
   personalByMediaId: Record<string, PersonalEpisodeRating>;
   partyByMediaId: Record<string, PartyEpisodeRatingSummary>;
@@ -105,6 +109,7 @@ interface RatingState {
     avatarId: string | undefined,
     score: number,
     fileName?: string | null,
+    hearted?: boolean,
   ) => void;
   receivePeerVote: (
     key: string,
@@ -112,6 +117,7 @@ interface RatingState {
     avatarId: string | undefined,
     score: number,
     fileName?: string | null,
+    hearted?: boolean,
   ) => void;
   replacePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
   mergePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
@@ -133,6 +139,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   dismissedKeys: {},
   votesByKey: {},
   myScoreByKey: {},
+  myHeartByKey: {},
   mediaIdByKey: {},
   personalByMediaId: loadPersonalRatings(),
   partyByMediaId: loadPartyRatings(),
@@ -167,8 +174,10 @@ export const useRatingStore = create<RatingState>((set, get) => ({
     }
 
     let nextMyScore = state.myScoreByKey[key];
+    let nextMyHeart = state.myHeartByKey[key];
     if (nextMyScore == null && savedPersonal) {
       nextMyScore = savedPersonal.score;
+      nextMyHeart = Boolean(savedPersonal.hearted);
       if (localIdentity?.username) {
         const voterKey = normalizeVoterKey(localIdentity.username);
         if (!nextVotes[voterKey]) {
@@ -178,6 +187,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
               username: localIdentity.username.trim() || "You",
               avatarId: localIdentity.avatarId,
               score: savedPersonal.score,
+              hearted: Boolean(savedPersonal.hearted),
               updatedAt: savedPersonal.updatedAt || Date.now(),
             },
           };
@@ -198,6 +208,8 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       mediaIdByKey: mediaId ? { ...s.mediaIdByKey, [key]: mediaId } : s.mediaIdByKey,
       myScoreByKey:
         nextMyScore != null ? { ...s.myScoreByKey, [key]: nextMyScore } : s.myScoreByKey,
+      myHeartByKey:
+        nextMyHeart != null ? { ...s.myHeartByKey, [key]: nextMyHeart } : s.myHeartByKey,
       votesByKey:
         Object.keys(nextVotes).length > 0
           ? { ...s.votesByKey, [key]: nextVotes }
@@ -215,19 +227,25 @@ export const useRatingStore = create<RatingState>((set, get) => ({
     });
   },
 
-  castLocalVote: (key, username, avatarId, score, fileName) => {
+  castLocalVote: (key, username, avatarId, score, fileName, hearted) => {
     const cleanScore = normalizeRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
     set((s) => {
       const mediaId = buildEpisodeRatingId(fileName) ?? s.mediaIdByKey[key] ?? null;
       const existing = s.votesByKey[key] ?? {};
+      const nextHearted =
+        hearted !== undefined
+          ? Boolean(hearted)
+          : (s.myHeartByKey[key] ??
+            (mediaId ? Boolean(s.personalByMediaId[mediaId]?.hearted) : false));
       const updatedVotes: Record<string, RatingVoteEntry> = {
         ...existing,
         [voterKey]: {
           username: username.trim() || "You",
           avatarId,
           score: cleanScore,
+          hearted: nextHearted,
           updatedAt: now,
         },
       };
@@ -236,7 +254,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       if (mediaId) {
         nextPersonal = {
           ...s.personalByMediaId,
-          [mediaId]: { score: cleanScore, updatedAt: now },
+          [mediaId]: { score: cleanScore, hearted: nextHearted, updatedAt: now },
         };
         saveJson(PERSONAL_RATINGS_STORAGE_KEY, nextPersonal);
 
@@ -256,6 +274,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       }
       return {
         myScoreByKey: { ...s.myScoreByKey, [key]: cleanScore },
+        myHeartByKey: { ...s.myHeartByKey, [key]: nextHearted },
         mediaIdByKey: mediaId ? { ...s.mediaIdByKey, [key]: mediaId } : s.mediaIdByKey,
         personalByMediaId: nextPersonal,
         partyByMediaId: nextParty,
@@ -267,7 +286,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
     });
   },
 
-  receivePeerVote: (key, username, avatarId, score, fileName) => {
+  receivePeerVote: (key, username, avatarId, score, fileName, hearted = false) => {
     const cleanScore = normalizeRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
@@ -280,6 +299,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
           username: username.trim() || "Peer",
           avatarId,
           score: cleanScore,
+          hearted: Boolean(hearted),
           updatedAt: now,
         },
       };
@@ -360,6 +380,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       dismissedKeys: {},
       votesByKey: {},
       myScoreByKey: {},
+      myHeartByKey: {},
       mediaIdByKey: {},
     }),
 }));

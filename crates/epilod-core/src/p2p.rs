@@ -397,6 +397,7 @@ pub struct RatingVotePacket {
     pub key: String,
     pub score: f32,
     pub avatar_id: String,
+    pub hearted: bool,
 }
 
 pub fn normalize_rating_score(raw: f32) -> Option<f32> {
@@ -435,7 +436,10 @@ pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
         return None;
     }
     let mut raw = Vec::with_capacity(4 + key_bytes.len() + avatar_bytes.len());
-    if x2.is_multiple_of(2) {
+    if packet.hearted {
+        raw.push(3u8); // v3: score (2x) + hearted flag
+        raw.push(x2);
+    } else if x2.is_multiple_of(2) {
         raw.push(1u8); // v1: whole-number 1..=10 (backwards-compatible)
         raw.push(x2 / 2);
     } else {
@@ -459,20 +463,27 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
     if bytes.len() < 5 {
         return None;
     }
-    let score = match bytes[0] {
+    let (score, hearted) = match bytes[0] {
         1 => {
             let s = bytes[1];
             if !(1..=10).contains(&s) {
                 return None;
             }
-            s as f32
+            (s as f32, false)
         }
         2 => {
             let x2 = bytes[1];
             if !(2..=20).contains(&x2) {
                 return None;
             }
-            (x2 as f32) * 0.5
+            ((x2 as f32) * 0.5, false)
+        }
+        3 => {
+            let x2 = bytes[1];
+            if !(2..=20).contains(&x2) {
+                return None;
+            }
+            ((x2 as f32) * 0.5, true)
         }
         _ => return None,
     };
@@ -495,6 +506,7 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
         key,
         score,
         avatar_id,
+        hearted,
     })
 }
 
@@ -2444,16 +2456,27 @@ mod tests {
             key: "ep_s01e04_abc123".to_string(),
             score: 9.0,
             avatar_id: "fox".to_string(),
+            hearted: false,
         };
         let encoded = encode_epv_rating(&pkt).expect("encode");
         assert!(encoded.starts_with(EP_RATING_CHAT_PREFIX));
         assert_eq!(decode_epv_rating(&encoded), Some(pkt));
+
+        let hearted_pkt = RatingVotePacket {
+            key: "ep_s01e04_abc123".to_string(),
+            score: 10.0,
+            avatar_id: "fox".to_string(),
+            hearted: true,
+        };
+        let encoded_heart = encode_epv_rating(&hearted_pkt).expect("encode heart");
+        assert_eq!(decode_epv_rating(&encoded_heart), Some(hearted_pkt));
 
         for half in [6.5f32, 7.5f32, 1.5f32, 9.5f32] {
             let half_pkt = RatingVotePacket {
                 key: "ep_s01e05_half".to_string(),
                 score: half,
                 avatar_id: "luna".to_string(),
+                hearted: false,
             };
             let enc = encode_epv_rating(&half_pkt).expect("encode half");
             assert_eq!(decode_epv_rating(&enc), Some(half_pkt));
@@ -2463,12 +2486,14 @@ mod tests {
             key: "k1".to_string(),
             score: 0.0,
             avatar_id: "fox".to_string(),
+            hearted: false,
         })
         .is_none());
         assert!(encode_epv_rating(&RatingVotePacket {
             key: "k1".to_string(),
             score: 11.0,
             avatar_id: "fox".to_string(),
+            hearted: false,
         })
         .is_none());
         let bad_ver = format!(

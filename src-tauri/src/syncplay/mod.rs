@@ -3,7 +3,9 @@
 use crate::mpv::MpvController;
 use crate::p2p::{P2pAutoAlignment, P2pControlCmd, P2pLocalMedia, P2pSessionHandle};
 use crate::voice::VoiceController;
-use epilod_core::matching::{analyze_files, FileIdentity, FileMatchStatus, SourceRelation};
+use epilod_core::matching::{
+    analyze_files, has_explicit_media_conflict, FileIdentity, FileMatchStatus, SourceRelation,
+};
 use epilod_core::mpv_ipc::{set_pause_cmd, set_speed_cmd};
 use epilod_core::p2p::{
     decode_ep2_avatar, decode_epcr_chat_react, decode_epp_poll_create, decode_epq_poll_vote,
@@ -114,6 +116,7 @@ pub enum SyncCommand {
         key: String,
         score: f32,
         avatar_id: String,
+        hearted: bool,
     },
     SendChat {
         id: String,
@@ -124,6 +127,9 @@ pub enum SyncCommand {
     SendChatEdit {
         target_msg_id: String,
         text: String,
+    },
+    SendChatDelete {
+        target_msg_id: String,
     },
     SendChatReact {
         target_msg_id: String,
@@ -245,8 +251,14 @@ struct SyncRuntime {
     config: SyncSessionConfig,
 }
 
-#[derive(Default)]
+fn generate_client_id() -> String {
+    let mut bytes = [0u8; 16];
+    epilod_core::p2p::fill_random_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub struct SyncController {
+    client_id: String,
     runtime: Mutex<Option<SyncRuntime>>,
     local_file: Arc<Mutex<Option<LocalFileMeta>>>,
     local_media_path: Arc<Mutex<Option<PathBuf>>>,
@@ -258,6 +270,25 @@ pub struct SyncController {
     network_opts: Arc<Mutex<LocalPathOptions>>,
     persisted_host: Arc<Mutex<Option<PersistedHostAuthority>>>,
     voice: Arc<Mutex<Option<Arc<VoiceController>>>>,
+}
+
+impl Default for SyncController {
+    fn default() -> Self {
+        Self {
+            client_id: generate_client_id(),
+            runtime: Mutex::new(None),
+            local_file: Arc::new(Mutex::new(None)),
+            local_media_path: Arc::new(Mutex::new(None)),
+            local_ready: Arc::new(Mutex::new(false)),
+            timeline_transform: Arc::new(Mutex::new(TimelineTransform::default())),
+            timeline_segments: Arc::new(Mutex::new(Vec::new())),
+            has_user_alignment: Arc::new(Mutex::new(false)),
+            align_mode: Arc::new(Mutex::new(false)),
+            network_opts: Arc::new(Mutex::new(LocalPathOptions::default())),
+            persisted_host: Arc::new(Mutex::new(None)),
+            voice: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 impl SyncController {
@@ -313,6 +344,7 @@ impl SyncController {
                 local_is_admin: false,
                 host_username: host_only.then(|| username.clone()),
                 admin_usernames: Vec::new(),
+                session_elapsed_ms: None,
             },
         );
         let _ = app.emit(
@@ -339,6 +371,7 @@ impl SyncController {
         let align_mode = Arc::clone(&self.align_mode);
         let persisted_host = Arc::clone(&self.persisted_host);
         let voice = Arc::clone(&self.voice);
+        let client_id = self.client_id.clone();
 
         let task = tokio::spawn(async move {
             if is_cloud_ws_endpoint(&valid_endpoint) {
@@ -347,6 +380,7 @@ impl SyncController {
                     mpv,
                     valid_endpoint,
                     username,
+                    client_id,
                     wire_room,
                     shared_wire_room,
                     initial_six_digit,
@@ -467,6 +501,7 @@ impl SyncController {
         let align_mode = Arc::clone(&self.align_mode);
         let persisted_host = Arc::clone(&self.persisted_host);
         let voice = Arc::clone(&self.voice);
+        let client_id = self.client_id.clone();
         let task = tokio::spawn(async move {
             if is_cloud_ws_endpoint(&endpoint) {
                 crate::cloud_sync::run_cloud_sync_loop(
@@ -474,6 +509,7 @@ impl SyncController {
                     mpv,
                     endpoint,
                     username,
+                    client_id,
                     wire_room,
                     shared_wire_room,
                     None,
@@ -776,11 +812,12 @@ impl SyncController {
         });
     }
 
-    pub fn send_rating_vote(&self, key: String, score: f32, avatar_id: String) {
+    pub fn send_rating_vote(&self, key: String, score: f32, avatar_id: String, hearted: bool) {
         self.try_send(SyncCommand::SendRatingVote {
             key,
             score,
             avatar_id,
+            hearted,
         });
     }
 
@@ -804,6 +841,10 @@ impl SyncController {
             target_msg_id,
             text,
         });
+    }
+
+    pub fn send_chat_delete(&self, target_msg_id: String) {
+        self.try_send(SyncCommand::SendChatDelete { target_msg_id });
     }
 
     pub fn send_chat_react(&self, target_msg_id: String, emoji: String) {
@@ -1285,6 +1326,27 @@ pub(crate) fn build_peer_file_identity(pf: &epilod_core::syncplay::WireFileInfo)
     }
 }
 
+pub(crate) fn is_peer_file_compatible_for_sync(
+    local_id: Option<&FileIdentity>,
+    pf: &epilod_core::syncplay::WireFileInfo,
+) -> bool {
+    let Some(li) = local_id else {
+        return false;
+    };
+    let peer_id = build_peer_file_identity(pf);
+    let cmp = analyze_files(Some(li), Some(&peer_id));
+    if matches!(
+        cmp.status,
+        FileMatchStatus::Matched | FileMatchStatus::SameLengthDifferentEncode
+    ) || (cmp.status == FileMatchStatus::DurationMismatch
+        && cmp.source_relation != SourceRelation::DifferentMedia)
+    {
+        return true;
+    }
+    let both_durations_known = li.duration_secs.is_some() && peer_id.duration_secs.is_some();
+    !both_durations_known && !has_explicit_media_conflict(li, &peer_id)
+}
+
 fn is_peer_compatible_for_sync(
     local_id: Option<&FileIdentity>,
     peer: &RoomParticipantUpdate,
@@ -1292,13 +1354,7 @@ fn is_peer_compatible_for_sync(
     let Some(pf) = peer.file.as_ref() else {
         return false;
     };
-    let peer_id = build_peer_file_identity(pf);
-    let cmp = analyze_files(local_id, Some(&peer_id));
-    matches!(
-        cmp.status,
-        FileMatchStatus::Matched | FileMatchStatus::SameLengthDifferentEncode
-    ) || (cmp.status == FileMatchStatus::DurationMismatch
-        && cmp.source_relation != SourceRelation::DifferentMedia)
+    is_peer_file_compatible_for_sync(local_id, pf)
 }
 
 fn summarize_peer_compatibility(
@@ -2256,6 +2312,7 @@ where
                                         "avatarId": pkt.avatar_id,
                                         "key": pkt.key,
                                         "score": pkt.score,
+                                        "hearted": pkt.hearted,
                                         "via": "syncplay",
                                     }),
                                 );
@@ -3053,6 +3110,7 @@ where
                         key,
                         score,
                         avatar_id,
+                        hearted,
                     } => {
                         let has_other_peer = participants
                             .values()
@@ -3062,6 +3120,7 @@ where
                                 key,
                                 score,
                                 avatar_id,
+                                hearted,
                             }) {
                                 if pending_ept_lines.len() < 48 {
                                     pending_ept_lines.push_back(line);
@@ -3099,6 +3158,14 @@ where
                                 target_msg_id,
                                 text,
                             });
+                        }
+                    }
+                    SyncCommand::SendChatDelete { target_msg_id } => {
+                        let has_other_peer = participants
+                            .values()
+                            .any(|p| !p.username.eq_ignore_ascii_case(&active_username));
+                        if connected_emitted && has_other_peer {
+                            p2p.try_send(P2pControlCmd::SendChatDelete { target_msg_id });
                         }
                     }
                     SyncCommand::SendChatReact {

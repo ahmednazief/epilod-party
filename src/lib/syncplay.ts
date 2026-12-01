@@ -55,6 +55,7 @@ export interface RoomControlState {
   localIsAdmin: boolean;
   hostUsername: string | null;
   adminUsernames: string[];
+  sessionElapsedMs?: number;
 }
 
 export type ControlNoticeKind =
@@ -120,6 +121,12 @@ export interface ChatEditEventPayload {
   targetMsgId: string;
   username: string;
   text: string;
+  via: "p2p" | "p2pRelay" | "syncplay";
+}
+
+export interface ChatDeleteEventPayload {
+  targetMsgId: string;
+  username: string;
   via: "p2p" | "p2pRelay" | "syncplay";
 }
 
@@ -367,6 +374,10 @@ export async function syncSendChatEdit(targetMsgId: string, text: string): Promi
   await safeInvoke("sync_send_chat_edit", { targetMsgId, text });
 }
 
+export async function syncSendChatDelete(targetMsgId: string): Promise<void> {
+  await safeInvoke("sync_send_chat_delete", { targetMsgId });
+}
+
 export async function syncSendChatReact(targetMsgId: string, emoji: string): Promise<void> {
   await safeInvoke("sync_send_chat_react", { targetMsgId, emoji });
 }
@@ -572,6 +583,13 @@ export async function onSyncChatEdit(
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
   return listen<ChatEditEventPayload>("sync://chat-edit", (e) => cb(e.payload));
+}
+
+export async function onSyncChatDelete(
+  cb: (del: ChatDeleteEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<ChatDeleteEventPayload>("sync://chat-delete", (e) => cb(e.payload));
 }
 
 export async function onSyncChatReact(

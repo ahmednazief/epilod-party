@@ -181,6 +181,7 @@ interface SavedAlignmentEntry {
   offsetSecs: number;
   scale: number;
   updatedAt: number;
+  manual?: boolean;
 }
 
 export function buildAlignmentPairKey(
@@ -227,7 +228,7 @@ export function loadSavedSourceAlignment(pairKey: string | null): TimelineTransf
   if (!pairKey) return null;
   const map = readAlignmentMap();
   const entry = map[pairKey];
-  if (!entry) return null;
+  if (!entry || entry.manual !== true) return null;
   const clean = sanitizeTimelineTransform(entry);
   if (isIdentityTransform(clean)) return null;
   return clean;
@@ -248,6 +249,7 @@ export function saveSourceAlignment(pairKey: string | null, tx: TimelineTransfor
     offsetSecs: clean.offsetSecs,
     scale: clean.scale,
     updatedAt: Date.now(),
+    manual: true,
   };
   const keys = Object.keys(map);
   if (keys.length > MAX_SAVED_ALIGNMENTS) {

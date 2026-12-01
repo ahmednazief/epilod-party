@@ -389,3 +389,72 @@ test("mpv IPC, SyncStateMachine, and WatchRoom uphold auto-next loading and sync
   assert.equal(watchRoomSrc.includes("resolveFollowPartyEpisode"), true);
   assert.equal(watchRoomSrc.includes("switchToPartyEpisode(decision.targetIndex"), true);
 });
+
+test("resolveEpisodeLoadSyncPlan never resets room to 0:00 when joining with 720 vs 1080, different cut, or hashed filenames", async () => {
+  const { autoNext, playlist } = await loadBundle();
+
+  // Bare 720 vs 1080 without trailing 'p' and Extended vs Theatrical cuts
+  assert.equal(
+    autoNext.peerMatchesTargetEpisode("Inception 2010 1080.mkv", "Inception 2010 720.mp4"),
+    true,
+  );
+  assert.equal(
+    autoNext.peerMatchesTargetEpisode(
+      "Gladiator.Extended.1080p.BluRay.mkv",
+      "Gladiator.Theatrical.720p.WEBRip.mp4",
+    ),
+    true,
+  );
+
+  // Privacy-hashed different encode (hash("Movie.1080p.mkv") !== hash("Movie.720p.mkv"))
+  const hashedPeerPlan = autoNext.resolveEpisodeLoadSyncPlan({
+    roomCode: "123456",
+    syncConnected: true,
+    syncReconnectingOrError: false,
+    lockedForLocalUser: false,
+    participants: [
+      peer({
+        username: "Host",
+        fileName: playlist.hashFilenameForMatch("Movie.2024.1080p.mkv"),
+        fileDuration: 6200,
+        position: 1450,
+        isReady: true,
+      }),
+    ],
+    localUsername: "Guest",
+    targetFileName: "Movie.2024.720p.mp4",
+    targetDurationSecs: 6201.2,
+    hadPreviousFile: false,
+    trigger: "manual",
+    wasPlayingBeforeLoad: false,
+  });
+  assert.equal(hashedPeerPlan.compatiblePeerCount, 1);
+  assert.equal(hashedPeerPlan.shouldResetRoomToZero, false);
+  assert.equal(hashedPeerPlan.shouldSendPauseToRoom, false);
+
+  // First-time load in room before duration finishes probing still defers to live room unless episode conflicts
+  const firstJoinBeforeDuration = autoNext.resolveEpisodeLoadSyncPlan({
+    roomCode: "123456",
+    syncConnected: true,
+    syncReconnectingOrError: false,
+    lockedForLocalUser: false,
+    participants: [
+      peer({
+        username: "Host",
+        fileName: "arabic_release_1080.mp4",
+        fileDuration: 5400,
+        position: 900,
+        isReady: true,
+      }),
+    ],
+    localUsername: "Guest",
+    targetFileName: "english_release_720.mkv",
+    targetDurationSecs: 0,
+    hadPreviousFile: false,
+    trigger: "manual",
+    wasPlayingBeforeLoad: false,
+  });
+  assert.equal(firstJoinBeforeDuration.compatiblePeerCount, 1);
+  assert.equal(firstJoinBeforeDuration.shouldResetRoomToZero, false);
+  assert.equal(firstJoinBeforeDuration.shouldSendPauseToRoom, false);
+});

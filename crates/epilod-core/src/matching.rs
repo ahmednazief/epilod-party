@@ -230,6 +230,11 @@ pub fn normalize_media_identity(raw_name: &str) -> NormalizedMediaIdentity {
     for (i, tok) in raw_tokens.iter().enumerate() {
         let next_tok = raw_tokens.get(i + 1).map(String::as_str);
         if RELEASE_TAIL_TOKENS.contains(&tok.as_str())
+            || (i >= 1
+                && matches!(
+                    tok.as_str(),
+                    "2160" | "1440" | "1080" | "720" | "576" | "480" | "360"
+                ))
             || is_episode_marker_token(tok, next_tok, episode)
             || ((tok == "episode" || tok == "ep" || tok == "season")
                 && next_tok.is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())))
@@ -304,6 +309,15 @@ fn titles_compatible(a: &NormalizedMediaIdentity, b: &NormalizedMediaIdentity) -
     }
 
     (false, false)
+}
+
+pub fn has_explicit_media_conflict(local: &FileIdentity, peer: &FileIdentity) -> bool {
+    if local.is_hashed || peer.is_hashed {
+        return false;
+    }
+    let nl = normalize_media_identity(&local.name);
+    let np = normalize_media_identity(&peer.name);
+    titles_compatible(&nl, &np).1
 }
 
 pub(crate) fn detect_fps_suggestion(local_dur: f64, peer_dur: f64) -> Option<(f64, &'static str)> {

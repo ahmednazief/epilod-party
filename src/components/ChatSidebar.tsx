@@ -18,13 +18,13 @@ import {
   formatMediaTimestamp,
   isPureEmojiMessage,
   MAX_CHAT_MESSAGE_CHARS,
-  MESSAGE_QUICK_REACTIONS,
   notifyPartyChatSeen,
   notifyPartyChatTyping,
   parseChatTokens,
   requestPartyChatImage,
   resetTypingThrottle,
   resolvePeerNameTint,
+  sendPartyChatDelete,
   sendPartyChatEdit,
   sendPartyChatImage,
   retryPartyChatMessage,
@@ -43,12 +43,28 @@ import {
   type EmojiCategory,
 } from "../lib/reactions";
 import { formatInviteLink, formatRoomCodeClipboardText } from "../lib/inviteLinks";
-import { syncSendPollCreate, syncSendPollVote } from "../lib/syncplay";
+import {
+  findMatchingFpsPreset,
+  formatSignedOffset,
+  FPS_PRESETS,
+  isIdentityTransform,
+} from "../lib/sourceAlignment";
+import { syncReconnect, syncSendPollCreate, syncSendPollVote } from "../lib/syncplay";
+import {
+  applyTimelineTransform,
+  nudgeTimelineOffset,
+  resetTimelineAlignment,
+  runP2pAutoAlign,
+  setSceneAlignMode,
+} from "../lib/timelineActions";
 import { playSoundCue } from "../lib/soundEffects";
+import { isTextEntryElement } from "../lib/shortcuts";
 import { resolveEffectiveUsername } from "../lib/syncController";
+import { toggleVoiceSession } from "../lib/voiceActions";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
 import {
+  canEditChatMessage,
   MAX_CHAT_SIDEBAR_WIDTH,
   MIN_CHAT_SIDEBAR_WIDTH,
   useChatStore,
@@ -59,15 +75,20 @@ import { usePollStore } from "../store/usePollStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { ChatVoiceStrip } from "./ChatVoiceStrip";
+import { RoomAlignReadout, SecondAnchorButton } from "./PartyLoungeShared";
+import { PartyViewersStrip } from "./PartyViewersStrip";
 import { formatRoomCodeDisplay } from "./HomeScreen";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import {
   AppChevronIcon,
   AppCloseIcon,
   AppPlusIcon,
+  AppResetIcon,
   AppSearchIcon,
+  AppSlidersIcon,
   AppVoiceIcon,
 } from "./ui/AppIcons";
+import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { WatchPartyIcon } from "./ui/LobbyIcons";
@@ -80,7 +101,10 @@ import {
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 import {
   EphemeralTimerRing,
+  PartyAlignSceneIcon,
   PartyCopyIcon,
+  PartyFpsMatchIcon,
+  PartyLeaveIcon,
   PartyLinkIcon,
   PlayerCameraSnapIcon,
   PlayerChatIcon,
@@ -92,6 +116,8 @@ import {
   PlayerMoreIcon,
   PlayerPlayIcon,
   PlayerReplyIcon,
+  PlayerResyncIcon,
+  PlayerTrashIcon,
   PlayerSendIcon,
   PlayerSmileIcon,
 } from "./ui/PlayerIcons";
@@ -104,6 +130,7 @@ interface ChatSidebarProps {
   topChromeOffset: boolean;
   roomPanelOpen?: boolean;
   onClose: () => void;
+  onLeaveRoom?: () => void;
   onSeekToTimestamp: (secs: number) => void;
   onResizingChange?: (resizing: boolean) => void;
   onDockTransitionEnd?: () => void;
@@ -139,12 +166,74 @@ function getBubbleRadiusClass(
   }
 }
 
+function MessageReactionBadge({
+  entries,
+  isSelf,
+  isJumboEmoji,
+  hideParticipants,
+  onToggle,
+}: {
+  entries: Array<[string, string[]]>;
+  isSelf: boolean;
+  isJumboEmoji: boolean;
+  hideParticipants: boolean;
+  onToggle: (emoji: string) => void;
+}) {
+  const presence = usePresencePayload(entries.length > 0 ? entries : null, 160);
+  if (!presence.mounted || !presence.value) return null;
+
+  const activeEntries = presence.value;
+  const totalReactions = activeEntries.reduce((sum, [, users]) => sum + users.length, 0);
+
+  return (
+    <div
+      className={`relative z-10 flex items-center ${
+        isJumboEmoji ? "mt-0.5 px-1" : "-mt-2.5 mx-2.5"
+      } ${isSelf ? "justify-end" : "justify-start"}`}
+    >
+      <div
+        data-self={isSelf ? "true" : "false"}
+        className={`ep-chat-reaction-badge inline-flex items-center gap-0.5 h-[22px] min-w-[22px] px-1.5 rounded-full num ${
+          presence.exiting ? "ep-chat-react-out pointer-events-none" : "ep-chat-react-pop"
+        } ${isSelf ? "origin-top-right" : "origin-top-left"}`}
+      >
+        {activeEntries.map(([emoji, users]) => (
+          <GlassHoverTip
+            key={emoji}
+            label={hideParticipants ? `${users.length} reacted` : users.join(", ")}
+            placement="top"
+          >
+            <button
+              type="button"
+              onClick={() => onToggle(emoji)}
+              aria-label={
+                hideParticipants
+                  ? `${emoji} reaction (${users.length})`
+                  : `${emoji} reacted by ${users.join(", ")}`
+              }
+              className="ep-chat-react-emoji-in inline-flex items-center justify-center h-[18px] min-w-[18px] rounded-full text-[12px] leading-none cursor-pointer"
+            >
+              {emoji}
+            </button>
+          </GlassHoverTip>
+        ))}
+        {totalReactions > 1 && (
+          <span className="ep-chat-react-count-in text-[11px] font-medium text-white/85 leading-none px-0.5">
+            {totalReactions}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const ChatSidebar = memo(function ChatSidebar({
   docked,
   exiting,
   width,
   topChromeOffset,
   onClose,
+  onLeaveRoom,
   onSeekToTimestamp,
   onResizingChange,
   onDockTransitionEnd,
@@ -170,6 +259,9 @@ export const ChatSidebar = memo(function ChatSidebar({
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const recentEmojis = useAppStore((s) => s.recentEmojis);
   const reactionPresets = useAppStore((s) => s.reactionPresets);
+  const chatQuickReactions = useAppStore((s) => s.chatQuickReactions);
+  const setChatQuickReactionAt = useAppStore((s) => s.setChatQuickReactionAt);
+  const resetChatQuickReactions = useAppStore((s) => s.resetChatQuickReactions);
   const pushRecentEmoji = useAppStore((s) => s.pushRecentEmoji);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
   const setChatPeeksEnabled = useAppStore((s) => s.setChatPeeksEnabled);
@@ -188,6 +280,12 @@ export const ChatSidebar = memo(function ChatSidebar({
   const syncStatus = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
   const roomControl = useSyncStore((s) => s.roomControl);
+  const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
+  const timelineScale = useSyncStore((s) => s.timelineScale);
+  const alignMode = useSyncStore((s) => s.alignMode);
+  const timelineSegments = useSyncStore((s) => s.timelineSegments);
+  const alignAnchor1 = useSyncStore((s) => s.alignAnchor1);
+  const p2pStatus = useSyncStore((s) => s.p2pStatus);
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceRoster = useVoiceStore((s) => s.roster);
@@ -198,6 +296,22 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [msgContextMenu, setMsgContextMenu] = useState<{
+    msgId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [reactionPopover, setReactionPopover] = useState<{
+    msgId: string;
+    left: number;
+    top: number;
+    alignRight: boolean;
+    expanded: boolean;
+  } | null>(null);
+  const [reactionQuery, setReactionQuery] = useState("");
+  const [reactionCategory, setReactionCategory] = useState<"all" | EmojiCategory>("all");
+  const reactionPopoverRef = useRef<HTMLDivElement | null>(null);
+  const reactionPopoverPresence = usePresencePayload(reactionPopover, 170);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [pollDraftOpen, setPollDraftOpen] = useState(false);
   const [pollQuestion, setPollQuestion] = useState("");
@@ -209,9 +323,11 @@ export const ChatSidebar = memo(function ChatSidebar({
   const dismissPoll = usePollStore((s) => s.dismissPoll);
   const [emojiQuery, setEmojiQuery] = useState("");
   const [emojiCategory, setEmojiCategory] = useState<"all" | EmojiCategory>("all");
-  const [reactTargetMsgId, setReactTargetMsgId] = useState<string | null>(null);
+  const [editingQuickSlot, setEditingQuickSlot] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [timingMenuOpen, setTimingMenuOpen] = useState(false);
+  const [leaveRoomConfirm, setLeaveRoomConfirm] = useState(false);
   const [voiceExpanded, setVoiceExpanded] = useState(false);
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
   const [roomLinkCopied, setRoomLinkCopied] = useState(false);
@@ -290,8 +406,141 @@ export const ChatSidebar = memo(function ChatSidebar({
     return map;
   }, [messages]);
 
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const cancelHoverReactionClose = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverReactionClose = useCallback(() => {
+    cancelHoverReactionClose();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setReactionPopover((cur) => (cur && !cur.expanded ? null : cur));
+    }, 125);
+  }, [cancelHoverReactionClose]);
+
+  const openReactionPopoverAt = useCallback(
+    (msgId: string, rect: DOMRect, isSelf: boolean, expanded: boolean) => {
+      cancelHoverReactionClose();
+      if (expanded) {
+        setEditingQuickSlot(null);
+        setReactionQuery("");
+      }
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+      const approxWidth = expanded ? 256 : 176;
+      const approxHeight = expanded ? 290 : 34;
+      const preferredLeft = expanded
+        ? isSelf
+          ? rect.right - approxWidth
+          : rect.left
+        : isSelf
+          ? rect.right - approxWidth - 4
+          : rect.left + 4;
+      const left = Math.max(12, Math.min(Math.round(preferredLeft), vw - approxWidth - 12));
+      const preferredTop = expanded
+        ? rect.top - approxHeight - 8 >= 12
+          ? rect.top - approxHeight - 6
+          : rect.bottom + 6
+        : rect.top - 22 >= 12
+          ? rect.top - 22
+          : rect.bottom - 8;
+      const top = Math.max(12, Math.min(Math.round(preferredTop), vh - approxHeight - 12));
+      setReactionPopover((cur) => {
+        if (
+          cur &&
+          cur.msgId === msgId &&
+          cur.left === left &&
+          cur.top === top &&
+          cur.alignRight === isSelf &&
+          cur.expanded === expanded
+        ) {
+          return cur;
+        }
+        return { msgId, left, top, alignRight: isSelf, expanded };
+      });
+    },
+    [cancelHoverReactionClose],
+  );
+
   const replyTarget = replyToId ? (messageById.get(replyToId) ?? null) : null;
   const editTarget = editingMsgId ? (messageById.get(editingMsgId) ?? null) : null;
+  const msgContextTarget = msgContextMenu ? (messageById.get(msgContextMenu.msgId) ?? null) : null;
+  const msgContextEntries = useMemo<ContextMenuEntry[]>(() => {
+    if (!msgContextTarget || msgContextTarget.kind !== "message") return [];
+    const target = msgContextTarget;
+    const localLower = effectiveUsername.trim().toLowerCase();
+    const activeEmojis = new Set<string>();
+    for (const [em, users] of Object.entries(target.reactions)) {
+      if (localLower && users.some((u) => u.trim().toLowerCase() === localLower)) {
+        activeEmojis.add(em);
+      }
+    }
+    const items: ContextMenuEntry[] = [
+      {
+        type: "reactions",
+        id: "quick-reacts",
+        emojis: chatQuickReactions,
+        activeEmojis,
+        onSelectEmoji: (em) => togglePartyChatReaction(target.id, em),
+        onMore: (r) => openReactionPopoverAt(target.id, r, target.isSelf, true),
+      },
+      { id: "div-reacts", type: "divider" },
+      {
+        id: "reply",
+        label: "Reply",
+        icon: <PlayerReplyIcon size={13} />,
+        onSelect: () => {
+          setReplyToId(target.id);
+          textareaRef.current?.focus({ preventScroll: true });
+        },
+      },
+    ];
+    if (target.text.trim()) {
+      items.push({
+        id: "copy",
+        label: "Copy Text",
+        icon: <PartyCopyIcon size={13} />,
+        onSelect: () => {
+          void navigator.clipboard?.writeText(target.text).catch(() => undefined);
+        },
+      });
+    }
+    if (target.isSelf) {
+      items.push({ id: "div-self", type: "divider" });
+      if (canEditChatMessage(target)) {
+        items.push({
+          id: "edit",
+          label: "Edit Message",
+          icon: <PlayerEditIcon size={13} />,
+          onSelect: () => {
+            setEditingMsgId(target.id);
+            window.setTimeout(() => textareaRef.current?.focus({ preventScroll: true }), 0);
+          },
+        });
+      }
+      items.push({
+        id: "delete",
+        label: "Delete Message",
+        icon: <PlayerTrashIcon size={13} className="text-bad" />,
+        onSelect: () => {
+          sendPartyChatDelete(target.id);
+        },
+      });
+    }
+    return items;
+  }, [
+    chatQuickReactions,
+    effectiveUsername,
+    msgContextTarget,
+    openReactionPopoverAt,
+    setEditingMsgId,
+    setReplyToId,
+  ]);
   const composerBannerPayload = useMemo(
     () =>
       editTarget
@@ -350,7 +599,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   // Close options & attach popovers on outside click
   useEffect(() => {
-    if (!optionsOpen && !attachMenuOpen) return;
+    if (!optionsOpen && !attachMenuOpen && !reactionPopover) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (target instanceof Element && target.closest('[role="listbox"]')) {
@@ -362,15 +611,23 @@ export const ChatSidebar = memo(function ChatSidebar({
       if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
         setAttachMenuOpen(false);
       }
+      if (
+        reactionPopover &&
+        reactionPopoverRef.current &&
+        !reactionPopoverRef.current.contains(target)
+      ) {
+        setReactionPopover(null);
+        setEditingQuickSlot(null);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [attachMenuOpen, optionsOpen]);
+  }, [attachMenuOpen, optionsOpen, reactionPopover]);
 
   useEffect(() => {
-    if (!attachMenuOpen && !optionsOpen && !emojiOpen) return;
+    if (!attachMenuOpen && !optionsOpen && !emojiOpen && !reactionPopover) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -379,15 +636,17 @@ export const ChatSidebar = memo(function ChatSidebar({
           setAttachMenuOpen(false);
         } else if (optionsOpen) {
           setOptionsOpen(false);
+        } else if (reactionPopover) {
+          setReactionPopover(null);
+          setEditingQuickSlot(null);
         } else if (emojiOpen) {
           setEmojiOpen(false);
-          setReactTargetMsgId(null);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [attachMenuOpen, optionsOpen, emojiOpen]);
+  }, [attachMenuOpen, optionsOpen, emojiOpen, reactionPopover]);
 
   const activeTypingNames = useMemo(() => {
     const now = Date.now();
@@ -497,6 +756,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   );
 
   const handleScroll = () => {
+    setReactionPopover(null);
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -747,7 +1007,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         textareaRef.current?.focus({ preventScroll: true });
       });
     },
-    [draft, editingMsgId, replyToId],
+    [clearPendingImage, draft, editingMsgId, pendingImage, replyToId],
   );
 
   const insertAtCursor = useCallback(
@@ -791,16 +1051,9 @@ export const ChatSidebar = memo(function ChatSidebar({
   const handleInsertEmoji = useCallback(
     (emoji: string) => {
       pushRecentEmoji(emoji);
-      if (reactTargetMsgId) {
-        togglePartyChatReaction(reactTargetMsgId, emoji);
-        setReactTargetMsgId(null);
-        setEmojiOpen(false);
-        setEmojiQuery("");
-        return;
-      }
       insertAtCursor(emoji);
     },
-    [insertAtCursor, pushRecentEmoji, reactTargetMsgId],
+    [insertAtCursor, pushRecentEmoji],
   );
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -823,7 +1076,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
 
     if (e.key === "ArrowUp" && !draft.trim() && !editingMsgId) {
-      const lastSelf = [...messages].reverse().find((m) => m.kind === "message" && m.isSelf);
+      const lastSelf = [...messages].reverse().find((m) => canEditChatMessage(m));
       if (lastSelf) {
         e.preventDefault();
         setEditingMsgId(lastSelf.id);
@@ -848,7 +1101,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         e.preventDefault();
         e.stopPropagation();
         setEmojiOpen(false);
-        setReactTargetMsgId(null);
         return;
       }
       if (editingMsgId) {
@@ -897,6 +1149,9 @@ export const ChatSidebar = memo(function ChatSidebar({
       }
       if (roomLinkCopyTimerRef.current !== null) {
         window.clearTimeout(roomLinkCopyTimerRef.current);
+      }
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
       }
     };
   }, []);
@@ -1104,6 +1359,12 @@ export const ChatSidebar = memo(function ChatSidebar({
       aria-label="Party Lounge"
       data-docked-sidebar={docked ? "true" : undefined}
       data-sidebar-surface="true"
+      onContextMenu={(e) => {
+        if (isTextEntryElement(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setMsgContextMenu(null);
+      }}
       onDragOver={handleAsideDragOver}
       onDragLeave={() => setDragOverImage(false)}
       onDrop={handleAsideDrop}
@@ -1137,30 +1398,92 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Minimal, Clean Header (zero tech jargon, zero separating strokes) */}
       <div
-        className={`ep-chat-header-zone relative z-30 px-5 pb-2.5 flex items-center justify-between gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
+        className={`ep-chat-header-zone relative z-30 px-5 pb-2 flex items-center justify-between gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <WatchPartyIcon bare size={15} className="shrink-0" />
-          <h2 className="text-[14px] font-semibold tracking-tight text-white leading-tight truncate">
-            Party Lounge
-          </h2>
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <WatchPartyIcon bare size={15} className="shrink-0" />
+            <h2 className="text-[14px] font-semibold tracking-tight text-white leading-none whitespace-nowrap">
+              Party
+            </h2>
+          </div>
+          {roomCode && (
+            <GlassHoverTip
+              label={
+                roomCodeCopied
+                  ? "Room code copied!"
+                  : roomLinkCopied
+                    ? "Invite link copied!"
+                    : "Copy room code"
+              }
+              detail="Right-click to copy invite link"
+              accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
+            >
+              <button
+                type="button"
+                data-copied={roomCodeCopied || roomLinkCopied ? "true" : "false"}
+                onClick={() => void handleCopyRoomCode()}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleCopyRoomLink();
+                }}
+                aria-label="Copy room code"
+                className={`group ep-bar-pill ep-room-code-pill ep-press h-6.5 px-2 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-medium leading-none tracking-[0.07em] num cursor-pointer shrink-0 translate-y-[0.5px] ${
+                  roomCodeCopied || roomLinkCopied
+                    ? "text-ok"
+                    : "text-secondary hover:text-white"
+                }`}
+              >
+                <span className="truncate max-w-[118px] leading-none">
+                  {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
+                </span>
+                <PartyCopyIcon
+                  copied={roomCodeCopied || roomLinkCopied}
+                  size={12}
+                  className={
+                    roomCodeCopied || roomLinkCopied
+                      ? "opacity-100 shrink-0"
+                      : "opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
+                  }
+                />
+              </button>
+            </GlassHoverTip>
+          )}
         </div>
 
         <div ref={optionsMenuRef} className="relative flex items-center gap-1.5 shrink-0">
           {syncStatus.state !== "connected" ? (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium text-warn">
-              <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
-              <span>Connecting…</span>
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (syncStatus.state === "error") {
+                  void syncReconnect().catch(() => undefined);
+                }
+              }}
+              title={syncStatus.state === "error" ? "Click to retry connection" : "Connecting…"}
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium ${
+                syncStatus.state === "error"
+                  ? "text-bad hover:bg-white/[0.08] cursor-pointer"
+                  : "text-warn cursor-default"
+              }`}
+            >
+              {syncStatus.state === "error" ? (
+                <PlayerResyncIcon tone="warn" size={11} />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
+              )}
+              <span>{syncStatus.state === "error" ? "Retry" : "Sync…"}</span>
+            </button>
           ) : voiceEnabled && voiceJoined && voiceExpanded ? (
             <button
               type="button"
               onClick={() => setVoiceExpanded(false)}
               title="Collapse Voice Lounge"
               aria-label="Collapse Voice Lounge"
-              className="ep-press h-6.5 px-2.5 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1.5 text-[11px] font-medium text-white/90 cursor-pointer"
+              className="ep-press h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
             >
               <AppVoiceIcon active size={12} className="text-ok shrink-0" />
               <span className="num">
@@ -1181,10 +1504,13 @@ export const ChatSidebar = memo(function ChatSidebar({
 
           <button
             type="button"
-            onClick={() => setOptionsOpen((v) => !v)}
-            aria-label="Chat preferences"
+            onClick={() => {
+              setLeaveRoomConfirm(false);
+              setOptionsOpen((v) => !v);
+            }}
+            aria-label="Party Lounge options"
             aria-expanded={optionsOpen}
-            title="Chat options"
+            title="Room & chat options"
             className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
               optionsOpen ? "text-white bg-white/[0.12]" : "text-muted hover:text-white"
             }`}
@@ -1195,61 +1521,201 @@ export const ChatSidebar = memo(function ChatSidebar({
           {optionsPresence.mounted && (
             <div
               style={{ backgroundColor: "rgba(10, 10, 16, 0.985)" }}
-              className={`ep-glass-submenu absolute right-0 top-8.5 z-30 w-58 rounded-2xl p-2.5 space-y-2.5 ${
+              className={`ep-glass-submenu ep-menu-scroll absolute right-0 top-8.5 z-30 w-64 max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2.5 ${
                 optionsPresence.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
               }`}
             >
               {roomCode && (
-                <div className="w-full px-2.5 py-2 rounded-xl bg-white/[0.04] flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-secondary/80 leading-none whitespace-nowrap">
-                      Invite code
-                    </div>
-                    <div className="text-[12.5px] font-semibold tracking-wider text-white num mt-1 leading-none whitespace-nowrap">
-                      {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyRoomCode()}
-                      aria-label="Copy room code"
-                      title={roomCodeCopied ? "Code copied" : "Copy 6-digit code"}
-                      className={`ep-press h-7 w-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                        roomCodeCopied
-                          ? "bg-ok/16 text-ok"
-                          : "bg-white/[0.07] text-secondary hover:text-white hover:bg-white/[0.12]"
-                      }`}
-                    >
-                      <PartyCopyIcon copied={roomCodeCopied} size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyRoomLink()}
-                      aria-label="Copy invite link"
-                      title={roomLinkCopied ? "Link copied" : "Copy invite link"}
-                      className={`ep-press h-7 w-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                        roomLinkCopied
-                          ? "bg-ok/16 text-ok"
-                          : "bg-white/[0.07] text-secondary hover:text-white hover:bg-white/[0.12]"
-                      }`}
-                    >
-                      <PartyLinkIcon copied={roomLinkCopied} size={12} />
-                    </button>
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRoomLink()}
+                  className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <PartyLinkIcon copied={roomLinkCopied} size={14} className="shrink-0" />
+                    <span>{roomLinkCopied ? "Invite link copied!" : "Copy invite link"}</span>
+                  </span>
+                </button>
               )}
+
+              {syncStatus.state === "connected" && mediaLoaded && participants.length > 1 && (() => {
+                const hasTimelineAlignment =
+                  !isIdentityTransform({ offsetSecs: timelineOffsetSecs, scale: timelineScale }) ||
+                  timelineSegments.length > 1;
+                const scaleCalibrated = Math.abs(timelineScale - 1.0) > 0.001;
+                const matchedPreset = findMatchingFpsPreset(timelineScale);
+                const directP2pPeers =
+                  p2pStatus?.peers.filter(
+                    (p) => p.transport === "directLan" || p.transport === "directWan",
+                  ) ?? [];
+                const hasDirectP2p = directP2pPeers.length > 0;
+                const probingAudio = p2pStatus?.peers.some((p) => p.autoAlignState === "probing") ?? false;
+                const otherPeers = participants.filter(
+                  (p) => p.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase(),
+                );
+                const suggestedFpsPeer = otherPeers.find(
+                  (p) => p.sourceRelation === "fpsMismatch" && typeof p.suggestedFpsScale === "number",
+                );
+                const timingSummaryText =
+                  timelineSegments.length > 1
+                    ? `${timelineSegments.length} cuts`
+                    : hasTimelineAlignment
+                      ? `${formatSignedOffset(timelineOffsetSecs)}${matchedPreset && matchedPreset.id !== "normal" ? ` · ${matchedPreset.label}` : scaleCalibrated ? ` · ${timelineScale.toFixed(3)}×` : ""}`
+                      : probingAudio
+                        ? "Matching…"
+                        : "0.0s";
+
+                return (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      aria-expanded={timingMenuOpen || alignMode}
+                      onClick={() => setTimingMenuOpen((v) => !v)}
+                      className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <AppSlidersIcon size={14} className="shrink-0" />
+                        <span>Timing &amp; Sync</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <span className={`text-[10.5px] num ${hasTimelineAlignment ? "text-ok" : "text-muted"}`}>
+                          {timingSummaryText}
+                        </span>
+                        <AppChevronIcon
+                          direction="right"
+                          size={11}
+                          className={`text-muted transition-transform duration-150 ${
+                            timingMenuOpen || alignMode ? "rotate-90" : ""
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    <AnimatedCollapse open={timingMenuOpen || alignMode}>
+                      <div className="ep-glass-well rounded-xl p-2 space-y-2">
+                        {suggestedFpsPeer && !scaleCalibrated && suggestedFpsPeer.suggestedFpsScale && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void applyTimelineTransform(
+                                { offsetSecs: timelineOffsetSecs, scale: suggestedFpsPeer.suggestedFpsScale! },
+                                `FPS matched (${suggestedFpsPeer.suggestedFpsLabel ?? "calibrated"})`,
+                              )
+                            }
+                            className="ep-glass-primary-pill ep-press w-full h-7 rounded-lg px-2 flex items-center justify-between gap-2 text-[11px] font-medium text-white cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <PartyFpsMatchIcon size={12} />
+                              <span>Match {suggestedFpsPeer.suggestedFpsLabel}</span>
+                            </span>
+                            <span className="text-[10px] text-white/75">Fix</span>
+                          </button>
+                        )}
+
+                        {hasDirectP2p && !alignMode && (
+                          <button
+                            type="button"
+                            onClick={() => void runP2pAutoAlign(true)}
+                            disabled={probingAudio}
+                            className="ep-bar-pill ep-press w-full h-7 rounded-lg px-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-accent-soft hover:text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            <PartyAlignSceneIcon size={11} />
+                            <span>
+                              {probingAudio
+                                ? "Matching audio…"
+                                : hasTimelineAlignment
+                                  ? "Re-align Audio"
+                                  : "Auto-Align Audio"}
+                            </span>
+                          </button>
+                        )}
+
+                        {alignMode ? (
+                          <RoomAlignReadout timelineScale={timelineScale} />
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOptionsOpen(false);
+                                void setSceneAlignMode(true);
+                              }}
+                              className="ep-bar-icon-btn ep-press flex-1 h-7 px-2 rounded-lg inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-primary hover:text-white cursor-pointer"
+                            >
+                              <PartyAlignSceneIcon size={11} />
+                              <span>Align Scene…</span>
+                            </button>
+                            {hasTimelineAlignment && (
+                              <button
+                                type="button"
+                                onClick={() => void resetTimelineAlignment()}
+                                title="Reset offset & speed"
+                                className="ep-bar-icon-btn ep-press h-7 px-2 rounded-lg inline-flex items-center gap-1 text-[10.5px] text-muted hover:text-white cursor-pointer"
+                              >
+                                <AppResetIcon size={11} />
+                                <span>Reset</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {alignAnchor1 && !alignMode && (
+                          <SecondAnchorButton anchorRoomSecs={alignAnchor1.roomSecs} />
+                        )}
+
+                        <div className="ep-glass-tray p-0.5 rounded-lg grid grid-cols-6 gap-0.5 text-[10px]">
+                          {[-5, -0.5, -0.1, 0.1, 0.5, 5].map((delta) => (
+                            <button
+                              key={delta}
+                              type="button"
+                              onClick={() => void nudgeTimelineOffset(delta)}
+                              className="ep-press ep-tray-option h-6 rounded-md num text-secondary hover:text-white cursor-pointer"
+                            >
+                              {delta > 0 ? `+${delta}s` : `${delta}s`}
+                            </button>
+                          ))}
+                        </div>
+
+                        <SegmentedTabs
+                          ariaLabel="Framerate ratio"
+                          size="sm"
+                          fullWidth
+                          value={
+                            FPS_PRESETS.find((p) => Math.abs(timelineScale - p.scale) <= 0.0002)?.id ??
+                            null
+                          }
+                          items={FPS_PRESETS.map((preset) => ({
+                            value: preset.id,
+                            label: preset.label,
+                            title: preset.shortLabel,
+                          }))}
+                          onChange={(presetId) => {
+                            const preset = FPS_PRESETS.find((p) => p.id === presetId);
+                            if (!preset) return;
+                            void applyTimelineTransform(
+                              { offsetSecs: timelineOffsetSecs, scale: preset.scale },
+                              preset.id === "normal"
+                                ? "Playback speed set to 1.0×"
+                                : `FPS ratio: ${preset.shortLabel}`,
+                            );
+                          }}
+                        />
+                      </div>
+                    </AnimatedCollapse>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-3">
                 <div className="px-1 space-y-1.5">
                   <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/88 leading-none">
                     <MenuChatTriggerIcon size={14} className="shrink-0" />
-                    <span>Chat button</span>
+                    <span>Lounge button</span>
                   </div>
                   <SegmentedTabs<"playbar" | "edge">
-                    ariaLabel="Chat button placement"
+                    ariaLabel="Lounge button placement"
                     size="sm"
                     fullWidth
                     value={chatTriggerPlacement}
@@ -1331,14 +1797,69 @@ export const ChatSidebar = memo(function ChatSidebar({
                     C
                   </span>
                 </button>
+
+                {roomCode && onLeaveRoom && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (voiceJoined) {
+                          setLeaveRoomConfirm((prev) => !prev);
+                        } else {
+                          setOptionsOpen(false);
+                          onLeaveRoom();
+                        }
+                      }}
+                      className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-bad/90 hover:text-bad hover:bg-bad/10 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <PartyLeaveIcon size={14} className="shrink-0" />
+                        <span>Leave Watch Party</span>
+                      </span>
+                    </button>
+
+                    <AnimatedCollapse open={leaveRoomConfirm && voiceJoined}>
+                      <div className="rounded-xl bg-bad/[0.09] px-2.5 py-2 space-y-1.5">
+                        <p className="text-[10.5px] text-white/85 leading-snug">
+                          Leave the Watch Party room or just disconnect from voice?
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLeaveRoomConfirm(false);
+                              setOptionsOpen(false);
+                              onLeaveRoom();
+                            }}
+                            className="ep-press h-6 px-2.5 rounded-full bg-bad/20 hover:bg-bad/30 text-[10.5px] font-semibold text-bad cursor-pointer"
+                          >
+                            Leave Room
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLeaveRoomConfirm(false);
+                              setOptionsOpen(false);
+                              void toggleVoiceSession({ listenOnly: false });
+                            }}
+                            className="ep-bar-pill ep-press h-6 px-2.5 rounded-full text-[10.5px] font-medium text-white cursor-pointer"
+                          >
+                            Voice Only
+                          </button>
+                        </div>
+                      </div>
+                    </AnimatedCollapse>
+                  </div>
+                )}
               </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Expandable Voice Lounge Strip */}
+      {/* Expandable Voice Lounge Strip + Watching-Only Viewers Row below */}
       <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={setVoiceExpanded} />
+      <PartyViewersStrip />
 
       {/* Messages Feed */}
       <div className="relative flex-1 min-h-0 flex flex-col">
@@ -1513,101 +2034,72 @@ export const ChatSidebar = memo(function ChatSidebar({
                     )}
 
                     <div
-                      className={`relative max-w-[86%] flex flex-col ${
+                      onMouseEnter={(e) => {
+                        if (msgContextMenu) return;
+                        cancelHoverReactionClose();
+                        if (reactionPopover?.expanded) return;
+                        const bubbleEl = e.currentTarget.firstElementChild as HTMLElement | null;
+                        const rect = (bubbleEl ?? e.currentTarget).getBoundingClientRect();
+                        openReactionPopoverAt(msg.id, rect, msg.isSelf, false);
+                      }}
+                      onMouseLeave={scheduleHoverReactionClose}
+                      className={`relative ${msg.image ? "max-w-[92%]" : "max-w-[86%]"} flex flex-col ${
                         msg.isSelf ? "items-end" : "items-start"
                       }`}
                     >
-                      {/* Floating corner action pill anchored directly to this message bubble */}
-                      <div
-                        className={`ep-chat-hover-pill w-max absolute z-20 -top-3.5 rounded-full p-0.5 flex items-center gap-0.5 opacity-0 scale-95 translate-y-0.5 pointer-events-none group-hover/msg:opacity-100 group-hover/msg:scale-100 group-hover/msg:translate-y-0 group-hover/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-focus-within/msg:scale-100 group-focus-within/msg:translate-y-0 group-focus-within/msg:pointer-events-auto ${
-                          msg.isSelf ? "right-1 flex-row-reverse" : "left-1 flex-row"
-                        }`}
-                      >
-                        <GlassHoverTip label="Reply" placement="top">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyToId(msg.id);
-                              textareaRef.current?.focus({ preventScroll: true });
-                            }}
-                            aria-label="Reply to message"
-                            className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                          >
-                            <PlayerReplyIcon size={11} />
-                          </button>
-                        </GlassHoverTip>
-                        {msg.isSelf && (
-                          <GlassHoverTip label="Edit" placement="top">
-                            <button
-                              type="button"
-                              onClick={() => setEditingMsgId(msg.id)}
-                              aria-label="Edit message"
-                              className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.10] cursor-pointer"
-                            >
-                              <PlayerEditIcon size={11} />
-                            </button>
-                          </GlassHoverTip>
-                        )}
-                        <div className="flex items-center">
-                          {MESSAGE_QUICK_REACTIONS.map((em) => (
-                            <GlassHoverTip key={em} label={`React ${em}`} placement="top">
-                              <button
-                                type="button"
-                                onClick={() => togglePartyChatReaction(msg.id, em)}
-                                aria-label={`React ${em}`}
-                                className="h-5 w-5 rounded-full flex items-center justify-center text-[11px] hover:bg-white/[0.12] hover:scale-110 transition-transform cursor-pointer"
-                              >
-                                {em}
-                              </button>
-                            </GlassHoverTip>
-                          ))}
-                          <GlassHoverTip label="More reactions" placement="top">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReactTargetMsgId((prev) => {
-                                  const next = prev === msg.id && emojiOpen ? null : msg.id;
-                                  setEmojiOpen(Boolean(next));
-                                  return next;
-                                });
-                              }}
-                              aria-label="More reactions"
-                              className="h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
-                            >
-                              <PlayerSmileIcon size={11} />
-                            </button>
-                          </GlassHoverTip>
-                        </div>
-                      </div>
-
                       <div
                         title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelHoverReactionClose();
+                          setReactionPopover(null);
+                          setMsgContextMenu({
+                            msgId: msg.id,
+                            x: e.clientX,
+                            y: e.clientY,
+                          });
+                        }}
                         onDoubleClick={(e) => {
                           if ((e.target as HTMLElement).closest("button")) return;
                           togglePartyChatReaction(msg.id, "❤️");
                         }}
                         className={`relative break-words whitespace-pre-wrap select-text ${
-                          isJumboEmoji
-                            ? `px-1 py-0.5 text-[30px] leading-[1.15] ep-chat-jumbo-in cursor-default ${
-                                pulsingMsgId === msg.id ? "ep-chat-target-pulse rounded-xl" : ""
+                          msg.image
+                            ? `flex flex-col ${msg.isSelf ? "items-end ep-chat-msg-in-right" : "items-start ep-chat-msg-in-left"} ${
+                                pulsingMsgId === msg.id ? "ep-chat-target-pulse rounded-2xl" : ""
                               }`
-                            : `px-3.5 py-2 text-[13px] leading-[1.46] ${getBubbleRadiusClass(
-                                msg.isSelf,
-                                groupPos,
-                              )} ${
-                                msg.isSelf
-                                  ? "ep-chat-bubble-out ep-chat-msg-in-right text-white"
-                                  : "ep-chat-bubble-in ep-chat-msg-in-left text-primary"
-                              } ${mentionsMe ? "ring-1 ring-accent-soft/45" : ""} ${
-                                pulsingMsgId === msg.id ? "ep-chat-target-pulse" : ""
-                              }`
+                            : isJumboEmoji
+                              ? `px-1 py-0.5 text-[30px] leading-[1.15] ep-chat-jumbo-in cursor-default ${
+                                  pulsingMsgId === msg.id ? "ep-chat-target-pulse rounded-xl" : ""
+                                }`
+                              : `px-3.5 pt-2 ${reactionEntries.length > 0 ? "pb-3" : "pb-2"} text-[13px] leading-[1.46] ${getBubbleRadiusClass(
+                                  msg.isSelf,
+                                  groupPos,
+                                )} ${
+                                  msg.isSelf
+                                    ? "ep-chat-bubble-out ep-chat-msg-in-right text-white"
+                                    : "ep-chat-bubble-in ep-chat-msg-in-left text-primary"
+                                } ${mentionsMe ? "ring-1 ring-accent-soft/45" : ""} ${
+                                  pulsingMsgId === msg.id ? "ep-chat-target-pulse" : ""
+                                }`
                         }`}
                       >
-                        <div dir="auto" className="space-y-1.5">
+                        <div dir="auto" className={msg.image ? "flex flex-col gap-1.5" : "space-y-1.5"}>
                           {msg.image && (
-                            <div className="relative overflow-hidden rounded-xl">
+                            <div
+                              className={`relative overflow-hidden ${getBubbleRadiusClass(
+                                msg.isSelf,
+                                groupPos,
+                              )} ${mentionsMe ? "ring-1 ring-accent-soft/45" : ""}`}
+                            >
                               {msg.image.status === "ready" && msg.image.objectUrl ? (
-                                <div className="relative inline-block max-w-full overflow-hidden rounded-xl bg-black/30">
+                                <div
+                                  className={`relative inline-block max-w-full overflow-hidden shadow-lg ${getBubbleRadiusClass(
+                                    msg.isSelf,
+                                    groupPos,
+                                  )}`}
+                                >
                                   <img
                                     src={msg.image.objectUrl}
                                     alt={msg.text || "Shared photo"}
@@ -1621,7 +2113,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                         });
                                       }
                                     }}
-                                    className={`max-h-56 w-auto max-w-full rounded-xl object-contain cursor-pointer transition-[filter,transform] duration-200 ${
+                                    className={`block max-h-80 w-auto max-w-full object-contain cursor-pointer transition-[filter,transform] duration-200 ${
                                       msg.image.spoiler && !msg.image.revealed
                                         ? "blur-xl scale-105 brightness-75"
                                         : ""
@@ -1691,7 +2183,20 @@ export const ChatSidebar = memo(function ChatSidebar({
                           )}
 
                           {msg.text && (
-                            <div>
+                            <div
+                              className={
+                                msg.image
+                                  ? `px-3.5 pt-2 ${reactionEntries.length > 0 ? "pb-3" : "pb-2"} text-[13px] leading-[1.46] ${getBubbleRadiusClass(
+                                      msg.isSelf,
+                                      groupPos,
+                                    )} ${
+                                      msg.isSelf
+                                        ? "ep-chat-bubble-out text-white"
+                                        : "ep-chat-bubble-in text-primary"
+                                    }`
+                                  : undefined
+                              }
+                            >
                               {renderMessageContent(msg)}
                               {msg.editedAtMs && (
                                 <span className="ml-1.5 text-[10px] text-white/50 select-none">
@@ -1738,50 +2243,13 @@ export const ChatSidebar = memo(function ChatSidebar({
                         </div>
                       </div>
 
-                      {/* Tightly tucked corner tapback badges */}
-                      {reactionEntries.length > 0 && (
-                        <div
-                          className={`relative z-10 flex flex-wrap items-center gap-1 px-1 ${
-                            isJumboEmoji ? "mt-0.5" : "-mt-1.5"
-                          } ${msg.isSelf ? "justify-end" : ""}`}
-                        >
-                          {reactionEntries.map(([emoji, users]) => {
-                            const iReacted = users.some(
-                              (u) =>
-                                u.trim().toLowerCase() === effectiveUsername.trim().toLowerCase(),
-                            );
-                            return (
-                              <GlassHoverTip
-                                key={emoji}
-                                label={
-                                  hideParticipants
-                                    ? `${users.length} reacted`
-                                    : users.join(", ")
-                                }
-                                placement="top"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => togglePartyChatReaction(msg.id, emoji)}
-                                  aria-label={
-                                    hideParticipants
-                                      ? `${emoji} reaction (${users.length})`
-                                      : `${emoji} reacted by ${users.join(", ")}`
-                                  }
-                                  className={`ep-chat-react-pop inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full border text-[11px] cursor-pointer num shadow-[0_2px_8px_rgba(0,0,0,0.45)] ${
-                                    iReacted
-                                      ? "bg-accent border-accent-soft/35 text-white"
-                                      : "bg-[#171722] border-white/10 text-secondary hover:text-white hover:bg-[#222232]"
-                                  }`}
-                                >
-                                  <span className="leading-none">{emoji}</span>
-                                  <span className="text-[10px] font-medium leading-none">{users.length}</span>
-                                </button>
-                              </GlassHoverTip>
-                            );
-                          })}
-                        </div>
-                      )}
+                      <MessageReactionBadge
+                        entries={reactionEntries}
+                        isSelf={msg.isSelf}
+                        isJumboEmoji={isJumboEmoji}
+                        hideParticipants={hideParticipants}
+                        onToggle={(emoji) => togglePartyChatReaction(msg.id, emoji)}
+                      />
 
                       {msg.isSelf && msg.deliveryStatus === "sending" && (
                         <div className="ep-chat-receipt-pop mt-1 flex items-center justify-end gap-1 px-1 text-[10px] text-muted/80 leading-none">
@@ -1929,22 +2397,6 @@ export const ChatSidebar = memo(function ChatSidebar({
       >
         <div className="ep-collapse-inner">
           <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-white/[0.05] space-y-2">
-            {reactTargetMsgId && (
-              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-accent/20 text-[11px] text-white">
-                <span className="font-medium truncate">Pick an emoji to react to message</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReactTargetMsgId(null);
-                    setEmojiOpen(false);
-                  }}
-                  aria-label="Cancel message reaction"
-                  className="h-4.5 w-4.5 rounded-full flex items-center justify-center text-white/75 hover:text-white cursor-pointer shrink-0"
-                >
-                  <AppCloseIcon size={10} />
-                </button>
-              </div>
-            )}
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
               <AppSearchIcon size={12} className="text-muted shrink-0" />
               <input
@@ -1982,7 +2434,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 onClick={() => handleInsertEmoji(customChatEmoji)}
                 className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
               >
-                <span>{reactTargetMsgId ? "React with custom emoji" : "Insert custom emoji"}</span>
+                <span>Insert custom emoji</span>
                 <span className="text-base leading-none">{customChatEmoji}</span>
               </button>
             )}
@@ -2309,11 +2761,10 @@ export const ChatSidebar = memo(function ChatSidebar({
               type="button"
               disabled={syncStatus.state !== "connected"}
               onClick={() => {
-                setReactTargetMsgId(null);
                 setEmojiOpen((v) => !v);
               }}
               aria-label="Insert emoji"
-              aria-pressed={emojiOpen && !reactTargetMsgId}
+              aria-pressed={emojiOpen}
               title="Emoji"
               className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
                 emojiOpen
@@ -2506,11 +2957,274 @@ export const ChatSidebar = memo(function ChatSidebar({
         )
       : null;
 
+  const reactionPopoverTarget = reactionPopoverPresence.value
+    ? (messageById.get(reactionPopoverPresence.value.msgId) ?? null)
+    : null;
+  const filteredReactionItems = useMemo(
+    () => filterEmojiCatalog(reactionQuery, reactionCategory),
+    [reactionQuery, reactionCategory],
+  );
+  const trimmedReactionQuery = reactionQuery.trim();
+  const customReactionEmoji =
+    trimmedReactionQuery.length > 0 &&
+    filteredReactionItems.length === 0 &&
+    isValidReactionEmoji(trimmedReactionQuery)
+      ? trimmedReactionQuery
+      : null;
+
+  const reactionPopoverPortal =
+    reactionPopoverPresence.mounted &&
+    reactionPopoverPresence.value &&
+    reactionPopoverTarget &&
+    typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={reactionPopoverRef}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseEnter={cancelHoverReactionClose}
+            onMouseLeave={scheduleHoverReactionClose}
+            style={{
+              left: `${reactionPopoverPresence.value.left}px`,
+              top: `${reactionPopoverPresence.value.top}px`,
+              transformOrigin: reactionPopoverPresence.value.alignRight
+                ? "bottom right"
+                : "bottom left",
+            }}
+            className={`ep-chat-hover-pill fixed z-[65] ${
+              reactionPopoverPresence.value.expanded
+                ? "w-[256px] rounded-2xl p-2.5 space-y-2"
+                : "rounded-full px-1 py-0.5 flex items-center gap-0.5"
+            } ${
+              reactionPopoverPresence.exiting
+                ? "ep-popover-bloom-out pointer-events-none"
+                : "ep-popover-bloom"
+            }`}
+          >
+            {!reactionPopoverPresence.value.expanded ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = reactionPopoverRef.current;
+                    const rect = el?.getBoundingClientRect();
+                    if (rect) {
+                      openReactionPopoverAt(
+                        reactionPopoverTarget.id,
+                        rect,
+                        reactionPopoverPresence.value!.alignRight,
+                        true,
+                      );
+                    } else {
+                      setReactionPopover((cur) => (cur ? { ...cur, expanded: true } : cur));
+                    }
+                  }}
+                  aria-label="More reactions or customize"
+                  className="h-6.5 w-6.5 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
+                >
+                  <AppPlusIcon size={12} />
+                </button>
+                {chatQuickReactions.map((em) => {
+                  const localLower = effectiveUsername.trim().toLowerCase();
+                  const active =
+                    localLower.length > 0 &&
+                    (reactionPopoverTarget.reactions[em]?.some(
+                      (u) => u.trim().toLowerCase() === localLower,
+                    ) ??
+                      false);
+                  return (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => {
+                        togglePartyChatReaction(reactionPopoverTarget.id, em);
+                        setReactionPopover(null);
+                      }}
+                      aria-label={`React ${em}`}
+                      className={`h-6.5 w-6.5 rounded-full flex items-center justify-center text-[14px] leading-none hover:scale-115 active:scale-90 transition-[transform,background-color] duration-150 ease-out cursor-pointer ${
+                        active ? "bg-accent/30" : "hover:bg-white/[0.12]"
+                      }`}
+                    >
+                      {em}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplyToId(reactionPopoverTarget.id);
+                    setReactionPopover(null);
+                    textareaRef.current?.focus({ preventScroll: true });
+                  }}
+                  aria-label="Reply to message"
+                  className="h-6.5 w-6.5 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
+                >
+                  <PlayerReplyIcon size={12} />
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-white">
+                  <span className="font-medium truncate">
+                    {editingQuickSlot !== null
+                      ? `Pick emoji for slot #${editingQuickSlot + 1}`
+                      : "React · tap a slot to customize"}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {editingQuickSlot !== null && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetChatQuickReactions();
+                          setEditingQuickSlot(null);
+                        }}
+                        className="text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingQuickSlot(null);
+                        setReactionPopover(null);
+                      }}
+                      aria-label="Close reactions"
+                      className="h-5 w-5 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+                    >
+                      <AppCloseIcon size={11} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {chatQuickReactions.map((em, idx) => {
+                    const isEditingSlot = editingQuickSlot === idx;
+                    return (
+                      <button
+                        key={`${idx}-${em}`}
+                        type="button"
+                        onClick={() => setEditingQuickSlot(isEditingSlot ? null : idx)}
+                        title="Click to replace this quick reaction"
+                        aria-label={`Customize quick reaction ${idx + 1}: ${em}`}
+                        className={`h-7 flex-1 rounded-full flex items-center justify-center text-[14px] leading-none cursor-pointer transition-colors ${
+                          isEditingSlot
+                            ? "bg-accent text-white ring-1 ring-white/50"
+                            : "bg-white/[0.08] hover:bg-white/[0.16]"
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
+                  <AppSearchIcon size={12} className="text-muted shrink-0" />
+                  <input
+                    type="text"
+                    dir="auto"
+                    value={reactionQuery}
+                    onChange={(e) => setReactionQuery(e.target.value)}
+                    placeholder="Search or paste emoji…"
+                    className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
+                  />
+                  {reactionQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setReactionQuery("")}
+                      aria-label="Clear reaction search"
+                      className="text-muted hover:text-white cursor-pointer"
+                    >
+                      <AppCloseIcon size={11} />
+                    </button>
+                  )}
+                </div>
+                <SegmentedTabs
+                  ariaLabel="Reaction emoji category"
+                  size="xs"
+                  fullWidth
+                  value={reactionCategory}
+                  items={EMOJI_CATEGORY_TABS}
+                  onChange={setReactionCategory}
+                />
+                {customReactionEmoji && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingQuickSlot !== null) {
+                        setChatQuickReactionAt(editingQuickSlot, customReactionEmoji);
+                        setEditingQuickSlot(null);
+                        setReactionQuery("");
+                      } else {
+                        togglePartyChatReaction(reactionPopoverTarget.id, customReactionEmoji);
+                        setReactionPopover(null);
+                      }
+                    }}
+                    className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
+                  >
+                    <span>
+                      {editingQuickSlot !== null ? "Set quick slot" : "React with custom emoji"}
+                    </span>
+                    <span className="text-base leading-none">{customReactionEmoji}</span>
+                  </button>
+                )}
+                <div className="ep-menu-scroll ep-chat-feed-mask max-h-40 overflow-y-auto overflow-x-hidden pr-0.5 py-0.5">
+                  {filteredReactionItems.length > 0 ? (
+                    <div className="grid grid-cols-7 gap-1">
+                      {filteredReactionItems.map((item) => (
+                        <button
+                          key={item.emoji}
+                          type="button"
+                          title={item.name}
+                          aria-label={item.name}
+                          onClick={() => {
+                            pushRecentEmoji(item.emoji);
+                            if (editingQuickSlot !== null) {
+                              setChatQuickReactionAt(editingQuickSlot, item.emoji);
+                              setEditingQuickSlot(null);
+                              setReactionQuery("");
+                            } else {
+                              togglePartyChatReaction(reactionPopoverTarget.id, item.emoji);
+                              setReactionPopover(null);
+                            }
+                          }}
+                          className="ep-reaction-tile h-7.5 w-full rounded-lg flex items-center justify-center text-[16px] leading-none cursor-pointer"
+                        >
+                          {item.emoji}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-3 text-center text-[11px] text-muted">
+                      Paste any emoji above (Win + .)
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>,
+          document.body,
+        )
+      : null;
+
+  const msgContextPortal = (
+    <ContextMenu
+      compact
+      position={
+        msgContextMenu && msgContextTarget && msgContextEntries.length > 0
+          ? { x: msgContextMenu.x, y: msgContextMenu.y }
+          : null
+      }
+      entries={msgContextEntries}
+      onClose={() => setMsgContextMenu(null)}
+    />
+  );
+
   if (!docked) {
     return (
       <>
         {asideEl}
         {lightboxPortal}
+        {reactionPopoverPortal}
+        {msgContextPortal}
       </>
     );
   }
@@ -2531,6 +3245,8 @@ export const ChatSidebar = memo(function ChatSidebar({
         {asideEl}
       </div>
       {lightboxPortal}
+      {reactionPopoverPortal}
+      {msgContextPortal}
     </>
   );
 });

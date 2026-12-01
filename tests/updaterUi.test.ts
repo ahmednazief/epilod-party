@@ -180,8 +180,14 @@ test("TitleBar, SettingsModal, HomeScreen, and App expose TitleBar update pill &
   assert.equal(settingsSrc.includes("App Updates"), true);
   assert.equal(settingsSrc.includes("setAutoDownloadUpdates"), true);
   assert.equal(settingsSrc.includes("setAutoCheckUpdates"), true);
-  assert.equal(settingsSrc.includes("Ed25519 Signed"), true);
-  assert.equal(settingsSrc.includes("SHA-256 Verified:"), true);
+  assert.equal(settingsSrc.includes("startUpdateDownload"), true);
+  assert.equal(settingsSrc.includes("Ed25519 Signed"), false);
+  assert.equal(settingsSrc.includes("SHA-256 Verified:"), false);
+  const updatesBlock = settingsSrc.slice(
+    settingsSrc.indexOf('tab === "updates"'),
+    settingsSrc.indexOf('tab === "server"'),
+  );
+  assert.equal(updatesBlock.includes("ep-glass-well"), false);
 
   const titleBarSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/TitleBar.tsx"),

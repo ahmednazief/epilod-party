@@ -47,7 +47,7 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
   if (scene === "voice") {
     return {
       scene,
-      initialTab: "room",
+      initialTab: null,
     };
   }
 
@@ -524,19 +524,25 @@ export function initShowcaseMode(): void {
   }
 
   if (scene === "voice") {
+    const mixParam = new URLSearchParams(window.location.search).get("mix");
+    const isMixed = mixParam === "1";
+    const isVoiceEmpty = mixParam === "0";
+    useChatStore.getState().setChatOpen(true);
     useVoiceStore.setState({
       voiceEnabled: true,
-      joined: true,
+      joined: !isVoiceEmpty,
       joining: false,
       muted: false,
       deafened: false,
-      localGateOpen: true,
+      localGateOpen: !isVoiceEmpty,
       localLevelDb: -16,
       localSpeechProb: 0.94,
-      speakingPeers: ["Maya", "Tariq"],
-      streamStatus: "live",
+      speakingPeers: isVoiceEmpty ? [] : isMixed ? ["Maya"] : ["Maya", "Tariq"],
+      streamStatus: isVoiceEmpty ? "idle" : "live",
       streamError: null,
-      roster: [
+      roster: isVoiceEmpty
+        ? []
+        : [
         {
           username: "Maya",
           voiceId: 1,
@@ -554,40 +560,44 @@ export function initShowcaseMode(): void {
           healthReason: null,
           healthFix: null,
         },
-        {
-          username: "Tariq",
-          voiceId: 2,
-          epoch: 1,
-          inVoice: true,
-          muted: false,
-          deafened: false,
-          transport: "directWan",
-          relayVia: null,
-          rttMs: 28,
-          lossPct: 0.2,
-          jitterMs: 3.1,
-          bitrateKbps: 48,
-          qualityBars: 4,
-          healthReason: null,
-          healthFix: null,
-        },
-        {
-          username: "Omar",
-          voiceId: 3,
-          epoch: 1,
-          inVoice: true,
-          muted: true,
-          deafened: false,
-          transport: "relayed",
-          relayVia: "Maya",
-          rttMs: 62,
-          lossPct: 0.8,
-          jitterMs: 7.4,
-          bitrateKbps: 32,
-          qualityBars: 3,
-          healthReason: null,
-          healthFix: null,
-        },
+        ...(isMixed
+          ? []
+          : [
+              {
+                username: "Tariq",
+                voiceId: 2,
+                epoch: 1,
+                inVoice: true,
+                muted: false,
+                deafened: false,
+                transport: "directWan" as const,
+                relayVia: null,
+                rttMs: 28,
+                lossPct: 0.2,
+                jitterMs: 3.1,
+                bitrateKbps: 48,
+                qualityBars: 4,
+                healthReason: null,
+                healthFix: null,
+              },
+              {
+                username: "Omar",
+                voiceId: 3,
+                epoch: 1,
+                inVoice: true,
+                muted: true,
+                deafened: false,
+                transport: "relayed" as const,
+                relayVia: "Maya",
+                rttMs: 62,
+                lossPct: 0.8,
+                jitterMs: 7.4,
+                bitrateKbps: 32,
+                qualityBars: 3,
+                healthReason: null,
+                healthFix: null,
+              },
+            ]),
       ],
     });
   }

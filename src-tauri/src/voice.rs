@@ -164,7 +164,7 @@ impl Default for VoiceConfigDto {
             deafen_vk: 0,
             deafen_mod: 0,
             hotkey_scope: "global".to_string(),
-            sensitivity_db: -42.0,
+            sensitivity_db: -50.0,
             auto_sensitivity: true,
             noise_mode: NoiseModeWire::Balanced,
             compression_enabled: true,
@@ -2782,7 +2782,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut was_gate_open = false;
     let mut was_local_speaking = false;
     let mut local_speaking_until: Option<Instant> = None;
-    let mut auto_noise_floor_db: f32 = -54.0;
+    let mut auto_noise_floor_db: f32 = -58.0;
     let mut last_level_emit = Instant::now();
     let mut last_dev_check = Instant::now();
     let mut last_power_check = Instant::now();
@@ -3059,24 +3059,27 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_deref()
                     .is_some_and(is_likely_headphone_name);
-            let detected_leak = if out_is_headphone {
-                echo_detector.reset();
-                false
-            } else {
-                echo_detector.push_10ms_rms(far_rms, near_rms)
-            };
+            let detected_leak = echo_detector.push_10ms_rms_with_min_corr(
+                far_rms,
+                near_rms,
+                if out_is_headphone { 0.80 } else { 0.70 },
+            );
+            let show_speaker_leak = detected_leak && !out_is_headphone;
             if shared
                 .speaker_leak_detected
-                .swap(detected_leak, Ordering::Relaxed)
-                != detected_leak
+                .swap(show_speaker_leak, Ordering::Relaxed)
+                != show_speaker_leak
             {
                 shared.emit_status_snapshot();
             }
 
-            let use_aec =
-                (cfg.aec_enabled || cfg.echo_guard_enabled) && !out_is_headphone && detected_leak;
+            // Always-on WebRTC AEC3 (just like Discord) cancels faint headphone earcup bleed,
+            // 3.5mm TRRS crosstalk, and short <1s bursts from frame 0 while staying transparent
+            // on clean headsets; heavy neural residual suppression engages only on open speakers.
+            let use_aec = cfg.aec_enabled || cfg.echo_guard_enabled;
             if use_aec {
-                webrtc_aec3.set_neural_res_active(true);
+                webrtc_aec3.set_headphone_mode(out_is_headphone && !detected_leak);
+                webrtc_aec3.set_neural_res_active(is_aura && show_speaker_leak);
                 let ref_opt = far_frame.as_ref();
                 webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
             } else {
@@ -3186,9 +3189,9 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     auto_noise_floor_db = auto_noise_floor_db * 0.992 + raw_db * 0.008;
                 }
                 let auto_th = if is_aura {
-                    (auto_noise_floor_db + 8.0).clamp(-60.0, -34.0)
+                    (auto_noise_floor_db + 6.0).clamp(-62.0, -38.0)
                 } else {
-                    (auto_noise_floor_db + 8.0).clamp(-58.0, -32.0)
+                    (auto_noise_floor_db + 6.0).clamp(-60.0, -36.0)
                 };
                 (cfg.sensitivity_db * 0.35 + auto_th * 0.65).clamp(-75.0, 0.0)
             } else {

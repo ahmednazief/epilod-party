@@ -1,4 +1,4 @@
-import { AppCheckIcon, AppChevronIcon } from "./AppIcons";
+import { AppCheckIcon, AppChevronIcon, AppPlusIcon } from "./AppIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
@@ -28,6 +28,15 @@ export interface ContextMenuSubmenuEntry {
   children: ContextMenuEntry[];
 }
 
+export interface ContextMenuReactionsEntry {
+  type: "reactions";
+  id: string;
+  emojis: readonly string[];
+  activeEmojis?: ReadonlySet<string>;
+  onSelectEmoji: (emoji: string) => void;
+  onMore?: (anchorRect: DOMRect) => void;
+}
+
 export type ContextMenuEntry =
   | {
       type: "divider";
@@ -38,12 +47,14 @@ export type ContextMenuEntry =
       id: string;
       text: string;
     }
+  | ContextMenuReactionsEntry
   | ContextMenuItemEntry
   | ContextMenuSubmenuEntry;
 
 interface ContextMenuProps {
   position: { x: number; y: number } | null;
   entries: ContextMenuEntry[];
+  compact?: boolean;
   onClose: () => void;
 }
 
@@ -115,7 +126,7 @@ function findEntryById(entries: readonly ContextMenuEntry[], id: string): Contex
   return null;
 }
 
-export function ContextMenu({ position, entries, onClose }: ContextMenuProps) {
+export function ContextMenu({ position, entries, compact = false, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuScrollRef = useRef<HTMLDivElement | null>(null);
   const subMenuRef = useRef<HTMLDivElement | null>(null);
@@ -280,6 +291,51 @@ export function ContextMenu({ position, entries, onClose }: ContextMenuProps) {
         />
       );
     }
+    if (entry.type === "reactions") {
+      return (
+        <div
+          key={entry.id}
+          onPointerEnter={isRoot ? scheduleCloseSubmenu : undefined}
+          className="px-1.5 pt-0.5 pb-1 flex items-center justify-between gap-0.5"
+        >
+          {entry.emojis.map((em) => {
+            const active = entry.activeEmojis?.has(em) ?? false;
+            return (
+              <button
+                key={em}
+                type="button"
+                onClick={() => {
+                  onClose();
+                  entry.onSelectEmoji(em);
+                }}
+                aria-label={`React ${em}`}
+                className={`ep-press h-7 w-7 rounded-full flex items-center justify-center text-[15px] leading-none cursor-pointer ${
+                  active
+                    ? "bg-accent/30 ring-1 ring-accent-soft/50"
+                    : "hover:bg-white/[0.12]"
+                }`}
+              >
+                {em}
+              </button>
+            );
+          })}
+          {entry.onMore && (
+            <button
+              type="button"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                onClose();
+                entry.onMore?.(r);
+              }}
+              aria-label="More reactions"
+              className="ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] cursor-pointer"
+            >
+              <AppPlusIcon size={13} />
+            </button>
+          )}
+        </div>
+      );
+    }
     if (entry.type === "label") {
       return (
         <div
@@ -414,7 +470,9 @@ export function ContextMenu({ position, entries, onClose }: ContextMenuProps) {
         }}
         className={`ep-glass-submenu ep-context-menu ${
           exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-        } fixed z-[55] w-[276px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[18px] py-2 flex flex-col select-none`}
+        } fixed z-[55] ${
+          compact ? "w-[188px]" : "w-[276px]"
+        } max-w-[calc(100vw-24px)] overflow-hidden rounded-[16px] py-1.5 flex flex-col select-none`}
       >
         <div
           ref={menuScrollRef}

@@ -463,3 +463,178 @@ test("parseChatTokens handles ||spoiler|| segments without breaking URLs or uncl
     { type: "url", href: "https://example.com/a||b", label: "https://example.com/a||b" },
   ]);
 });
+
+test("Unified Party Lounge integrates Room Code pill, Viewers strip, Timing & Sync, and solo auto-handoff", () => {
+  const viewersSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/PartyViewersStrip.tsx"),
+    "utf8",
+  );
+  assert.match(viewersSrc, /MAX_INLINE_VIEWERS\s*=\s*4/);
+  assert.match(viewersSrc, /watchingOnlyMembers\s*=\s*memberEntries\.filter\(\(m\)\s*=>\s*!m\.meta\.peerInVoice\)/);
+  assert.match(viewersSrc, /onToggleReady=\{toggleReadyStatus\}/);
+  assert.match(viewersSrc, /MemberActionMenuPortal/);
+
+  const chatSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"),
+    "utf8",
+  );
+  assert.match(chatSrc, /<PartyViewersStrip\s*\/>/);
+  assert.match(chatSrc, /Copy room code/);
+  assert.match(chatSrc, /Timing &amp; Sync/);
+  assert.match(chatSrc, /Leave Watch Party/);
+
+  const watchSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
+    "utf8",
+  );
+  assert.match(watchSrc, /prevRoomCodeRef/);
+  assert.match(watchSrc, /popover\.value\.tab === "room" && !roomCode/);
+  assert.match(watchSrc, /onLeaveRoom=\{handleLeavePartyFromLounge\}/);
+});
+
+test("Chat messages support fast right-click edit/delete, ownership guards, and Party Lounge context-menu suppression", async () => {
+  setupMockLocalStorage();
+  const { chatStore } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+
+  store.getState().appendLocalMessage({
+    id: "m_self",
+    sender: "Alice",
+    avatarId: "1",
+    text: "hello",
+  });
+  store.getState().receiveRemoteMessage({
+    id: "m_peer",
+    sender: "Bob",
+    avatarId: "2",
+    text: "yo",
+    via: "p2p",
+  });
+
+  store.getState().setEditingMsgId("m_self");
+  store.getState().setReplyToId("m_self");
+
+  // Stranger cannot delete Alice's message or Bob's message as wrong sender
+  assert.equal(
+    store.getState().applyMessageDelete("m_peer", "Mallory", { isSelf: false }),
+    false,
+  );
+  assert.equal(
+    store.getState().applyMessageDelete("m_peer", "Alice", { isSelf: true }),
+    false,
+  );
+
+  // Self delete removes message and clears stale editing/reply state
+  assert.equal(
+    store.getState().applyMessageDelete("m_self", "Alice", { isSelf: true }),
+    true,
+  );
+  assert.equal(store.getState().editingMsgId, null);
+  assert.equal(store.getState().replyToId, null);
+  assert.equal(store.getState().messages.some((m) => m.id === "m_self"), false);
+
+  // Remote owner delete removes peer's message
+  assert.equal(
+    store.getState().applyMessageDelete("m_peer", "Bob", { isSelf: false }),
+    true,
+  );
+  assert.equal(store.getState().messages.length, 0);
+
+  // UI wiring: ChatSidebar blocks player context menu on the lounge and exposes message ContextMenu + Delete
+  const chatSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"), "utf8");
+  assert.equal(chatSrc.includes("onContextMenu={(e) => {"), true);
+  assert.equal(chatSrc.includes("Delete Message"), true);
+  assert.equal(chatSrc.includes("Edit Message"), true);
+  assert.equal(chatSrc.includes("sendPartyChatDelete"), true);
+
+  const watchSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
+  assert.equal(watchSrc.includes("onSyncChatDelete"), true);
+});
+
+test("Chat reactions use hover-triggered Liquid Glass pill, corner-hugged bubble badge, top ContextMenu strip, and customizable slots", async () => {
+  setupMockLocalStorage();
+  const { appStore } = await loadBundledChatModules();
+  const app = appStore.useAppStore;
+  app.getState().resetChatQuickReactions();
+  assert.deepEqual(app.getState().chatQuickReactions, ["❤️", "😂", "🔥", "😱"]);
+
+  app.getState().setChatQuickReactionAt(1, "🎬");
+  app.getState().setChatQuickReactionAt(1, "plain-text"); // rejected
+  assert.deepEqual(app.getState().chatQuickReactions, ["❤️", "🎬", "🔥", "😱"]);
+  app.getState().resetChatQuickReactions();
+  assert.deepEqual(app.getState().chatQuickReactions, ["❤️", "😂", "🔥", "😱"]);
+
+  const chatSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"), "utf8");
+  assert.equal(chatSrc.includes("ep-chat-reaction-badge"), true);
+  assert.equal(chatSrc.includes("-mt-2.5 mx-2.5"), true);
+  assert.equal(chatSrc.includes("max-w-[86%]"), true);
+  assert.equal(chatSrc.includes("reactionPopoverPresence"), true);
+  assert.equal(chatSrc.includes('type: "reactions"'), true);
+
+  const ctxSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/ContextMenu.tsx"),
+    "utf8",
+  );
+  assert.equal(ctxSrc.includes('entry.type === "reactions"'), true);
+});
+
+test("Message editing skips 'edited' marker on unchanged text and enforces 5-minute edit window", async () => {
+  setupMockLocalStorage();
+  const { appStore, chatStore, chat } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+  appStore.useAppStore.setState({ roomCode: "482917", username: "Alice" });
+
+  const sentAt = 1_000_000;
+  store.getState().appendLocalMessage({
+    id: "m_edit",
+    sender: "Alice",
+    avatarId: "1",
+    text: "hello world",
+    timestampMs: sentAt,
+  });
+
+  // Unchanged text via store returns false and does not stamp editedAtMs
+  assert.equal(
+    store.getState().applyMessageEdit("m_edit", "Alice", "hello world", {
+      isSelf: true,
+      editedAtMs: sentAt + 10_000,
+    }),
+    false,
+  );
+  assert.equal(store.getState().messages[0].editedAtMs, null);
+
+  // Unchanged text via sendPartyChatEdit exits edit mode cleanly without marking edited
+  store.getState().setEditingMsgId("m_edit");
+  assert.equal(chat.sendPartyChatEdit("m_edit", "  hello world  "), true);
+  assert.equal(store.getState().editingMsgId, null);
+  assert.equal(store.getState().messages[0].editedAtMs, null);
+
+  // Within 5 minutes: actual edit succeeds and stamps editedAtMs
+  assert.equal(
+    chatStore.canEditChatMessage(store.getState().messages[0], sentAt + 60_000),
+    true,
+  );
+  assert.equal(
+    store.getState().applyMessageEdit("m_edit", "Alice", "hello universe", {
+      isSelf: true,
+      editedAtMs: sentAt + 60_000,
+    }),
+    true,
+  );
+  assert.equal(store.getState().messages[0].text, "hello universe");
+  assert.equal(store.getState().messages[0].editedAtMs, sentAt + 60_000);
+
+  // Past 5-minute window: both helper and store reject self edits
+  const expiredAt = sentAt + chatStore.CHAT_EDIT_WINDOW_MS + 1;
+  assert.equal(chatStore.canEditChatMessage(store.getState().messages[0], expiredAt), false);
+  assert.equal(
+    store.getState().applyMessageEdit("m_edit", "Alice", "too late", {
+      isSelf: true,
+      editedAtMs: expiredAt,
+    }),
+    false,
+  );
+  assert.equal(store.getState().messages[0].text, "hello universe");
+});

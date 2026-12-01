@@ -69,7 +69,7 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { clearPartyChat } from "../store/useChatStore";
 import { clearReactions } from "../store/useReactionStore";
 import { useSubtitleStore } from "../store/useSubtitleStore";
-import { useSyncStore } from "../store/useSyncStore";
+import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -87,7 +87,7 @@ import {
   PartyFpsMatchIcon,
   PartyHostIcon,
   PartyLeaveIcon,
-  PartyPasteIcon,
+                          PartyPasteIcon,
   PartyViewersIcon,
   PlayerEyeIcon,
   PlayerPlayIcon,
@@ -261,6 +261,14 @@ export const RoomPanel = memo(function RoomPanel({
 
   const status = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
+  const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
+  const [roomClockMs, setRoomClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (sessionStartedAt === null) return;
+    setRoomClockMs(Date.now());
+    const timer = window.setInterval(() => setRoomClockMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [sessionStartedAt]);
   const roomControl = useSyncStore((s) => s.roomControl);
   const serverOverrideNotice = useSyncStore((s) => s.serverOverrideNotice);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
@@ -1773,6 +1781,18 @@ export const RoomPanel = memo(function RoomPanel({
               <PartyViewersIcon size={14} className="shrink-0" />
               <span>Watching</span>
               <span className="num text-muted">{participants.length}</span>
+              {sessionStartedAt !== null && (
+                <GlassHoverTip
+                  label="Session time"
+                  detail={`Room active for ${formatRoomDuration(sessionStartedAt, roomClockMs)}`}
+                  accent="ok"
+                  className="inline-flex items-center shrink-0"
+                >
+                  <span className="text-[11px] font-medium text-emerald-400/90 num tabular-nums leading-none cursor-default">
+                    · {formatRoomDuration(sessionStartedAt, roomClockMs)}
+                  </span>
+                </GlassHoverTip>
+              )}
             </div>
             {!hideParticipants && participants.length > 0 && (
               <span className={`font-medium num ${allReady ? "text-ok" : "text-warn"}`}>

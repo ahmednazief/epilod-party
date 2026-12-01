@@ -192,12 +192,31 @@ interface ChatState {
     newText: string,
     options?: { isSelf?: boolean; editedAtMs?: number },
   ) => boolean;
+  applyMessageDelete: (
+    msgId: string,
+    actorUsername: string,
+    options?: { isSelf?: boolean },
+  ) => boolean;
   toggleMessageReaction: (msgId: string, actorUsername: string, emoji: string) => boolean;
   setPeerTyping: (username: string, isTyping: boolean, nowMs?: number) => void;
   pruneExpiredTyping: (nowMs?: number) => void;
   dismissPeek: (id: string) => void;
   pruneExpiredPeeks: (nowMs?: number) => void;
   clearChat: () => void;
+}
+
+export const CHAT_EDIT_WINDOW_MS = 5 * 60 * 1000;
+
+export function canEditChatMessage(
+  msg: Pick<ChatMessage, "kind" | "isSelf" | "text" | "timestampMs">,
+  nowMs = Date.now(),
+): boolean {
+  return (
+    msg.kind === "message" &&
+    msg.isSelf &&
+    msg.text.trim().length > 0 &&
+    nowMs - msg.timestampMs <= CHAT_EDIT_WINDOW_MS
+  );
 }
 
 const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|CR|CS|C):/;
@@ -373,6 +392,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ? m.isSelf
         : !m.isSelf && m.sender.trim().toLowerCase() === actorLower;
       if (!matchesOwner) return m;
+      if (options?.isSelf && editedAt - m.timestampMs > CHAT_EDIT_WINDOW_MS) return m;
+      if (m.text === newText) return m;
       updated = true;
       return {
         ...m,
@@ -385,6 +406,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       messages: nextMessages,
       editingMsgId: options?.isSelf && s.editingMsgId === msgId ? null : s.editingMsgId,
+    }));
+    return true;
+  },
+
+  applyMessageDelete: (msgId, actorUsername, options) => {
+    const state = get();
+    const actorLower = actorUsername.trim().toLowerCase();
+    const target = state.messages.find((m) => m.kind === "message" && m.id === msgId);
+    if (!target) return false;
+
+    const matchesOwner = options?.isSelf
+      ? target.isSelf
+      : !target.isSelf && target.sender.trim().toLowerCase() === actorLower;
+    if (!matchesOwner) return false;
+
+    if (target.image?.objectUrl) {
+      try {
+        URL.revokeObjectURL(target.image.objectUrl);
+      } catch {
+        // ignore invalid blob URL
+      }
+    }
+
+    set((s) => ({
+      messages: s.messages.filter((m) => m.id !== msgId),
+      peeks: s.peeks.filter((p) => p.id !== msgId),
+      editingMsgId: s.editingMsgId === msgId ? null : s.editingMsgId,
+      replyToId: s.replyToId === msgId ? null : s.replyToId,
     }));
     return true;
   },

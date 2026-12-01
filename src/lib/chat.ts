@@ -1,7 +1,9 @@
+import { playSoundCue } from "./soundEffects";
 import { resolveEffectiveUsername } from "./syncController";
 import {
   syncRequestChatImage,
   syncSendChat,
+  syncSendChatDelete,
   syncSendChatEdit,
   syncSendChatImage,
   syncSendChatReact,
@@ -10,6 +12,7 @@ import {
 } from "./syncplay";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore, type ChatMessage } from "../store/useChatStore";
+import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 
 export const MAX_CHAT_MESSAGE_CHARS = 500;
@@ -135,6 +138,16 @@ export function sendPartyChatEdit(targetMsgId: string, rawText: string): boolean
 
   const app = useAppStore.getState();
   if (!app.roomCode) return false;
+
+  const existing = useChatStore
+    .getState()
+    .messages.find((m) => m.kind === "message" && m.id === targetMsgId);
+  if (!existing || !existing.isSelf) return false;
+  if (existing.text === cleanText) {
+    useChatStore.getState().setEditingMsgId(null);
+    return true;
+  }
+
   const sync = useSyncStore.getState();
   const sender = resolveEffectiveUsername(sync.status, app.username);
 
@@ -150,14 +163,43 @@ export function sendPartyChatEdit(targetMsgId: string, rawText: string): boolean
   return true;
 }
 
-export function togglePartyChatReaction(targetMsgId: string, emoji: string): boolean {
+export function sendPartyChatDelete(targetMsgId: string): boolean {
   const app = useAppStore.getState();
   if (!app.roomCode) return false;
   const sync = useSyncStore.getState();
   const sender = resolveEffectiveUsername(sync.status, app.username);
 
-  const ok = useChatStore.getState().toggleMessageReaction(targetMsgId, sender, emoji);
+  clearChatDeliveryTimer(targetMsgId);
+  const ok = useChatStore.getState().applyMessageDelete(targetMsgId, sender, {
+    isSelf: true,
+  });
   if (!ok) return false;
+
+  if (sync.status.state === "connected") {
+    void syncSendChatDelete(targetMsgId).catch(() => undefined);
+  }
+  return true;
+}
+
+export function togglePartyChatReaction(targetMsgId: string, emoji: string): boolean {
+  const app = useAppStore.getState();
+  if (!app.roomCode) return false;
+  const sync = useSyncStore.getState();
+  const sender = resolveEffectiveUsername(sync.status, app.username);
+  const chatStore = useChatStore.getState();
+  const prevMsg = chatStore.messages.find((m) => m.id === targetMsgId);
+  const senderNorm = sender.trim().toLowerCase();
+  const wasReacted = Boolean(
+    prevMsg?.reactions[emoji]?.some((u) => u.trim().toLowerCase() === senderNorm),
+  );
+
+  const ok = chatStore.toggleMessageReaction(targetMsgId, sender, emoji);
+  if (!ok) return false;
+
+  if (!wasReacted) {
+    const player = usePlayerStore.getState();
+    playSoundCue("reactionPop", { moviePlaying: player.loaded && !player.paused });
+  }
 
   if (sync.status.state === "connected") {
     void syncSendChatReact(targetMsgId, emoji);

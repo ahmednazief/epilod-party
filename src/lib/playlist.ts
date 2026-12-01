@@ -369,7 +369,7 @@ export function matchPeerEpisodeInPlaylist(
 }
 
 const RELEASE_TAIL_RE =
-  /\b(?:2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|webdl|webrip|hdtv|dvdrip|x264|x265|h\.?\s?264|h\.?\s?265|hevc|av1|10bit|8bit|hdr10\+?|hdr|aac|eac3|ac3|ddp?5(?:[\s.]?1)?|dts|atmos|flac|proper|repack|remux|pahe|rarbg|yts|psa|amzn|atvp|dsnp|hmax)\b/i;
+  /\b(?:2160p|1440p|1080p|720p|576p|480p|360p|4k|uhd|bluray|blu-ray|bdrip|brrip|bdremux|remux|web-?dl|webdl|web-?rip|webrip|web|hdtv|pdtv|dvdrip|hdrip|hdcam|camrip|x264|x265|h\.?\s?264|h\.?\s?265|hevc|avc|av1|vp9|xvid|divx|10bit|8bit|hdr10\+?|hdr10plus|hdr|dovi|sdr|aac2?|eac3|ac3|ddp?5(?:[\s.]?1)?|dtshd|dts|truehd|atmos|flac|mp3|opus|proper|repack|rerip|internal|extended|theatrical|unrated|remastered|uncut|directors|dual|multi|dubbed|subbed|pahe|rarbg|yts|yify|psa|tgx|galaxyrg|amzn|nf|atvp|dsnp|hmax|hulu|pcok)\b|(?<=\S\s+)(?:2160|1440|1080|720|576|480|360)\b/i;
 
 const EPISODE_SPLIT_RE =
   /(?:^|\s)(s\d{1,2}[\s._-]*e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)\s*\d{1,3})(?=\s|$|-)/i;

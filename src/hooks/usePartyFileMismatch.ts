@@ -22,9 +22,21 @@ import { useSyncStore } from "../store/useSyncStore";
 
 const localMatchCache = new Map<string, LocalMatchCandidate[]>();
 const localMatchInFlight = new Map<string, Promise<LocalMatchCandidate[]>>();
+const lastForceRefreshAt = new Map<string, number>();
+const localMatchSubscribers = new Set<() => void>();
+const FORCE_REFRESH_COALESCE_MS = 1500;
+const MISSING_MEDIA_RESCAN_INTERVAL_MS = 8000;
+
+function notifyLocalMatchSubscribers(): void {
+  for (const cb of localMatchSubscribers) {
+    cb();
+  }
+}
 
 export function clearLocalMatchCache(): void {
   localMatchCache.clear();
+  lastForceRefreshAt.clear();
+  notifyLocalMatchSubscribers();
 }
 
 async function fetchDeduplicatedLocalMatches(
@@ -40,8 +52,14 @@ async function fetchDeduplicatedLocalMatches(
     return localMatchCache.get(cacheKey)!;
   }
   const existing = localMatchInFlight.get(cacheKey);
-  if (existing && !forceRefresh) {
-    return existing;
+  if (existing) {
+    const lastForced = lastForceRefreshAt.get(cacheKey) ?? 0;
+    if (!forceRefresh || Date.now() - lastForced < FORCE_REFRESH_COALESCE_MS) {
+      return existing;
+    }
+  }
+  if (forceRefresh) {
+    lastForceRefreshAt.set(cacheKey, Date.now());
   }
   const promise = findLocalMediaMatches({
     peerFileName,
@@ -52,10 +70,16 @@ async function fetchDeduplicatedLocalMatches(
     forceRefresh,
   })
     .then((res) => {
-      if (localMatchCache.size > 40) {
-        localMatchCache.clear();
+      // Never cache empty results permanently: a peer's movie may be downloaded mid-session.
+      if (res.length > 0) {
+        if (localMatchCache.size > 40) {
+          localMatchCache.clear();
+        }
+        localMatchCache.set(cacheKey, res);
+      } else {
+        localMatchCache.delete(cacheKey);
       }
-      localMatchCache.set(cacheKey, res);
+      notifyLocalMatchSubscribers();
       return res;
     })
     .finally(() => {
@@ -244,6 +268,12 @@ export function usePartyFileMismatch(): {
   const consumedRefreshNonceRef = useRef(0);
   const searchGenRef = useRef(0);
 
+  useEffect(() => {
+    if (!syncConnected) {
+      clearLocalMatchCache();
+    }
+  }, [syncConnected]);
+
   const shouldSearchLocal =
     isDesktop() &&
     Boolean(settledMismatch) &&
@@ -346,9 +376,51 @@ export function usePartyFileMismatch(): {
 
   const refreshLocalMatches = useCallback(() => {
     clearLocalMatchCache();
-    setResolvedCacheKey(null);
     setRefreshNonce((n) => n + 1);
   }, []);
+
+  useEffect(() => {
+    const onCacheUpdate = () => {
+      if (activeCacheKey && localMatchCache.has(activeCacheKey)) {
+        setLocalMatches(localMatchCache.get(activeCacheKey)!);
+        setResolvedCacheKey(activeCacheKey);
+        setSearchingLocalMatches(false);
+      }
+    };
+    localMatchSubscribers.add(onCacheUpdate);
+    return () => {
+      localMatchSubscribers.delete(onCacheUpdate);
+    };
+  }, [activeCacheKey]);
+
+  const needsMissingMediaRescan =
+    shouldSearchLocal &&
+    Boolean(activeCacheKey) &&
+    resolvedCacheKey === activeCacheKey &&
+    localMatches.length === 0 &&
+    !searchingLocalMatches;
+
+  useEffect(() => {
+    if (!needsMissingMediaRescan) {
+      return;
+    }
+    const triggerRescan = () => {
+      refreshLocalMatches();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        triggerRescan();
+      }
+    };
+    window.addEventListener("focus", triggerRescan);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const interval = window.setInterval(triggerRescan, MISSING_MEDIA_RESCAN_INTERVAL_MS);
+    return () => {
+      window.removeEventListener("focus", triggerRescan);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.clearInterval(interval);
+    };
+  }, [needsMissingMediaRescan, refreshLocalMatches]);
 
   const isAutoFixedActive =
     Boolean(settledMismatch) &&

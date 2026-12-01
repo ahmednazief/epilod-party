@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -12,8 +13,11 @@ import { usePresencePayload } from "../../lib/useAnimatedPresence";
 interface GlassHoverTipProps {
   label: string;
   detail?: string;
+  badge?: ReactNode;
+  tintRgb?: string;
   accent?: "default" | "speaking" | "host" | "admin" | "ok" | "warn" | "bad";
   placement?: "top" | "bottom";
+  delayMs?: number;
   disabled?: boolean;
   className?: string;
   children: ReactNode;
@@ -42,8 +46,11 @@ const ACCENT_DOT_CLASS: Record<NonNullable<GlassHoverTipProps["accent"]>, string
 export function GlassHoverTip({
   label,
   detail,
+  badge,
+  tintRgb,
   accent = "default",
   placement = "top",
+  delayMs = 115,
   disabled = false,
   className = "inline-flex items-center",
   children,
@@ -67,8 +74,8 @@ export function GlassHoverTip({
     clearTimer();
     openTimerRef.current = window.setTimeout(() => {
       setOpen(true);
-    }, 140);
-  }, [clearTimer, disabled]);
+    }, delayMs);
+  }, [clearTimer, delayMs, disabled]);
 
   const hideNow = useCallback(() => {
     clearTimer();
@@ -107,8 +114,8 @@ export function GlassHoverTip({
         anchorX: r.left + r.width / 2,
         resolvedPlacement,
         ...(resolvedPlacement === "top"
-          ? { bottom: Math.max(12, vh - r.top + 14) }
-          : { top: Math.min(vh - 12, r.bottom + 14) }),
+          ? { bottom: Math.max(12, vh - r.top + 9) }
+          : { top: Math.min(vh - 12, r.bottom + 9) }),
       });
     };
 
@@ -121,23 +128,7 @@ export function GlassHoverTip({
     };
   }, [open, placement]);
 
-  const payload = usePresencePayload(open && !disabled && coords ? coords : null, 150);
-  const [entered, setEntered] = useState(false);
-
-  useEffect(() => {
-    if (!payload.mounted || payload.exiting) {
-      setEntered(false);
-      return;
-    }
-    let f2 = 0;
-    const f1 = window.requestAnimationFrame(() => {
-      f2 = window.requestAnimationFrame(() => setEntered(true));
-    });
-    return () => {
-      window.cancelAnimationFrame(f1);
-      if (f2) window.cancelAnimationFrame(f2);
-    };
-  }, [payload.mounted, payload.exiting]);
+  const payload = usePresencePayload(open && !disabled && coords ? coords : null, 165);
 
   useLayoutEffect(() => {
     if (!payload.mounted || !tipRef.current || !payload.value) return;
@@ -149,7 +140,7 @@ export function GlassHoverTip({
     const clampedCenter = Math.min(maxCenter, Math.max(minCenter, payload.value.anchorX));
     const nextNudge = Math.round(clampedCenter - payload.value.anchorX);
     setNudgeX(nextNudge);
-  }, [payload.mounted, payload.value, label, detail]);
+  }, [payload.mounted, payload.value, label, detail, badge]);
 
   const dotClass = ACCENT_DOT_CLASS[accent];
 
@@ -187,7 +178,7 @@ export function GlassHoverTip({
         createPortal(
           <div
             role="tooltip"
-            aria-hidden={payload.exiting || !entered ? "true" : undefined}
+            aria-hidden={payload.exiting ? "true" : undefined}
             style={{
               left: `${payload.value.anchorX + nudgeX}px`,
               ...(payload.value.top !== undefined ? { top: `${payload.value.top}px` } : {}),
@@ -199,18 +190,27 @@ export function GlassHoverTip({
           >
             <div
               ref={tipRef}
-              className={`ep-glass-reaction-hint h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap transition-[opacity,transform] duration-150 ease-[var(--spring-fluid)] ${
-                payload.exiting || !entered
+              data-tinted={tintRgb ? "true" : "false"}
+              style={
+                tintRgb
+                  ? ({ "--ep-tip-accent": tintRgb } as CSSProperties)
+                  : undefined
+              }
+              className={`ep-glass-hover-tip h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap ${
+                payload.exiting
                   ? payload.value.resolvedPlacement === "top"
-                    ? "opacity-0 scale-95 translate-y-1"
-                    : "opacity-0 scale-95 -translate-y-1"
-                  : "opacity-100 scale-100 translate-y-0"
+                    ? "ep-hover-tip-out-top"
+                    : "ep-hover-tip-out-bottom"
+                  : payload.value.resolvedPlacement === "top"
+                    ? "ep-hover-tip-in-top"
+                    : "ep-hover-tip-in-bottom"
               }`}
             >
               {dotClass && <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />}
-              <span className="text-[11px] font-medium tracking-tight text-white/95">
+              <span className="text-[11.5px] font-medium tracking-tight text-white/95 leading-none">
                 {label}
               </span>
+              {badge && <span className="inline-flex items-center shrink-0">{badge}</span>}
               {detail && (
                 <>
                   <span className="text-[10px] text-white/30">·</span>

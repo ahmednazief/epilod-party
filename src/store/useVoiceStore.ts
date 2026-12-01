@@ -188,10 +188,12 @@ interface VoiceState {
   micCue: MicCueBadge | null;
   diagCaptureRecording: boolean;
   diagCaptureResult: DiagnosticCaptureResultDto | null;
+  btConfirmPending: boolean;
 
   // Actions
   setJoined: (joined: boolean) => void;
   setJoining: (joining: boolean) => void;
+  setBtConfirmPending: (pending: boolean) => void;
   setMuted: (muted: boolean) => void;
   setDeafened: (deafened: boolean) => void;
   applyLocalState: (muted: boolean, deafened: boolean, pttActive?: boolean) => void;
@@ -255,7 +257,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   deafenVk: hasStorageKey("ep.voice.deafenVk") ? readNum("ep.voice.deafenVk", 0, 0, 255) : 0x44,
   deafenMod: hasStorageKey("ep.voice.deafenMod") ? readNum("ep.voice.deafenMod", 0, 0, 7) : 5,
   hotkeyScope: initialHotkeyScope,
-  sensitivityDb: clampSensitivityDb(readNum("ep.voice.sensitivityDb", -42, -75, 0)),
+  sensitivityDb: clampSensitivityDb(readNum("ep.voice.sensitivityDb", -50, -75, 0)),
   autoSensitivity: readStorage("ep.voice.autoSensitivity", "true") !== "false",
   noiseMode: initialNoiseMode,
   compressionEnabled: readStorage("ep.voice.compression", "true") !== "false",
@@ -296,9 +298,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   micCue: null,
   diagCaptureRecording: false,
   diagCaptureResult: null,
+  btConfirmPending: false,
 
-  setJoined: (joined) => set({ joined, joining: false }),
+  setJoined: (joined) => set({ joined, joining: false, btConfirmPending: false }),
   setJoining: (joining) => set({ joining }),
+  setBtConfirmPending: (btConfirmPending) => set({ btConfirmPending }),
   setMuted: (muted) => {
     set((s) => {
       const clearingDeafen = !muted && s.deafened;

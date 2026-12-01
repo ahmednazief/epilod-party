@@ -621,10 +621,13 @@ export function PartyCopyIcon({
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       {copied ? (
-        <>
-          <circle cx="12" cy="12" r="9" fill="#10B981" fillOpacity="0.18" stroke="#34D399" strokeWidth="1.6" />
-          <path d="M8.3 12.3L10.9 14.9L16 9.5" stroke="#6EE7B7" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-        </>
+        <path
+          d="M5.5 12.6L9.9 17L18.8 7.6"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       ) : (
         <>
           <path
@@ -662,10 +665,13 @@ export function PartyLinkIcon({
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       {copied ? (
-        <>
-          <circle cx="12" cy="12" r="9" fill="#10B981" fillOpacity="0.18" stroke="#34D399" strokeWidth="1.6" />
-          <path d="M8.3 12.3L10.9 14.9L16 9.5" stroke="#6EE7B7" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-        </>
+        <path
+          d="M5.5 12.6L9.9 17L18.8 7.6"
+          stroke="#4ADE80"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       ) : (
         <>
           <path
@@ -1707,6 +1713,110 @@ export function PlayerRatingStarIcon({
 }
 
 /**
+ * Custom Epilod Liquid-Glass sculpted crystal heart icon with a plump rounded silhouette,
+ * faceted inner prism refraction, curved lobe specular crescent, and luminous rim.
+ */
+export function PlayerRatingHeartIcon({
+  size = 16,
+  active = true,
+  className = "",
+}: PlayerIconProps & { active?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const bodyId = `ep-heart-body-${uid}`;
+  const facetId = `ep-heart-facet-${uid}`;
+  const innerGlowId = `ep-heart-glow-${uid}`;
+  const sheenId = `ep-heart-sheen-${uid}`;
+  const rimId = `ep-heart-rim-${uid}`;
+  const clipId = `ep-heart-clip-${uid}`;
+
+  // Bespoke plump Epilod heart silhouette with soft cleft & rounded tip
+  const heartPath =
+    "M12 20.65C11.42 20.65 10.88 20.42 10.4 20.02C6.02 16.38 2.8 13.38 2.8 8.95C2.8 5.62 5.42 3.15 8.55 3.15C10.18 3.15 11.28 3.86 12 4.92C12.72 3.86 13.82 3.15 15.45 3.15C18.58 3.15 21.2 5.62 21.2 8.95C21.2 13.38 17.98 16.38 13.6 20.02C13.12 20.42 12.58 20.65 12 20.65Z";
+
+  // Inner faceted crystal core for depth
+  const innerFacetPath =
+    "M12 18.2C11.65 18.2 11.32 18.06 11.02 17.8C7.72 15.05 5.25 12.75 5.25 9.35C5.25 7.12 6.95 5.45 9.05 5.45C10.22 5.45 11.18 6.08 12 7.18C12.82 6.08 13.78 5.45 14.95 5.45C17.05 5.45 18.75 7.12 18.75 9.35C18.75 12.75 16.28 15.05 12.98 17.8C12.68 18.06 12.35 18.2 12 18.2Z";
+
+  // Curved specular crescent hugging the top-left lobe
+  const lobeCrescentPath =
+    "M5.05 8.85C5.05 6.82 6.52 5.15 8.55 4.95C9.22 4.88 9.65 5.38 9.28 5.88C8.15 6.45 6.72 7.58 6.18 9.18C5.95 9.85 5.05 9.62 5.05 8.85Z";
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id={bodyId} x1="3.5" y1="3" x2="20.5" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFE4F1" stopOpacity="0.98" />
+          <stop offset="32%" stopColor="#FB7185" stopOpacity="0.96" />
+          <stop offset="72%" stopColor="#E11D48" stopOpacity="0.94" />
+          <stop offset="100%" stopColor="#9D174D" stopOpacity="0.95" />
+        </linearGradient>
+        <linearGradient id={facetId} x1="6" y1="5" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFF1F5" stopOpacity="0.45" />
+          <stop offset="55%" stopColor="#FDA4AF" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#BE123C" stopOpacity="0.28" />
+        </linearGradient>
+        <radialGradient id={innerGlowId} cx="50%" cy="54%" r="52%">
+          <stop offset="0%" stopColor="#FFE4E6" stopOpacity="0.82" />
+          <stop offset="100%" stopColor="#F43F5E" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={sheenId} x1="5" y1="4.5" x2="10" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.92" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.18" />
+        </linearGradient>
+        <linearGradient id={rimId} x1="4" y1="3" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.82" />
+          <stop offset="50%" stopColor="#FECDD3" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.58" />
+        </linearGradient>
+        <clipPath id={clipId}>
+          <path d={heartPath} />
+        </clipPath>
+      </defs>
+      {active ? (
+        <>
+          <path d={heartPath} fill={`url(#${bodyId})`} />
+          <g clipPath={`url(#${clipId})`}>
+            <circle cx="12" cy="12.2" r="7.4" fill={`url(#${innerGlowId})`} />
+            <path d={innerFacetPath} fill={`url(#${facetId})`} />
+            <path d={lobeCrescentPath} fill={`url(#${sheenId})`} />
+            <circle cx="16.4" cy="6.4" r="1.05" fill="#FFFFFF" fillOpacity="0.55" />
+          </g>
+          <path
+            d={heartPath}
+            stroke={`url(#${rimId})`}
+            strokeWidth="0.9"
+            strokeLinejoin="round"
+          />
+        </>
+      ) : (
+        <>
+          <path
+            d={heartPath}
+            fill="rgba(255,255,255,0.10)"
+            stroke="rgba(255,255,255,0.72)"
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M5.4 8.6C5.4 6.95 6.65 5.55 8.35 5.35"
+            stroke="rgba(255,255,255,0.52)"
+            strokeWidth="1.1"
+            strokeLinecap="round"
+          />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
  * Custom Smoked-Amethyst Liquid-Glass watched episode badge with a translucent
  * crystal squircle lens, inner violet refraction glow, top-left specular crescent,
  * refractive glass rim, and luminous sculpted check glyph.
@@ -1947,6 +2057,168 @@ export function PlayerMessageReceiptIcon({
           className="ep-chat-receipt-check-2"
         />
       )}
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted clock icon for live in-room session timers.
+ */
+export function PartyRoomTimerIcon({
+  size = 11,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.45" strokeOpacity="0.9" />
+      <path
+        d="M8 4.4V8.1L10.6 9.7"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Bespoke concentric sculpted crystal micro-badge for PresenceAvatar corners.
+ * Draws a rich deep tonal rim (same hue family as the jewel, noticeably darker)
+ * and the inner faceted crystal jewel in one shared (8, 8) SVG coordinate space.
+ */
+export function PresenceStatusBadgeIcon({
+  status,
+  size = 13,
+  className = "",
+}: {
+  status: "ready" | "notReady" | "mismatch" | "muted" | "alert";
+  size?: number;
+  className?: string;
+}) {
+  const uid = useId().replace(/:/g, "");
+  const rimId = `ep-pres-rim-${status}-${uid}`;
+  const gradId = `ep-pres-jewel-${status}-${uid}`;
+  const sheenId = `ep-pres-sheen-${uid}`;
+
+  const [rimTop, rimBot, topStop, midStop, botStop] =
+    status === "ready"
+      ? ["#065F46", "#042F24", "#6EE7B7", "#22C55E", "#10B981"]
+      : status === "muted" || status === "alert"
+        ? ["#881337", "#4C0519", "#FDA4AF", "#F43F5E", "#E11D48"]
+        : ["#78350F", "#451A03", "#FDE68A", "#F59E0B", "#D97706"];
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      shapeRendering="geometricPrecision"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id={rimId} x1="4" y1="1" x2="12" y2="15" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={rimTop} />
+          <stop offset="100%" stopColor={rimBot} />
+        </linearGradient>
+        <linearGradient id={gradId} x1="3" y1="2" x2="13" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={topStop} />
+          <stop offset="52%" stopColor={midStop} />
+          <stop offset="100%" stopColor={botStop} />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="8" y1="1.8" x2="8" y2="8.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+
+      {/* Concentric deep tonal outer ring — matches the badge color in a rich darker shade */}
+      <circle cx="8" cy="8" r="8" fill={`url(#${rimId})`} />
+
+      {/* Sculpted crystal jewel core */}
+      <circle cx="8" cy="8" r="6.35" fill={`url(#${gradId})`} />
+      <ellipse cx="8" cy="5.1" rx="4.3" ry="2.55" fill={`url(#${sheenId})`} />
+
+      {status === "ready" && (
+        <path
+          d="M5.25 8.15L7.05 9.95L10.95 5.95"
+          stroke="#FFFFFF"
+          strokeWidth="1.85"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+
+      {status === "notReady" && (
+        <>
+          <rect x="6.0" y="5.4" width="1.4" height="5.2" rx="0.7" fill="#FFFFFF" />
+          <rect x="8.6" y="5.4" width="1.4" height="5.2" rx="0.7" fill="#FFFFFF" />
+        </>
+      )}
+
+      {(status === "mismatch" || status === "alert") && (
+        <>
+          <path d="M8 4.8V8.4" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
+          <circle cx="8" cy="10.9" r="1.0" fill="#FFFFFF" />
+        </>
+      )}
+
+      {status === "muted" && (
+        <path
+          d="M5.4 5.4L10.6 10.6"
+          stroke="#FFFFFF"
+          strokeWidth="1.85"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}
+
+/**
+ * Crisp crystal trash-bin icon for deleting chat messages.
+ */
+export function PlayerTrashIcon({ size = 14, className = "" }: PlayerIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M4.5 6.8H19.5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9.4 6.8V4.9C9.4 4.18 9.98 3.6 10.7 3.6H13.3C14.02 3.6 14.6 4.18 14.6 4.9V6.8"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.8 6.8L7.65 18.2C7.74 19.38 8.72 20.3 9.9 20.3H14.1C15.28 20.3 16.26 19.38 16.35 18.2L17.2 6.8"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10.4 10.8V16.4M13.6 10.8V16.4"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

@@ -5,6 +5,7 @@ export interface RatingVoteEntry {
   username: string;
   avatarId?: string;
   score: number; // 1..10
+  hearted?: boolean;
   updatedAt: number;
 }
 
@@ -13,6 +14,7 @@ export interface SyncRatingVotePayload {
   avatarId?: string;
   key: string;
   score: number;
+  hearted?: boolean;
   via: "syncplay" | "cloud";
 }
 
@@ -254,12 +256,14 @@ export async function syncSendRatingVote(
   key: string,
   score: number,
   avatarId?: string,
+  hearted = false,
 ): Promise<void> {
   if (!isDesktop()) return;
   await safeInvoke("sync_send_rating_vote", {
     key,
     score: normalizeRatingScore(score),
     avatarId: avatarId || null,
+    hearted: Boolean(hearted),
   });
 }
 

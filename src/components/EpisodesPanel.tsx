@@ -6,14 +6,14 @@ import {
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import {
-  PartyViewersIcon,
   PlayerAutoNextIcon,
   PlayerCaptionsIcon,
   PlayerFollowIcon,
+  PlayerRatingHeartIcon,
   PlayerRatingStarIcon,
   PlayerWatchedCheckIcon,
 } from "./ui/PlayerIcons";
-import { type CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   buildEpisodeBadgeKey,
@@ -466,7 +466,11 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         : null;
                     const mediaId = buildEpisodeRatingId(item.fileName);
                     const personalScore = mediaId ? personalByMediaId[mediaId]?.score ?? null : null;
+                    const personalHearted = mediaId ? Boolean(personalByMediaId[mediaId]?.hearted) : false;
                     const partySummary = mediaId ? partyByMediaId[mediaId] ?? null : null;
+                    const anyPartyHearted = Boolean(
+                      personalHearted || partySummary?.voters.some((v) => Boolean(v.hearted)),
+                    );
                     const isSoloSelfVote = Boolean(
                       partySummary &&
                         partySummary.totalVotes === 1 &&
@@ -476,6 +480,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     const hasPartyVotes = Boolean(
                       partySummary && partySummary.totalVotes > 0 && !isSoloSelfVote,
                     );
+                    const hasUserOrPartyRating = hasPartyVotes || personalScore !== null;
 
                     const openEpisodeRating = () => {
                       const key =
@@ -492,19 +497,63 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       onClose?.();
                     };
 
-                    const personalPalette =
-                      personalScore !== null ? getRatingScorePalette(personalScore) : null;
-                    const partyPalette =
-                      hasPartyVotes && partySummary
-                        ? getRatingScorePalette(partySummary.average)
-                        : null;
+                    const openBreakdown = (target: HTMLElement) => {
+                      if (!partySummary) return;
+                      const rect = target.getBoundingClientRect();
+                      const panelRect = trackRef.current
+                        ?.closest('[data-glass-region="true"]')
+                        ?.getBoundingClientRect();
+                      const popW = 244;
+                      const preferredX =
+                        panelRect && panelRect.left - popW - 10 >= 12
+                          ? panelRect.left - popW - 10
+                          : rect.left;
+                      setBreakdownPopover({
+                        x: preferredX,
+                        y: panelRect ? Math.max(panelRect.top, rect.top - 18) : rect.bottom + 6,
+                        title: epTitle,
+                        fileName: item.fileName,
+                        summary: partySummary,
+                        officialScore,
+                        personalScore,
+                      });
+                    };
 
                     return (
                       <>
-                        {personalScore !== null && personalPalette && (
+                        {hasPartyVotes && partySummary && (
                           <GlassHoverTip
-                            label="Your rating"
-                            detail={`${formatRatingScore(personalScore)} / 10 · Click to edit`}
+                            label={`Room avg ${partySummary.average.toFixed(1)}/10`}
+                            detail={[
+                              personalScore !== null
+                                ? `Your vote: ${formatRatingScore(personalScore)}`
+                                : "Click to rate or view votes",
+                              `${partySummary.totalVotes} ${partySummary.totalVotes === 1 ? "vote" : "votes"}`,
+                            ].join(" · ")}
+                            accent="host"
+                            className="inline-flex items-center shrink-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openBreakdown(e.currentTarget as HTMLElement);
+                              }}
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 num cursor-pointer transition-colors"
+                            >
+                              {anyPartyHearted ? (
+                                <PlayerRatingHeartIcon size={9.5} active />
+                              ) : (
+                                <PlayerRatingStarIcon size={9.5} active tone="gold" />
+                              )}
+                              <span>{partySummary.average.toFixed(1)}</span>
+                            </button>
+                          </GlassHoverTip>
+                        )}
+                        {personalScore !== null && (
+                          <GlassHoverTip
+                            label={`Your rating: ${formatRatingScore(personalScore)}/10`}
+                            detail="Click to edit rating"
                             accent="admin"
                             className="inline-flex items-center shrink-0"
                           >
@@ -514,72 +563,21 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                                 e.stopPropagation();
                                 openEpisodeRating();
                               }}
-                              style={
-                                {
-                                  "--rate-top": personalPalette.top,
-                                  "--rate-bot": personalPalette.bottom,
-                                  "--rate-glow": personalPalette.glow,
-                                } as CSSProperties
-                              }
-                              className="ep-playlist-rating-badge ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-bold text-white num cursor-pointer"
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-purple-300 hover:text-purple-200 num cursor-pointer transition-colors"
                             >
-                              <PlayerRatingStarIcon size={9.5} active tone="personal" />
+                              {personalHearted ? (
+                                <PlayerRatingHeartIcon size={9.5} active />
+                              ) : (
+                                <PlayerRatingStarIcon size={9.5} active tone="personal" />
+                              )}
                               <span>{formatRatingScore(personalScore)}</span>
                             </button>
                           </GlassHoverTip>
                         )}
-                        {hasPartyVotes && partySummary && partyPalette && (
+                        {officialScore !== null && (
                           <GlassHoverTip
-                            label="Party average"
-                            detail={`${partySummary.average.toFixed(1)} / 10 (${partySummary.totalVotes} ${
-                              partySummary.totalVotes === 1 ? "vote" : "votes"
-                            }) · Click for breakdown`}
-                            accent="host"
-                            className="inline-flex items-center shrink-0"
-                          >
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const rect = (
-                                  e.currentTarget as HTMLElement
-                                ).getBoundingClientRect();
-                                const panelRect = trackRef.current
-                                  ?.closest('[data-glass-region="true"]')
-                                  ?.getBoundingClientRect();
-                                const popW = 244;
-                                const preferredX =
-                                  panelRect && panelRect.left - popW - 10 >= 12
-                                    ? panelRect.left - popW - 10
-                                    : rect.left;
-                                setBreakdownPopover({
-                                  x: preferredX,
-                                  y: panelRect ? Math.max(panelRect.top, rect.top - 18) : rect.bottom + 6,
-                                  title: epTitle,
-                                  fileName: item.fileName,
-                                  summary: partySummary,
-                                  officialScore,
-                                  personalScore,
-                                });
-                              }}
-                              style={
-                                {
-                                  "--rate-top": partyPalette.top,
-                                  "--rate-bot": partyPalette.bottom,
-                                  "--rate-glow": partyPalette.glow,
-                                } as CSSProperties
-                              }
-                              className="ep-playlist-rating-badge ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-bold text-white num cursor-pointer"
-                            >
-                              <PartyViewersIcon size={9.5} />
-                              <span>{partySummary.average.toFixed(1)}</span>
-                            </button>
-                          </GlassHoverTip>
-                        )}
-                        {officialScore !== null && personalScore === null && !hasPartyVotes && (
-                          <GlassHoverTip
-                            label="Official rating"
-                            detail={`${officialScore.toFixed(1)} / 10 · Click to rate`}
+                            label={`Official ${officialScore.toFixed(1)}/10`}
+                            detail={hasUserOrPartyRating ? "Overridden by your rating" : "Click to add your rating"}
                             accent="host"
                             className="inline-flex items-center shrink-0"
                           >
@@ -589,9 +587,15 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                                 e.stopPropagation();
                                 openEpisodeRating();
                               }}
-                              className="ep-playlist-rating-official ep-press inline-flex items-center gap-1 h-6 px-1.5 rounded-lg text-[10.5px] font-semibold text-white/75 hover:text-white num cursor-pointer"
+                              className={`inline-flex items-center gap-0.5 text-[10.5px] font-medium num cursor-pointer transition-colors ${
+                                hasUserOrPartyRating
+                                  ? "text-white/35 line-through hover:text-white/60"
+                                  : "text-white/55 hover:text-white/85"
+                              }`}
                             >
-                              <PlayerRatingStarIcon size={9.5} active tone="gold" />
+                              {!hasUserOrPartyRating && (
+                                <PlayerRatingStarIcon size={9} active tone="gold" />
+                              )}
                               <span>{officialScore.toFixed(1)}</span>
                             </button>
                           </GlassHoverTip>
@@ -751,14 +755,22 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             const targetPersonalScore = targetMediaId
               ? personalByMediaId[targetMediaId]?.score ?? null
               : null;
+            const targetPersonalHearted = targetMediaId
+              ? Boolean(personalByMediaId[targetMediaId]?.hearted)
+              : false;
             const targetDisplayTitle =
               formatDisplayMediaTitle(targetItem.fileName).title || targetItem.cleanTitle;
             return [
               {
                 id: "rate-episode",
                 label: targetPersonalScore !== null ? "Edit Episode Rating…" : "Rate Episode…",
-                badge: targetPersonalScore !== null ? `★ ${targetPersonalScore}` : undefined,
-                icon: (
+                badge:
+                  targetPersonalScore !== null
+                    ? `${targetPersonalHearted ? "♥" : "★"} ${targetPersonalScore}`
+                    : undefined,
+                icon: targetPersonalHearted ? (
+                  <PlayerRatingHeartIcon size={14} active />
+                ) : (
                   <PlayerRatingStarIcon
                     size={14}
                     active={targetPersonalScore !== null}
@@ -914,10 +926,11 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           {displayName}
                         </span>
                         <span
-                          className="text-[11.5px] font-semibold num shrink-0"
+                          className="inline-flex items-center gap-1 text-[11.5px] font-semibold num shrink-0"
                           style={{ color: scorePalette.text }}
                         >
                           {formatRatingScore(voter.score)}
+                          {voter.hearted && <PlayerRatingHeartIcon size={10} active />}
                         </span>
                       </div>
                     );
@@ -935,7 +948,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       : "Add your rating"}
                   </button>
                   {breakdownPopover.officialScore !== null && (
-                    <span>Official {breakdownPopover.officialScore.toFixed(1)}</span>
+                    <span className={breakdownPopover.personalScore !== null ? "line-through text-white/35" : undefined}>
+                      Official {breakdownPopover.officialScore.toFixed(1)}
+                    </span>
                   )}
                 </div>
               </div>

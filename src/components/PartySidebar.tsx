@@ -58,7 +58,7 @@ import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { clearReactions } from "../store/useReactionStore";
 import { useSubtitleStore } from "../store/useSubtitleStore";
-import { useSyncStore } from "../store/useSyncStore";
+import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { formatRoomCodeDisplay } from "./HomeScreen";
 import {
@@ -101,6 +101,7 @@ import {
   PlayerCollapseLeftIcon,
   PlayerEyeIcon,
   PlayerPlayIcon,
+  PlayerRatingHeartIcon,
   PlayerRatingStarIcon,
   PlayerReadyIcon,
   PlayerResyncIcon,
@@ -157,6 +158,14 @@ export const PartySidebar = memo(function PartySidebar({
 
   const status = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
+  const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
+  const [roomClockMs, setRoomClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (sessionStartedAt === null) return;
+    setRoomClockMs(Date.now());
+    const timer = window.setInterval(() => setRoomClockMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [sessionStartedAt]);
   const roomControl = useSyncStore((s) => s.roomControl);
   const localReady = useSyncStore((s) => s.localReady);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
@@ -175,6 +184,12 @@ export const PartySidebar = memo(function PartySidebar({
     (currentRatingKey ? s.myScoreByKey[currentRatingKey] : undefined) ??
     (currentMediaId ? s.personalByMediaId[currentMediaId]?.score : undefined) ??
     null,
+  );
+  const myCurrentHearted = useRatingStore((s) =>
+    Boolean(
+      (currentRatingKey ? s.myHeartByKey[currentRatingKey] : undefined) ??
+        (currentMediaId ? s.personalByMediaId[currentMediaId]?.hearted : false),
+    ),
   );
   const pushNote = useNotificationStore((s) => s.push);
   const { mismatch, localMatches } = usePartyFileMismatch();
@@ -786,44 +801,46 @@ export const PartySidebar = memo(function PartySidebar({
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1.5 min-w-0">
-            <GlassHoverTip
-              label={`${p.username}${meta.isSelf ? " (you)" : ""}`}
-              detail={hoverDetail}
-              accent={
-                badge.isMismatch
-                  ? "warn"
-                  : meta.peerSpeaking && !meta.peerLocallyMuted
-                    ? "speaking"
-                    : "default"
-              }
-              disabled={isMenuOpen}
-              className="inline-flex items-center gap-1 min-w-0"
-            >
-              <span className="inline-flex items-center gap-1 min-w-0">
-                <span
-                  className={`text-[13px] font-medium truncate transition-colors ${
-                    meta.peerSpeaking && !meta.peerLocallyMuted
-                      ? "text-white"
-                      : isMenuOpen
+            <div className="flex items-center gap-1.5 min-w-0">
+              <GlassHoverTip
+                label={`${p.username}${meta.isSelf ? " (you)" : ""}`}
+                detail={hoverDetail}
+                accent={
+                  badge.isMismatch
+                    ? "warn"
+                    : meta.peerSpeaking && !meta.peerLocallyMuted
+                      ? "speaking"
+                      : "default"
+                }
+                disabled={isMenuOpen}
+                className="inline-flex items-center gap-1 min-w-0"
+              >
+                <span className="inline-flex items-center gap-1 min-w-0">
+                  <span
+                    className={`text-[13px] font-medium truncate transition-colors ${
+                      meta.peerSpeaking && !meta.peerLocallyMuted
                         ? "text-white"
-                        : "text-white/85 group-hover:text-white"
-                  }`}
-                >
-                  {p.username}
+                        : isMenuOpen
+                          ? "text-white"
+                          : "text-white/85 group-hover:text-white"
+                    }`}
+                  >
+                    {p.username}
+                  </span>
+                  {meta.isSelf && <span className="text-[10.5px] text-muted shrink-0">you</span>}
+                  {meta.isRowHost && (
+                    <span aria-label="Room Host" className="inline-flex items-center shrink-0 opacity-75">
+                      <PartyHostIcon size={12} />
+                    </span>
+                  )}
+                  {!meta.isRowHost && meta.isRowAdmin && (
+                    <span aria-label="Room Admin" className="inline-flex items-center shrink-0 opacity-75">
+                      <PartyAdminIcon size={11} />
+                    </span>
+                  )}
                 </span>
-                {meta.isSelf && <span className="text-[10.5px] text-muted shrink-0">you</span>}
-                {meta.isRowHost && (
-                  <span aria-label="Room Host" className="inline-flex items-center shrink-0 opacity-75">
-                    <PartyHostIcon size={12} />
-                  </span>
-                )}
-                {!meta.isRowHost && meta.isRowAdmin && (
-                  <span aria-label="Room Admin" className="inline-flex items-center shrink-0 opacity-75">
-                    <PartyAdminIcon size={11} />
-                  </span>
-                )}
-              </span>
-            </GlassHoverTip>
+              </GlassHoverTip>
+            </div>
 
             <div className="flex items-center gap-1 shrink-0">
               {meta.peerInVoice && hasVoiceIssue && (
@@ -1059,6 +1076,11 @@ export const PartySidebar = memo(function PartySidebar({
                               : `${participants.length} watching`
                           : "Connecting…"}
                   </span>
+                  {syncConnected && !healthCopied && sessionStartedAt !== null && (
+                    <span className="text-[10.5px] font-medium text-emerald-400/90 num tabular-nums leading-none">
+                      · {formatRoomDuration(sessionStartedAt, roomClockMs)}
+                    </span>
+                  )}
                 </button>
               </GlassHoverTip>
             </div>
@@ -1088,11 +1110,15 @@ export const PartySidebar = memo(function PartySidebar({
                 aria-label="Rate current watch"
                 className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
               >
-                <PlayerRatingStarIcon
-                  size={14}
-                  active={myCurrentRating !== null}
-                  tone={myCurrentRating !== null ? "personal" : "gold"}
-                />
+                {myCurrentHearted ? (
+                  <PlayerRatingHeartIcon size={14} active />
+                ) : (
+                  <PlayerRatingStarIcon
+                    size={14}
+                    active={myCurrentRating !== null}
+                    tone={myCurrentRating !== null ? "personal" : "gold"}
+                  />
+                )}
               </button>
             </GlassHoverTip>
           )}

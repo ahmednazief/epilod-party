@@ -3,8 +3,8 @@
 use crate::mpv::MpvController;
 use crate::p2p::{P2pAutoAlignment, P2pControlCmd, P2pLocalMedia, P2pSessionHandle};
 use crate::syncplay::{
-    build_local_file_identity, build_peer_file_identity, reroll_distinct_six_digit_code,
-    LocalFileMeta, ParticipantDto, RoomOccupancyDto, SyncCommand,
+    build_local_file_identity, build_peer_file_identity, is_peer_file_compatible_for_sync,
+    reroll_distinct_six_digit_code, LocalFileMeta, ParticipantDto, RoomOccupancyDto, SyncCommand,
 };
 use crate::voice::VoiceController;
 use epilod_core::cloud_sync::{
@@ -104,6 +104,7 @@ impl CloudOutbox {
             }
             c @ (SyncCommand::SendChat { .. }
             | SyncCommand::SendChatEdit { .. }
+            | SyncCommand::SendChatDelete { .. }
             | SyncCommand::SendChatReact { .. }
             | SyncCommand::SendChatSeen { .. }
             | SyncCommand::SendReaction { .. }
@@ -432,6 +433,7 @@ pub async fn run_cloud_sync_loop(
     mpv: Arc<MpvController>,
     endpoint: String,
     username: String,
+    client_id: String,
     initial_wire_room: String,
     shared_wire_room: Arc<Mutex<String>>,
     initial_six_digit: Option<String>,
@@ -509,6 +511,7 @@ pub async fn run_cloud_sync_loop(
             &mpv,
             &endpoint,
             &username,
+            &client_id,
             &current_wire_room,
             current_six_digit.as_deref(),
             rerolled_code_to_emit.as_deref(),
@@ -744,6 +747,7 @@ async fn run_single_cloud_session(
     mpv: &Arc<MpvController>,
     endpoint: &str,
     username: &str,
+    client_id: &str,
     wire_room: &str,
     six_digit: Option<&str>,
     rerolled_code: Option<&str>,
@@ -818,6 +822,7 @@ async fn run_single_cloud_session(
         client_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         peek_proof_hash: Some(peek_proof_hash),
         client_ms: Some(hello_sent_at_ms),
+        client_id: Some(client_id.to_string()),
     };
     if let Some(frame) = send_msg(&hello) {
         if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
@@ -849,8 +854,10 @@ async fn run_single_cloud_session(
         local_is_admin: false,
         host_username: host_only.then(|| username.to_string()),
         admin_usernames: Vec::new(),
+        session_elapsed_ms: None,
     };
     let mut is_scrubbing = false;
+    let mut scrubbing_started_at: Option<Instant> = None;
     let mut soft_speed_active = false;
     let mut last_speed: f64 = 1.0;
     let mut last_applied_mpv_speed: f64 = 1.0;
@@ -998,6 +1005,13 @@ async fn run_single_cloud_session(
                             };
                         }
                     }
+                }
+                if is_scrubbing
+                    && scrubbing_started_at
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(12))
+                {
+                    is_scrubbing = false;
+                    scrubbing_started_at = None;
                 }
                 if is_scrubbing || mpv.is_loading_media() || mpv.is_seeking() {
                     continue;
@@ -1534,6 +1548,9 @@ async fn run_single_cloud_session(
                                 p2p.try_send(P2pControlCmd::UpdateParticipants(
                                     participants.iter().map(CloudParticipant::to_room_participant).collect(),
                                 ));
+                                if reconnects > 0 {
+                                    p2p.try_send(P2pControlCmd::RefreshNetwork);
+                                }
 
                                 // T2.6 + T1.1: Reconcile on Welcome when retained, multi-peer, or non-zero seq,
                                 // unless we have a queued offline playback command that we are allowed to push right below.
@@ -1616,13 +1633,14 @@ async fn run_single_cloud_session(
                                             SyncCommand::SendReaction { emoji, avatar_id, count } => {
                                                 p2p.try_send(P2pControlCmd::SendReaction { emoji, avatar_id, count });
                                             }
-                                            SyncCommand::SendRatingVote { key, score, avatar_id } => {
+                                            SyncCommand::SendRatingVote { key, score, avatar_id, hearted } => {
                                                 if let Some(encoded) = epilod_core::p2p::encode_epv_rating(&epilod_core::p2p::RatingVotePacket {
                                                     key: key.clone(),
                                                     score,
                                                     avatar_id: avatar_id.clone(),
+                                                    hearted,
                                                 }) {
-                                                    let msg_id = format!("epv-{}-{}", key, score);
+                                                    let msg_id = format!("epv-{}-{}-{}", key, score, u8::from(hearted));
                                                     if let Some(frame) = send_msg(&CloudClientMsg::Chat {
                                                         id: msg_id,
                                                         text: encoded,
@@ -1638,6 +1656,9 @@ async fn run_single_cloud_session(
                                             }
                                             SyncCommand::SendChatEdit { target_msg_id, text } => {
                                                 p2p.try_send(P2pControlCmd::SendChatEdit { target_msg_id, text });
+                                            }
+                                            SyncCommand::SendChatDelete { target_msg_id } => {
+                                                p2p.try_send(P2pControlCmd::SendChatDelete { target_msg_id });
                                             }
                                             SyncCommand::SendChatReact { target_msg_id, emoji } => {
                                                 p2p.try_send(P2pControlCmd::SendChatReact { target_msg_id, emoji });
@@ -1876,6 +1897,9 @@ async fn run_single_cloud_session(
                                 p2p.try_send(P2pControlCmd::UpdateParticipants(
                                     participants.iter().map(CloudParticipant::to_room_participant).collect(),
                                 ));
+                                if reconnects > 0 {
+                                    p2p.try_send(P2pControlCmd::RefreshNetwork);
+                                }
                             }
                             CloudServerMsg::RoomControl { room_control, notice } => {
                                 current_control = room_control.clone();
@@ -1952,6 +1976,7 @@ async fn run_single_cloud_session(
                                             "avatarId": pkt.avatar_id,
                                             "key": pkt.key,
                                             "score": pkt.score,
+                                            "hearted": pkt.hearted,
                                             "via": "cloud",
                                         }),
                                     );
@@ -2048,6 +2073,19 @@ async fn run_single_cloud_session(
                                         "targetMsgId": target_msg_id,
                                         "username": sender,
                                         "text": text,
+                                        "via": "syncplay",
+                                    }),
+                                );
+                            }
+                            CloudServerMsg::ChatDelete {
+                                target_msg_id,
+                                username: sender,
+                            } => {
+                                let _ = app.emit(
+                                    "sync://chat-delete",
+                                    serde_json::json!({
+                                        "targetMsgId": target_msg_id,
+                                        "username": sender,
                                         "via": "syncplay",
                                     }),
                                 );
@@ -2160,6 +2198,50 @@ async fn run_single_cloud_session(
                             local_media_path,
                             has_user_alignment,
                         )));
+                        if let Some(ref m) = meta {
+                            if m.duration_secs > 0.0 {
+                                let in_align_mode =
+                                    align_mode.lock().ok().map(|g| *g).unwrap_or(false);
+                                let recent_local_action = last_local_action_at
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(800));
+                                let local_id = build_local_file_identity(local_file);
+                                let has_compatible_active_peer = last_participants.iter().any(|p| {
+                                    if p.username.eq_ignore_ascii_case(&active_username) {
+                                        return false;
+                                    }
+                                    let Some(ref pf) = p.file else {
+                                        return false;
+                                    };
+                                    is_peer_file_compatible_for_sync(local_id.as_ref(), pf)
+                                });
+                                if !is_scrubbing
+                                    && !in_align_mode
+                                    && !awaiting_self_echo
+                                    && !recent_local_action
+                                    && pending_seek_pos.is_none()
+                                    && has_compatible_active_peer
+                                {
+                                    if mpv.is_loading_media() {
+                                        needs_initial_media_sync = true;
+                                    } else if let Some(ref st) = last_state {
+                                        needs_initial_media_sync = false;
+                                        pause_mismatch_ticks = 0;
+                                        seek_breach_ticks = 0;
+                                        if apply_welcome_playback_state(
+                                            app,
+                                            mpv,
+                                            st,
+                                            clock,
+                                            timeline_transform,
+                                            timeline_segments,
+                                            false,
+                                        ) {
+                                            last_seek_dispatched_at = Some(Instant::now());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     SyncCommand::SetReady { is_ready, manual } => {
                         if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
@@ -2192,6 +2274,7 @@ async fn run_single_cloud_session(
                             continue;
                         }
                         is_scrubbing = false;
+                        scrubbing_started_at = None;
                         pending_seek_pos = None;
                         pending_seek_deadline = None;
                         // Ready-Play Gate: block Play if any peer manually marked Not Ready.
@@ -2259,6 +2342,8 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::UserPause(local_pos) => {
+                        is_scrubbing = false;
+                        scrubbing_started_at = None;
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -2306,6 +2391,8 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::UserSeek(local_pos) => {
+                        is_scrubbing = false;
+                        scrubbing_started_at = None;
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -2359,6 +2446,8 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::ResetForNewFile => {
+                        is_scrubbing = false;
+                        scrubbing_started_at = None;
                         if let Ok(mut g) = timeline_transform.lock() {
                             *g = TimelineTransform::default();
                         }
@@ -2388,6 +2477,7 @@ async fn run_single_cloud_session(
                     }
                     SyncCommand::ForceResync => {
                         is_scrubbing = false;
+                        scrubbing_started_at = None;
                         if let Ok(mut g) = align_mode.lock() {
                             *g = false;
                         }
@@ -2413,6 +2503,7 @@ async fn run_single_cloud_session(
                     }
                     SyncCommand::SetScrubbing(s) => {
                         is_scrubbing = s;
+                        scrubbing_started_at = s.then(Instant::now);
                     }
                     SyncCommand::SetTimelineTransform(tx) => {
                         let next_tx = tx.sanitized();
@@ -2626,13 +2717,14 @@ async fn run_single_cloud_session(
                     SyncCommand::SendReaction { emoji, avatar_id, count } => {
                         p2p.try_send(P2pControlCmd::SendReaction { emoji, avatar_id, count });
                     }
-                    SyncCommand::SendRatingVote { key, score, avatar_id } => {
+                    SyncCommand::SendRatingVote { key, score, avatar_id, hearted } => {
                         if let Some(encoded) = epilod_core::p2p::encode_epv_rating(&epilod_core::p2p::RatingVotePacket {
                             key: key.clone(),
                             score,
                             avatar_id: avatar_id.clone(),
+                            hearted,
                         }) {
-                            let msg_id = format!("epv-{}-{}", key, score);
+                            let msg_id = format!("epv-{}-{}-{}", key, score, u8::from(hearted));
                             if let Some(frame) = send_msg(&CloudClientMsg::Chat {
                                 id: msg_id,
                                 text: encoded,
@@ -2653,6 +2745,14 @@ async fn run_single_cloud_session(
                     }
                     SyncCommand::SendChatEdit { target_msg_id, text } => {
                         p2p.try_send(P2pControlCmd::SendChatEdit { target_msg_id, text });
+                    }
+                    SyncCommand::SendChatDelete { target_msg_id } => {
+                        p2p.try_send(P2pControlCmd::SendChatDelete {
+                            target_msg_id: target_msg_id.clone(),
+                        });
+                        if let Some(frame) = send_msg(&CloudClientMsg::ChatDelete { target_msg_id }) {
+                            let _ = ws_tx.send(frame).await;
+                        }
                     }
                     SyncCommand::SendChatReact { target_msg_id, emoji } => {
                         p2p.try_send(P2pControlCmd::SendChatReact { target_msg_id, emoji });

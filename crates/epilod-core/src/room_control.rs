@@ -30,6 +30,8 @@ pub struct RoomControlSummary {
     pub local_is_admin: bool,
     pub host_username: Option<String>,
     pub admin_usernames: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_elapsed_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +160,7 @@ impl RoomControlSession {
             } else {
                 Vec::new()
             },
+            session_elapsed_ms: None,
         }
     }
 

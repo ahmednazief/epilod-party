@@ -1309,6 +1309,11 @@ mod windows_app {
         duration_secs: f64,
         hash_identity: Option<bool>,
     ) -> Result<(), String> {
+        if name.trim().is_empty() && path.is_none() {
+            state.sync.set_local_media_path(None);
+            state.sync.set_local_file(None);
+            return Ok(());
+        }
         let opts = state.network_policy.options();
         let validated_path = match path {
             Some(ref p) => {
@@ -1433,6 +1438,7 @@ mod windows_app {
         key: String,
         score: f32,
         avatar_id: Option<String>,
+        hearted: Option<bool>,
     ) -> Result<(), String> {
         check_rate(&state, "sync_rating_vote", 20, Duration::from_secs(5))?;
         let clean_score = epilod_core::p2p::normalize_rating_score(score)
@@ -1440,9 +1446,12 @@ mod windows_app {
         let clean_key = epilod_core::p2p::sanitize_rating_key(&key)
             .ok_or_else(|| "Invalid rating key.".to_string())?;
         let clean_avatar = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));
-        state
-            .sync
-            .send_rating_vote(clean_key, clean_score, clean_avatar);
+        state.sync.send_rating_vote(
+            clean_key,
+            clean_score,
+            clean_avatar,
+            hearted.unwrap_or(false),
+        );
         Ok(())
     }
 
@@ -1571,6 +1580,20 @@ mod windows_app {
         let clean_text = epilod_core::p2p::sanitize_chat_text(&text)
             .ok_or_else(|| "Edited message cannot be empty.".to_string())?;
         state.sync.send_chat_edit(clean_id, clean_text);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_chat_delete(
+        state: State<'_, AppState>,
+        target_msg_id: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_chat_delete", 16, Duration::from_secs(5))?;
+        let clean_id = epilod_core::p2p::sanitize_chat_id(&target_msg_id);
+        if clean_id.is_empty() {
+            return Err("Invalid chat message id.".to_string());
+        }
+        state.sync.send_chat_delete(clean_id);
         Ok(())
     }
 
@@ -2992,6 +3015,7 @@ mod windows_app {
                 sync_send_avatar_presence,
                 sync_send_chat,
                 sync_send_chat_edit,
+                sync_send_chat_delete,
                 sync_send_chat_react,
                 sync_send_chat_seen,
                 sync_send_intro_skip_vote,

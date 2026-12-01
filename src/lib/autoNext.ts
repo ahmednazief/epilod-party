@@ -123,6 +123,21 @@ export function peerMatchesTargetEpisode(
   return matchPeerEpisodeInPlaylist(rawPeer, [synthetic]) === 0;
 }
 
+function hasExplicitEpisodeConflict(
+  peerFileName: string | null | undefined,
+  targetFileName: string,
+): boolean {
+  const rawPeer = peerFileName?.trim();
+  const baseTarget = getFileDisplayName(targetFileName).trim();
+  if (!rawPeer || !baseTarget) return false;
+  const peerEp = parseEpisodeCode(getFileDisplayName(rawPeer));
+  const targetEp = parseEpisodeCode(baseTarget);
+  if (!peerEp || !targetEp) return false;
+  const seasonConflict =
+    peerEp.season !== null && targetEp.season !== null && peerEp.season !== targetEp.season;
+  return peerEp.episode !== targetEp.episode || seasonConflict;
+}
+
 export interface EpisodeLoadSyncPlanInput {
   roomCode: string;
   syncConnected: boolean;
@@ -132,6 +147,8 @@ export interface EpisodeLoadSyncPlanInput {
   localUsername: string;
   targetFileName: string;
   targetPath?: string | null;
+  targetDurationSecs?: number;
+  hadPreviousFile?: boolean;
   playlistItems?: readonly PlaylistItem[];
   trigger: EpisodeLoadTrigger;
   wasPlayingBeforeLoad?: boolean;
@@ -158,14 +175,40 @@ export function resolveEpisodeLoadSyncPlan(
   const otherPeersWithFile = input.participants.filter(
     (p) => p.username.trim().toLowerCase() !== myKey && Boolean(p.fileName?.trim()),
   );
-  const compatiblePeers = otherPeersWithFile.filter((p) =>
-    peerMatchesTargetEpisode(
-      p.fileName,
-      input.targetFileName,
-      input.targetPath,
-      input.playlistItems,
-    ),
-  );
+  const compatiblePeers = otherPeersWithFile.filter((p) => {
+    if (
+      peerMatchesTargetEpisode(
+        p.fileName,
+        input.targetFileName,
+        input.targetPath,
+        input.playlistItems,
+      )
+    ) {
+      return true;
+    }
+    if (hasExplicitEpisodeConflict(p.fileName, input.targetFileName)) {
+      return false;
+    }
+    const td = input.targetDurationSecs;
+    const pd = p.fileDuration;
+    if (
+      typeof td === "number" &&
+      Number.isFinite(td) &&
+      td > 0 &&
+      typeof pd === "number" &&
+      Number.isFinite(pd) &&
+      pd > 0
+    ) {
+      const delta = Math.abs(td - pd);
+      if (delta <= 300 || delta / Math.max(td, pd) <= 0.1) {
+        return true;
+      }
+    }
+    if (input.hadPreviousFile === false && input.trigger === "manual") {
+      return true;
+    }
+    return false;
+  });
 
   if (!input.roomCode) {
     return {

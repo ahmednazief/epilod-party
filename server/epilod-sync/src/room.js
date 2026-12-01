@@ -9,8 +9,8 @@ const MAX_STRIKES = 10;
 const STRIKE_DECAY_MS = 60_000;
 const HOST_RECONNECT_GRACE_MS = 60_000;
 const EMPTY_CLEANUP_ALARM_MS = 65_000;
-const LIVENESS_ALARM_MS = 20_000;
-const GHOST_IDLE_TIMEOUT_MS = 45_000;
+const LIVENESS_ALARM_MS = 15_000;
+const GHOST_IDLE_TIMEOUT_MS = 30_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
 const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof"];
@@ -116,6 +116,7 @@ function defaultRoomState() {
     admins: [],
     passwordHash: null,
     emptySince: null,
+    sessionStartedAt: null,
     peekProofHash: null,
   };
 }
@@ -262,7 +263,7 @@ export class RoomDO extends DurableObject {
     });
   }
 
-  buildRoomControlFor(state, username, attIsHost = false) {
+  buildRoomControlFor(state, username, attIsHost = false, nowMs = Date.now()) {
     const lower = (username || "").toLowerCase();
     const localIsHost = Boolean(
       state.hostOnly &&
@@ -278,6 +279,7 @@ export class RoomDO extends DurableObject {
       localIsAdmin,
       hostUsername: state.hostUsername || null,
       adminUsernames: [...state.admins],
+      sessionElapsedMs: state.sessionStartedAt ? Math.max(0, nowMs - state.sessionStartedAt) : 0,
     };
   }
 
@@ -530,6 +532,7 @@ export class RoomDO extends DurableObject {
       joinedAt: nowMs,
       lastMsgAt: nowMs,
       clientKey,
+      clientId: null,
       caps: [],
       clientVersion: null,
       reportedPosition: null,
@@ -908,6 +911,21 @@ export class RoomDO extends DurableObject {
         return;
       }
 
+      case "chatDelete": {
+        if (!this.checkRateLimit(ws, "chat")) return;
+        const targetMsgId = clampString(msg.targetMsgId, 32);
+        if (!targetMsgId) return;
+        this.broadcastJson(
+          {
+            type: "chatDelete",
+            targetMsgId,
+            username: att.username,
+          },
+          ws
+        );
+        return;
+      }
+
       case "chatReact": {
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
@@ -1112,14 +1130,27 @@ export class RoomDO extends DurableObject {
         .toLowerCase();
     const rawNameLower = stripDedupe(clampString(msg.username, MAX_USERNAME_CHARS) || "Guest");
     const clientKeyNow = att.clientKey || "anon";
-    if (clientKeyNow !== "anon") {
+    const incomingClientId =
+      typeof msg.clientId === "string" && /^[0-9a-f]{16,64}$/i.test(msg.clientId.trim())
+        ? msg.clientId.trim().toLowerCase()
+        : null;
+    if (incomingClientId || clientKeyNow !== "anon") {
       for (const { ws: otherWs, att: otherAtt } of this.getActiveSockets()) {
         if (otherWs === ws) continue;
-        if (
-          otherAtt.clientKey === clientKeyNow &&
-          stripDedupe(otherAtt.username) === rawNameLower
-        ) {
-          log("info", "socket.evicted_ghost", { room: att.room, username: otherAtt.username });
+        const matchesClientId = Boolean(
+          incomingClientId && otherAtt.clientId && otherAtt.clientId === incomingClientId
+        );
+        const matchesIpAndName = Boolean(
+          clientKeyNow !== "anon" &&
+            otherAtt.clientKey === clientKeyNow &&
+            stripDedupe(otherAtt.username) === rawNameLower
+        );
+        if (matchesClientId || matchesIpAndName) {
+          log("info", "socket.evicted_ghost", {
+            room: att.room,
+            username: otherAtt.username,
+            by: matchesClientId ? "clientId" : "ipAndName",
+          });
           otherAtt.joined = false;
           otherAtt.isHost = false;
           this.saveAttachment(otherWs, otherAtt);
@@ -1172,11 +1203,15 @@ export class RoomDO extends DurableObject {
       state.setBy = username;
     }
 
+    if (active.length === 0 || !state.sessionStartedAt) {
+      state.sessionStartedAt = nowMs;
+    }
     state.emptySince = null;
     this.cachedState = state;
 
     att.joined = true;
     att.username = username;
+    att.clientId = incomingClientId;
     att.isHost = Boolean(issuedHostToken);
     att.isReady = Boolean(msg.isReady);
     att.manualNotReady = false;
@@ -1261,6 +1296,7 @@ export class RoomDO extends DurableObject {
 
     if (remaining.length === 0) {
       state.emptySince = nowMs;
+      state.sessionStartedAt = null;
       this.saveState(state);
       await this.ctx.storage.setAlarm(nowMs + EMPTY_CLEANUP_ALARM_MS);
     } else {

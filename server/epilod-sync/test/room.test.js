@@ -88,6 +88,7 @@ async function hello(client, opts = {}) {
     resume: opts.resume,
     peekProofHash: opts.peekProofHash,
     file: opts.file,
+    clientId: opts.clientId,
   });
   return client.nextMsg("welcome");
 }
@@ -416,5 +417,103 @@ describe("RoomDO baseline & hardening", () => {
     host.close();
     bob.close();
     charlie.close();
+  });
+
+  it("evicts ghost socket across IP/VPN change when clientId matches, preventing Viewer (2) duplicates", async () => {
+    const room = `test-vpn-reconn-${Math.random().toString(36).slice(2)}`;
+    const watcher = await connect(room, { "CF-Connecting-IP": "198.51.100.1" });
+    await hello(watcher, {
+      username: "HostUser",
+      claimEmpty: true,
+      clientId: "aaaa1111bbbb2222cccc3333dddd4444",
+    });
+
+    const viewer = await connect(room, { "CF-Connecting-IP": "203.0.113.10" });
+    const vWelcome1 = await hello(viewer, {
+      username: "Viewer",
+      clientId: "11112222333344445555666677778888",
+    });
+    expect(vWelcome1.username).toBe("Viewer");
+    await watcher.nextMsg("participants");
+
+    // Viewer turns on VPN / switches network (new IP) while old socket is still half-open
+    const viewerReconnected = await connect(room, { "CF-Connecting-IP": "192.0.2.99" });
+    const vWelcome2 = await hello(viewerReconnected, {
+      username: "Viewer",
+      clientId: "11112222333344445555666677778888",
+    });
+    expect(vWelcome2.username).toBe("Viewer");
+    expect(vWelcome2.participants.map((p) => p.username).sort()).toEqual(["HostUser", "Viewer"]);
+
+    const watcherUpdate = await watcher.nextMsg("participants");
+    expect(watcherUpdate.participants.map((p) => p.username).sort()).toEqual(["HostUser", "Viewer"]);
+
+    watcher.close();
+    viewer.close();
+    viewerReconnected.close();
+  });
+
+  it("preserves exact host username and control when host reconnects from new IP with clientId", async () => {
+    const room = `test-host-vpn-${Math.random().toString(36).slice(2)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.1" });
+    const hWelcome1 = await hello(host, {
+      username: "Viewer",
+      hostOnly: true,
+      claimEmpty: true,
+      clientId: "deadbeef111122223333444455556666",
+    });
+    expect(hWelcome1.username).toBe("Viewer");
+    expect(hWelcome1.hostToken).toBeTruthy();
+
+    const guest = await connect(room, { "CF-Connecting-IP": "198.51.100.2" });
+    await hello(guest, { username: "Bob", clientId: "cafe0000111122223333444455556666" });
+    await host.nextMsg("participants");
+
+    // Host switches to VPN while old socket is still open
+    const hostReconnected = await connect(room, { "CF-Connecting-IP": "192.0.2.50" });
+    const hWelcome2 = await hello(hostReconnected, {
+      username: "Viewer",
+      hostToken: hWelcome1.hostToken,
+      clientId: "deadbeef111122223333444455556666",
+    });
+    expect(hWelcome2.username).toBe("Viewer");
+    expect(hWelcome2.roomControl.localIsHost).toBe(true);
+    expect(hWelcome2.participants.map((p) => p.username).sort()).toEqual(["Bob", "Viewer"]);
+
+    host.close();
+    guest.close();
+    hostReconnected.close();
+  });
+
+  it("keeps distinct Viewer and Viewer (2) users separate when their clientIds differ", async () => {
+    const room = `test-two-viewers-${Math.random().toString(36).slice(2)}`;
+    const v1 = await connect(room, { "CF-Connecting-IP": "203.0.113.1" });
+    const w1 = await hello(v1, {
+      username: "Viewer",
+      claimEmpty: true,
+      clientId: "aaaa0000000000000000000000000001",
+    });
+    expect(w1.username).toBe("Viewer");
+
+    const v2 = await connect(room, { "CF-Connecting-IP": "203.0.113.2" });
+    const w2 = await hello(v2, {
+      username: "Viewer",
+      clientId: "bbbb0000000000000000000000000002",
+    });
+    expect(w2.username).toBe("Viewer (2)");
+    await v1.nextMsg("participants");
+
+    // Second viewer reconnects from a new IP with their own clientId -> stays Viewer (2), doesn't evict v1 or become Viewer (3)
+    const v2Reconnected = await connect(room, { "CF-Connecting-IP": "192.0.2.77" });
+    const w2Reconn = await hello(v2Reconnected, {
+      username: "Viewer",
+      clientId: "bbbb0000000000000000000000000002",
+    });
+    expect(w2Reconn.username).toBe("Viewer (2)");
+    expect(w2Reconn.participants.map((p) => p.username).sort()).toEqual(["Viewer", "Viewer (2)"]);
+
+    v1.close();
+    v2.close();
+    v2Reconnected.close();
   });
 });

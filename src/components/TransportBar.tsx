@@ -55,6 +55,7 @@ import {
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { AppChevronIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import {
@@ -63,7 +64,6 @@ import {
   PlayerChatIcon,
   PlayerEpisodesIcon,
   PlayerFullscreenIcon,
-  PlayerPartyChevronIcon,
   PlayerPauseIcon,
   PlayerPlayIcon,
   PlayerReactionsIcon,
@@ -75,6 +75,7 @@ import {
   PlayerVolumeIcon,
 } from "./ui/PlayerIcons";
 import { PresenceAvatar } from "./ui/PresenceAvatar";
+import { resolveMemberAvatarStatus } from "./PartyLoungeShared";
 import { resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
 import { Scrubber } from "./ui/Scrubber";
@@ -435,12 +436,14 @@ function PlaybackScrubber({
           const seq = nextClientSeekSeq();
           setEndedAtEof(false);
           setPositionSecs(val);
+          const wasScrubbing = scrubbingRef.current;
           scrubbingRef.current = false;
+          if (wasScrubbing) {
+            void syncSetScrubbing(false);
+          }
           safeMpvCall(mpvSeek(val, { preview: false, clientSeekSeq: seq }), "mpvSeek");
           if (syncConnected && !alignMode) {
             void syncUserSeek(val);
-          } else {
-            void syncSetScrubbing(false);
           }
         }}
       />
@@ -1118,135 +1121,24 @@ export const TransportBar = memo(function TransportBar({
         compact={isMini}
       />
 
-      <button
-        type="button"
-        data-capsule-anchor="room"
-        onClick={() => onToggleTab("room")}
-        aria-label="Watch Party room"
-        aria-pressed={activeTab === "room"}
-        title={
-          mismatch
-            ? `${mismatch.title} — Click to open Watch Party`
-            : !voiceJoined && voicePeersInCall.length > 0
-              ? `${voicePeersInCall.length} in voice chat — Click to join`
-              : hideParticipants
-                ? "Party lounge (profile icons hidden)"
-                : "Friends watching together"
-        }
-        className={`ep-bar-pill ep-party-pill ${
-          !hideParticipants && visiblePeers.length > 0
-            ? "h-7.5 w-auto pl-[5px] pr-2.5 gap-2"
-            : barLayout.showTextLabels
-              ? "h-7.5 w-auto px-2.5 gap-1.5"
-              : barLayout.showPartyChevron
-                ? "h-7.5 w-auto px-2 gap-1.5"
-                : iconBtnSize
-        } rounded-full inline-flex items-center justify-center text-xs shrink-0 cursor-pointer ${
-          activeTab === "room"
-            ? "ep-droplet-indicator text-white font-semibold"
-            : "text-secondary hover:text-white"
-        }`}
-      >
-        {!hideParticipants && visiblePeers.length > 0 ? (
-          <>
-            <span className="flex items-center gap-1.5">
-              {visiblePeers.map((p) => {
-                const isSelf =
-                  p.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
-                const badge = formatParticipantMatchBadge(p, {
-                  localHasFile,
-                  isSelf,
-                  aligned,
-                  scaleCalibrated,
-                });
-                const peerSpeaking = isParticipantSpeaking(
-                  p.username,
-                  effectiveUsername,
-                  voiceCheckInput,
-                );
-                const presenceStatus = badge.isMismatch
-                  ? "mismatch"
-                  : p.isReady
-                    ? "none"
-                    : "notReady";
-                return (
-                  <PresenceAvatar
-                    key={p.username}
-                    avatarId={resolvePeerAvatarId(
-                      p.username,
-                      effectiveUsername,
-                      avatarId,
-                      peerAvatars,
-                    )}
-                    size={18}
-                    speaking={peerSpeaking}
-                    status={presenceStatus}
-                    title={`${p.username}${peerSpeaking ? " · Speaking" : p.isReady ? " · Ready" : " · Not Ready"}${
-                      badge.isMismatch ? ` · ${badge.text}` : ""
-                    }`}
-                  />
-                );
-              })}
-            </span>
-            {extraPeerCount > 0 && (
-              <span className="text-[11px] text-white/80 font-medium leading-none num shrink-0">
-                +{extraPeerCount}
-              </span>
-            )}
-            {voiceEnabled && !voiceJoined && voicePeersInCall.length > 0 && (
-              <AppVoiceIcon
-                active
-                size={13}
-                className={remoteSpeakingCount > 0 ? "text-ok shrink-0" : "text-accent-soft shrink-0"}
-              />
-            )}
-            {mismatch && (
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-warn shrink-0"
-                aria-hidden="true"
-              />
-            )}
-            {barLayout.showPartyChevron && (
-              <PlayerPartyChevronIcon
-                open={activeTab === "room"}
-                size={11}
-                className="shrink-0 opacity-80"
-              />
-            )}
-          </>
-        ) : (
-          <>
-            <WatchPartyIcon bare size={isMini ? 14 : 15} className="shrink-0" />
-            {!hideParticipants && barLayout.showTextLabels && (
-              <span className="text-[11px]">Party</span>
-            )}
-            {mismatch && (
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-warn shrink-0"
-                aria-hidden="true"
-              />
-            )}
-            {barLayout.showPartyChevron && (
-              <PlayerPartyChevronIcon
-                open={activeTab === "room"}
-                size={11}
-                className="shrink-0 opacity-80"
-              />
-            )}
-          </>
-        )}
-      </button>
-
       {voiceEnabled && voiceJoined && !isMini && (
-        <VoiceMicDeafenPills
-          variant="bare"
-          muted={voiceMuted}
-          deafened={voiceDeafened}
-          speaking={isLocalVoiceSpeaking(voiceCheckInput)}
-          captureHealthy={isCaptureHealthy(voiceStreamStatus)}
-          size="lg"
-          showDeafen={false}
-        />
+        <span
+          data-visible={!chatOpen ? "true" : "false"}
+          aria-hidden={chatOpen}
+          className="ep-voice-pill-slot shrink-0"
+        >
+          <span className="min-w-0 overflow-hidden py-1 -my-1 inline-flex items-center">
+            <VoiceMicDeafenPills
+              variant="bare"
+              muted={voiceMuted}
+              deafened={voiceDeafened}
+              speaking={isLocalVoiceSpeaking(voiceCheckInput)}
+              captureHealthy={isCaptureHealthy(voiceStreamStatus)}
+              size="lg"
+              showDeafen={false}
+            />
+          </span>
+        </span>
       )}
 
       {(chatTriggerPlacement === "playbar" || reactionsEnabled) && (() => {
@@ -1255,74 +1147,188 @@ export const TransportBar = memo(function TransportBar({
         const circleDim = isMini ? "h-7 w-7" : "h-7.5 w-7.5";
         const hasVoiceActivity =
           voiceEnabled && (voiceJoined || voicePeersInCall.length > 0) && !chatOpen;
+        const hasInlineAvatars = !hideParticipants && visiblePeers.length > 0;
+        const showInlineAvatars = !chatOpen && hasInlineAvatars;
         return (
           <div className="inline-flex items-center gap-1.5 shrink-0">
             {showChat && (
               <button
                 type="button"
                 data-capsule-anchor="chat"
+                data-open={chatOpen ? "true" : "false"}
                 aria-pressed={chatOpen}
                 onClick={() => onToggleChat?.()}
                 onMouseEnter={() => setSocialHover("chat")}
                 onMouseLeave={() => setSocialHover((cur) => (cur === "chat" ? null : cur))}
-                aria-label="Party Lounge (Chat & Voice)"
-                title="Party Lounge (C)"
-                className={`ep-bar-icon-btn ep-social-bare-btn ep-press relative ${circleDim} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${
-                  chatOpen || socialHover === "chat"
-                    ? "text-white"
-                    : "text-white/85 hover:text-white"
+                aria-label="Party Lounge"
+                title={
+                  chatOpen
+                    ? "Hide Party Lounge (C)"
+                    : mismatch
+                      ? `${mismatch.title} — Open Party Lounge (C)`
+                      : !voiceJoined && voicePeersInCall.length > 0
+                        ? `${voicePeersInCall.length} in voice chat — Open Party Lounge (C)`
+                        : "Open Party Lounge (C)"
+                }
+                className={`ep-bar-pill ep-party-pill relative ${
+                  isMini ? "h-7" : "h-7.5"
+                } ${
+                  chatOpen
+                    ? "px-2.5"
+                    : showInlineAvatars
+                      ? "pl-[5px] pr-2.5"
+                      : isMini
+                        ? "px-[6.5px]"
+                        : "px-[7px]"
+                } rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                  chatOpen
+                    ? "text-white font-semibold"
+                    : socialHover === "chat"
+                      ? "text-white"
+                      : "text-white/85 hover:text-white"
                 }`}
               >
-                <PlayerChatIcon
-                  active={chatOpen || socialHover === "chat"}
-                  size={isMini ? 15 : 17}
-                  className="shrink-0"
-                />
-                {unreadChatCount > 0 && !chatOpen ? (
-                  <span className="anim-pop-in absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-1 rounded-full bg-accent text-[9px] font-semibold text-white flex items-center justify-center ring-1 ring-black/40 num leading-none z-10">
-                    {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                {hasInlineAvatars && (
+                  <span
+                    data-slot="avatars"
+                    data-visible={showInlineAvatars ? "true" : "false"}
+                    aria-hidden={!showInlineAvatars}
+                    className="ep-lounge-morph-slot shrink-0"
+                  >
+                    <span className="min-w-0 overflow-hidden py-1 -my-1 inline-flex items-center gap-1.5">
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {visiblePeers.map((p) => {
+                          const isSelf =
+                            p.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
+                          const badge = formatParticipantMatchBadge(p, {
+                            localHasFile,
+                            isSelf,
+                            aligned,
+                            scaleCalibrated,
+                          });
+                          const peerSpeaking = isParticipantSpeaking(
+                            p.username,
+                            effectiveUsername,
+                            voiceCheckInput,
+                          );
+                          const presenceStatus = resolveMemberAvatarStatus({
+                            isSelf,
+                            voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus),
+                            inVoice: voicePeersInCall.some(
+                              (r) => r.username.trim().toLowerCase() === p.username.trim().toLowerCase(),
+                            ),
+                            voiceMutedOrDeafened: false,
+                            locallyMuted: false,
+                            isMismatch: badge.isMismatch,
+                            isReady: p.isReady,
+                            showReadyCheck: false,
+                          });
+                          return (
+                            <PresenceAvatar
+                              key={p.username}
+                              avatarId={resolvePeerAvatarId(
+                                p.username,
+                                effectiveUsername,
+                                avatarId,
+                                peerAvatars,
+                              )}
+                              size={18}
+                              speaking={peerSpeaking}
+                              status={presenceStatus}
+                              title={`${p.username}${peerSpeaking ? " · Speaking" : p.isReady ? " · Ready" : " · Not Ready"}${
+                                badge.isMismatch ? ` · ${badge.text}` : ""
+                              }`}
+                            />
+                          );
+                        })}
+                      </span>
+                      {extraPeerCount > 0 && (
+                        <span className="text-[11px] text-white/80 font-medium leading-none num shrink-0">
+                          +{extraPeerCount}
+                        </span>
+                      )}
+                      {voiceEnabled && !voiceJoined && voicePeersInCall.length > 0 && (
+                        <AppVoiceIcon
+                          active
+                          size={13}
+                          className={remoteSpeakingCount > 0 ? "text-ok shrink-0" : "text-accent-soft shrink-0"}
+                        />
+                      )}
+                      {mismatch && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-warn shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
                   </span>
-                ) : chatTypingCount > 0 && !chatOpen ? (
-                  <svg
-                    aria-hidden="true"
-                    width="8"
-                    height="8"
-                    viewBox="0 0 8 8"
-                    shapeRendering="geometricPrecision"
-                    className="pointer-events-none absolute top-[3px] right-[3px] h-2 w-2 shrink-0 animate-pulse z-10"
-                  >
-                    <circle
-                      cx="4"
-                      cy="4"
-                      r="2.65"
-                      fill="var(--color-accent-soft)"
-                      stroke="rgba(6, 6, 10, 0.72)"
-                      strokeWidth="1.2"
-                    />
-                  </svg>
-                ) : hasVoiceActivity && !chatOpen ? (
-                  <svg
-                    aria-hidden="true"
-                    width="8"
-                    height="8"
-                    viewBox="0 0 8 8"
-                    shapeRendering="geometricPrecision"
-                    className="pointer-events-none absolute top-[3px] right-[3px] h-2 w-2 shrink-0 z-10"
-                  >
-                    <circle
-                      cx="4"
-                      cy="4"
-                      r="2.65"
-                      fill={
-                        remoteSpeakingCount > 0
-                          ? "var(--color-ok)"
-                          : "var(--color-accent-soft)"
-                      }
-                      stroke="rgba(6, 6, 10, 0.72)"
-                      strokeWidth="1.2"
-                    />
-                  </svg>
-                ) : null}
+                )}
+
+                <span
+                  data-slot="chevron"
+                  data-visible={chatOpen ? "true" : "false"}
+                  aria-hidden={!chatOpen}
+                  className="ep-lounge-morph-slot shrink-0"
+                >
+                  <span className="min-w-0 overflow-hidden inline-flex items-center">
+                    <AppChevronIcon direction="left" size={12} className="text-white/85 shrink-0" />
+                  </span>
+                </span>
+
+                <span className="relative inline-flex items-center justify-center shrink-0">
+                  <PlayerChatIcon
+                    active={false}
+                    size={isMini ? 15 : 16}
+                    className={`shrink-0 transition-transform duration-300 ease-out ${
+                      chatOpen ? "scale-95 text-white" : ""
+                    }`}
+                  />
+                  {unreadChatCount > 0 && !chatOpen ? (
+                    <span className="anim-pop-in absolute -top-1.5 -right-1.5 min-w-3.5 h-3.5 px-1 rounded-full bg-accent text-[9px] font-semibold text-white flex items-center justify-center ring-1 ring-black/40 num leading-none z-10">
+                      {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                    </span>
+                  ) : chatTypingCount > 0 && !chatOpen ? (
+                    <svg
+                      aria-hidden="true"
+                      width="8"
+                      height="8"
+                      viewBox="0 0 8 8"
+                      shapeRendering="geometricPrecision"
+                      className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 shrink-0 animate-pulse z-10"
+                    >
+                      <circle
+                        cx="4"
+                        cy="4"
+                        r="2.65"
+                        fill="var(--color-accent-soft)"
+                        stroke="rgba(6, 6, 10, 0.72)"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
+                  ) : hasVoiceActivity && !showInlineAvatars ? (
+                    <svg
+                      aria-hidden="true"
+                      width="8"
+                      height="8"
+                      viewBox="0 0 8 8"
+                      shapeRendering="geometricPrecision"
+                      className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 shrink-0 z-10"
+                    >
+                      <circle
+                        cx="4"
+                        cy="4"
+                        r="2.65"
+                        fill={
+                          remoteSpeakingCount > 0
+                            ? "var(--color-ok)"
+                            : "var(--color-accent-soft)"
+                        }
+                        stroke="rgba(6, 6, 10, 0.72)"
+                        strokeWidth="1.2"
+                      />
+                    </svg>
+                  ) : null}
+                </span>
               </button>
             )}
 

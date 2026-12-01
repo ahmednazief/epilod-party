@@ -7,9 +7,11 @@ use crate::dpdfnet_onnx::{
 };
 use sonora::config::{
     AdaptiveDigital as SonoraAdaptiveDigitalConfig, EchoCanceller as SonoraEchoCancellerConfig,
-    FixedDigital as SonoraFixedDigitalConfig, GainController2 as SonoraGainController2Config,
-    MaxProcessingRate as SonoraMaxProcessingRate, NoiseSuppression as SonoraNoiseSuppressionConfig,
+    EchoCanceller3Config as SonoraEchoCanceller3Config, FixedDigital as SonoraFixedDigitalConfig,
+    GainController2 as SonoraGainController2Config, MaxProcessingRate as SonoraMaxProcessingRate,
+    NoiseSuppression as SonoraNoiseSuppressionConfig,
     NoiseSuppressionLevel as SonoraNoiseSuppressionLevel, Pipeline as SonoraPipelineConfig,
+    TransparentModeType as SonoraTransparentModeType,
 };
 use sonora::{AudioProcessing, Config as SonoraConfig, StreamConfig as SonoraStreamConfig};
 use sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper;
@@ -291,6 +293,7 @@ pub struct WebRtcAec3Canceller {
     aec_scratch: [f32; VOICE_FRAME_10MS],
     dec_aec: Option<Box<DecIcassp2022Onnx>>,
     neural_res_active: bool,
+    headphone_mode: bool,
 }
 
 impl Default for WebRtcAec3Canceller {
@@ -300,14 +303,27 @@ impl Default for WebRtcAec3Canceller {
 }
 
 impl WebRtcAec3Canceller {
-    fn build_apm() -> AudioProcessing {
+    fn build_apm(headphone_mode: bool) -> AudioProcessing {
         let cfg = SonoraConfig {
-            echo_canceller: Some(SonoraEchoCancellerConfig::default()),
+            echo_canceller: Some(SonoraEchoCancellerConfig {
+                enforce_high_pass_filtering: true,
+                transparent_mode: SonoraTransparentModeType::Hmm,
+            }),
             ..Default::default()
         };
+        let mut aec3_cfg = SonoraEchoCanceller3Config::default();
+        aec3_cfg.echo_removal_control.transparent_mode = SonoraTransparentModeType::Hmm;
+        if headphone_mode {
+            // Match WebRTC's transparent-mode coupling prior on headsets so quiet mics are never
+            // crushed before filter convergence, while linear + ERLE adaptation still cancels bleed.
+            aec3_cfg.ep_strength.default_gain = 0.005;
+            aec3_cfg.filter.initial_state_seconds = 0.3;
+        }
+        let _ = aec3_cfg.validate();
         let stream_cfg = SonoraStreamConfig::new(VOICE_SAMPLE_RATE as u32, 1);
         AudioProcessing::builder()
             .config(cfg)
+            .echo_canceller3_config(aec3_cfg)
             .capture_config(stream_cfg)
             .render_config(stream_cfg)
             .build()
@@ -315,21 +331,31 @@ impl WebRtcAec3Canceller {
 
     pub fn new() -> Self {
         Self {
-            apm: Self::build_apm(),
+            apm: Self::build_apm(false),
             render_scratch: [0.0; VOICE_FRAME_10MS],
             aec_scratch: [0.0; VOICE_FRAME_10MS],
             dec_aec: None,
             neural_res_active: false,
+            headphone_mode: false,
         }
     }
 
     pub fn new_with_neural_res() -> Self {
         Self {
-            apm: Self::build_apm(),
+            apm: Self::build_apm(false),
             render_scratch: [0.0; VOICE_FRAME_10MS],
             aec_scratch: [0.0; VOICE_FRAME_10MS],
             dec_aec: DecIcassp2022Onnx::new().ok().map(Box::new),
             neural_res_active: true,
+            headphone_mode: false,
+        }
+    }
+
+    /// Switches AEC3 between transparent-prior headset tuning and full-gain speaker tuning.
+    pub fn set_headphone_mode(&mut self, headphone_mode: bool) {
+        if self.headphone_mode != headphone_mode {
+            self.headphone_mode = headphone_mode;
+            self.apm = Self::build_apm(headphone_mode);
         }
     }
 
@@ -352,30 +378,32 @@ impl EchoCanceller for WebRtcAec3Canceller {
         ref_48k: Option<&[f32; VOICE_FRAME_10MS]>,
         out_48k: &mut [f32; VOICE_FRAME_10MS],
     ) {
+        const ZERO_FRAME: [f32; VOICE_FRAME_10MS] = [0.0; VOICE_FRAME_10MS];
+        let far = ref_48k.unwrap_or(&ZERO_FRAME);
+        let _ = self
+            .apm
+            .process_render_f32(&[far.as_slice()], &mut [&mut self.render_scratch[..]]);
+        let apm_ok = self
+            .apm
+            .process_capture_f32(&[mic_48k.as_slice()], &mut [&mut self.aec_scratch[..]])
+            .is_ok();
+
         if self.neural_res_active {
             if let Some(ref mut dec) = self.dec_aec {
                 dec.process_10ms(mic_48k, ref_48k, out_48k);
                 return;
             }
         }
-        if let Some(far) = ref_48k {
-            let _ = self
-                .apm
-                .process_render_f32(&[far.as_slice()], &mut [&mut self.render_scratch[..]]);
-        }
-        if self
-            .apm
-            .process_capture_f32(&[mic_48k.as_slice()], &mut [&mut self.aec_scratch[..]])
-            .is_err()
-        {
-            out_48k.copy_from_slice(mic_48k);
-        } else {
+
+        if apm_ok {
             out_48k.copy_from_slice(&self.aec_scratch);
+        } else {
+            out_48k.copy_from_slice(mic_48k);
         }
     }
 
     fn reset(&mut self) {
-        self.apm = Self::build_apm();
+        self.apm = Self::build_apm(self.headphone_mode);
         self.render_scratch.fill(0.0);
         self.aec_scratch.fill(0.0);
         if let Some(ref mut dec) = self.dec_aec {
@@ -584,6 +612,16 @@ impl SpeakerEchoDetector {
 
     /// Feed synchronous 10 ms playback reference RMS and captured mic RMS.
     pub fn push_10ms_rms(&mut self, far_rms: f32, near_rms: f32) -> bool {
+        self.push_10ms_rms_with_min_corr(far_rms, near_rms, 0.72)
+    }
+
+    /// Feed synchronous 10 ms playback reference RMS and captured mic RMS with a custom correlation threshold.
+    pub fn push_10ms_rms_with_min_corr(
+        &mut self,
+        far_rms: f32,
+        near_rms: f32,
+        min_corr: f32,
+    ) -> bool {
         self.far_env[self.write_idx] = far_rms;
         self.near_env[self.write_idx] = near_rms;
         self.write_idx = (self.write_idx + 1) % Self::WIN;
@@ -643,13 +681,13 @@ impl SpeakerEchoDetector {
         if best_corr >= 0.50 {
             self.best_lag_frames = best_lag;
         }
-        if best_corr >= 0.72 {
+        if best_corr >= min_corr {
             self.active_ticks = (self.active_ticks + 1).min(8);
-            if self.active_ticks >= 4 {
+            if self.active_ticks >= 3 {
                 self.detected = true;
             }
         } else {
-            self.active_ticks = self.active_ticks.saturating_sub(2);
+            self.active_ticks = self.active_ticks.saturating_sub(1);
             if self.active_ticks == 0 {
                 self.detected = false;
             }
@@ -1506,7 +1544,7 @@ impl VoiceGate {
         let energy_override_thresh = if manual_sensitivity {
             threshold_db
         } else {
-            (threshold_db + 10.0).min(-18.0)
+            (threshold_db + 8.0).min(-20.0)
         };
         let wants_open = if muted {
             self.speech_streak = 0;
@@ -1521,8 +1559,8 @@ impl VoiceGate {
             self.speech_streak = 0;
             let hold_ok = if aura_mode && vad_assisted {
                 // Keep open on neural speech activity OR when energy exceeds the active threshold
-                (speech_prob >= 0.20 && db >= -62.0)
-                    || (speech_prob >= 0.12 && db >= (threshold_db - 4.0))
+                (speech_prob >= 0.16 && db >= -64.0)
+                    || (speech_prob >= 0.10 && db >= (threshold_db - 6.0))
                     || (manual_sensitivity && db >= (threshold_db - 4.0))
                     || db >= (threshold_db + 4.0).min(-20.0)
             } else if vad_assisted {
@@ -1549,13 +1587,13 @@ impl VoiceGate {
         } else if aura_mode {
             // Open immediately on confident neural speech OR strong manual-energy onset;
             // use 20 ms confirmation for softer onsets or threshold-crossing energy so 10 ms clicks are still rejected.
-            if (speech_prob >= 0.60 && db >= -60.0)
-                || (self.current_gain > 0.05 && speech_prob >= 0.25 && db >= -60.0)
+            if (speech_prob >= 0.52 && db >= -62.0)
+                || (self.current_gain > 0.05 && speech_prob >= 0.22 && db >= -62.0)
             {
                 self.speech_streak = 0;
                 true
-            } else if (speech_prob >= 0.28 && db >= -62.0)
-                || (speech_prob >= 0.22 && db >= threshold_db)
+            } else if (speech_prob >= 0.24 && db >= -64.0)
+                || (speech_prob >= 0.18 && db >= threshold_db)
                 || db >= energy_override_thresh
             {
                 self.speech_streak = self.speech_streak.saturating_add(1);
@@ -1966,9 +2004,9 @@ impl RxEchoSuppressor {
     const WIN: usize = 100; // 1 s correlation window
     const LAG_MIN: usize = 8; // 80 ms
     const LAG_MAX: usize = 90; // 900 ms
-    const CORR_MIN: f32 = 0.91;
-    const CONFIRM_TICKS: u32 = 15; // 300 ms of consistent lag
-    const HOLD_TICKS: u32 = 100; // 2 s of 20 ms ticks
+    const CORR_MIN: f32 = 0.90;
+    const CONFIRM_TICKS: u32 = 14; // 280 ms of consistent lag
+    const HOLD_TICKS: u32 = 125; // 2.5 s of 20 ms ticks
 
     pub fn new() -> Self {
         Self {
@@ -4152,7 +4190,9 @@ mod tests {
         // Simulate a quiet 3.5mm headset mic (-42 dBFS speech + -60 dBFS analog self-noise)
         // while far-end movie/peer audio (-18 dBFS) plays in headphones (detected_leak = false).
         let mut aec_before = WebRtcAec3Canceller::new_with_neural_res(); // neural_res_active = true (v0.2.1)
-        let mut aec_after = NoopEchoCanceller; // detected_leak = false on 3.5mm headphones -> bypasses AEC
+        let mut aec_after = WebRtcAec3Canceller::new_with_neural_res();
+        aec_after.set_neural_res_active(false); // Always-on linear WebRTC AEC3 on headphones
+        aec_after.set_headphone_mode(true);
 
         let mut agc_after = WebRtcAgc2Leveler::with_params(WebRtcAgc2Params::aura());
         let mut gate_after = VoiceGate::new();
@@ -4189,7 +4229,7 @@ mod tests {
             }
 
             aec_before.process_10ms(&mic, Some(&far), &mut aec_out_b);
-            aec_after.process_10ms(&mic, None, &mut aec_out_a);
+            aec_after.process_10ms(&mic, Some(&far), &mut aec_out_a);
 
             agc_after.process_10ms(&aec_out_a, &mut lev_a, true);
             let (_, open_a, _) = gate_after.process_10ms_aura_with_manual(
@@ -4238,6 +4278,109 @@ mod tests {
         assert!(
             open_pct >= 98.0,
             "Quiet headset mic must stay open reliably; got {open_pct:.1}%"
+        );
+    }
+
+    #[test]
+    fn headphone_crosstalk_detector_and_default_sensitivity_work_together() {
+        let mut det = SpeakerEchoDetector::new();
+        // Uncorrelated near speech while far plays should NOT trigger headphone crosstalk AEC
+        for i in 0..160 {
+            let far = if (i / 15) % 2 == 0 { 0.12 } else { 0.002 };
+            let near = if (i / 11) % 3 == 0 { 0.06 } else { 0.004 };
+            det.push_10ms_rms_with_min_corr(far, near, 0.80);
+        }
+        assert!(
+            !det.detected(),
+            "Uncorrelated headset speech must not trigger headphone crosstalk AEC"
+        );
+
+        // Strong delayed crosstalk on headphone line MUST trigger detection
+        det.reset();
+        let mut far_hist = [0.002f32; 200];
+        for (i, slot) in far_hist.iter_mut().enumerate() {
+            if (i / 12) % 2 == 0 {
+                *slot = 0.16;
+            }
+        }
+        for i in 0..160 {
+            let near = if i >= 4 {
+                far_hist[i - 4] * 0.25
+            } else {
+                0.001
+            };
+            det.push_10ms_rms_with_min_corr(far_hist[i], near, 0.80);
+        }
+        assert!(
+            det.detected(),
+            "Correlated 3.5mm crosstalk must trigger headphone AEC"
+        );
+
+        // Default -50 dB sensitivity must open smoothly on normal conversational speech (-46 dB)
+        let mut gate = VoiceGate::new();
+        let mut out = [[0.0f32; VOICE_FRAME_10MS]; 3];
+        let speech = [0.005f32; VOICE_FRAME_10MS]; // ~ -46 dBFS
+        let (_, open, _) = gate.process_10ms_aura_with_manual(
+            &speech, 0.55, -50.0, true, false, None, false, &mut out,
+        );
+        assert!(
+            open,
+            "Default -50 dB sensitivity must open on -46 dB speech"
+        );
+    }
+
+    #[test]
+    fn always_on_headset_aec3_cancels_faint_earcup_bleed_and_short_bursts() {
+        let mut aec = WebRtcAec3Canceller::new_with_neural_res();
+        aec.set_neural_res_active(false); // Normal headset mode
+        aec.set_headphone_mode(true);
+
+        let delay_samples = VOICE_FRAME_10MS * 3; // 30 ms driver + earcup delay
+        let mut delay_ring = vec![0.0f32; delay_samples];
+        let mut ring_idx = 0usize;
+        let mut rng = 0x1357_9BDFu32;
+        let mut far = [0.0f32; VOICE_FRAME_10MS];
+        let mut mic = [0.0f32; VOICE_FRAME_10MS];
+        let mut out = [0.0f32; VOICE_FRAME_10MS];
+
+        let mut bleed_in_pow = 0.0f64;
+        let mut bleed_out_pow = 0.0f64;
+
+        // Continuous movie audio + short 500 ms peer voice burst with faint 0.06x (-24 dB) headset bleed
+        for f_idx in 0..240 {
+            let peer_burst = (160..210).contains(&f_idx);
+            for (i, s) in far.iter_mut().enumerate() {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let movie_tex = (((rng >> 16) as f32 / 32768.0) - 1.0) * 0.08;
+                let t = ((f_idx * VOICE_FRAME_10MS + i) as f32) / (VOICE_SAMPLE_RATE as f32);
+                let movie_tone = 0.10 * (2.0 * std::f32::consts::PI * 170.0 * t).sin();
+                let peer_voice = if peer_burst {
+                    0.22 * (2.0 * std::f32::consts::PI * 260.0 * t).sin()
+                        + 0.14 * (2.0 * std::f32::consts::PI * 540.0 * t).sin()
+                } else {
+                    0.0
+                };
+                *s = movie_tex + movie_tone + peer_voice;
+            }
+            for i in 0..VOICE_FRAME_10MS {
+                let delayed = delay_ring[ring_idx];
+                delay_ring[ring_idx] = far[i];
+                ring_idx = (ring_idx + 1) % delay_samples;
+                mic[i] = delayed * 0.06; // Faint -24 dB headset earcup / TRRS crosstalk bleed
+            }
+            aec.process_10ms(&mic, Some(&far), &mut out);
+            if peer_burst {
+                for (&m, &o) in mic.iter().zip(out.iter()) {
+                    bleed_in_pow += (m as f64) * (m as f64);
+                    bleed_out_pow += (o as f64) * (o as f64);
+                }
+            }
+        }
+
+        let erle_db = 10.0 * (bleed_in_pow / bleed_out_pow.max(1e-12)).log10();
+        assert!(
+            erle_db >= 10.0,
+            "Always-on headset WebRTC AEC3 must cancel faint short-burst headset bleed; got {erle_db:.2} dB"
         );
     }
 }

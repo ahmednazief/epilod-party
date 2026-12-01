@@ -8,6 +8,7 @@ import {
 } from "../components/ui/ProfileAvatar";
 import {
   DEFAULT_REACTION_EMOJIS,
+  isValidReactionEmoji,
   reorderReactionPresets as moveReactionPreset,
   replaceReactionPresetAt,
   sanitizeReactionPresets,
@@ -164,6 +165,7 @@ interface AppState {
   partySidebarWidth: number;
   recentEmojis: string[];
   reactionPresets: string[];
+  chatQuickReactions: string[];
   fullWidthPlayBar: boolean;
   playBarOpacity: number;
   autoCheckUpdates: boolean;
@@ -223,6 +225,8 @@ interface AppState {
   setReactionPresetAt: (index: number, emoji: string) => void;
   reorderReactionPresets: (fromIndex: number, toIndex: number) => void;
   resetReactionPresets: () => void;
+  setChatQuickReactionAt: (index: number, emoji: string) => void;
+  resetChatQuickReactions: () => void;
   setFullWidthPlayBar: (fullWidth: boolean) => void;
   setPlayBarOpacity: (opacity: number) => void;
   setAutoCheckUpdates: (autoCheck: boolean) => void;
@@ -349,6 +353,26 @@ const initialReactionPresets: string[] = (() => {
     return [...DEFAULT_REACTION_EMOJIS];
   }
 })();
+const DEFAULT_CHAT_QUICK_REACTIONS = ["❤️", "😂", "🔥", "😱"] as const;
+const initialChatQuickReactions: string[] = (() => {
+  try {
+    const raw = readStorage("ep.chatQuickReactions", "");
+    if (!raw) return [...DEFAULT_CHAT_QUICK_REACTIONS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_CHAT_QUICK_REACTIONS];
+    const clean = parsed
+      .map((e) => (typeof e === "string" ? e.trim() : ""))
+      .filter((e) => e.length > 0 && !/^[a-zA-Z0-9\s]+$/.test(e))
+      .slice(0, 4);
+    while (clean.length < 4) {
+      clean.push(DEFAULT_CHAT_QUICK_REACTIONS[clean.length]!);
+    }
+    return clean;
+  } catch {
+    return [...DEFAULT_CHAT_QUICK_REACTIONS];
+  }
+})();
+
 const initialFullWidthPlayBar = readStorage("ep.fullWidthPlayBar", "true") !== "false";
 const initialPlayBarOpacity = (() => {
   const raw = readStorage("ep.playBarOpacity", String(DEFAULT_PLAY_BAR_OPACITY));
@@ -411,6 +435,7 @@ export const useAppStore = create<AppState>((set) => ({
   partySidebarWidth: initialPartySidebarWidth,
   recentEmojis: initialRecentEmojis,
   reactionPresets: initialReactionPresets,
+  chatQuickReactions: initialChatQuickReactions,
   fullWidthPlayBar: initialFullWidthPlayBar,
   playBarOpacity: initialPlayBarOpacity,
   autoCheckUpdates: initialAutoCheckUpdates,
@@ -700,6 +725,27 @@ export const useAppStore = create<AppState>((set) => ({
     const next = [...DEFAULT_REACTION_EMOJIS];
     writeStorage("ep.reactionPresets", JSON.stringify(next));
     set({ reactionPresets: next });
+  },
+
+  setChatQuickReactionAt: (index, emoji) =>
+    set((s) => {
+      const clean = emoji.trim();
+      if (!clean || !isValidReactionEmoji(clean) || index < 0 || index >= 4) {
+        return s;
+      }
+      const next = [...s.chatQuickReactions];
+      while (next.length < 4) {
+        next.push(DEFAULT_CHAT_QUICK_REACTIONS[next.length]!);
+      }
+      next[index] = clean;
+      writeStorage("ep.chatQuickReactions", JSON.stringify(next));
+      return { chatQuickReactions: next };
+    }),
+
+  resetChatQuickReactions: () => {
+    const next = [...DEFAULT_CHAT_QUICK_REACTIONS];
+    writeStorage("ep.chatQuickReactions", JSON.stringify(next));
+    set({ chatQuickReactions: next });
   },
 
   setFullWidthPlayBar: (fullWidthPlayBar) => {

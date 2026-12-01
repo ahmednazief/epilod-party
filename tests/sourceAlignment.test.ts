@@ -267,3 +267,29 @@ test("piecewise timelineSegments map local cut positions to room time and reset 
   useSyncStore.getState().resetTimelineAlignment();
   assert.equal(useSyncStore.getState().timelineSegments.length, 0);
 });
+
+test("cloud_sync and WatchRoom guard scrubbing state, immediate SetFile sync, and manual-only alignment persistence", () => {
+  const cloudSyncRs = fs.readFileSync(
+    path.join(REPO_ROOT, "src-tauri/src/cloud_sync/mod.rs"),
+    "utf8",
+  );
+  const pauseBranch =
+    cloudSyncRs.match(/SyncCommand::UserPause\(local_pos\)\s*=>\s*\{[\s\S]{0,160}/)?.[0] ?? "";
+  const seekBranch =
+    cloudSyncRs.match(/SyncCommand::UserSeek\(local_pos\)\s*=>\s*\{[\s\S]{0,160}/)?.[0] ?? "";
+  assert.equal(pauseBranch.includes("is_scrubbing = false;"), true);
+  assert.equal(seekBranch.includes("is_scrubbing = false;"), true);
+  assert.equal(cloudSyncRs.includes("has_compatible_active_peer"), true);
+
+  const watchRoomSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
+    "utf8",
+  );
+  const onTxBlock =
+    watchRoomSrc.match(/onSyncTimelineTransform\(\(tx\)\s*=>\s*\{[\s\S]*?\}\)/)?.[0] ?? "";
+  assert.equal(
+    onTxBlock.includes("saveSourceAlignment"),
+    false,
+    "Backend timeline-transform events must not overwrite manual alignment storage",
+  );
+});

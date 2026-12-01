@@ -406,6 +406,7 @@ pub enum P2pControlCmd {
     UpdateLocalUsername(String),
     UpdateLocalMedia(Option<P2pLocalMedia>),
     UpdateParticipants(Vec<RoomParticipantUpdate>),
+    RefreshNetwork,
     RemoteBeacon {
         username: String,
         raw_message: String,
@@ -427,6 +428,9 @@ pub enum P2pControlCmd {
     SendChatEdit {
         target_msg_id: String,
         text: String,
+    },
+    SendChatDelete {
+        target_msg_id: String,
     },
     SendChatReact {
         target_msg_id: String,
@@ -580,6 +584,14 @@ enum P2pAppMessage {
         target_msg_id: String,
         sender: String,
         text: String,
+        #[serde(default)]
+        relay_targets: Vec<String>,
+        #[serde(default)]
+        ttl: u8,
+    },
+    ChatDelete {
+        target_msg_id: String,
+        sender: String,
         #[serde(default)]
         relay_targets: Vec<String>,
         #[serde(default)]
@@ -1844,6 +1856,111 @@ async fn broadcast_local_voice_state(
     }
 }
 
+fn spawn_network_discovery(
+    sock_v4: Arc<UdpSocket>,
+    local_port_v4: u16,
+    local_port_v6: u16,
+    local_pubkey: [u8; 32],
+    local_session_id: u32,
+    internal_tx: mpsc::Sender<InternalEvent>,
+    stun_in_flight: Arc<AtomicBool>,
+) {
+    tokio::spawn(async move {
+        let (lan_ip, global_v6, stun_res) = tokio::join!(
+            discover_local_lan_v4(),
+            discover_local_global_v6(),
+            query_stun_candidates(&sock_v4),
+        );
+        stun_in_flight.store(false, Ordering::Release);
+        let upnp = if let (Some(lip), true) = (lan_ip, local_port_v4 > 0) {
+            try_upnp_port_map(lip, local_port_v4).await
+        } else {
+            None
+        };
+        let pcp_pmp = if upnp.is_none() {
+            if let (Some(lip), true) = (lan_ip, local_port_v4 > 0) {
+                try_pcp_or_natpmp_port_map(lip, local_port_v4).await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (stun_wan, raw_symmetric) = stun_res;
+        let mapped = upnp.is_some() || pcp_pmp.is_some();
+        let nat_symmetric = raw_symmetric && !mapped;
+
+        let mut cands = Vec::new();
+        if let Some(v6) = global_v6 {
+            if local_port_v6 > 0 {
+                cands.push(P2pCandidate {
+                    kind: P2pCandidateKind::Ipv6,
+                    addr: SocketAddr::new(IpAddr::V6(v6), local_port_v6),
+                });
+            }
+        }
+        if let Some(ip) = lan_ip {
+            if local_port_v4 > 0 {
+                cands.push(P2pCandidate {
+                    kind: P2pCandidateKind::Lan,
+                    addr: SocketAddr::new(IpAddr::V4(ip), local_port_v4),
+                });
+            }
+        }
+        if let Some((_, Some(ext_ip), ext_port)) = pcp_pmp {
+            let addr = SocketAddr::new(IpAddr::V4(ext_ip), ext_port);
+            if !cands.iter().any(|c| c.addr == addr) {
+                cands.push(P2pCandidate {
+                    kind: P2pCandidateKind::Wan,
+                    addr,
+                });
+            }
+        } else if let (Some((_, None, ext_port)), Some(sw)) = (pcp_pmp, stun_wan) {
+            let addr = SocketAddr::new(sw.ip(), ext_port);
+            if !cands.iter().any(|c| c.addr == addr) {
+                cands.push(P2pCandidate {
+                    kind: P2pCandidateKind::Wan,
+                    addr,
+                });
+            }
+        }
+        if let Some(wan_addr) = stun_wan {
+            if !cands.iter().any(|c| c.addr == wan_addr) {
+                cands.push(P2pCandidate {
+                    kind: P2pCandidateKind::Wan,
+                    addr: wan_addr,
+                });
+            }
+        }
+
+        let nat_mode = if upnp.is_some() {
+            "upnp"
+        } else if let Some((proto, _, _)) = pcp_pmp {
+            proto
+        } else if nat_symmetric {
+            "symmetric"
+        } else {
+            "cone"
+        }
+        .to_string();
+
+        let beacon = P2pBeacon {
+            version: 1,
+            nat_symmetric,
+            pubkey: local_pubkey,
+            session_id: local_session_id,
+            candidates: cands,
+        };
+        let _ = internal_tx
+            .send(InternalEvent::LocalBeaconReady {
+                beacon,
+                nat_mode,
+                upnp,
+            })
+            .await;
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_p2p_actor(
     app: Option<AppHandle>,
@@ -1924,103 +2041,15 @@ async fn run_p2p_actor(
             upnp: None,
         });
     } else {
-        let sock_stun = Arc::clone(&sock_v4);
-        let int_tx = internal_tx.clone();
-        let stun_flag = Arc::clone(&stun_in_flight);
-        tokio::spawn(async move {
-            let (lan_ip, global_v6, stun_res) = tokio::join!(
-                discover_local_lan_v4(),
-                discover_local_global_v6(),
-                query_stun_candidates(&sock_stun),
-            );
-            stun_flag.store(false, Ordering::Release);
-            let upnp = if let (Some(lip), true) = (lan_ip, local_port_v4 > 0) {
-                try_upnp_port_map(lip, local_port_v4).await
-            } else {
-                None
-            };
-            let pcp_pmp = if upnp.is_none() {
-                if let (Some(lip), true) = (lan_ip, local_port_v4 > 0) {
-                    try_pcp_or_natpmp_port_map(lip, local_port_v4).await
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let (stun_wan, raw_symmetric) = stun_res;
-            let mapped = upnp.is_some() || pcp_pmp.is_some();
-            let nat_symmetric = raw_symmetric && !mapped;
-
-            let mut cands = Vec::new();
-            if let Some(v6) = global_v6 {
-                if local_port_v6 > 0 {
-                    cands.push(P2pCandidate {
-                        kind: P2pCandidateKind::Ipv6,
-                        addr: SocketAddr::new(IpAddr::V6(v6), local_port_v6),
-                    });
-                }
-            }
-            if let Some(ip) = lan_ip {
-                if local_port_v4 > 0 {
-                    cands.push(P2pCandidate {
-                        kind: P2pCandidateKind::Lan,
-                        addr: SocketAddr::new(IpAddr::V4(ip), local_port_v4),
-                    });
-                }
-            }
-            if let Some((_, Some(ext_ip), ext_port)) = pcp_pmp {
-                let addr = SocketAddr::new(IpAddr::V4(ext_ip), ext_port);
-                if !cands.iter().any(|c| c.addr == addr) {
-                    cands.push(P2pCandidate {
-                        kind: P2pCandidateKind::Wan,
-                        addr,
-                    });
-                }
-            } else if let (Some((_, None, ext_port)), Some(sw)) = (pcp_pmp, stun_wan) {
-                let addr = SocketAddr::new(sw.ip(), ext_port);
-                if !cands.iter().any(|c| c.addr == addr) {
-                    cands.push(P2pCandidate {
-                        kind: P2pCandidateKind::Wan,
-                        addr,
-                    });
-                }
-            }
-            if let Some(wan_addr) = stun_wan {
-                if !cands.iter().any(|c| c.addr == wan_addr) {
-                    cands.push(P2pCandidate {
-                        kind: P2pCandidateKind::Wan,
-                        addr: wan_addr,
-                    });
-                }
-            }
-
-            let nat_mode = if upnp.is_some() {
-                "upnp"
-            } else if let Some((proto, _, _)) = pcp_pmp {
-                proto
-            } else if nat_symmetric {
-                "symmetric"
-            } else {
-                "cone"
-            }
-            .to_string();
-
-            let beacon = P2pBeacon {
-                version: 1,
-                nat_symmetric,
-                pubkey: local_pubkey,
-                session_id: local_session_id,
-                candidates: cands,
-            };
-            let _ = int_tx
-                .send(InternalEvent::LocalBeaconReady {
-                    beacon,
-                    nat_mode,
-                    upnp,
-                })
-                .await;
-        });
+        spawn_network_discovery(
+            Arc::clone(&sock_v4),
+            local_port_v4,
+            local_port_v6,
+            local_pubkey,
+            local_session_id,
+            internal_tx.clone(),
+            Arc::clone(&stun_in_flight),
+        );
     }
 
     let mut local_username = initial_username;
@@ -2181,6 +2210,24 @@ async fn run_p2p_actor(
                     P2pControlCmd::Shutdown => break,
                     P2pControlCmd::UpdateLocalUsername(name) => {
                         local_username = name;
+                    }
+                    P2pControlCmd::RefreshNetwork => {
+                        if !test_loopback
+                            && stun_in_flight
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                                .is_ok()
+                        {
+                            beacon_echo_pending = true;
+                            spawn_network_discovery(
+                                Arc::clone(&sock_v4),
+                                local_port_v4,
+                                local_port_v6,
+                                local_pubkey,
+                                local_session_id,
+                                internal_tx.clone(),
+                                Arc::clone(&stun_in_flight),
+                            );
+                        }
                     }
                     P2pControlCmd::UpdateLocalMedia(media) => {
                         let sig_changed = media.as_ref().map(|m| m.file_sig.as_str())
@@ -2751,6 +2798,37 @@ async fn run_p2p_actor(
                             });
                         }
                     }
+                    P2pControlCmd::SendChatDelete { target_msg_id } => {
+                        let clean_id = sanitize_chat_id(&target_msg_id);
+                        if clean_id.is_empty() {
+                            continue;
+                        }
+                        let (direct_keys, relay_targets, _) =
+                            compute_chat_routing(&peers, &participants, &local_username);
+                        if !direct_keys.is_empty() {
+                            let app_msg = P2pAppMessage::ChatDelete {
+                                target_msg_id: clean_id,
+                                sender: local_username.clone(),
+                                relay_targets,
+                                ttl: 1,
+                            };
+                            if let Ok(payload) = serde_json::to_vec(&app_msg) {
+                                let now_ms = epoch_ms(start_instant);
+                                for dk in &direct_keys {
+                                    if let Some(peer) = peers.get_mut(dk) {
+                                        let _ = send_reliable_payload(
+                                            peer,
+                                            &payload,
+                                            &sock_v4,
+                                            sock_v6.as_ref(),
+                                            now_ms,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     P2pControlCmd::SendChatReact {
                         target_msg_id,
                         emoji,
@@ -3220,6 +3298,11 @@ async fn run_p2p_actor(
                             last_beacon_sent_at = Some(Instant::now());
                             sent_beacon_to_room = true;
                             beacon_echo_pending = false;
+                        }
+                        if let Some(past) = Instant::now().checked_sub(Duration::from_secs(20)) {
+                            for peer in peers.values_mut() {
+                                peer.last_repunch_at = past;
+                            }
                         }
                         emit_p2p_status(app.as_ref(), &nat_mode, &peers, align_job.as_ref());
                     }
@@ -4920,6 +5003,68 @@ async fn handle_peer_app_msg(
         return;
     }
 
+    if let P2pAppMessage::ChatDelete {
+        target_msg_id,
+        sender,
+        relay_targets,
+        ttl,
+    } = msg
+    {
+        let clean_id = sanitize_chat_id(&target_msg_id);
+        if clean_id.is_empty() {
+            return;
+        }
+        let sender_display: String = if sender.trim().is_empty() {
+            peers
+                .get(peer_key)
+                .map(|p| p.username.clone())
+                .unwrap_or_else(|| peer_key.to_string())
+        } else {
+            sender.trim().chars().take(32).collect()
+        };
+        let sender_key = sender_display.to_ascii_lowercase();
+        if !validate_p2p_sender(
+            ttl,
+            &sender_display,
+            peer_key,
+            local_username,
+            participants,
+            peers,
+        ) {
+            return;
+        }
+        emit_opt(
+            app,
+            "sync://chat-delete",
+            serde_json::json!({
+                "targetMsgId": clean_id,
+                "username": sender_display,
+                "via": if ttl == 0 { "p2pRelay" } else { "p2p" },
+            }),
+        );
+        if ttl > 0 && !relay_targets.is_empty() {
+            let fwd = P2pAppMessage::ChatDelete {
+                target_msg_id: clean_id,
+                sender: sender_display,
+                relay_targets: Vec::new(),
+                ttl: ttl - 1,
+            };
+            forward_chat_relay(
+                peers,
+                relay_targets,
+                peer_key,
+                &sender_key,
+                local_username,
+                &fwd,
+                sock_v4,
+                sock_v6,
+                start_instant,
+            )
+            .await;
+        }
+        return;
+    }
+
     if let P2pAppMessage::ChatReact {
         target_msg_id,
         sender,
@@ -5472,6 +5617,7 @@ async fn handle_peer_app_msg(
     match msg {
         P2pAppMessage::ChatMessage { .. }
         | P2pAppMessage::ChatEdit { .. }
+        | P2pAppMessage::ChatDelete { .. }
         | P2pAppMessage::ChatReact { .. }
         | P2pAppMessage::SubtitleShare { .. }
         | P2pAppMessage::ChatSeen { .. }
