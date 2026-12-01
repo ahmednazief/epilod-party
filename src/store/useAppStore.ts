@@ -149,6 +149,7 @@ interface AppState {
   globalShortcutsEnabled: boolean;
   osdEnabled: boolean;
   startWhenAllReady: boolean;
+  pauseOnPeerDisconnect: boolean;
   reducedMotion: boolean;
   lowPowerMode: boolean;
   soundEffectsEnabled: boolean;
@@ -209,6 +210,7 @@ interface AppState {
   setGlobalShortcutsEnabled: (enabled: boolean) => void;
   setOsdEnabled: (enabled: boolean) => void;
   setStartWhenAllReady: (enabled: boolean) => void;
+  setPauseOnPeerDisconnect: (enabled: boolean) => void;
   setReducedMotion: (reduced: boolean) => void;
   setLowPowerMode: (lowPower: boolean) => void;
   setSoundEffectsEnabled: (enabled: boolean) => void;
@@ -271,6 +273,7 @@ const initialAlwaysOnTop = readStorage("ep.alwaysOnTop", "false") === "true";
 const initialGlobalShortcutsEnabled = readStorage("ep.globalShortcutsEnabled", "false") === "true";
 const initialOsdEnabled = readStorage("ep.osdEnabled", "true") !== "false";
 const initialStartWhenAllReady = readStorage("ep.startWhenAllReady", "false") === "true";
+const initialPauseOnPeerDisconnect = readStorage("ep.pauseOnPeerDisconnect", "true") !== "false";
 const initialReducedMotion = readStorage("ep.reducedMotion", "false") === "true";
 const initialLowPowerMode = readStorage("ep.lowPowerMode", "false") === "true";
 const initialAllowShares = readStorage("ep.allowNetworkShares", "false") === "true";
@@ -430,6 +433,7 @@ export const useAppStore = create<AppState>((set) => ({
   globalShortcutsEnabled: initialGlobalShortcutsEnabled,
   osdEnabled: initialOsdEnabled,
   startWhenAllReady: initialStartWhenAllReady,
+  pauseOnPeerDisconnect: initialPauseOnPeerDisconnect,
   reducedMotion: initialReducedMotion,
   lowPowerMode: initialLowPowerMode,
   soundEffectsEnabled: initialSoundEffectsEnabled,
@@ -606,6 +610,10 @@ export const useAppStore = create<AppState>((set) => ({
   setStartWhenAllReady: (startWhenAllReady) => {
     writeStorage("ep.startWhenAllReady", startWhenAllReady ? "true" : "false");
     set({ startWhenAllReady });
+  },
+  setPauseOnPeerDisconnect: (pauseOnPeerDisconnect) => {
+    writeStorage("ep.pauseOnPeerDisconnect", pauseOnPeerDisconnect ? "true" : "false");
+    set({ pauseOnPeerDisconnect });
   },
 
   setReducedMotion: (reducedMotion) => {

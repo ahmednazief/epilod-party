@@ -393,18 +393,23 @@ html.ep-video-active #root {
 .ep-glass-submenu {
   isolation: isolate;
   transform: translateZ(0);
-  background-color: rgba(11, 11, 18, 0.94);
-  background-image: linear-gradient(
-    180deg,
-    rgba(16, 16, 22, 0.16) 0%,
-    rgba(10, 10, 14, 0.12) 48%,
-    rgba(8, 8, 12, 0.24) 100%
-  );
+  background-color: rgba(12, 12, 20, 0.95);
+  background-image:
+    radial-gradient(120% 60% at 85% 0%, rgba(124, 58, 237, 0.11) 0%, transparent 70%),
+    linear-gradient(
+      180deg,
+      rgba(24, 24, 36, 0.42) 0%,
+      rgba(12, 12, 20, 0.24) 48%,
+      rgba(8, 8, 14, 0.38) 100%
+    );
   background-clip: padding-box;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  -webkit-backdrop-filter: blur(26px) saturate(120%) brightness(0.45);
-  backdrop-filter: blur(26px) saturate(120%) brightness(0.45);
-  box-shadow: 0 22px 54px -16px rgba(0, 0, 0, 0.80);
+  border: none;
+  -webkit-backdrop-filter: blur(26px) saturate(125%) brightness(0.65);
+  backdrop-filter: blur(26px) saturate(125%) brightness(0.65);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.11),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.05),
+    0 22px 54px -16px rgba(0, 0, 0, 0.86);
 }
 
 .ep-top-scrim {

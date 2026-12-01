@@ -293,6 +293,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const globalShortcutsEnabled = useAppStore((s) => s.globalShortcutsEnabled);
   const osdEnabled = useAppStore((s) => s.osdEnabled);
   const startWhenAllReady = useAppStore((s) => s.startWhenAllReady);
+  const pauseOnPeerDisconnect = useAppStore((s) => s.pauseOnPeerDisconnect);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const lowPowerMode = useAppStore((s) => s.lowPowerMode);
   const soundEffectsEnabled = useAppStore((s) => s.soundEffectsEnabled);
@@ -332,6 +333,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const setGlobalShortcutsEnabled = useAppStore((s) => s.setGlobalShortcutsEnabled);
   const setOsdEnabled = useAppStore((s) => s.setOsdEnabled);
   const setStartWhenAllReady = useAppStore((s) => s.setStartWhenAllReady);
+  const setPauseOnPeerDisconnect = useAppStore((s) => s.setPauseOnPeerDisconnect);
   const setReducedMotion = useAppStore((s) => s.setReducedMotion);
   const setLowPowerMode = useAppStore((s) => s.setLowPowerMode);
   const setSoundEffectsEnabled = useAppStore((s) => s.setSoundEffectsEnabled);
@@ -1539,6 +1541,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   tip="Starts playback 2 seconds after everyone marks Ready"
                   checked={startWhenAllReady}
                   onChange={setStartWhenAllReady}
+                />
+
+                <ComfortSwitchRow
+                  title="Pause when someone leaves"
+                  tip="Automatically pauses playback if a friend disconnects or leaves the party"
+                  checked={pauseOnPeerDisconnect}
+                  onChange={setPauseOnPeerDisconnect}
                 />
               </div>
             )}

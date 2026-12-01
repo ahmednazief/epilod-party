@@ -2212,11 +2212,12 @@ async fn run_p2p_actor(
                         local_username = name;
                     }
                     P2pControlCmd::RefreshNetwork => {
+                        let now_ms = epoch_ms(start_instant);
                         for peer in peers.values_mut() {
                             let link_stale = !is_direct_peer(peer)
                                 || peer
                                     .last_rx_at
-                                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
                             if link_stale {
                                 peer.state = LinkTransportState::Punching;
                                 peer.started_at = Instant::now();
@@ -2231,6 +2232,21 @@ async fn run_p2p_actor(
                                     start_instant,
                                 )
                                 .await;
+                            } else if let Some(addr) = peer.active_addr {
+                                // Probe healthy direct links non-destructively without tearing down voice
+                                peer.last_keepalive_at = Instant::now();
+                                peer.pending_pings.insert(now_ms, Instant::now());
+                                if let Some(pkt) =
+                                    peer.crypto.seal(&P2pWireFrame::KeepAlive { ts_ms: now_ms })
+                                {
+                                    let _ = send_via_matching_sock(
+                                        &sock_v4,
+                                        sock_v6.as_ref(),
+                                        &pkt,
+                                        addr,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         if !test_loopback
@@ -2389,7 +2405,7 @@ async fn run_p2p_actor(
                                 let link_unhealthy = !is_direct_peer(existing)
                                     || existing
                                         .last_rx_at
-                                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
                                 if cands_changed || link_unhealthy {
                                     existing.beacon = beacon;
                                     existing.state = LinkTransportState::Punching;
@@ -2425,6 +2441,36 @@ async fn run_p2p_actor(
                                         &peers,
                                         align_job.as_ref(),
                                     );
+                                } else {
+                                    // Peer re-announced the same session while we still consider the link healthy
+                                    // (e.g. peer's router flushed NAT state). Poke non-destructively & echo beacon.
+                                    let now_ms = epoch_ms(start_instant);
+                                    if let Some(addr) = existing.active_addr {
+                                        existing.last_keepalive_at = Instant::now();
+                                        existing.pending_pings.insert(now_ms, Instant::now());
+                                        if let Some(pkt) = existing
+                                            .crypto
+                                            .seal(&P2pWireFrame::KeepAlive { ts_ms: now_ms })
+                                        {
+                                            let _ = send_via_matching_sock(
+                                                &sock_v4,
+                                                sock_v6.as_ref(),
+                                                &pkt,
+                                                addr,
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    if let Some(ref msg) = local_beacon_str {
+                                        if last_beacon_sent_at
+                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+                                        {
+                                            let _ = beacon_tx.try_send(msg.clone());
+                                            last_beacon_sent_at = Some(Instant::now());
+                                            sent_beacon_to_room = true;
+                                            beacon_echo_pending = false;
+                                        }
+                                    }
                                 }
                                 continue;
                             }
@@ -3544,17 +3590,24 @@ async fn run_p2p_actor(
                 let mut newly_connected = false;
                 let voice_active = voice_handle.in_voice.load(Ordering::Relaxed);
                 let voice_busy = voice_handle.voice_recently_active();
+                let mut trigger_stun_refresh = false;
                 for (peer_key, peer) in peers.iter_mut() {
                     #[cfg(test)]
                     if peer.test_drop_direct {
                         continue;
                     }
+                    let recent_voice_pkt = voice_rx_peers.values().any(|r| {
+                        r.peer_key == *peer_key
+                            && r.last_voice_pkt_at
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+                    });
                     match peer.state {
                         LinkTransportState::Punching => {
                             let elapsed = peer.started_at.elapsed();
                             if elapsed >= Duration::from_secs(5) {
                                 peer.state = LinkTransportState::FallbackSyncplay;
                                 peer.last_repunch_at = Instant::now();
+                                trigger_stun_refresh = true;
                                 status_dirty = true;
                             } else if elapsed < Duration::from_millis(2500) || (now_ms % 480) < 130 {
                                 send_punch_burst(
@@ -3587,7 +3640,7 @@ async fn run_p2p_actor(
                                     }
                                 }
                             }
-                            if peer.last_keepalive_at.elapsed() >= Duration::from_secs(5) {
+                            if peer.last_keepalive_at.elapsed() >= Duration::from_secs(3) {
                                 peer.last_keepalive_at = Instant::now();
                                 let ping_ts = now_ms;
                                 peer.pending_pings.insert(ping_ts, Instant::now());
@@ -3601,9 +3654,10 @@ async fn run_p2p_actor(
                                 peer.last_repunch_at = Instant::now();
                                 peer.cant_relay_to.clear();
                             }
-                            if peer
-                                .last_rx_at
-                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(12))
+                            if !recent_voice_pkt
+                                && peer
+                                    .last_rx_at
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(12))
                             {
                                 if peer.bidirectional_verified {
                                     // Inbound path went dark; demote bidirectional trust until KeepAlive/Pong returns
@@ -3614,10 +3668,11 @@ async fn run_p2p_actor(
                                     .last_rx_at
                                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(20))
                                 {
-                                    // Connection stayed dead; fall back and reset active_addr so periodic repunching can recover
+                                    // Connection stayed dead; fall back, refresh STUN/beacons, and reset active_addr
                                     peer.state = LinkTransportState::FallbackSyncplay;
                                     peer.active_addr = None;
                                     peer.last_repunch_at = Instant::now();
+                                    trigger_stun_refresh = true;
                                     status_dirty = true;
                                 } else if !test_loopback
                                     && peer.last_repunch_at.elapsed() >= Duration::from_secs(5)
@@ -3639,8 +3694,9 @@ async fn run_p2p_actor(
                         LinkTransportState::FallbackSyncplay => {
                             #[cfg(test)]
                             let _ = test_loopback;
-                            if !test_loopback && peer.last_repunch_at.elapsed() >= Duration::from_secs(20) {
+                            if !test_loopback && peer.last_repunch_at.elapsed() >= Duration::from_secs(15) {
                                 peer.last_repunch_at = Instant::now();
+                                trigger_stun_refresh = true;
                                 send_punch_burst(
                                     peer,
                                     local_nat_symmetric,
@@ -3652,23 +3708,36 @@ async fn run_p2p_actor(
                             }
                         }
                     }
-                    // Evict ghost voice peers whose state hasn't refreshed within 25 s TTL
+                    // Evict ghost voice peers whose state hasn't refreshed within 35 s TTL
                     // (unless authenticated voice packets arrived recently).
-                    let recent_voice_pkt = voice_rx_peers.values().any(|r| {
-                        r.peer_key == *peer_key
-                            && r.last_voice_pkt_at
-                                .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
-                    });
                     if peer.voice_in_call
                         && !recent_voice_pkt
                         && peer
                             .last_voice_state_rx
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(25))
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(35))
                     {
                         peer.voice_in_call = false;
                         peer.voice_blocked_peers.clear();
                         status_dirty = true;
                     }
+                }
+                if trigger_stun_refresh
+                    && !test_loopback
+                    && last_beacon_sent_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+                    && stun_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    beacon_echo_pending = true;
+                    spawn_network_discovery(
+                        Arc::clone(&sock_v4),
+                        local_port_v4,
+                        local_port_v6,
+                        local_pubkey,
+                        local_session_id,
+                        internal_tx.clone(),
+                        Arc::clone(&stun_in_flight),
+                    );
                 }
                 if !pending_chat_deliveries.is_empty() {
                     let mut idx = 0;
@@ -3722,8 +3791,12 @@ async fn run_p2p_actor(
                             match peers.get(&key) {
                                 None => true,
                                 Some(ps) => {
-                                    ps.last_rx_at.is_none()
-                                        && ps.started_at.elapsed() < Duration::from_secs(35)
+                                    (ps.last_rx_at.is_none()
+                                        && ps.started_at.elapsed() < Duration::from_secs(35))
+                                        || (ps.state == LinkTransportState::FallbackSyncplay
+                                            && last_beacon_sent_at.is_some_and(|t| {
+                                                t.elapsed() >= Duration::from_secs(15)
+                                            }))
                                 }
                             }
                         });
@@ -4522,9 +4595,7 @@ async fn handle_udp_packet(
                 LinkTransportState::DirectWan
             };
             if matches!(frame, P2pWireFrame::KeepAlive { .. }) {
-                if let Some(pkt) = peer.crypto.seal(&P2pWireFrame::PunchPong {
-                    echo_ts_ms: epoch_ms(start_instant),
-                }) {
+                if let Some(pkt) = peer.crypto.seal(&P2pWireFrame::PunchPong { echo_ts_ms }) {
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
             }
@@ -7322,6 +7393,25 @@ mod tests {
         assert!(
             bob_saw_alice,
             "Bob must see Alice in voice after same-session reconnect"
+        );
+
+        // Non-destructive RefreshNetwork on a healthy direct link must keep voice synced.
+        let _ = a.cmd_tx.send(P2pControlCmd::RefreshNetwork).await;
+        let _ = b.cmd_tx.send(P2pControlCmd::RefreshNetwork).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            a.voice
+                .roster_snapshot()
+                .iter()
+                .any(|r| r.username == "Bob" && r.in_voice),
+            "Healthy RefreshNetwork must not evict Bob from Alice's voice roster"
+        );
+        assert!(
+            b.voice
+                .roster_snapshot()
+                .iter()
+                .any(|r| r.username == "Alice" && r.in_voice),
+            "Healthy RefreshNetwork must not evict Alice from Bob's voice roster"
         );
     }
 }

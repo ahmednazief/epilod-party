@@ -114,6 +114,7 @@ import {
   PlayerImageIcon,
   PlayerMessageReceiptIcon,
   PlayerMoreIcon,
+  PlayerPauseIcon,
   PlayerPlayIcon,
   PlayerReplyIcon,
   PlayerResyncIcon,
@@ -265,6 +266,8 @@ export const ChatSidebar = memo(function ChatSidebar({
   const pushRecentEmoji = useAppStore((s) => s.pushRecentEmoji);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
   const setChatPeeksEnabled = useAppStore((s) => s.setChatPeeksEnabled);
+  const pauseOnPeerDisconnect = useAppStore((s) => s.pauseOnPeerDisconnect);
+  const setPauseOnPeerDisconnect = useAppStore((s) => s.setPauseOnPeerDisconnect);
   const chatTriggerPlacement = useAppStore((s) => s.chatTriggerPlacement);
   const setChatTriggerPlacement = useAppStore((s) => s.setChatTriggerPlacement);
   const chatImageMode = useAppStore((s) => s.chatImageMode);
@@ -1520,25 +1523,48 @@ export const ChatSidebar = memo(function ChatSidebar({
 
           {optionsPresence.mounted && (
             <div
-              style={{ backgroundColor: "rgba(10, 10, 16, 0.985)" }}
-              className={`ep-glass-submenu ep-menu-scroll absolute right-0 top-8.5 z-30 w-64 max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2.5 ${
+              className={`ep-glass-submenu ep-menu-scroll origin-top-right absolute right-0 top-9 z-30 w-[272px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
                 optionsPresence.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
               }`}
             >
-              {roomCode && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyRoomLink()}
-                  className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <PartyLinkIcon copied={roomLinkCopied} size={14} className="shrink-0" />
-                    <span>{roomLinkCopied ? "Invite link copied!" : "Copy invite link"}</span>
-                  </span>
-                </button>
-              )}
+              {/* Section 1: Room */}
+              <div className="space-y-0.5">
+                {roomCode && (
+                  <div className="px-2 pt-0.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
+                    Room
+                  </div>
+                )}
+                {roomCode && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRoomLink()}
+                    className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <PartyLinkIcon copied={roomLinkCopied} size={14} className="shrink-0 text-accent-soft" />
+                      <span>{roomLinkCopied ? "Invite link copied!" : "Copy invite link"}</span>
+                    </span>
+                  </button>
+                )}
+
+                {roomCode && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={pauseOnPeerDisconnect}
+                    onClick={() => setPauseOnPeerDisconnect(!pauseOnPeerDisconnect)}
+                    title="Automatically pause playback if a friend disconnects or leaves the party"
+                    className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <PlayerPauseIcon size={14} className="shrink-0 text-secondary" />
+                      <span>Pause on disconnect</span>
+                    </span>
+                    <GlassSwitchTrack checked={pauseOnPeerDisconnect} size="sm" />
+                  </button>
+                )}
 
               {syncStatus.state === "connected" && mediaLoaded && participants.length > 1 && (() => {
                 const hasTimelineAlignment =
@@ -1573,10 +1599,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                       type="button"
                       aria-expanded={timingMenuOpen || alignMode}
                       onClick={() => setTimingMenuOpen((v) => !v)}
-                      className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <AppSlidersIcon size={14} className="shrink-0" />
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <AppSlidersIcon size={14} className="shrink-0 text-secondary" />
                         <span>Timing &amp; Sync</span>
                       </span>
                       <span className="inline-flex items-center gap-1 shrink-0">
@@ -1708,10 +1734,33 @@ export const ChatSidebar = memo(function ChatSidebar({
                 );
               })()}
 
-              <div className="space-y-3">
-                <div className="px-1 space-y-1.5">
-                  <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/88 leading-none">
-                    <MenuChatTriggerIcon size={14} className="shrink-0" />
+              </div>
+
+              <div className="h-px bg-white/[0.06] mx-1" />
+
+              {/* Section 2: Lounge & Chat */}
+              <div className="space-y-2.5">
+                <div className="px-2 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
+                  Lounge
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={chatPeeksEnabled}
+                  onClick={() => setChatPeeksEnabled(!chatPeeksEnabled)}
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <MenuCornerPeekIcon size={14} className="shrink-0 text-secondary" />
+                    <span>Corner peeks</span>
+                  </span>
+                  <GlassSwitchTrack checked={chatPeeksEnabled} size="sm" />
+                </button>
+
+                <div className="px-2 space-y-1.5">
+                  <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
+                    <MenuChatTriggerIcon size={13.5} className="shrink-0 text-secondary" />
                     <span>Lounge button</span>
                   </div>
                   <SegmentedTabs<"playbar" | "edge">
@@ -1727,23 +1776,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={chatPeeksEnabled}
-                  onClick={() => setChatPeeksEnabled(!chatPeeksEnabled)}
-                  className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <MenuCornerPeekIcon size={14} className="shrink-0" />
-                    <span>Corner peeks</span>
-                  </span>
-                  <GlassSwitchTrack checked={chatPeeksEnabled} size="sm" />
-                </button>
-
-                <div className="px-1 space-y-1.5">
-                  <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/88 leading-none">
-                    <MenuChatPhotosIcon size={14} className="shrink-0" />
+                <div className="px-2 space-y-1.5">
+                  <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
+                    <MenuChatPhotosIcon size={13.5} className="shrink-0 text-secondary" />
                     <span>Chat photos</span>
                   </div>
                   <SegmentedTabs<"auto" | "tap" | "off">
@@ -1761,9 +1796,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </div>
 
                 {chatImageMode !== "off" && (
-                  <div className="px-1 space-y-1.5">
-                    <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/88 leading-none">
-                      <MenuPhotoRetentionIcon size={14} className="shrink-0" />
+                  <div className="px-2 space-y-1.5">
+                    <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
+                      <MenuPhotoRetentionIcon size={13.5} className="shrink-0 text-secondary" />
                       <span>Keep photos</span>
                     </div>
                     <SegmentedTabs<"30m" | "session">
@@ -1779,7 +1814,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                     />
                   </div>
                 )}
+              </div>
 
+              <div className="h-px bg-white/[0.06] mx-1" />
+
+              {/* Section 3: Actions */}
+              <div className="space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1787,10 +1827,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                     onClose();
                   }}
                   aria-label="Hide Party Lounge"
-                  className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/88 hover:text-white cursor-pointer"
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
                 >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <PlayerCollapseRightIcon size={14} className="shrink-0" />
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <PlayerCollapseRightIcon size={14} className="shrink-0 text-secondary" />
                     <span>Hide lounge</span>
                   </span>
                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-medium text-secondary/80 leading-none">
@@ -1799,7 +1839,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </button>
 
                 {roomCode && onLeaveRoom && (
-                  <div className="space-y-1.5 pt-0.5">
+                  <div className="space-y-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -1810,9 +1850,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                           onLeaveRoom();
                         }
                       }}
-                      className="ep-menu-row ep-press w-full px-1.5 py-1.5 -mx-0.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-bad/90 hover:text-bad hover:bg-bad/10 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-bad/90 hover:text-bad hover:bg-bad/10 cursor-pointer"
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <span className="flex items-center gap-2.5 min-w-0">
                         <PartyLeaveIcon size={14} className="shrink-0" />
                         <span>Leave Watch Party</span>
                       </span>

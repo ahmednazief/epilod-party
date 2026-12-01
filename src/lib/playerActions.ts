@@ -874,7 +874,8 @@ export function handlePeerDisconnected(peerName: string): boolean {
     sync.roomControl,
   );
 
-  const shouldPause = player.loaded && !player.paused && !ctrlLock.lockedForLocalUser;
+  const shouldPause =
+    app.pauseOnPeerDisconnect && player.loaded && !player.paused && !ctrlLock.lockedForLocalUser;
   if (shouldPause) {
     pausePlaybackLocally("peerLeft:mpvSetPause", connected);
   }

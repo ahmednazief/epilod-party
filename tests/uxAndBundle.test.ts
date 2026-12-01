@@ -589,7 +589,7 @@ test("Modal glass sheets keep unnested sibling backdrops and emit unprefixed bac
   assert.match(globalsCss, /\.ep-glass-capsule\s*\{[^}]*brightness\(0\.92\)/);
   assert.doesNotMatch(globalsCss, /\.ep-glass-capsule\s*\{[^}]*inset 0 12px 24px -16px rgba\(255,\s*255,\s*255,\s*0\.08\)/);
   assert.match(globalsCss, /\.ep-glass-bottom-bar\s*\{[^}]*border-top:\s*1px solid rgba\(255,\s*255,\s*255,\s*0\.14\)[^}]*brightness\(0\.92\)/);
-  assert.match(globalsCss, /\.ep-glass-submenu\s*\{[^}]*rgba\(16,\s*16,\s*22,\s*0\.16\)[^}]*brightness\(0\.45\)/);
+  assert.match(globalsCss, /\.ep-glass-submenu\s*\{[^}]*border:\s*none[^}]*brightness\(0\.65\)/);
   assert.match(globalsCss, /\.ep-menu-row\[data-active="true"\]\s*\{[^}]*rgba\(124,\s*58,\s*237,\s*0\.16\)/);
   assert.match(globalsCss, /\.ep-droplet-indicator\s*\{[^}]*rgba\(139,\s*92,\s*246,\s*0\.18\)[^}]*rgba\(196,\s*181,\s*253,\s*0\.24\)/);
   assert.doesNotMatch(
