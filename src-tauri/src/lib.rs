@@ -1441,8 +1441,8 @@ mod windows_app {
         hearted: Option<bool>,
     ) -> Result<(), String> {
         check_rate(&state, "sync_rating_vote", 20, Duration::from_secs(5))?;
-        let clean_score = epilod_core::p2p::normalize_rating_score(score)
-            .ok_or_else(|| "Rating score must be between 1 and 10.".to_string())?;
+        let clean_score = epilod_core::p2p::normalize_rating_vote_score(score)
+            .ok_or_else(|| "Rating score must be 0 or between 1 and 10.".to_string())?;
         let clean_key = epilod_core::p2p::sanitize_rating_key(&key)
             .ok_or_else(|| "Invalid rating key.".to_string())?;
         let clean_avatar = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));

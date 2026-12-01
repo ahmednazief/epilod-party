@@ -27,7 +27,6 @@ import {
   PartyFpsMatchIcon,
   PartyHostIcon,
   PartyMismatchIcon,
-  PartyRoomTimerIcon,
   PartyViewersIcon,
   PlayerReadyIcon,
 } from "./ui/PlayerIcons";
@@ -268,12 +267,12 @@ export function buildMemberMeta({
   const peerVolOv = voicePeerOverrides[peerKey] ?? { volume: 1.0, muted: false };
   const peerLocallyMuted = !isSelf && peerVolOv.muted;
   const hasMemberActions =
-    !isSelf &&
-    (canManageAdmin ||
-      voiceEnabled ||
-      peerInVoice ||
-      (canQuickFixFps && Boolean(p.suggestedFpsScale)) ||
-      canQuickAlign);
+    isSelf ||
+    canManageAdmin ||
+    voiceEnabled ||
+    peerInVoice ||
+    (canQuickFixFps && Boolean(p.suggestedFpsScale)) ||
+    canQuickAlign;
 
   return {
     peerKey,
@@ -401,6 +400,51 @@ export function MemberActionMenuPortal({
     return () => window.clearInterval(id);
   }, []);
 
+  const prevCardRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const prevCardPeerRef = useRef<string>(menuPeer.username.trim().toLowerCase());
+  const [contentSwapTick, setContentSwapTick] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = menuBoxRef.current;
+    if (!el || exiting) return;
+    const nextRect = el.getBoundingClientRect();
+    const curPeerKey = menuPeer.username.trim().toLowerCase();
+    const prevRect = prevCardRectRef.current;
+    const prevPeerKey = prevCardPeerRef.current;
+    prevCardRectRef.current = {
+      left: nextRect.left,
+      top: nextRect.top,
+      width: nextRect.width,
+      height: nextRect.height,
+    };
+    prevCardPeerRef.current = curPeerKey;
+
+    if (!prevRect || prevPeerKey === curPeerKey || prefersReducedMotion()) return;
+
+    setContentSwapTick((t) => t + 1);
+    const dx = prevRect.left - nextRect.left;
+    const dy = prevRect.top - nextRect.top;
+    const sx = nextRect.width > 0 ? Math.max(0.82, Math.min(1.22, prevRect.width / nextRect.width)) : 1;
+    const sy = nextRect.height > 0 ? Math.max(0.82, Math.min(1.22, prevRect.height / nextRect.height)) : 1;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) {
+      return;
+    }
+
+    el.style.transition = "none";
+    el.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    void el.offsetWidth;
+    el.style.transition =
+      "transform 420ms var(--spring-fluid), box-shadow 260ms var(--ease-glass), background-image 260ms var(--ease-glass)";
+    el.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+    const cleanup = window.setTimeout(() => {
+      if (menuBoxRef.current) {
+        menuBoxRef.current.style.transition = "";
+        menuBoxRef.current.style.transform = "";
+      }
+    }, 440);
+    return () => window.clearTimeout(cleanup);
+  }, [menuPeer.username, coords.left, coords.top, coords.bottom, exiting, menuBoxRef]);
+
   const resolvedAvatarId = resolvePeerAvatarId(
     menuPeer.username,
     effectiveUsername,
@@ -456,6 +500,10 @@ export function MemberActionMenuPortal({
         exiting ? "ep-profile-card-out pointer-events-none" : "ep-profile-card-in"
       } ep-member-profile-card fixed z-[80] w-[244px] rounded-[20px] p-3 flex flex-col`}
     >
+      <div
+        key={contentSwapTick}
+        className={contentSwapTick > 0 ? "ep-profile-content-swap flex flex-col" : "flex flex-col"}
+      >
       <div className="px-0.5 flex items-center gap-2.5">
         <span
           className="inline-flex rounded-full shrink-0"
@@ -495,9 +543,8 @@ export function MemberActionMenuPortal({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-ok leading-none num">
-            <PartyRoomTimerIcon size={11.5} className="shrink-0 translate-y-[0.5px]" />
-            <span className="leading-none">{sessionElapsed} in session</span>
+          <div className="text-[11px] font-medium text-ok leading-none num">
+            <span>{sessionElapsed} in session</span>
           </div>
         </div>
       </div>
@@ -663,6 +710,7 @@ export function MemberActionMenuPortal({
             <span>Align Scene</span>
           </button>
         )}
+      </div>
       </div>
     </div>,
     document.body,

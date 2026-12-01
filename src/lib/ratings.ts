@@ -42,6 +42,11 @@ export function normalizeRatingScore(raw: number): number {
   return Math.round(clamped * 2) / 2;
 }
 
+export function normalizeOptionalRatingScore(raw: number): number {
+  if (!Number.isFinite(raw) || raw < 0.75) return 0;
+  return normalizeRatingScore(raw);
+}
+
 export function formatRatingScore(score: number): string {
   const norm = normalizeRatingScore(score);
   return Number.isInteger(norm) ? String(norm) : norm.toFixed(1);
@@ -261,7 +266,7 @@ export async function syncSendRatingVote(
   if (!isDesktop()) return;
   await safeInvoke("sync_send_rating_vote", {
     key,
-    score: normalizeRatingScore(score),
+    score: normalizeOptionalRatingScore(score),
     avatarId: avatarId || null,
     hearted: Boolean(hearted),
   });

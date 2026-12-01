@@ -57,6 +57,8 @@ import {
   DEFAULT_PLAY_BAR_OPACITY,
   useAppStore,
   type AutoFetchSubtitleMode,
+  type ChatEdgeTabMode,
+  type ChatEdgeTabShape,
   type ChatImageMode,
   type ChatImageRetention,
   type ChatTriggerPlacement,
@@ -302,6 +304,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const reactionsEnabled = useAppStore((s) => s.reactionsEnabled);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
   const chatTriggerPlacement = useAppStore((s) => s.chatTriggerPlacement);
+  const chatEdgeTabMode = useAppStore((s) => s.chatEdgeTabMode);
+  const chatEdgeTabShape = useAppStore((s) => s.chatEdgeTabShape);
   const chatImageMode = useAppStore((s) => s.chatImageMode);
   const chatImageRetention = useAppStore((s) => s.chatImageRetention);
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
@@ -339,6 +343,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const setReactionsEnabled = useAppStore((s) => s.setReactionsEnabled);
   const setChatPeeksEnabled = useAppStore((s) => s.setChatPeeksEnabled);
   const setChatTriggerPlacement = useAppStore((s) => s.setChatTriggerPlacement);
+  const setChatEdgeTabMode = useAppStore((s) => s.setChatEdgeTabMode);
+  const setChatEdgeTabShape = useAppStore((s) => s.setChatEdgeTabShape);
   const setChatImageMode = useAppStore((s) => s.setChatImageMode);
   const setChatImageRetention = useAppStore((s) => s.setChatImageRetention);
   const setFullWidthPlayBar = useAppStore((s) => s.setFullWidthPlayBar);
@@ -1412,6 +1418,43 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       { value: "edge", label: "Right Edge" },
                     ]}
                   />
+                </div>
+
+                <div className="px-3 py-3 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-[13px] font-medium text-white">Right-Edge Chat Tab</div>
+                    <div className="text-[11px] text-muted">
+                      Liquid Glass tab on the right edge to open Chat directly
+                    </div>
+                  </div>
+                  <SegmentedTabs<ChatEdgeTabMode>
+                    ariaLabel="Right-Edge Chat Tab"
+                    size="sm"
+                    fullWidth
+                    value={chatEdgeTabMode}
+                    onChange={setChatEdgeTabMode}
+                    items={[
+                      { value: "hover", label: "On Hover" },
+                      { value: "pinned", label: "Always" },
+                      { value: "off", label: "Off" },
+                    ]}
+                  />
+                  {chatEdgeTabMode !== "off" && (
+                    <div className="pt-1 space-y-1.5">
+                      <div className="text-[11.5px] font-medium text-secondary">Edge Tab Shape</div>
+                      <SegmentedTabs<ChatEdgeTabShape>
+                        ariaLabel="Edge Tab Shape"
+                        size="sm"
+                        fullWidth
+                        value={chatEdgeTabShape}
+                        onChange={setChatEdgeTabShape}
+                        items={[
+                          { value: "pill", label: "Rounded Tab" },
+                          { value: "circle", label: "Circle" },
+                        ]}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="px-3 py-3 space-y-2.5">

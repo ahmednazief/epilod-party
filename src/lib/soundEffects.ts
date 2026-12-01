@@ -715,9 +715,18 @@ function scheduleNote(
   }
 }
 
+let lastPeerLeftSoundAtMs = 0;
+
+export function wasPeerLeftCuePlayedRecently(withinMs = 8000): boolean {
+  return lastPeerLeftSoundAtMs > 0 && Date.now() - lastPeerLeftSoundAtMs < withinMs;
+}
+
 export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): void {
   if (!options.forcePreview && !useAppStore.getState().soundEffectsEnabled) {
     return;
+  }
+  if (cue === "peerLeft") {
+    lastPeerLeftSoundAtMs = Date.now();
   }
 
   const ctx = getAudioContext();

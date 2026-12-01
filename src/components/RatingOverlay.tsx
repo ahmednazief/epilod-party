@@ -104,10 +104,10 @@ export const RatingOverlay = memo(function RatingOverlay({
       return;
     }
     // If the user seeks back out of the outro before voting, hide without permanently dismissing.
-    if (!inOutroWindow && myScore === null) {
+    if (!inOutroWindow && myScore === null && !myHearted) {
       close(false);
     }
-  }, [activeKey, close, currentKey, inOutroWindow, manualOpen, myScore, open]);
+  }, [activeKey, close, currentKey, inOutroWindow, manualOpen, myHearted, myScore, open]);
 
   const submitScore = (score: number, heartedOverride?: boolean) => {
     if (!activeKey) return;
@@ -392,7 +392,6 @@ export const RatingOverlay = memo(function RatingOverlay({
         {/* Heart toggle next to rating */}
         <button
           type="button"
-          disabled={myScore === null}
           data-active={myHearted ? "true" : undefined}
           style={
             myHearted
@@ -404,25 +403,20 @@ export const RatingOverlay = memo(function RatingOverlay({
               : undefined
           }
           aria-pressed={myHearted}
-          aria-label={myHearted ? "Remove heart from rating" : "Add heart to rating"}
+          aria-label={myHearted ? "Remove heart" : "Heart this episode"}
           title={
-            myScore !== null
-              ? myHearted
-                ? "Remove heart"
-                : "Add a heart next to your rating"
-              : "Pick 1–10 to add a heart"
+            myHearted
+              ? "Remove heart"
+              : myScore !== null
+                ? "Add a heart next to your rating"
+                : "Heart this episode"
           }
           onClick={() => {
-            if (myScore === null) return;
             triggerRatingSound();
-            submitScore(myScore, !myHearted);
+            submitScore(myScore ?? 0, !myHearted);
           }}
-          className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 ${
-            myScore !== null
-              ? myHearted
-                ? "text-white cursor-pointer"
-                : "text-white/75 hover:text-white cursor-pointer"
-              : "opacity-40 cursor-default"
+          className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 cursor-pointer ${
+            myHearted ? "text-white" : "text-white/75 hover:text-white"
           }`}
         >
           <PlayerRatingHeartIcon size={13} active={myHearted} />
@@ -459,7 +453,8 @@ export const RatingOverlay = memo(function RatingOverlay({
       </div>
 
       {/* Bouncing named voter pills */}
-      {summary.voters.length > 0 && (
+      {(summary.voters.length > 0 ||
+        Object.values(votes).some((v) => v.hearted && (v.score < 0.75 || v.score > 10.25))) && (
         <div
           className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1 ${
             presence.exiting ? "anim-pop-out" : ""
@@ -488,6 +483,27 @@ export const RatingOverlay = memo(function RatingOverlay({
               </span>
             );
           })}
+          {Object.values(votes)
+            .filter((v) => v.hearted && (v.score < 0.75 || v.score > 10.25))
+            .map((v) => {
+              const resolvedAvatar = resolvePeerAvatarId(
+                v.username,
+                effectiveUsername,
+                localAvatarId,
+                peerAvatars,
+                v.avatarId,
+              );
+              return (
+                <span
+                  key={`${v.username.toLowerCase()}-heart`}
+                  className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
+                >
+                  <ProfileAvatar avatarId={resolvedAvatar} size={13} />
+                  <span className="max-w-[76px] truncate font-medium">{v.username}</span>
+                  <PlayerRatingHeartIcon size={10} active className="shrink-0" />
+                </span>
+              );
+            })}
         </div>
       )}
     </div>

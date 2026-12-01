@@ -2069,11 +2069,11 @@ button.ep-glass-pill:active:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow: inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.16);
   transition:
-    padding 340ms var(--spring-fluid),
+    padding 280ms var(--ease-glass),
     background-color 220ms var(--ease-glass),
     border-color 220ms var(--ease-glass),
     box-shadow 240ms var(--ease-glass),
-    transform 220ms var(--spring-fluid),
+    transform 220ms var(--ease-glass),
     color 160ms var(--ease-glass);
 }
 
@@ -2116,34 +2116,33 @@ button.ep-glass-pill:active:not(:disabled) {
 
 .ep-lounge-morph-slot {
   display: inline-grid;
+  align-items: center;
+  vertical-align: middle;
   grid-template-columns: 0fr;
   opacity: 0;
-  filter: blur(4px);
-  transform: scale(0.82);
+  transform: translate3d(0, 0, 0) scale(0.88);
   overflow: hidden;
   transition:
-    grid-template-columns 420ms cubic-bezier(0.22, 1.06, 0.36, 1),
-    opacity 260ms var(--ease-glass),
-    filter 260ms var(--ease-glass),
-    transform 400ms cubic-bezier(0.22, 1.06, 0.36, 1),
-    margin 400ms cubic-bezier(0.22, 1.06, 0.36, 1);
+    grid-template-columns 280ms var(--ease-glass),
+    opacity 200ms var(--ease-glass),
+    transform 280ms var(--ease-glass),
+    margin 280ms var(--ease-glass);
 }
 
 .ep-lounge-morph-slot[data-slot="avatars"] {
-  padding-block: 4px;
-  margin-block: -4px;
-  transform: scale(0.84) translateX(-6px);
+  padding: 4px 2px;
+  margin: -4px -2px;
+  transform: translate3d(-4px, 0, 0) scale(0.9);
 }
 
 .ep-lounge-morph-slot[data-slot="chevron"] {
-  transform: scale(0.72) translateX(-5px);
+  transform: translate3d(-4px, 0, 0) scale(0.84);
 }
 
 .ep-lounge-morph-slot[data-visible="true"] {
   grid-template-columns: 1fr;
   opacity: 1;
-  filter: blur(0px);
-  transform: scale(1) translateX(0);
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
 .ep-lounge-morph-slot[data-slot="avatars"][data-visible="true"] {
@@ -2156,28 +2155,25 @@ button.ep-glass-pill:active:not(:disabled) {
 
 .ep-voice-pill-slot {
   display: inline-grid;
+  align-items: center;
+  vertical-align: middle;
   grid-template-columns: 0fr;
   opacity: 0;
-  filter: blur(4px);
-  transform: scale(0.76) translateX(6px);
+  transform: translate3d(4px, 0, 0) scale(0.88);
   margin-left: -6px;
   overflow: hidden;
   pointer-events: none;
-  padding-block: 4px;
-  margin-block: -4px;
   transition:
-    grid-template-columns 420ms cubic-bezier(0.22, 1.06, 0.36, 1),
-    opacity 250ms var(--ease-glass),
-    filter 250ms var(--ease-glass),
-    transform 400ms cubic-bezier(0.22, 1.06, 0.36, 1),
-    margin-left 400ms cubic-bezier(0.22, 1.06, 0.36, 1);
+    grid-template-columns 280ms var(--ease-glass),
+    opacity 200ms var(--ease-glass),
+    transform 280ms var(--ease-glass),
+    margin-left 280ms var(--ease-glass);
 }
 
 .ep-voice-pill-slot[data-visible="true"] {
   grid-template-columns: 1fr;
   opacity: 1;
-  filter: blur(0px);
-  transform: scale(1) translateX(0);
+  transform: translate3d(0, 0, 0) scale(1);
   margin-left: 0;
   pointer-events: auto;
 }
@@ -3919,19 +3915,35 @@ button:hover > .ep-avatar-more-orb {
 .ep-chat-edge-rail {
   isolation: isolate;
   transform-origin: right center;
-  background-color: rgba(14, 14, 22, 0.28);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(165%);
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(18, 18, 28, 0.42) 55%,
+    rgba(12, 12, 20, 0.54) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-right: none;
   box-shadow:
-    inset 1px 1px 0.5px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 1px 0.5px 0 rgba(255, 255, 255, 0.28),
     inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.08),
-    -6px 6px 18px -6px rgba(0, 0, 0, 0.42);
+    -6px 8px 22px -6px rgba(0, 0, 0, 0.48);
   transition:
-    transform 280ms var(--spring-fluid),
-    background-color 160ms var(--ease-glass),
+    transform 300ms var(--spring-fluid),
+    background 180ms var(--ease-glass),
     border-color 160ms var(--ease-glass),
     box-shadow 180ms var(--ease-glass),
     opacity 220ms var(--ease-calm);
+}
+
+.ep-chat-edge-rail.ep-chat-edge-rail--circle {
+  transform-origin: center center;
+  border-right: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 1px 1px 0.5px 0 rgba(255, 255, 255, 0.3),
+    inset -1px -1px 0.5px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px -6px rgba(0, 0, 0, 0.52);
 }
 
 .ep-chat-edge-rail svg {
@@ -3939,13 +3951,18 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .ep-chat-edge-rail:hover {
-  background-color: rgba(28, 25, 44, 0.46);
-  border-color: rgba(221, 214, 254, 0.42);
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(30, 26, 48, 0.56) 55%,
+    rgba(18, 16, 30, 0.68) 100%
+  );
+  border-color: rgba(221, 214, 254, 0.46);
   box-shadow:
-    inset 1px 1px 0.5px 0 rgba(255, 255, 255, 0.36),
-    inset 0 -1px 0.5px 0 rgba(196, 181, 253, 0.16),
-    -8px 8px 24px -6px rgba(0, 0, 0, 0.56);
-  transform: scale(1.07);
+    inset 1px 1px 0.5px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0.5px 0 rgba(196, 181, 253, 0.18),
+    -8px 10px 26px -6px rgba(0, 0, 0, 0.58);
+  transform: scale(1.06);
 }
 
 .ep-chat-edge-rail:hover svg {
@@ -4033,6 +4050,42 @@ button:hover > .ep-avatar-more-orb {
 .ep-peek-bubble-out {
   transform-origin: bottom left;
   animation: ep-peek-bubble-out 200ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+@keyframes ep-presence-popup-in {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.84);
+    filter: blur(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes ep-presence-popup-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+    filter: blur(4px);
+  }
+}
+
+.ep-presence-popup-in {
+  transform-origin: bottom center;
+  animation: ep-presence-popup-in 360ms var(--spring-fluid) both;
+}
+
+.ep-presence-popup-out {
+  transform-origin: bottom center;
+  animation: ep-presence-popup-out 230ms var(--ease-calm) forwards;
 }
 
 @keyframes ep-voice-bar-osc {
@@ -4217,6 +4270,9 @@ button:hover > .ep-avatar-more-orb {
   .ep-voice-row-out,
   .ep-peek-bubble-in,
   .ep-peek-bubble-out,
+  .ep-presence-popup-in,
+  .ep-presence-popup-out,
+  .ep-profile-content-swap,
   .ep-voice-wave-speaking .ep-voice-wave-bar,
   .ep-presence-ring,
   .ep-presence-badge,
@@ -4484,10 +4540,25 @@ html.ep-video-active[data-webgl-glass="active"] .ep-context-menu[data-glass-regi
   -webkit-backdrop-filter: blur(15px) saturate(190%) brightness(1.06) url(#ep-liquid-glass-lens);
   backdrop-filter: blur(15px) saturate(190%) brightness(1.06) url(#ep-liquid-glass-lens);
   transition:
-    left 220ms var(--spring-fluid),
-    top 220ms var(--spring-fluid),
-    bottom 220ms var(--spring-fluid),
-    box-shadow 220ms var(--ease-glass);
+    box-shadow 240ms var(--ease-glass),
+    background-image 260ms var(--ease-glass);
+}
+
+@keyframes ep-profile-content-swap {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.ep-profile-content-swap {
+  animation: ep-profile-content-swap 240ms var(--spring-fluid) both;
 }
 
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-sheet[data-glass-region="true"] {
@@ -4543,7 +4614,8 @@ html.ep-video-active[data-webgl-glass="active"] .ep-glass-rating-bar[data-glass-
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-dock[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-seek-bubble[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-thumb-preview[data-glass-region="true"],
-html.ep-video-active[data-webgl-glass="active"] .ep-glass-mic-cue[data-glass-region="true"] {
+html.ep-video-active[data-webgl-glass="active"] .ep-glass-mic-cue[data-glass-region="true"],
+html.ep-video-active[data-webgl-glass="active"] .ep-chat-edge-rail[data-glass-region="true"] {
   background-color: rgba(10, 10, 16, 0.14);
   background-image: none;
   border-color: transparent;
@@ -4556,7 +4628,8 @@ html.ep-video-active[data-webgl-glass="active"] .ep-glass-mic-cue[data-glass-reg
 
 html.ep-video-active[data-webgl-glass="active"] button.ep-glass-pill[data-glass-region="true"]:hover:not(:disabled),
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-liquid-pill[data-glass-region="true"]:hover:not(:disabled),
-html.ep-video-active[data-webgl-glass="active"] .ep-glass-peek-bubble[data-glass-region="true"]:hover {
+html.ep-video-active[data-webgl-glass="active"] .ep-glass-peek-bubble[data-glass-region="true"]:hover,
+html.ep-video-active[data-webgl-glass="active"] .ep-chat-edge-rail[data-glass-region="true"]:hover {
   background-color: rgba(24, 22, 38, 0.24);
 }
 

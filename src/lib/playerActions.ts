@@ -19,7 +19,7 @@ import {
   resetSharedRelativeSeek,
   stepSharedRelativeSeek,
 } from "./seekCoalesce";
-import { playSoundCue } from "./soundEffects";
+import { playSoundCue, wasPeerLeftCuePlayedRecently } from "./soundEffects";
 import {
   formatControllerLockReason,
   getControllerLockState,
@@ -889,6 +889,9 @@ export function handlePeerDisconnected(peerName: string): boolean {
   );
   if (player.loaded) {
     player.flashFeedback(formatPeerDisconnectedFeedback(cleanName, shouldPause));
+  }
+  if (!wasPeerLeftCuePlayedRecently(8000)) {
+    playSoundCue("peerLeft", { moviePlaying: player.loaded && !player.paused && !shouldPause });
   }
   return shouldPause;
 }

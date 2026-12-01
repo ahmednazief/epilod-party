@@ -2212,6 +2212,27 @@ async fn run_p2p_actor(
                         local_username = name;
                     }
                     P2pControlCmd::RefreshNetwork => {
+                        for peer in peers.values_mut() {
+                            let link_stale = !is_direct_peer(peer)
+                                || peer
+                                    .last_rx_at
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                            if link_stale {
+                                peer.state = LinkTransportState::Punching;
+                                peer.started_at = Instant::now();
+                                peer.last_repunch_at = Instant::now();
+                                peer.punch_attempts = 0;
+                                peer.bidirectional_verified = false;
+                                send_punch_burst(
+                                    peer,
+                                    local_nat_symmetric,
+                                    &sock_v4,
+                                    sock_v6.as_ref(),
+                                    start_instant,
+                                )
+                                .await;
+                            }
+                        }
                         if !test_loopback
                             && stun_in_flight
                                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -2345,7 +2366,11 @@ async fn run_p2p_actor(
                         if username.eq_ignore_ascii_case(&local_username) {
                             continue;
                         }
-                        let Some(beacon) = decode_ep2_beacon(&raw_message) else {
+                        let Some(beacon) = (if test_loopback {
+                            epilod_core::p2p::decode_ep2_beacon_allow_loopback(&raw_message)
+                        } else {
+                            decode_ep2_beacon(&raw_message)
+                        }) else {
                             continue;
                         };
                         if beacon.pubkey == local_pubkey && beacon.session_id == local_session_id {
@@ -2356,11 +2381,53 @@ async fn run_p2p_actor(
                         if !peers.contains_key(&key) && peers.len() >= MAX_P2P_PEERS {
                             continue;
                         }
-                        let same_session = peers.get(&key).is_some_and(|p| {
-                            p.beacon.pubkey == beacon.pubkey && p.beacon.session_id == beacon.session_id
-                        });
-                        if same_session {
-                            continue;
+                        if let Some(existing) = peers.get_mut(&key) {
+                            if existing.beacon.pubkey == beacon.pubkey
+                                && existing.beacon.session_id == beacon.session_id
+                            {
+                                let cands_changed = existing.beacon.candidates != beacon.candidates;
+                                let link_unhealthy = !is_direct_peer(existing)
+                                    || existing
+                                        .last_rx_at
+                                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                                if cands_changed || link_unhealthy {
+                                    existing.beacon = beacon;
+                                    existing.state = LinkTransportState::Punching;
+                                    existing.started_at = Instant::now();
+                                    existing.last_repunch_at = Instant::now();
+                                    existing.punch_attempts = 0;
+                                    existing.bidirectional_verified = false;
+                                    send_punch_burst(
+                                        existing,
+                                        local_nat_symmetric,
+                                        &sock_v4,
+                                        sock_v6.as_ref(),
+                                        start_instant,
+                                    )
+                                    .await;
+                                    if let Some(ref msg) = local_beacon_str {
+                                        if last_beacon_sent_at
+                                            .is_none_or(|t| t.elapsed() >= BEACON_COOLDOWN)
+                                        {
+                                            let _ = beacon_tx.try_send(msg.clone());
+                                            last_beacon_sent_at = Some(Instant::now());
+                                            sent_beacon_to_room = true;
+                                            beacon_echo_pending = false;
+                                        } else {
+                                            beacon_echo_pending = true;
+                                        }
+                                    } else {
+                                        beacon_echo_pending = true;
+                                    }
+                                    emit_p2p_status(
+                                        app.as_ref(),
+                                        &nat_mode,
+                                        &peers,
+                                        align_job.as_ref(),
+                                    );
+                                }
+                                continue;
+                            }
                         }
 
                         let crypto = local_identity.establish_with_psk(
@@ -2542,12 +2609,7 @@ async fn run_p2p_actor(
 
                         let direct_keys: Vec<String> = peers
                             .iter()
-                            .filter(|(_, p)| {
-                                matches!(
-                                    p.state,
-                                    LinkTransportState::DirectLan | LinkTransportState::DirectWan
-                                ) && p.active_addr.is_some()
-                            })
+                            .filter(|(_, p)| is_direct_peer(p))
                             .map(|(k, _)| k.clone())
                             .collect();
 
@@ -2644,12 +2706,7 @@ async fn run_p2p_actor(
 
                         let direct_keys: Vec<String> = peers
                             .iter()
-                            .filter(|(_, p)| {
-                                matches!(
-                                    p.state,
-                                    LinkTransportState::DirectLan | LinkTransportState::DirectWan
-                                ) && p.active_addr.is_some()
-                            })
+                            .filter(|(_, p)| is_direct_peer(p))
                             .map(|(k, _)| k.clone())
                             .collect();
 
@@ -2842,12 +2899,7 @@ async fn run_p2p_actor(
                         }
                         let (direct_keys, relay_targets, fallback_needed) =
                             compute_chat_routing(&peers, &participants, &local_username);
-                        if fallback_needed {
-                            let _ = chat_react_fallback_tx.try_send(ChatReactFallbackPacket {
-                                msg_id: clean_id,
-                                emoji: clean_emoji,
-                            });
-                        } else if !direct_keys.is_empty() {
+                        if !direct_keys.is_empty() {
                             let app_msg = P2pAppMessage::ChatReact {
                                 target_msg_id: clean_id.clone(),
                                 sender: local_username.clone(),
@@ -2871,16 +2923,17 @@ async fn run_p2p_actor(
                                 }
                             }
                         }
+                        if fallback_needed {
+                            let _ = chat_react_fallback_tx.try_send(ChatReactFallbackPacket {
+                                msg_id: clean_id,
+                                emoji: clean_emoji,
+                            });
+                        }
                     }
                     P2pControlCmd::SendTyping { is_typing } => {
                         let direct_keys: Vec<String> = peers
                             .iter()
-                            .filter(|(_, p)| {
-                                matches!(
-                                    p.state,
-                                    LinkTransportState::DirectLan | LinkTransportState::DirectWan
-                                ) && p.active_addr.is_some()
-                            })
+                            .filter(|(_, p)| is_direct_peer(p))
                             .map(|(k, _)| k.clone())
                             .collect();
                         if !direct_keys.is_empty() {
@@ -3548,14 +3601,37 @@ async fn run_p2p_actor(
                                 peer.last_repunch_at = Instant::now();
                                 peer.cant_relay_to.clear();
                             }
-                            if peer.bidirectional_verified
-                                && peer
-                                    .last_rx_at
-                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(12))
+                            if peer
+                                .last_rx_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(12))
                             {
-                                // Inbound path went dark; demote bidirectional trust until KeepAlive/Pong returns
-                                peer.bidirectional_verified = false;
-                                status_dirty = true;
+                                if peer.bidirectional_verified {
+                                    // Inbound path went dark; demote bidirectional trust until KeepAlive/Pong returns
+                                    peer.bidirectional_verified = false;
+                                    status_dirty = true;
+                                }
+                                if peer
+                                    .last_rx_at
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20))
+                                {
+                                    // Connection stayed dead; fall back and reset active_addr so periodic repunching can recover
+                                    peer.state = LinkTransportState::FallbackSyncplay;
+                                    peer.active_addr = None;
+                                    peer.last_repunch_at = Instant::now();
+                                    status_dirty = true;
+                                } else if !test_loopback
+                                    && peer.last_repunch_at.elapsed() >= Duration::from_secs(5)
+                                {
+                                    peer.last_repunch_at = Instant::now();
+                                    send_punch_burst(
+                                        peer,
+                                        local_nat_symmetric,
+                                        &sock_v4,
+                                        sock_v6.as_ref(),
+                                        start_instant,
+                                    )
+                                    .await;
+                                }
                             }
                             newly_connected |= peer.bidirectional_verified
                                 && peer.last_rx_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
@@ -3851,12 +3927,7 @@ fn compute_chat_routing(
 ) -> (Vec<String>, Vec<String>, bool) {
     let direct_keys: Vec<String> = peers
         .iter()
-        .filter(|(_, p)| {
-            matches!(
-                p.state,
-                LinkTransportState::DirectLan | LinkTransportState::DirectWan
-            ) && p.active_addr.is_some()
-        })
+        .filter(|(_, p)| is_direct_peer(p))
         .map(|(k, _)| k.clone())
         .collect();
 
@@ -4055,6 +4126,21 @@ async fn dispatch_udp_event(
                 Some(&peer_key),
             )
             .await;
+            if let Some(peer) = peers.get_mut(&peer_key) {
+                if is_direct_peer(peer) {
+                    if let Ok(req_payload) = serde_json::to_vec(&P2pAppMessage::VoiceRosterRequest)
+                    {
+                        let _ = send_reliable_payload(
+                            peer,
+                            &req_payload,
+                            sock_v4,
+                            sock_v6,
+                            epoch_ms(start_instant),
+                        )
+                        .await;
+                    }
+                }
+            }
             maybe_drive_auto_align(
                 app,
                 network_opts,
@@ -7163,5 +7249,79 @@ mod tests {
             assert!(session.allow_inbound_align());
         }
         assert!(!session.allow_inbound_align());
+    }
+
+    #[tokio::test]
+    async fn same_session_remote_beacon_and_refresh_network_sync_voice_roster() {
+        let a = spawn_loopback_node("Alice").await;
+        let b = spawn_loopback_node("Bob").await;
+
+        let parts = vec![make_test_participant("Alice"), make_test_participant("Bob")];
+        for n in [&a, &b] {
+            let _ = n
+                .cmd_tx
+                .send(P2pControlCmd::UpdateParticipants(parts.clone()))
+                .await;
+        }
+        let _ = a
+            .cmd_tx
+            .send(P2pControlCmd::RemoteBeacon {
+                username: b.username.clone(),
+                raw_message: encode_ep2_beacon(&b.beacon),
+            })
+            .await;
+        let _ = b
+            .cmd_tx
+            .send(P2pControlCmd::RemoteBeacon {
+                username: a.username.clone(),
+                raw_message: encode_ep2_beacon(&a.beacon),
+            })
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(160)).await;
+
+        // Simulate Bob's network reconnecting with the same session_id and joining voice.
+        let _ = b.cmd_tx.send(P2pControlCmd::RefreshNetwork).await;
+        let _ = a
+            .cmd_tx
+            .send(P2pControlCmd::RemoteBeacon {
+                username: b.username.clone(),
+                raw_message: encode_ep2_beacon(&b.beacon),
+            })
+            .await;
+        b.voice
+            .notify_local_state(true, 1, false, false, true, true);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut alice_saw_bob = false;
+        while Instant::now() < deadline {
+            let roster = a.voice.roster_snapshot();
+            if roster.iter().any(|r| r.username == "Bob" && r.in_voice) {
+                alice_saw_bob = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(
+            alice_saw_bob,
+            "Alice must see Bob in voice after same-session reconnect"
+        );
+
+        a.voice
+            .notify_local_state(true, 1, false, false, true, true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut bob_saw_alice = false;
+        while Instant::now() < deadline {
+            let roster = b.voice.roster_snapshot();
+            if roster.iter().any(|r| r.username == "Alice" && r.in_voice) {
+                bob_saw_alice = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(
+            bob_saw_alice,
+            "Bob must see Alice in voice after same-session reconnect"
+        );
     }
 }

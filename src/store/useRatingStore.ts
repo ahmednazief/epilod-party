@@ -3,6 +3,7 @@ import { loadJson, saveJson } from "../lib/persist";
 import {
   buildEpisodeRatingId,
   computeRatingSummary,
+  normalizeOptionalRatingScore,
   normalizeRatingScore,
   type PartyEpisodeRatingSummary,
   type RatingVoteEntry,
@@ -27,7 +28,7 @@ function loadPersonalRatings(): Record<string, PersonalEpisodeRating> {
     const rec = v as Partial<PersonalEpisodeRating>;
     if (typeof rec.score !== "number" || !Number.isFinite(rec.score)) continue;
     out[k] = {
-      score: normalizeRatingScore(rec.score),
+      score: normalizeOptionalRatingScore(rec.score),
       hearted: Boolean(rec.hearted),
       updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     };
@@ -173,10 +174,10 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       );
     }
 
-    let nextMyScore = state.myScoreByKey[key];
+    let nextMyScore: number | undefined = state.myScoreByKey[key];
     let nextMyHeart = state.myHeartByKey[key];
     if (nextMyScore == null && savedPersonal) {
-      nextMyScore = savedPersonal.score;
+      nextMyScore = savedPersonal.score > 0 ? savedPersonal.score : undefined;
       nextMyHeart = Boolean(savedPersonal.hearted);
       if (localIdentity?.username) {
         const voterKey = normalizeVoterKey(localIdentity.username);
@@ -228,7 +229,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   },
 
   castLocalVote: (key, username, avatarId, score, fileName, hearted) => {
-    const cleanScore = normalizeRatingScore(score);
+    const cleanScore = normalizeOptionalRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
     set((s) => {
@@ -272,8 +273,14 @@ export const useRatingStore = create<RatingState>((set, get) => ({
           saveJson(PARTY_RATINGS_STORAGE_KEY, nextParty);
         }
       }
+      const nextMyScoreByKey = { ...s.myScoreByKey };
+      if (cleanScore > 0) {
+        nextMyScoreByKey[key] = cleanScore;
+      } else {
+        delete nextMyScoreByKey[key];
+      }
       return {
-        myScoreByKey: { ...s.myScoreByKey, [key]: cleanScore },
+        myScoreByKey: nextMyScoreByKey,
         myHeartByKey: { ...s.myHeartByKey, [key]: nextHearted },
         mediaIdByKey: mediaId ? { ...s.mediaIdByKey, [key]: mediaId } : s.mediaIdByKey,
         personalByMediaId: nextPersonal,
@@ -287,7 +294,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   },
 
   receivePeerVote: (key, username, avatarId, score, fileName, hearted = false) => {
-    const cleanScore = normalizeRatingScore(score);
+    const cleanScore = normalizeOptionalRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
     set((s) => {

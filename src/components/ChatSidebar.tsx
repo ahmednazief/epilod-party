@@ -2198,11 +2198,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                               }
                             >
                               {renderMessageContent(msg)}
-                              {msg.editedAtMs && (
-                                <span className="ml-1.5 text-[10px] text-white/50 select-none">
-                                  edited
-                                </span>
-                              )}
                             </div>
                           )}
 
@@ -2250,6 +2245,17 @@ export const ChatSidebar = memo(function ChatSidebar({
                         hideParticipants={hideParticipants}
                         onToggle={(emoji) => togglePartyChatReaction(msg.id, emoji)}
                       />
+
+                      {msg.editedAtMs && (
+                        <div
+                          title={`Edited at ${formatChatClock(msg.editedAtMs)}`}
+                          className={`mt-1 flex items-center gap-1 px-1 text-[10px] font-medium text-muted/70 leading-none select-none ${
+                            msg.isSelf ? "justify-end" : "justify-start"
+                          }`}
+                        >
+                          <span>Edited</span>
+                        </div>
+                      )}
 
                       {msg.isSelf && msg.deliveryStatus === "sending" && (
                         <div className="ep-chat-receipt-pop mt-1 flex items-center justify-end gap-1 px-1 text-[10px] text-muted/80 leading-none">

@@ -465,7 +465,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         ? officialRatings.episodes[badgeKey]
                         : null;
                     const mediaId = buildEpisodeRatingId(item.fileName);
-                    const personalScore = mediaId ? personalByMediaId[mediaId]?.score ?? null : null;
+                    const rawPersonalScore = mediaId ? personalByMediaId[mediaId]?.score ?? null : null;
+                    const personalScore =
+                      rawPersonalScore !== null && rawPersonalScore > 0 ? rawPersonalScore : null;
                     const personalHearted = mediaId ? Boolean(personalByMediaId[mediaId]?.hearted) : false;
                     const partySummary = mediaId ? partyByMediaId[mediaId] ?? null : null;
                     const anyPartyHearted = Boolean(
@@ -550,9 +552,13 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                             </button>
                           </GlassHoverTip>
                         )}
-                        {personalScore !== null && (
+                        {(personalScore !== null || personalHearted) && (
                           <GlassHoverTip
-                            label={`Your rating: ${formatRatingScore(personalScore)}/10`}
+                            label={
+                              personalScore !== null
+                                ? `Your rating: ${formatRatingScore(personalScore)}/10`
+                                : "Hearted by you"
+                            }
                             detail="Click to edit rating"
                             accent="admin"
                             className="inline-flex items-center shrink-0"
@@ -570,7 +576,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                               ) : (
                                 <PlayerRatingStarIcon size={9.5} active tone="personal" />
                               )}
-                              <span>{formatRatingScore(personalScore)}</span>
+                              {personalScore !== null && <span>{formatRatingScore(personalScore)}</span>}
                             </button>
                           </GlassHoverTip>
                         )}
@@ -752,9 +758,13 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             const targetKey = buildEpisodeKey(targetItem);
             const targetWatched = watchedSet.has(targetKey);
             const targetMediaId = buildEpisodeRatingId(targetItem.fileName);
-            const targetPersonalScore = targetMediaId
+            const rawTargetPersonalScore = targetMediaId
               ? personalByMediaId[targetMediaId]?.score ?? null
               : null;
+            const targetPersonalScore =
+              rawTargetPersonalScore !== null && rawTargetPersonalScore > 0
+                ? rawTargetPersonalScore
+                : null;
             const targetPersonalHearted = targetMediaId
               ? Boolean(personalByMediaId[targetMediaId]?.hearted)
               : false;
@@ -763,11 +773,16 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             return [
               {
                 id: "rate-episode",
-                label: targetPersonalScore !== null ? "Edit Episode Rating…" : "Rate Episode…",
+                label:
+                  targetPersonalScore !== null || targetPersonalHearted
+                    ? "Edit Episode Rating…"
+                    : "Rate Episode…",
                 badge:
                   targetPersonalScore !== null
                     ? `${targetPersonalHearted ? "♥" : "★"} ${targetPersonalScore}`
-                    : undefined,
+                    : targetPersonalHearted
+                      ? "♥"
+                      : undefined,
                 icon: targetPersonalHearted ? (
                   <PlayerRatingHeartIcon size={14} active />
                 ) : (

@@ -1127,7 +1127,7 @@ export const TransportBar = memo(function TransportBar({
           aria-hidden={chatOpen}
           className="ep-voice-pill-slot shrink-0"
         >
-          <span className="min-w-0 overflow-hidden py-1 -my-1 inline-flex items-center">
+          <span className="min-w-0 overflow-hidden inline-flex items-center">
             <VoiceMicDeafenPills
               variant="bare"
               muted={voiceMuted}
@@ -1195,7 +1195,7 @@ export const TransportBar = memo(function TransportBar({
                     aria-hidden={!showInlineAvatars}
                     className="ep-lounge-morph-slot shrink-0"
                   >
-                    <span className="min-w-0 overflow-hidden py-1 -my-1 inline-flex items-center gap-1.5">
+                    <span className="min-w-0 overflow-visible inline-flex items-center gap-1.5">
                       <span className="flex items-center gap-1.5 shrink-0">
                         {visiblePeers.map((p) => {
                           const isSelf =

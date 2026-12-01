@@ -225,6 +225,15 @@ fn is_valid_beacon_v6(ip: Ipv6Addr) -> bool {
 }
 
 pub fn decode_ep2_beacon(message: &str) -> Option<P2pBeacon> {
+    decode_ep2_beacon_inner(message, false)
+}
+
+#[doc(hidden)]
+pub fn decode_ep2_beacon_allow_loopback(message: &str) -> Option<P2pBeacon> {
+    decode_ep2_beacon_inner(message, true)
+}
+
+fn decode_ep2_beacon_inner(message: &str, allow_loopback: bool) -> Option<P2pBeacon> {
     let payload = message.trim().strip_prefix(EP2_CHAT_PREFIX)?;
     let bytes = decode_base64_url(payload)?;
     if bytes.len() < 39 {
@@ -255,7 +264,9 @@ pub fn decode_ep2_beacon(message: &str) -> Option<P2pBeacon> {
                 let ip = Ipv4Addr::new(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
                 let port = u16::from_be_bytes([bytes[pos + 4], bytes[pos + 5]]);
                 pos += 6;
-                if port > 0 && is_valid_beacon_v4(ip, tag == 1) {
+                if port > 0
+                    && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v4(ip, tag == 1))
+                {
                     candidates.push(P2pCandidate {
                         kind: if tag == 1 {
                             P2pCandidateKind::Lan
@@ -274,7 +285,7 @@ pub fn decode_ep2_beacon(message: &str) -> Option<P2pBeacon> {
                 let ip = Ipv6Addr::from(octets);
                 let port = u16::from_be_bytes([bytes[pos + 16], bytes[pos + 17]]);
                 pos += 18;
-                if port > 0 && is_valid_beacon_v6(ip) {
+                if port > 0 && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v6(ip)) {
                     candidates.push(P2pCandidate {
                         kind: P2pCandidateKind::Ipv6,
                         addr: SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)),
@@ -411,6 +422,20 @@ pub fn normalize_rating_score(raw: f32) -> Option<f32> {
     Some(x2 * 0.5)
 }
 
+pub fn normalize_rating_vote_score(raw: f32) -> Option<f32> {
+    if !raw.is_finite() {
+        return None;
+    }
+    let x2 = (raw * 2.0).round();
+    if x2 == 0.0 {
+        return Some(0.0);
+    }
+    if !(2.0..=20.0).contains(&x2) {
+        return None;
+    }
+    Some(x2 * 0.5)
+}
+
 pub fn sanitize_rating_key(raw: &str) -> Option<String> {
     let clean: String = raw
         .trim()
@@ -426,7 +451,7 @@ pub fn sanitize_rating_key(raw: &str) -> Option<String> {
 }
 
 pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
-    let norm = normalize_rating_score(packet.score)?;
+    let norm = normalize_rating_vote_score(packet.score)?;
     let x2 = (norm * 2.0).round() as u8;
     let key = sanitize_rating_key(&packet.key)?;
     let avatar_id = sanitize_avatar_id(&packet.avatar_id);
@@ -436,7 +461,10 @@ pub fn encode_epv_rating(packet: &RatingVotePacket) -> Option<String> {
         return None;
     }
     let mut raw = Vec::with_capacity(4 + key_bytes.len() + avatar_bytes.len());
-    if packet.hearted {
+    if x2 == 0 {
+        raw.push(if packet.hearted { 3u8 } else { 4u8 }); // 3: heart-only, 4: unheart-only
+        raw.push(0u8);
+    } else if packet.hearted {
         raw.push(3u8); // v3: score (2x) + hearted flag
         raw.push(x2);
     } else if x2.is_multiple_of(2) {
@@ -480,10 +508,19 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
         }
         3 => {
             let x2 = bytes[1];
-            if !(2..=20).contains(&x2) {
+            if x2 == 0 {
+                (0.0, true)
+            } else if (2..=20).contains(&x2) {
+                ((x2 as f32) * 0.5, true)
+            } else {
                 return None;
             }
-            ((x2 as f32) * 0.5, true)
+        }
+        4 => {
+            if bytes[1] != 0 {
+                return None;
+            }
+            (0.0, false)
         }
         _ => return None,
     };
@@ -2482,9 +2519,27 @@ mod tests {
             assert_eq!(decode_epv_rating(&enc), Some(half_pkt));
         }
 
-        assert!(encode_epv_rating(&RatingVotePacket {
+        let heart_only_pkt = RatingVotePacket {
             key: "k1".to_string(),
             score: 0.0,
+            avatar_id: "fox".to_string(),
+            hearted: true,
+        };
+        let enc_heart_only = encode_epv_rating(&heart_only_pkt).expect("encode heart-only");
+        assert_eq!(decode_epv_rating(&enc_heart_only), Some(heart_only_pkt));
+
+        let unheart_only_pkt = RatingVotePacket {
+            key: "k1".to_string(),
+            score: 0.0,
+            avatar_id: "fox".to_string(),
+            hearted: false,
+        };
+        let enc_unheart_only = encode_epv_rating(&unheart_only_pkt).expect("encode unheart-only");
+        assert_eq!(decode_epv_rating(&enc_unheart_only), Some(unheart_only_pkt));
+
+        assert!(encode_epv_rating(&RatingVotePacket {
+            key: "k1".to_string(),
+            score: 0.5,
             avatar_id: "fox".to_string(),
             hearted: false,
         })

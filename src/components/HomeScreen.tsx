@@ -784,6 +784,10 @@ export function HomeScreen() {
     } catch {
       // ignore
     }
+    usePlaylistStore.getState().clearQueue();
+    if (!useAppStore.getState().selectedFilePath) {
+      usePlaylistStore.getState().clearPlaylist();
+    }
     enterRoom(draftRoomCode, false, hostOnlyCreate, true);
   };
 

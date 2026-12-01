@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import { formatUserError } from "../lib/errors";
 import { formatParticipantMatchBadge } from "../lib/fileMismatch";
+import { toggleReadyStatus } from "../lib/playerActions";
 import { isIdentityTransform } from "../lib/sourceAlignment";
 import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncController";
 import { syncSetRoomAdmin, type Participant } from "../lib/syncplay";
@@ -1115,6 +1116,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           onAlignScene={() => {
             void setSceneAlignMode(true);
           }}
+          onToggleReady={toggleReadyStatus}
           onCloseMenu={() => setOpenMemberUser(null)}
         />
       )}

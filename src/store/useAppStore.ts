@@ -116,6 +116,8 @@ export type SkipIntroMode = "off" | "manual" | "auto";
 export type OutroNextMode = "off" | "manual" | "auto";
 export type AutoFetchSubtitleMode = "missing" | "language" | "off";
 export type ChatTriggerPlacement = "playbar" | "edge";
+export type ChatEdgeTabMode = "hover" | "pinned" | "off";
+export type ChatEdgeTabShape = "pill" | "circle";
 export type PartyDisplayMode = "popover" | "sidebar";
 export type ChatImageMode = "auto" | "tap" | "off";
 export type ChatImageRetention = "30m" | "session";
@@ -158,6 +160,8 @@ interface AppState {
   reactionsEnabled: boolean;
   chatPeeksEnabled: boolean;
   chatTriggerPlacement: ChatTriggerPlacement;
+  chatEdgeTabMode: ChatEdgeTabMode;
+  chatEdgeTabShape: ChatEdgeTabShape;
   chatImageMode: ChatImageMode;
   chatImageRetention: ChatImageRetention;
   partyDisplayMode: PartyDisplayMode;
@@ -216,6 +220,8 @@ interface AppState {
   setReactionsEnabled: (enabled: boolean) => void;
   setChatPeeksEnabled: (enabled: boolean) => void;
   setChatTriggerPlacement: (placement: ChatTriggerPlacement) => void;
+  setChatEdgeTabMode: (mode: ChatEdgeTabMode) => void;
+  setChatEdgeTabShape: (shape: ChatEdgeTabShape) => void;
   setChatImageMode: (mode: ChatImageMode) => void;
   setChatImageRetention: (retention: ChatImageRetention) => void;
   setPartyDisplayMode: (mode: PartyDisplayMode) => void;
@@ -318,6 +324,13 @@ const initialReactionsEnabled = readStorage("ep.reactionsEnabled", "true") !== "
 const initialChatPeeksEnabled = readStorage("ep.chatPeeksEnabled", "true") !== "false";
 const initialChatTriggerPlacement: ChatTriggerPlacement =
   readStorage("ep.chatTriggerPlacement", "playbar") === "edge" ? "edge" : "playbar";
+const initialChatEdgeTabMode: ChatEdgeTabMode = (() => {
+  const saved = readStorage("ep.chatEdgeTabMode", "hover");
+  if (saved === "pinned" || saved === "off" || saved === "hover") return saved;
+  return "hover";
+})();
+const initialChatEdgeTabShape: ChatEdgeTabShape =
+  readStorage("ep.chatEdgeTabShape", "pill") === "circle" ? "circle" : "pill";
 const initialChatImageMode: ChatImageMode = (() => {
   const raw = readStorage("ep.chatImageMode", "auto");
   if (raw === "auto" || raw === "tap" || raw === "off") return raw;
@@ -428,6 +441,8 @@ export const useAppStore = create<AppState>((set) => ({
   reactionsEnabled: initialReactionsEnabled,
   chatPeeksEnabled: initialChatPeeksEnabled,
   chatTriggerPlacement: initialChatTriggerPlacement,
+  chatEdgeTabMode: initialChatEdgeTabMode,
+  chatEdgeTabShape: initialChatEdgeTabShape,
   chatImageMode: initialChatImageMode,
   chatImageRetention: initialChatImageRetention,
   partyDisplayMode: initialPartyDisplayMode,
@@ -669,6 +684,16 @@ export const useAppStore = create<AppState>((set) => ({
   setChatTriggerPlacement: (chatTriggerPlacement) => {
     writeStorage("ep.chatTriggerPlacement", chatTriggerPlacement);
     set({ chatTriggerPlacement });
+  },
+
+  setChatEdgeTabMode: (chatEdgeTabMode) => {
+    writeStorage("ep.chatEdgeTabMode", chatEdgeTabMode);
+    set({ chatEdgeTabMode });
+  },
+
+  setChatEdgeTabShape: (chatEdgeTabShape) => {
+    writeStorage("ep.chatEdgeTabShape", chatEdgeTabShape);
+    set({ chatEdgeTabShape });
   },
 
   setChatImageMode: (chatImageMode) => {

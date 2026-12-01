@@ -55,6 +55,8 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.reactionsEnabled",
   "ep.chatPeeksEnabled",
   "ep.chatTriggerPlacement",
+  "ep.chatEdgeTabMode",
+  "ep.chatEdgeTabShape",
   "ep.chatImageMode",
   "ep.chatImageRetention",
   "ep.recentEmojis",

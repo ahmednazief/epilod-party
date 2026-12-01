@@ -341,6 +341,10 @@ import {
   VOICE_PEER_BLOCKED_NOTE_TAG,
 } from "../lib/voiceActions";
 import { StageSpeakerOverlay } from "./ui/StageSpeakerOverlay";
+import {
+  StagePresencePopups,
+  type StagePresencePopupItem,
+} from "./ui/StagePresencePopups";
 import { computeMpvMarginRatios, resolveDualSidebarLayout } from "../lib/partyLayout";
 import { getActiveShowcaseConfig } from "../lib/showcaseMode";
 import { ChatSidebar } from "./ChatSidebar";
@@ -625,6 +629,9 @@ export function WatchRoom() {
   const setChatOpen = useChatStore((s) => s.setChatOpen);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const chatTriggerPlacement = useAppStore((s) => s.chatTriggerPlacement);
+  const chatEdgeTabMode = useAppStore((s) => s.chatEdgeTabMode);
+  const chatEdgeTabShape = useAppStore((s) => s.chatEdgeTabShape);
+  const [edgeTabHovered, setEdgeTabHovered] = useState(false);
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceMuted = useVoiceStore((s) => s.muted);
@@ -690,6 +697,49 @@ export function WatchRoom() {
   const voicePeerMapRef = useRef<Record<string, boolean> | null>(null);
   const voiceLeftAtRef = useRef<Map<string, number>>(new Map());
   const lastVoiceInviteToastAtRef = useRef<number>(0);
+  const [presencePopups, setPresencePopups] = useState<StagePresencePopupItem[]>([]);
+  const presencePopupTimersRef = useRef<Map<string, number>>(new Map());
+  const knownPresencePeersRef = useRef<Set<string> | null>(null);
+  const recentPresenceLeftAtRef = useRef<Map<string, number>>(new Map());
+  const pushPresencePopup = useCallback(
+    (peerName: string, kind: "joined" | "left", didPause?: boolean) => {
+      const clean = peerName.trim();
+      if (!clean || clean.startsWith("__ep_peek_")) return;
+      const id = `${kind}:${clean.toLowerCase()}:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`;
+      setPresencePopups((prev) => [
+        ...prev.filter((p) => p.username.trim().toLowerCase() !== clean.toLowerCase()).slice(-2),
+        { id, username: clean, kind, didPause, exiting: false },
+      ]);
+      const hideTimer = window.setTimeout(() => {
+        presencePopupTimersRef.current.delete(id);
+        setPresencePopups((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, exiting: true } : p)),
+        );
+        const removeTimer = window.setTimeout(() => {
+          presencePopupTimersRef.current.delete(`${id}:rm`);
+          setPresencePopups((prev) => prev.filter((p) => p.id !== id));
+        }, 250);
+        presencePopupTimersRef.current.set(`${id}:rm`, removeTimer);
+      }, 3600);
+      presencePopupTimersRef.current.set(id, hideTimer);
+    },
+    [],
+  );
+  const dismissPresencePopup = useCallback((id: string) => {
+    const t1 = presencePopupTimersRef.current.get(id);
+    if (t1 !== undefined) {
+      window.clearTimeout(t1);
+      presencePopupTimersRef.current.delete(id);
+    }
+    setPresencePopups((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, exiting: true } : p)),
+    );
+    const removeTimer = window.setTimeout(() => {
+      presencePopupTimersRef.current.delete(`${id}:rm`);
+      setPresencePopups((prev) => prev.filter((p) => p.id !== id));
+    }, 240);
+    presencePopupTimersRef.current.set(`${id}:rm`, removeTimer);
+  }, []);
   const mountedRef = useRef(true);
   const mpvLifecycleActiveRef = useRef(false);
   const mpvStartedRef = useRef(false);
@@ -2546,6 +2596,68 @@ export function WatchRoom() {
             useSyncStore.getState().setParticipants(list);
             const syncState = useSyncStore.getState();
             const effUser = resolveEffectiveUsername(syncState.status, useAppStore.getState().username);
+            const effBase = normalizePeerBaseKey(effUser);
+            const nextKeys = new Set<string>();
+            for (const p of list) {
+              const k = normalizePeerBaseKey(p.username);
+              if (k && k !== effBase && !p.username.trim().startsWith("__ep_peek_")) {
+                nextKeys.add(k);
+              }
+            }
+            const scheduleSilentPeerLeft = (departedName: string) => {
+              const cleanPeer = departedName.trim();
+              if (!cleanPeer || cleanPeer.startsWith("__ep_peek_")) return;
+              const baseKey = normalizePeerBaseKey(cleanPeer);
+              if (!baseKey || baseKey === effBase) return;
+              if (pendingPeerLeftTimers.has(baseKey)) return;
+              if (isPeerStillPresentInRoom(cleanPeer, list, effUser)) return;
+              const graceMs = isPeerLiveOnDirectMedia(cleanPeer)
+                ? PEER_RECONNECT_LIVE_MEDIA_GRACE_MS
+                : PEER_RECONNECT_GRACE_MS;
+              const timerId = window.setTimeout(() => {
+                pendingPeerLeftTimers.delete(baseKey);
+                if (!active || !useAppStore.getState().roomCode) return;
+                const sAfter = useSyncStore.getState();
+                if (sAfter.status.state !== "connected") return;
+                const selfAfter = resolveEffectiveUsername(
+                  sAfter.status,
+                  useAppStore.getState().username,
+                );
+                if (isPeerStillPresentInRoom(cleanPeer, sAfter.participants, selfAfter)) {
+                  return;
+                }
+                recentPresenceLeftAtRef.current.set(baseKey, Date.now());
+                const didPause = handlePeerDisconnected(cleanPeer);
+                pushPresencePopup(cleanPeer, "left", didPause);
+              }, graceMs);
+              pendingPeerLeftTimers.set(baseKey, { timerId, peerName: cleanPeer });
+            };
+            for (const prevPeer of prevParticipants) {
+              if (!isPeerStillPresentInRoom(prevPeer.username, list, effUser)) {
+                scheduleSilentPeerLeft(prevPeer.username);
+              }
+            }
+            if (syncState.status.state === "connected") {
+              if (knownPresencePeersRef.current === null) {
+                if (list.length > 0) {
+                  knownPresencePeersRef.current = nextKeys;
+                }
+              } else {
+                const nowMs = Date.now();
+                for (const p of list) {
+                  const k = normalizePeerBaseKey(p.username);
+                  if (!k || k === effBase || p.username.trim().startsWith("__ep_peek_")) continue;
+                  if (!knownPresencePeersRef.current.has(k)) {
+                    const leftAt = recentPresenceLeftAtRef.current.get(k);
+                    if (leftAt === undefined || nowMs - leftAt >= 12_000) {
+                      pushPresencePopup(p.username, "joined");
+                    }
+                    recentPresenceLeftAtRef.current.delete(k);
+                  }
+                }
+                knownPresencePeersRef.current = nextKeys;
+              }
+            }
             const notReady = getNotReadyPeers(
               syncState.status.state === "connected",
               list,
@@ -2659,7 +2771,9 @@ export function WatchRoom() {
               if (isPeerStillPresentInRoom(cleanPeer, sAfter.participants, selfAfter)) {
                 return;
               }
-              handlePeerDisconnected(cleanPeer);
+              recentPresenceLeftAtRef.current.set(baseKey, Date.now());
+              const didPause = handlePeerDisconnected(cleanPeer);
+              pushPresencePopup(cleanPeer, "left", didPause);
             }, graceMs);
             pendingPeerLeftTimers.set(baseKey, { timerId, peerName: cleanPeer });
           }),
@@ -3528,15 +3642,31 @@ export function WatchRoom() {
     syncDisconnectTrackerRef.current.reset();
     peerFileObservationsRef.current.clear();
     handledAutoOpenKeysRef.current.clear();
+    knownPresencePeersRef.current = null;
+    recentPresenceLeftAtRef.current.clear();
+    for (const timerId of presencePopupTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    presencePopupTimersRef.current.clear();
+    setPresencePopups([]);
     return () => {
       soundTrackerRef.current.reset();
       syncDisconnectTrackerRef.current.reset();
       peerFileObservationsRef.current.clear();
       handledAutoOpenKeysRef.current.clear();
+      knownPresencePeersRef.current = null;
+      recentPresenceLeftAtRef.current.clear();
+      for (const timerId of presencePopupTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      presencePopupTimersRef.current.clear();
     };
   }, [roomCode]);
 
   useEffect(() => {
+    if (syncStatus.state !== "connected") {
+      knownPresencePeersRef.current = null;
+    }
     const cues = soundTrackerRef.current.update(syncStatus, participants, username);
     if (cues.length === 0) return;
     const player = usePlayerStore.getState();
@@ -4210,12 +4340,30 @@ export function WatchRoom() {
     }
     return s.durationSecs >= 90 && s.durationSecs - s.positionSecs <= 42;
   });
-  const edgeRailPinned =
+  const effectiveEdgeTabMode =
+    chatEdgeTabMode === "off" && chatTriggerPlacement === "edge"
+      ? "hover"
+      : chatEdgeTabMode;
+  useEffect(() => {
+    if (!roomCode || chatSidebarOpen || effectiveEdgeTabMode !== "hover") {
+      setEdgeTabHovered(false);
+    }
+  }, [roomCode, chatSidebarOpen, effectiveEdgeTabMode]);
+  const edgeRailVisible =
     Boolean(roomCode) &&
-    chatTriggerPlacement === "edge" &&
     !chatSidebarOpen &&
     !chatSidebarPresence.mounted &&
-    unreadChatCount > 0;
+    effectiveEdgeTabMode !== "off" &&
+    (effectiveEdgeTabMode === "pinned" ||
+      edgeTabHovered ||
+      (chatTriggerPlacement === "edge" && (showFloatingCapsule || unreadChatCount > 0 || voiceJoined)));
+  const edgeRailPinned =
+    Boolean(roomCode) &&
+    !chatSidebarOpen &&
+    !chatSidebarPresence.mounted &&
+    (effectiveEdgeTabMode === "pinned" ||
+      (effectiveEdgeTabMode === "hover" && edgeTabHovered) ||
+      (chatTriggerPlacement === "edge" && unreadChatCount > 0));
   const backdropPresence = useAnimatedPresence(
     Boolean(
       showFloatingCapsule ||
@@ -4231,6 +4379,7 @@ export function WatchRoom() {
         ratingBarActive ||
         activeOutroWindow ||
         edgeRailPinned ||
+        presencePopups.length > 0 ||
         Boolean(activeFloatingIntro) ||
         (chatPeeksEnabled && chatPeeksCount > 0 && !popover.mounted),
     ),
@@ -4266,6 +4415,8 @@ export function WatchRoom() {
     if (usePlayerStore.getState().isFullscreen) {
       void windowSetFullscreen(false).catch(() => undefined);
     }
+    usePlaylistStore.getState().clearPlaylist();
+    usePlaylistStore.getState().clearQueue();
     leaveRoom();
   };
 
@@ -4896,9 +5047,10 @@ export function WatchRoom() {
           if (!ratingKey) return [] as ContextMenuEntry[];
           const mediaId = buildEpisodeRatingId(selectedFileName);
           const rState = useRatingStore.getState();
-          const currentScore =
+          const rawScore =
             rState.myScoreByKey[ratingKey] ??
             (mediaId ? rState.personalByMediaId[mediaId]?.score ?? null : null);
+          const currentScore = rawScore !== null && rawScore > 0 ? rawScore : null;
           const currentHearted =
             rState.myHeartByKey[ratingKey] ??
             (mediaId ? Boolean(rState.personalByMediaId[mediaId]?.hearted) : false);
@@ -4906,7 +5058,12 @@ export function WatchRoom() {
             {
               id: "rate-current-watch",
               label: hasFolderEpisodes ? "Rate Episode…" : "Rate This Video…",
-              badge: currentScore !== null ? `${currentHearted ? "♥" : "★"} ${currentScore}` : undefined,
+              badge:
+                currentScore !== null
+                  ? `${currentHearted ? "♥" : "★"} ${currentScore}`
+                  : currentHearted
+                    ? "♥"
+                    : undefined,
               icon: currentHearted ? (
                 <PlayerRatingHeartIcon size={14} active />
               ) : (
@@ -5093,7 +5250,7 @@ export function WatchRoom() {
           visible={backdropPresence.mounted}
           playing={!paused}
           viewportRef={stageRef}
-          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
+          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${presencePopups.length}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
           pausedRefreshKey={`${pausedPosHalf}:${seekSettledTick}:${viewportTick}`}
         />
         {seekCuePresence.mounted && seekCuePresence.value && (
@@ -5420,6 +5577,19 @@ export function WatchRoom() {
         }}
       />
 
+      <StagePresencePopups
+        items={presencePopups}
+        chromeVisible={showFloatingCapsule}
+        localUsername={effectiveUserNow}
+        localAvatarId={avatarId}
+        peerAvatars={peerAvatars}
+        onOpenChat={() => {
+          wakeChrome();
+          setChatSidebarOpenSmooth(true);
+        }}
+        onDismiss={dismissPresencePopup}
+      />
+
       <SkipIntroOverlay
         popoverOpen={popover.mounted}
         lockedForLocalUser={introLockedNow}
@@ -5454,39 +5624,65 @@ export function WatchRoom() {
         localCaptureHealthy={voiceCaptureHealthy}
       />
 
-      {/* Slim vertical liquid-glass bar on the right edge (only when placement is "edge") */}
+      {/* Liquid Glass right-edge Chat tab (hover-reveal, always-visible, or off via Settings) */}
       {roomCode &&
-        chatTriggerPlacement === "edge" &&
+        effectiveEdgeTabMode !== "off" &&
         !chatSidebarOpen &&
         !chatSidebarPresence.mounted && (
-          <button
-            type="button"
-            onClick={() => {
-              wakeChrome();
-              setChatSidebarOpenSmooth(true);
+          <div
+            onMouseEnter={() => {
+              if (effectiveEdgeTabMode === "hover") setEdgeTabHovered(true);
             }}
-            aria-label="Open Party Lounge"
-            title="Open Party Lounge (C)"
-            className={`ep-chat-edge-rail absolute right-0 top-1/2 -translate-y-1/2 z-[36] rounded-l-2xl py-3 px-1.5 flex flex-col items-center gap-1.5 cursor-pointer ${
-              showFloatingCapsule || unreadChatCount > 0 || voiceJoined
-                ? "opacity-100"
-                : "opacity-0 hover:opacity-100 focus-visible:opacity-100"
+            onMouseLeave={() => {
+              if (effectiveEdgeTabMode === "hover") setEdgeTabHovered(false);
+            }}
+            className={`absolute right-0 top-[14%] bottom-[14%] z-[36] flex items-center justify-end ${
+              effectiveEdgeTabMode === "hover" ? "w-14" : "pointer-events-none"
             }`}
           >
-            <PlayerChatIcon size={16} className="text-white/85" />
-            {unreadChatCount > 0 ? (
-              <span className="min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none">
-                {unreadChatCount > 9 ? "9+" : unreadChatCount}
-              </span>
-            ) : voiceJoined ? (
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${
-                  voiceSpeakingPeers.length > 0 || localVoiceSpeaking ? "bg-ok" : "bg-accent-soft"
-                }`}
-              />
-            ) : null}
-          </button>
+            <button
+              type="button"
+              data-glass-region="true"
+              onClick={() => {
+                setEdgeTabHovered(false);
+                wakeChrome();
+                setChatSidebarOpenSmooth(true);
+              }}
+              aria-label="Open Party Chat"
+              title="Open Party Chat (C)"
+              className={`ep-chat-edge-rail pointer-events-auto relative flex flex-col items-center justify-center cursor-pointer ${
+                chatEdgeTabShape === "circle"
+                  ? "ep-chat-edge-rail--circle w-10 h-10 rounded-full mr-3"
+                  : "rounded-l-2xl py-3 px-2 gap-1.5"
+              } ${
+                edgeRailVisible
+                  ? "translate-x-0 scale-100 opacity-100"
+                  : "translate-x-[calc(100%+16px)] scale-95 opacity-0 pointer-events-none"
+              }`}
+            >
+              <PlayerChatIcon size={16} className="text-white/90 shrink-0" />
+              {unreadChatCount > 0 ? (
+                <span
+                  className={
+                    chatEdgeTabShape === "circle"
+                      ? "absolute -top-1 -left-1 min-w-[17px] h-[17px] px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm"
+                      : "min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none"
+                  }
+                >
+                  {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                </span>
+              ) : voiceJoined ? (
+                <span
+                  aria-hidden="true"
+                  className={`${
+                    chatEdgeTabShape === "circle" ? "absolute bottom-1 right-1" : ""
+                  } h-2 w-2 rounded-full ${
+                    voiceSpeakingPeers.length > 0 || localVoiceSpeaking ? "bg-ok" : "bg-accent-soft"
+                  }`}
+                />
+              ) : null}
+            </button>
+          </div>
         )}
 
       <div className="absolute bottom-0 inset-x-0 z-30 pointer-events-none">

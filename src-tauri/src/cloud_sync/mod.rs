@@ -664,7 +664,7 @@ pub async fn run_cloud_sync_loop(
                             "circuitOpen": true,
                         }),
                     );
-                    let mut health_probe = tokio::time::interval(Duration::from_secs(30));
+                    let mut health_probe = tokio::time::interval(Duration::from_secs(6));
                     health_probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     health_probe.tick().await;
                     let mut retry = false;
@@ -1437,8 +1437,9 @@ async fn run_single_cloud_session(
                         if stalled_for.is_some_and(|d| d >= STALL_RECOVERY_THRESHOLD) && was_connected
                         {
                             // Connection just recovered from a severe packet-loss/ping stall without
-                            // dropping the WebSocket; pull authoritative room state immediately.
+                            // dropping the WebSocket; pull authoritative room state immediately and refresh P2P.
                             force_snap_next_state = true;
+                            p2p.try_send(P2pControlCmd::RefreshNetwork);
                             if let Some(frame) = send_msg(&CloudClientMsg::Resync) {
                                 if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                     break CloudSessionExit::Error {
@@ -1897,9 +1898,6 @@ async fn run_single_cloud_session(
                                 p2p.try_send(P2pControlCmd::UpdateParticipants(
                                     participants.iter().map(CloudParticipant::to_room_participant).collect(),
                                 ));
-                                if reconnects > 0 {
-                                    p2p.try_send(P2pControlCmd::RefreshNetwork);
-                                }
                             }
                             CloudServerMsg::RoomControl { room_control, notice } => {
                                 current_control = room_control.clone();
