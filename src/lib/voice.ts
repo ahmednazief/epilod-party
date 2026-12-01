@@ -29,6 +29,7 @@ export interface VoiceConfigDto {
   compressionEnabled: boolean;
   duckingMode: VoiceDuckingMode;
   cinemaTightGate: boolean;
+  noisyRoomMode: boolean;
   spatialPan: boolean;
   echoGuardEnabled: boolean;
   aecEnabled: boolean;

@@ -12,6 +12,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use epilod_core::logging::{sanitize_log_text, LogEntry};
 use epilod_core::mpv_ipc::set_volume_cmd;
 use epilod_core::p2p::MAX_VOICE_OPUS_BYTES;
+use epilod_core::speaker_isolation::{
+    downsample_48k_to_16k, CampPlusSpeakerEmbedder, PrimarySpeakerLock,
+};
 use epilod_core::voice_dsp::{
     frame_dbfs, mix_mono_peers_to_stereo, soft_limit, AdaptiveBitrateController, BiquadHighPass,
     EchoCanceller, JitterPacket, NoiseSuppressionMode, NoopEchoCanceller, PeerJitterBuffer,
@@ -135,6 +138,8 @@ pub struct VoiceConfigDto {
     pub compression_enabled: bool,
     pub ducking_mode: DuckingModeWire,
     pub cinema_tight_gate: bool,
+    #[serde(default)]
+    pub noisy_room_mode: bool,
     pub spatial_pan: bool,
     #[serde(default = "default_true")]
     pub echo_guard_enabled: bool,
@@ -170,6 +175,7 @@ impl Default for VoiceConfigDto {
             compression_enabled: true,
             ducking_mode: DuckingModeWire::Subtle,
             cinema_tight_gate: true,
+            noisy_room_mode: false,
             spatial_pan: false,
             echo_guard_enabled: true,
             aec_enabled: true,
@@ -2741,6 +2747,75 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let _ = encoder.set_signal(Signal::Voice);
     let mut last_signal_is_auto = false;
 
+    struct SpeakerIsoFrame {
+        samples_16k: [f32; 160],
+        db: f32,
+        speech_prob: f32,
+    }
+    struct SpeakerIsoWorker {
+        tx: Option<std::sync::mpsc::SyncSender<SpeakerIsoFrame>>,
+        allowed: Arc<AtomicBool>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for SpeakerIsoWorker {
+        fn drop(&mut self) {
+            drop(self.tx.take());
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+    let spawn_speaker_iso = || -> Option<SpeakerIsoWorker> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<SpeakerIsoFrame>(64);
+        let allowed = Arc::new(AtomicBool::new(true));
+        let allowed_bg = Arc::clone(&allowed);
+        let join = std::thread::Builder::new()
+            .name("epilod-speaker-iso".to_string())
+            .spawn(move || {
+                let Ok(mut embedder) = CampPlusSpeakerEmbedder::new() else {
+                    return;
+                };
+                let mut lock = PrimarySpeakerLock::new();
+                let mut ring: Vec<f32> = Vec::with_capacity(16_000);
+                let mut frames_since_eval = 0u32;
+                let mut db_acc = 0.0f32;
+                let mut prob_acc = 0.0f32;
+                let mut stat_count = 0u32;
+
+                while let Ok(frame) = rx.recv() {
+                    if ring.len() + 160 > 16_000 {
+                        let excess = ring.len() + 160 - 16_000;
+                        ring.drain(0..excess);
+                    }
+                    ring.extend_from_slice(&frame.samples_16k);
+                    db_acc += frame.db;
+                    prob_acc += frame.speech_prob;
+                    stat_count += 1;
+                    frames_since_eval += 1;
+
+                    if ring.len() >= 48 * 160 && frames_since_eval >= 32 {
+                        frames_since_eval = 0;
+                        let avg_db = db_acc / (stat_count.max(1) as f32);
+                        let avg_prob = prob_acc / (stat_count.max(1) as f32);
+                        db_acc = 0.0;
+                        prob_acc = 0.0;
+                        stat_count = 0;
+                        if let Ok(emb) = embedder.extract_embedding_16k(&ring) {
+                            let ok = lock.update(&emb, avg_db, avg_prob);
+                            allowed_bg.store(ok, Ordering::Relaxed);
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(SpeakerIsoWorker {
+            tx: Some(tx),
+            allowed,
+            join: Some(join),
+        })
+    };
+    let mut speaker_iso_worker: Option<SpeakerIsoWorker> = None;
+
     let Ok(mut test_decoder) = OpusDecoder::new(SampleRate::Hz48000, Channels::Mono) else {
         return;
     };
@@ -3118,9 +3193,19 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 });
             }
 
-            let ns_mode = cfg.noise_mode.into_core();
+            let raw_ns_mode = cfg.noise_mode.into_core();
+            // In Noisy Room mode, cap VeryHigh suppression at Balanced to avoid artifacts on
+            // overlapping room voices, and bypass AGC2 adaptive boost so background chatter isn't
+            // amplified +14 dB or pumped against the speaker's voice.
+            let ns_mode = if cfg.noisy_room_mode && raw_ns_mode == NoiseSuppressionMode::Strong {
+                NoiseSuppressionMode::Balanced
+            } else {
+                raw_ns_mode
+            };
             let speech_prob = denoiser.process_10ms(ns_mode, &aec_out, &mut ns_out);
-            let use_agc2 = cfg.compression_enabled && ns_mode != NoiseSuppressionMode::Off;
+            let use_agc2 = cfg.compression_enabled
+                && !cfg.noisy_room_mode
+                && ns_mode != NoiseSuppressionMode::Off;
             agc2.process_10ms(&ns_out, &mut leveled_out, use_agc2);
 
             // Handle 3-second mic calibration onboarding if active
@@ -3188,12 +3273,20 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 if speech_prob < 0.3 && raw_db < -25.0 {
                     auto_noise_floor_db = auto_noise_floor_db * 0.992 + raw_db * 0.008;
                 }
-                let auto_th = if is_aura {
+                let auto_th = if cfg.noisy_room_mode {
+                    (auto_noise_floor_db + 11.0).clamp(-42.0, -28.0)
+                } else if is_aura {
                     (auto_noise_floor_db + 6.0).clamp(-62.0, -38.0)
                 } else {
                     (auto_noise_floor_db + 6.0).clamp(-60.0, -36.0)
                 };
-                (cfg.sensitivity_db * 0.35 + auto_th * 0.65).clamp(-75.0, 0.0)
+                if cfg.noisy_room_mode {
+                    (cfg.sensitivity_db.max(-44.0) * 0.35 + auto_th * 0.65).clamp(-44.0, -22.0)
+                } else {
+                    (cfg.sensitivity_db * 0.35 + auto_th * 0.65).clamp(-75.0, 0.0)
+                }
+            } else if cfg.noisy_room_mode {
+                (cfg.sensitivity_db + 8.0).clamp(-45.0, -18.0)
             } else {
                 cfg.sensitivity_db
             };
@@ -3212,7 +3305,33 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             let muted = shared.muted.load(Ordering::Acquire);
             let mic_test = shared.mic_test_loopback.load(Ordering::Acquire);
             let eff_ptt = if mic_test { None } else { ptt_opt };
-            let eff_muted = if mic_test { false } else { muted };
+            let want_speaker_iso = cfg.noisy_room_mode && ns_mode != NoiseSuppressionMode::Off;
+            if want_speaker_iso && speaker_iso_worker.is_none() {
+                speaker_iso_worker = spawn_speaker_iso();
+            } else if !want_speaker_iso && speaker_iso_worker.is_some() {
+                speaker_iso_worker = None;
+            }
+            if let Some(ref iso) = speaker_iso_worker {
+                if speech_prob >= 0.35 {
+                    let mut s16 = [0.0f32; 160];
+                    downsample_48k_to_16k(&aec_out, &mut s16);
+                    if let Some(ref tx) = iso.tx {
+                        let _ = tx.try_send(SpeakerIsoFrame {
+                            samples_16k: s16,
+                            db: frame_dbfs(&leveled_out),
+                            speech_prob,
+                        });
+                    }
+                }
+            }
+            let speaker_iso_rejected = speaker_iso_worker
+                .as_ref()
+                .is_some_and(|iso| !iso.allowed.load(Ordering::Relaxed));
+            let eff_muted = if mic_test {
+                false
+            } else {
+                muted || speaker_iso_rejected
+            };
             let vad_assisted = ns_mode != NoiseSuppressionMode::Off;
 
             let (out_cnt, is_open, db) = if is_aura {

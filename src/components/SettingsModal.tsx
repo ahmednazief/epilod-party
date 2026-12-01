@@ -420,6 +420,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const voiceSensitivityDb = useVoiceStore((s) => s.sensitivityDb);
   const voiceAutoSensitivity = useVoiceStore((s) => s.autoSensitivity);
   const voiceNoiseMode = useVoiceStore((s) => s.noiseMode);
+  const voiceNoisyRoomMode = useVoiceStore((s) => s.noisyRoomMode);
   const voiceDuckingMode = useVoiceStore((s) => s.duckingMode);
   const voiceEchoGuard = useVoiceStore((s) => s.echoGuardEnabled);
   const voiceEngineMode = useVoiceStore((s) => s.engineMode);
@@ -1830,6 +1831,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         ]}
                       />
                     </div>
+
+                    <ComfortSwitchRow
+                      flush
+                      title="Isolate My Voice (Noisy Room)"
+                      tip="For shared or noisy rooms: automatically locks onto your voice and blocks people talking nearby. Keep off in quiet rooms."
+                      checked={voiceNoisyRoomMode}
+                      onChange={(v) => updateVoiceConfig({ noisyRoomMode: v })}
+                    />
 
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5">

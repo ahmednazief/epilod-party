@@ -39,7 +39,7 @@ static SILERO_VAD_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new(
 static DEC_AEC_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
 static GTCRN_DEREVERB_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
 
-fn unpack_epcw(epcw: &[u8], label: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn unpack_epcw(epcw: &[u8], label: &str) -> Result<Vec<u8>, String> {
     if epcw.len() < 16 || &epcw[0..8] != b"EPCW0001" {
         return Err(format!("{label}: invalid EPCW header"));
     }
@@ -149,7 +149,7 @@ const GTCRN_INTER_CACHE_LEN: usize = 2 * 33 * 16;
 
 static SHARED_ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 
-fn shared_ort_environment() -> Result<Environment, String> {
+pub(crate) fn shared_ort_environment() -> Result<Environment, String> {
     SHARED_ORT_ENV
         .get_or_init(|| {
             ort::init()

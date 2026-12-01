@@ -12,6 +12,7 @@ pub mod playlist;
 pub mod rate_limit;
 pub mod room_code;
 pub mod room_control;
+pub mod speaker_isolation;
 pub mod subtitle_sync;
 pub mod syncplay;
 pub mod updater;

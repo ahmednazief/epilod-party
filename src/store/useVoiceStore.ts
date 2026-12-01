@@ -152,6 +152,7 @@ interface VoiceState {
   compressionEnabled: boolean;
   duckingMode: VoiceDuckingMode;
   cinemaTightGate: boolean;
+  noisyRoomMode: boolean;
   spatialPan: boolean;
   echoGuardEnabled: boolean;
   aecEnabled: boolean;
@@ -234,6 +235,7 @@ function buildConfigDto(s: VoiceState): VoiceConfigDto {
     compressionEnabled: s.compressionEnabled,
     duckingMode: s.duckingMode,
     cinemaTightGate: s.cinemaTightGate,
+    noisyRoomMode: s.noisyRoomMode,
     spatialPan: s.spatialPan,
     echoGuardEnabled: s.echoGuardEnabled,
     aecEnabled: s.aecEnabled,
@@ -263,6 +265,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   compressionEnabled: readStorage("ep.voice.compression", "true") !== "false",
   duckingMode: initialDuckingMode,
   cinemaTightGate: readStorage("ep.voice.cinemaTightGate", "true") !== "false",
+  noisyRoomMode: readStorage("ep.voice.noisyRoomMode", "false") === "true",
   spatialPan: readStorage("ep.voice.spatialPan", "false") === "true",
   echoGuardEnabled: readStorage("ep.voice.echoGuard", "true") !== "false",
   aecEnabled: readStorage("ep.voice.aecEnabled", "true") !== "false",
@@ -416,6 +419,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       writeStorage("ep.voice.compression", next.compressionEnabled ? "true" : "false");
       writeStorage("ep.voice.duckingMode", next.duckingMode);
       writeStorage("ep.voice.cinemaTightGate", next.cinemaTightGate ? "true" : "false");
+      writeStorage("ep.voice.noisyRoomMode", next.noisyRoomMode ? "true" : "false");
       writeStorage("ep.voice.spatialPan", next.spatialPan ? "true" : "false");
       writeStorage("ep.voice.echoGuard", next.echoGuardEnabled ? "true" : "false");
       writeStorage("ep.voice.aecEnabled", next.aecEnabled ? "true" : "false");
