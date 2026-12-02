@@ -523,124 +523,110 @@ export function AvatarCustomizerStudio({
           </div>
         )}
 
-        {activeTab === "hair" && (
-          <div className="space-y-2.5">
-            <ColorSwatchStrip
-              label={hairFilter === "hijab" || isHijab ? "Hijab Color" : "Hair Color"}
-              colors={hairFilter === "hijab" || isHijab ? HIJAB_COLORS : HAIR_COLORS}
-              selectedIdx={recipe.hairOrHijabColor}
-              onSelect={(idx) => updateField("hairOrHijabColor", idx)}
-            />
+        {activeTab === "hair" && (() => {
+          const effectiveHairFilter: "all" | HairCategory =
+            recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter;
+          const hairFilterItems: ReadonlyArray<{ value: "all" | HairCategory; label: string }> =
+            recipe.base === 0
+              ? [
+                  { value: "all", label: "All" },
+                  { value: "short", label: "Short" },
+                  { value: "long", label: "Long" },
+                  { value: "hijab", label: "Hijab" },
+                ]
+              : [
+                  { value: "all", label: "All" },
+                  { value: "short", label: "Short" },
+                  { value: "long", label: "Long" },
+                ];
+          const hairSections =
+            recipe.base === 0
+              ? ([
+                  { cat: "short", title: "Short Hair" },
+                  { cat: "long", title: "Long Hair" },
+                  { cat: "hijab", title: "Hijab" },
+                ] as const)
+              : ([
+                  { cat: "short", title: "Short Hair" },
+                  { cat: "long", title: "Long Hair" },
+                ] as const);
 
-            {/* Compact inline filter bar right above hair sections */}
-            <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
-              <span className="text-[11px] font-medium text-white/85 truncate">
-                {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
-              </span>
-              <div
-                role="tablist"
-                aria-label="Filter hairstyles"
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.045] shrink-0"
-              >
-                {(
-                  recipe.base === 0
-                    ? ([
-                        { value: "all", label: "All" },
-                        { value: "short", label: "Short" },
-                        { value: "long", label: "Long" },
-                        { value: "hijab", label: "Hijab" },
-                      ] as const)
-                    : ([
-                        { value: "all", label: "All" },
-                        { value: "short", label: "Short" },
-                        { value: "long", label: "Long" },
-                      ] as const)
-                ).map((opt) => {
-                  const selected =
-                    (recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter) ===
-                    opt.value;
+          return (
+            <div className="space-y-2.5">
+              <SegmentedTabs
+                ariaLabel="Filter hairstyles"
+                size="sm"
+                fullWidth
+                value={effectiveHairFilter}
+                items={hairFilterItems}
+                onChange={setHairFilter}
+              />
+
+              <ColorSwatchStrip
+                label={effectiveHairFilter === "hijab" || isHijab ? "Hijab Color" : "Hair Color"}
+                colors={effectiveHairFilter === "hijab" || isHijab ? HIJAB_COLORS : HAIR_COLORS}
+                selectedIdx={recipe.hairOrHijabColor}
+                onSelect={(idx) => updateField("hairOrHijabColor", idx)}
+              />
+
+              <div className="flex items-center justify-between px-0.5 pt-0.5">
+                <span className="text-[11px] font-medium text-white/85 truncate">
+                  {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
+                </span>
+              </div>
+
+              <div key={effectiveHairFilter} className="anim-tab-in space-y-3">
+                {hairSections.map((section) => {
+                  if (effectiveHairFilter !== "all" && effectiveHairFilter !== section.cat) {
+                    return null;
+                  }
+                  const activeGender = recipe.base === 1 ? "boy" : "girl";
+                  const items = HAIR_STYLES.map((style, idx) => ({ style, idx })).filter(
+                    ({ style }) => style.gender === activeGender && style.category === section.cat,
+                  );
+                  if (items.length === 0) return null;
                   return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setHairFilter(opt.value)}
-                      className={`ep-press h-5 px-2 rounded-full text-[10px] font-medium cursor-pointer ${
-                        selected
-                          ? "ep-glass-pill-active text-white"
-                          : "text-muted hover:text-white"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
+                    <div key={section.cat} className="space-y-1.5">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                          {section.title}
+                        </span>
+                        <span className="text-[10px] text-muted/60 num">{items.length}</span>
+                      </div>
+                      <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                        {items.map(({ style, idx }) =>
+                          renderTileButton(
+                            style.id,
+                            getHairStyleLabel(idx, recipe.base === 0),
+                            recipe.hairStyle === idx,
+                            {
+                              ...recipe,
+                              headwear: 0,
+                              hairStyle: idx,
+                              hairOrHijabColor:
+                                style.category === "hijab"
+                                  ? isHijab
+                                    ? recipe.hairOrHijabColor
+                                    : draftHijabColorRef.current
+                                  : isHijab
+                                    ? draftHairColorRef.current
+                                    : recipe.hairOrHijabColor,
+                            },
+                            () => handleSelectHair(idx),
+                            false,
+                            undefined,
+                            undefined,
+                            "hair",
+                          ),
+                        )}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
             </div>
-
-            <div className="space-y-3">
-              {(
-                recipe.base === 0
-                  ? ([
-                      { cat: "short", title: "Short Hair" },
-                      { cat: "long", title: "Long Hair" },
-                      { cat: "hijab", title: "Hijab" },
-                    ] as const)
-                  : ([
-                      { cat: "short", title: "Short Hair" },
-                      { cat: "long", title: "Long Hair" },
-                    ] as const)
-              ).map((section) => {
-                const effectiveFilter =
-                  recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter;
-                if (effectiveFilter !== "all" && effectiveFilter !== section.cat) return null;
-                const activeGender = recipe.base === 1 ? "boy" : "girl";
-                const items = HAIR_STYLES.map((style, idx) => ({ style, idx })).filter(
-                  ({ style }) => style.gender === activeGender && style.category === section.cat,
-                );
-                if (items.length === 0) return null;
-                return (
-                  <div key={section.cat} className="space-y-1.5">
-                    <div className="flex items-center justify-between px-0.5">
-                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
-                        {section.title}
-                      </span>
-                      <span className="text-[10px] text-muted/60 num">{items.length}</span>
-                    </div>
-                    <div className={`grid grid-cols-4 ${gridGapClass}`}>
-                      {items.map(({ style, idx }) =>
-                        renderTileButton(
-                          style.id,
-                          getHairStyleLabel(idx, recipe.base === 0),
-                          recipe.hairStyle === idx,
-                          {
-                            ...recipe,
-                            headwear: 0,
-                            hairStyle: idx,
-                            hairOrHijabColor:
-                              style.category === "hijab"
-                                ? isHijab
-                                  ? recipe.hairOrHijabColor
-                                  : draftHijabColorRef.current
-                                : isHijab
-                                  ? draftHairColorRef.current
-                                  : recipe.hairOrHijabColor,
-                          },
-                          () => handleSelectHair(idx),
-                          false,
-                          undefined,
-                          undefined,
-                          "hair",
-                        ),
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === "eyes" && (
           <div className="space-y-2.5">

@@ -12,6 +12,94 @@ export interface SeriesProgressEntry {
   updatedAt: number;
 }
 
+const GENERIC_MEDIA_BUCKET_FOLDERS = new Set([
+  "movies",
+  "movie",
+  "films",
+  "film",
+  "series",
+  "shows",
+  "show",
+  "tv",
+  "tv shows",
+  "anime",
+  "videos",
+  "video",
+  "downloads",
+  "download",
+  "desktop",
+  "documents",
+  "media",
+  "torrents",
+  "completed",
+  "new folder",
+  "watch",
+  "cinema",
+  "aflam",
+  "mosalsalat",
+]);
+
+const MOVIE_RELEASE_TOKEN_RE =
+  /\b(?:19|20)\d{2}\b|\b(?:720p|1080p|2160p|4k|uhd|bluray|blu-ray|web-?dl|webrip|hdr10|10bit|x264|x265|hevc|remastered|brrip|dvdrip)\b/i;
+
+/** Returns true when `key` is a normalized episode code such as `S01E03` or `E05`. */
+export function isEpisodeCodeKey(key: string | null | undefined): boolean {
+  return Boolean(key && /^(?:S\d{1,3}E\d{1,4}|E\d{1,4})$/i.test(key.trim()));
+}
+
+/** Returns true when `folderName` is a generic library bucket folder rather than a specific show title. */
+export function isGenericMediaBucketFolder(folderName: string | null | undefined): boolean {
+  if (!folderName) return false;
+  const normalized = folderName
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  if (!normalized) return false;
+  return GENERIC_MEDIA_BUCKET_FOLDERS.has(normalized);
+}
+
+/**
+ * Returns true only when a scanned playlist represents a real series folder
+ * rather than a single movie or a generic bucket folder (`Movies`, `Series`, `Downloads`, etc.).
+ */
+export function isLikelySeriesPlaylist(
+  items: readonly Pick<PlaylistItem, "fileName" | "season" | "episode">[],
+  folderName?: string | null,
+): boolean {
+  if (items.length === 0) return false;
+  if (isGenericMediaBucketFolder(folderName)) return false;
+  const hasEpisodeCodes = items.some(
+    (it) =>
+      (typeof it.episode === "number" && Number.isFinite(it.episode)) ||
+      Boolean(parseEpisodeCode(getFileDisplayName(it.fileName))),
+  );
+  if (items.length === 1) {
+    return hasEpisodeCodes;
+  }
+  return true;
+}
+
+/** Filters out legacy/polluted `SeriesProgressEntry` rows that actually represent loose movies. */
+export function isValidSeriesProgressEntry(
+  entry:
+    | Pick<SeriesProgressEntry, "folderName" | "lastEpisodeKey" | "watchedKeys">
+    | null
+    | undefined,
+): boolean {
+  if (!entry) return false;
+  if (isGenericMediaBucketFolder(entry.folderName)) return false;
+  if (
+    entry.watchedKeys.length === 0 &&
+    entry.lastEpisodeKey &&
+    !isEpisodeCodeKey(entry.lastEpisodeKey) &&
+    MOVIE_RELEASE_TOKEN_RE.test(entry.lastEpisodeKey)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function normalizeFolderPath(folderPath: string): string {
   return folderPath.trim().replace(/[\\/]+$/, "").toLowerCase();
 }

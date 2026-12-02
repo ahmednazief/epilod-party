@@ -53,6 +53,7 @@ import { scanMediaPaths } from "../lib/playlist";
 import {
   buildSeriesKey,
   extractParentFolderPath,
+  isEpisodeCodeKey,
   pickInitialSeriesIndex,
   type SeriesProgressEntry,
 } from "../lib/seriesProgress";
@@ -1352,11 +1353,11 @@ export function HomeScreen() {
                     <div
                       role="dialog"
                       aria-label="Recent rooms"
-                      className={`ep-liquid-popover ${
+                      className={`ep-glass-submenu ${
                         recentRoomsPopover.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-                      } absolute right-0 top-full mt-2 z-30 w-[280px] rounded-2xl overflow-hidden p-0`}
+                      } absolute right-0 top-full mt-2 z-30 w-[280px] rounded-2xl overflow-hidden p-2`}
                     >
-                      <div className="px-3.5 py-2 flex items-center justify-between">
+                      <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between">
                         <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
                           Recent rooms
                         </span>
@@ -1375,9 +1376,8 @@ export function HomeScreen() {
                           />
                         </button>
                       </div>
-                      <div className="ep-liquid-divider" aria-hidden="true" />
-                      <div>
-                        {quickRecentRooms.map((room, idx) => {
+                      <div className="space-y-0.5">
+                        {quickRecentRooms.map((room) => {
                           const occ = occupancyById[room.id];
                           const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
                           const occTooltip = hasPeople
@@ -1394,53 +1394,51 @@ export function HomeScreen() {
                           const roomLabel = room.nickname || codeLabel;
                           const subLabel = mediaLabel || (room.nickname ? codeLabel : null);
                           return (
-                            <div key={room.id}>
-                              {idx > 0 && <div className="ep-liquid-divider" aria-hidden="true" />}
-                              <button
-                                type="button"
-                                title={occTooltip}
-                                onClick={() => {
-                                  setRecentRoomsMenuOpen(false);
-                                  void handleJoinRecentRoom(room);
-                                }}
-                                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left text-xs cursor-pointer group hover:bg-white/[0.07] active:bg-white/[0.11] transition-colors"
-                              >
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    {room.pinned && (
-                                      <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
-                                    )}
-                                    <span className="truncate font-medium text-white">
-                                      {roomLabel}
-                                    </span>
+                            <button
+                              key={room.id}
+                              type="button"
+                              title={occTooltip}
+                              onClick={() => {
+                                setRecentRoomsMenuOpen(false);
+                                void handleJoinRecentRoom(room);
+                              }}
+                              className="ep-menu-row w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left text-xs cursor-pointer group"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {room.pinned && (
+                                    <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
+                                  )}
+                                  <span className="truncate font-medium text-white">
+                                    {roomLabel}
+                                  </span>
+                                </div>
+                                {subLabel && (
+                                  <div className="text-[10.5px] text-secondary/75 truncate num">
+                                    {subLabel}
                                   </div>
-                                  {subLabel && (
-                                    <div className="text-[10.5px] text-secondary/75 truncate num">
-                                      {subLabel}
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0 text-muted">
-                                  {hasPeople && (
-                                    <span
-                                      title={occTooltip}
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 text-[10px] font-medium text-ok num shrink-0"
-                                    >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                                      <span>{occ.onlineCount}</span>
-                                    </span>
-                                  )}
-                                  {room.hasPassword && (
-                                    <AppLockIcon size={11} aria-label="Password protected" />
-                                  )}
-                                  <AppArrowIcon
-                                    direction="right"
-                                    size={12}
-                                    className="opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
-                                  />
-                                </div>
-                              </button>
-                            </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 text-muted">
+                                {hasPeople && (
+                                  <span
+                                    title={occTooltip}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 text-[10px] font-medium text-ok num shrink-0"
+                                  >
+                                    <span className="h-1.5 w-1.5 rounded-full bg-ok" />
+                                    <span>{occ.onlineCount}</span>
+                                  </span>
+                                )}
+                                {room.hasPassword && (
+                                  <AppLockIcon size={11} aria-label="Password protected" />
+                                )}
+                                <AppArrowIcon
+                                  direction="right"
+                                  size={12}
+                                  className="opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
+                                />
+                              </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -1481,7 +1479,7 @@ export function HomeScreen() {
                                 void handleContinueMovie(item);
                               }
                             }}
-                            className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                            className="flex-1 flex items-center gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
                           >
                             {thumbUrl ? (
                               <img
@@ -1500,18 +1498,18 @@ export function HomeScreen() {
                               </div>
                               <div className="flex items-center gap-1.5 text-[11px] leading-tight text-muted min-w-0">
                                 {episodeOrKindLabel && (
-                                  <span className="text-secondary num shrink-0">
+                                  <span className="text-secondary num truncate min-w-0">
                                     {episodeOrKindLabel}
                                   </span>
                                 )}
                                 {episodeOrKindLabel && item.timeLeftLabel && (
-                                  <span aria-hidden="true">·</span>
+                                  <span aria-hidden="true" className="shrink-0">·</span>
                                 )}
                                 {item.timeLeftLabel && (
                                   <span className="num shrink-0">{item.timeLeftLabel}</span>
                                 )}
                                 {(episodeOrKindLabel || item.timeLeftLabel) && (
-                                  <span aria-hidden="true">·</span>
+                                  <span aria-hidden="true" className="shrink-0">·</span>
                                 )}
                                 {linkedRoomLabel ? (
                                   <span className="text-accent-soft truncate">
@@ -1869,7 +1867,7 @@ export function HomeScreen() {
               </div>
 
               {recentRooms.length > 0 && (
-                <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+                <div className="-mx-5 px-5 pt-4 border-t border-white/[0.08] space-y-2">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
                       {pinnedRooms.length > 0 && unpinnedRooms.length > 0
@@ -1911,6 +1909,8 @@ export function HomeScreen() {
                       const lastEpKey = room.seriesKey
                         ? seriesMap[room.seriesKey]?.lastEpisodeKey
                         : undefined;
+                      const episodeBadge =
+                        lastEpKey && isEpisodeCodeKey(lastEpKey) ? lastEpKey : null;
                       const occ = room.pinned ? occupancyById[room.id] : undefined;
                       const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
                       const fileMissing = Boolean(room.lastFilePath && missingFilePaths[room.lastFilePath]);
@@ -1927,8 +1927,12 @@ export function HomeScreen() {
                         seriesMap,
                         occ?.activeMediaHint,
                       );
-                      const primaryLabel = room.nickname || mediaLabel || codeLabel;
-                      const showSecondaryCode = Boolean(room.nickname || mediaLabel);
+                      const roomLabel = room.nickname || codeLabel;
+                      const metaParts: string[] = [];
+                      if (mediaLabel) metaParts.push(mediaLabel);
+                      if (room.nickname) metaParts.push(codeLabel);
+                      if (isCustomHost) metaParts.push(formatServerDisplayName(room.serverHost));
+                      const subLabel = metaParts.join(" · ") || null;
                       const showRecentDivider =
                         pinnedRooms.length > 0 &&
                         unpinnedRooms.length > 0 &&
@@ -1940,7 +1944,7 @@ export function HomeScreen() {
                               Recent
                             </div>
                           )}
-                          <div className="ep-menu-row rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs group">
+                          <div className="ep-menu-row rounded-xl px-2.5 py-2 min-h-[42px] flex items-center justify-between gap-2 text-xs group">
                             {isEditing ? (
                               <form
                                 onSubmit={(e) => {
@@ -1980,53 +1984,50 @@ export function HomeScreen() {
                                     : mediaTooltip
                                 }
                                 onClick={() => void handleJoinRecentRoom(room)}
-                                className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                                className="flex-1 min-w-0 text-left cursor-pointer space-y-0.5"
                               >
-                                {room.pinned && (
-                                  <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
-                                )}
-                                <span className="truncate font-medium text-primary group-hover:text-white">
-                                  {primaryLabel}
-                                </span>
-                                {showSecondaryCode && (
-                                  <span className="text-[11px] text-muted num truncate">
-                                    {codeLabel}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {room.pinned && (
+                                    <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
+                                  )}
+                                  <span className="truncate font-medium text-primary group-hover:text-white">
+                                    {roomLabel}
                                   </span>
-                                )}
-                                {hasPeople && (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 border border-ok/30 text-[10px] text-ok num shrink-0">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                                    <span>{occ?.onlineCount}</span>
-                                  </span>
-                                )}
-                                {isCustomHost && (
-                                  <span className="text-[10px] text-muted truncate max-w-[110px] shrink-0">
-                                    {formatServerDisplayName(room.serverHost)}
-                                  </span>
-                                )}
-                                {lastEpKey && (
-                                  <span
-                                    title={`Last watched: ${lastEpKey}`}
-                                    className="px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[10px] text-accent-soft num shrink-0"
-                                  >
-                                    {lastEpKey}
-                                  </span>
-                                )}
-                                {fileMissing && (
-                                  <span className="text-[10px] text-warn shrink-0">
-                                    Moved
-                                  </span>
-                                )}
-                                {room.hasPassword && (
-                                  <AppLockIcon
-                                    size={11}
-                                    className="text-muted shrink-0"
-                                    aria-label={
-                                      room.encryptedPassword
-                                        ? "Password saved on this PC"
-                                        : "Password protected"
-                                    }
-                                  />
+                                  {hasPeople && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 border border-ok/30 text-[10px] text-ok num shrink-0">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-ok" />
+                                      <span>{occ?.onlineCount}</span>
+                                    </span>
+                                  )}
+                                  {episodeBadge && (
+                                    <span
+                                      title={`Last watched: ${episodeBadge}`}
+                                      className="px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[10px] text-accent-soft num shrink-0"
+                                    >
+                                      {episodeBadge}
+                                    </span>
+                                  )}
+                                  {fileMissing && (
+                                    <span className="text-[10px] text-warn shrink-0">
+                                      Moved
+                                    </span>
+                                  )}
+                                  {room.hasPassword && (
+                                    <AppLockIcon
+                                      size={11}
+                                      className="text-muted shrink-0"
+                                      aria-label={
+                                        room.encryptedPassword
+                                          ? "Password saved on this PC"
+                                          : "Password protected"
+                                      }
+                                    />
+                                  )}
+                                </div>
+                                {subLabel && (
+                                  <div className="text-[11px] text-secondary/75 truncate num">
+                                    {subLabel}
+                                  </div>
                                 )}
                               </button>
                             )}

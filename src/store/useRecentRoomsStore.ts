@@ -7,7 +7,10 @@ import {
   formatSeasonFolderTitle,
   parseEpisodeCode,
 } from "../lib/playlist";
-import type { SeriesProgressEntry } from "../lib/seriesProgress";
+import {
+  isValidSeriesProgressEntry,
+  type SeriesProgressEntry,
+} from "../lib/seriesProgress";
 import {
   sanitizeCustomServerEndpoint,
   validateServerEndpointInput,
@@ -46,7 +49,7 @@ export function getRecentRoomMediaLabel(
   activeMediaHint?: string | null,
 ): string | null {
   const seriesEntry = room.seriesKey ? seriesMap[room.seriesKey] : undefined;
-  if (seriesEntry?.folderName) {
+  if (seriesEntry?.folderName && isValidSeriesProgressEntry(seriesEntry)) {
     return formatSeasonFolderTitle(seriesEntry.folderName);
   }
 

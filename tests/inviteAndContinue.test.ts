@@ -36,6 +36,7 @@ async function loadBundle() {
       buildContinueWatchingItems: typeof import("../src/lib/continueWatching").buildContinueWatchingItems;
       formatTimeLeftShort: typeof import("../src/lib/continueWatching").formatTimeLeftShort;
       buildSeriesKey: typeof import("../src/lib/seriesProgress").buildSeriesKey;
+      isLikelySeriesPlaylist: typeof import("../src/lib/seriesProgress").isLikelySeriesPlaylist;
     };
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -175,4 +176,89 @@ test("buildContinueWatchingItems preserves linkedRoom when collapsing multi-seas
 
   assert.equal(items.length, 1);
   assert.equal(items[0].linkedRoom?.roomName, "482915");
+});
+
+test("buildContinueWatchingItems skips polluted generic folder series entries and isLikelySeriesPlaylist rejects movies", async () => {
+  const mod = await loadBundle();
+  const seriesBucketPath = "D:\\Series";
+  const moviesBucketPath = "D:\\Movies";
+  const seriesBucketKey = mod.buildSeriesKey(seriesBucketPath);
+  const moviesBucketKey = mod.buildSeriesKey(moviesBucketPath);
+
+  const items = mod.buildContinueWatchingItems(
+    {
+      [seriesBucketKey]: {
+        seriesKey: seriesBucketKey,
+        folderPath: seriesBucketPath,
+        folderName: "Series",
+        lastEpisodeKey: "heat 1995 remastered 720p bluray x264-pahe in",
+        watchedKeys: [],
+        updatedAt: 3000,
+      },
+      [moviesBucketKey]: {
+        seriesKey: moviesBucketKey,
+        folderPath: moviesBucketPath,
+        folderName: "Movies",
+        lastEpisodeKey: "the prestige 2006 1080p uhd bluray x265 hdr 10bit pahe in",
+        watchedKeys: [],
+        updatedAt: 2500,
+      },
+    },
+    {
+      "heat::10200": {
+        positionSecs: 6840,
+        durationSecs: 10200,
+        updatedAt: 3100,
+        filePath: "D:\\Series\\Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv",
+        fileName: "Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv",
+      },
+      "prestige::7800": {
+        positionSecs: 6000,
+        durationSecs: 7800,
+        updatedAt: 2600,
+        filePath: "D:\\Movies\\The.Prestige.2006.1080p.UHD.BluRay.x265.HDR.10Bit.Pahe.in.mkv",
+        fileName: "The.Prestige.2006.1080p.UHD.BluRay.x265.HDR.10Bit.Pahe.in.mkv",
+      },
+    },
+    [],
+    4,
+  );
+
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, "movie");
+  assert.equal(items[0].title, "Heat 1995");
+  assert.equal(items[1].kind, "movie");
+  assert.equal(items[1].title, "The Prestige 2006");
+
+  assert.equal(
+    mod.isLikelySeriesPlaylist(
+      [
+        { fileName: "Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv" },
+        { fileName: "The.Prestige.2006.1080p.mkv" },
+      ],
+      "Movies",
+    ),
+    false,
+  );
+  assert.equal(
+    mod.isLikelySeriesPlaylist(
+      [{ fileName: "Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv" }],
+      "Heat (1995)",
+    ),
+    false,
+  );
+  assert.equal(
+    mod.isLikelySeriesPlaylist(
+      [{ fileName: "Severance.S01E01.mkv", season: 1, episode: 1 }],
+      "Severance",
+    ),
+    true,
+  );
+  assert.equal(
+    mod.isLikelySeriesPlaylist(
+      [{ fileName: "Ep 01.mkv" }, { fileName: "Ep 02.mkv" }],
+      "Severance",
+    ),
+    true,
+  );
 });

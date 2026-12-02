@@ -297,6 +297,7 @@ import {
   buildEpisodeKey,
   buildSeriesKey,
   extractParentFolderPath,
+  isLikelySeriesPlaylist,
   pickInitialSeriesIndex,
 } from "../lib/seriesProgress";
 import {
@@ -743,7 +744,7 @@ export function WatchRoom() {
     if (watchedMarkedPathRef.current === appNow.selectedFilePath) return;
 
     const plNow = usePlaylistStore.getState();
-    if (plNow.items.length === 0) return;
+    if (!isLikelySeriesPlaylist(plNow.items, plNow.folderName)) return;
     const folderPath = extractParentFolderPath(plNow.items[0].path);
     if (!folderPath) return;
     const epItem = plNow.items[plNow.currentIndex] ?? appNow.selectedFileName ?? appNow.selectedFilePath;
@@ -4103,7 +4104,7 @@ export function WatchRoom() {
     }
     if (!appNow.trackWatchedEpisodes) return;
     const plNow = usePlaylistStore.getState();
-    if (plNow.items.length === 0 || !plNow.folderName) return;
+    if (!plNow.folderName || !isLikelySeriesPlaylist(plNow.items, plNow.folderName)) return;
     const folderPath = extractParentFolderPath(plNow.items[0].path);
     if (!folderPath) return;
     const epItem = plNow.items[plNow.currentIndex] ?? selectedFileName;
@@ -4124,7 +4125,7 @@ export function WatchRoom() {
     // Upsert local series progress even when watching solo
     if (appNow.trackWatchedEpisodes) {
       const plNow = usePlaylistStore.getState();
-      if (plNow.items.length > 0 && plNow.folderName) {
+      if (plNow.folderName && isLikelySeriesPlaylist(plNow.items, plNow.folderName)) {
         const folderPath = extractParentFolderPath(plNow.items[0].path);
         if (folderPath) {
           const epItem = plNow.items[plNow.currentIndex] ?? selectedFileName;

@@ -367,7 +367,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const extraWatchers = watcherEntries;
 
   const idlePresence = useAnimatedPresence(!inVoiceStage && !exiting, 220);
-  const idleChatBtnPresence = useAnimatedPresence(!inVoiceStage && !exiting && !chatOpen, 220);
+  const idleChatBtnPresence = useAnimatedPresence(!inVoiceStage && !exiting, 220);
   const voicePresence = useAnimatedPresence(inVoiceStage && !exiting, 220);
   const dockPresence = useAnimatedPresence(inVoiceStage && !exiting, 220);
   const mediaMenuPresence = useAnimatedPresence(mediaMenuOpen && !inVoiceStage && !exiting, 160);
@@ -903,9 +903,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           </div>
 
           <div
-            className={`pointer-events-none absolute bottom-0 inset-x-0 z-20 flex flex-col items-center justify-end pb-7 ${
-              chatOpen ? "px-6" : "px-16"
-            } ${
+            className={`pointer-events-none absolute bottom-0 inset-x-0 z-20 flex flex-col items-center justify-end pb-7 px-16 ${
               idlePresence.exiting ? "ep-lobby-dock-out" : "ep-lobby-dock-in"
             }`}
           >
@@ -934,17 +932,41 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           }`}
         >
           <GlassHoverTip
-            label={unreadChatCount > 0 ? `Open Chat (${unreadChatCount} unread)` : "Open Chat"}
+            label={
+              chatOpen
+                ? "Close Chat"
+                : unreadChatCount > 0
+                  ? `Open Chat (${unreadChatCount} unread)`
+                  : "Open Chat"
+            }
             placement="top"
           >
             <button
               type="button"
               onClick={onToggleChat}
-              aria-label="Open Chat"
-              className="ep-glass-pill ep-press relative h-9 w-9 rounded-full flex items-center justify-center text-white/85 hover:text-white cursor-pointer"
+              aria-label={chatOpen ? "Close Chat" : "Open Chat"}
+              aria-pressed={chatOpen}
+              className={`ep-glass-pill ep-press relative h-9 w-9 rounded-full flex items-center justify-center cursor-pointer ${
+                chatOpen ? "text-white" : "text-white/85 hover:text-white"
+              }`}
             >
-              <PlayerChatIcon size={15} />
-              {unreadChatCount > 0 && (
+              <span className="relative flex items-center justify-center w-4 h-4">
+                <span
+                  className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-200 ease-out ${
+                    chatOpen ? "opacity-0 scale-75 -rotate-45" : "opacity-100 scale-100 rotate-0"
+                  }`}
+                >
+                  <PlayerChatIcon size={15} />
+                </span>
+                <span
+                  className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-200 ease-out ${
+                    chatOpen ? "opacity-100 scale-100 rotate-0" : "opacity-0 scale-75 rotate-45"
+                  }`}
+                >
+                  <AppCloseIcon size={14} />
+                </span>
+              </span>
+              {!chatOpen && unreadChatCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
                   {unreadChatCount > 9 ? "9+" : unreadChatCount}
                 </span>
@@ -1329,26 +1351,48 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
             {/* Unread Chat Toggle & Settings */}
             <div className="flex items-center gap-1.5">
-              {!chatOpen && (
-                <GlassHoverTip
-                  label={unreadChatCount > 0 ? `Open Chat (${unreadChatCount} unread)` : "Open Chat"}
-                  placement="top"
+              <GlassHoverTip
+                label={
+                  chatOpen
+                    ? "Close Chat"
+                    : unreadChatCount > 0
+                      ? `Open Chat (${unreadChatCount} unread)`
+                      : "Open Chat"
+                }
+                placement="top"
+              >
+                <button
+                  type="button"
+                  onClick={onToggleChat}
+                  aria-label={chatOpen ? "Close Chat" : "Open Chat"}
+                  aria-pressed={chatOpen}
+                  className={`ep-bar-icon-btn ep-press relative h-8 w-8 rounded-full flex items-center justify-center cursor-pointer ${
+                    chatOpen ? "bg-white/[0.12] text-white" : "text-white/85 hover:text-white"
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={onToggleChat}
-                    aria-label="Open Chat"
-                    className="ep-bar-icon-btn ep-press relative h-8 w-8 rounded-full flex items-center justify-center text-white/85 hover:text-white cursor-pointer"
-                  >
-                    <PlayerChatIcon size={14} />
-                    {unreadChatCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
-                        {unreadChatCount > 9 ? "9+" : unreadChatCount}
-                      </span>
-                    )}
-                  </button>
-                </GlassHoverTip>
-              )}
+                  <span className="relative flex items-center justify-center w-4 h-4">
+                    <span
+                      className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-200 ease-out ${
+                        chatOpen ? "opacity-0 scale-75 -rotate-45" : "opacity-100 scale-100 rotate-0"
+                      }`}
+                    >
+                      <PlayerChatIcon size={14} />
+                    </span>
+                    <span
+                      className={`absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-200 ease-out ${
+                        chatOpen ? "opacity-100 scale-100 rotate-0" : "opacity-0 scale-75 rotate-45"
+                      }`}
+                    >
+                      <AppCloseIcon size={13} />
+                    </span>
+                  </span>
+                  {!chatOpen && unreadChatCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
+                      {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                    </span>
+                  )}
+                </button>
+              </GlassHoverTip>
 
               <GlassHoverTip label="Settings" placement="top">
                 <button

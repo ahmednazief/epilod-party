@@ -3,6 +3,7 @@ import { formatDisplayMediaTitle, formatSeasonFolderTitle } from "./playlist";
 import type { ResumeEntry } from "./resume";
 import {
   extractParentFolderPath,
+  isValidSeriesProgressEntry,
   normalizeFolderPath,
   type SeriesProgressEntry,
 } from "./seriesProgress";
@@ -115,6 +116,7 @@ export function buildContinueWatchingItems(
   const seriesByShowGroup = new Map<string, ContinueWatchingItem>();
 
   for (const entry of Object.values(seriesMap)) {
+    if (!isValidSeriesProgressEntry(entry)) continue;
     const normFolder = normalizeFolderPath(entry.folderPath);
     if (normFolder) coveredFolders.add(normFolder);
 

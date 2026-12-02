@@ -206,6 +206,14 @@ test("getRecentRoomMediaLabel extracts show, episode, or movie names for room di
       watchedKeys: ["S02E01", "S02E02"],
       updatedAt: 1000,
     },
+    series_movies_bucket: {
+      seriesKey: "series_movies_bucket",
+      folderPath: "D:\\Movies",
+      folderName: "Movies",
+      lastEpisodeKey: "the prestige 2006 1080p uhd bluray x265 hdr 10bit pahe in",
+      watchedKeys: [],
+      updatedAt: 900,
+    },
   };
 
   assert.equal(
@@ -235,6 +243,17 @@ test("getRecentRoomMediaLabel extracts show, episode, or movie names for room di
   assert.equal(
     mod.getRecentRoomMediaLabel({}, seriesMap, "Dune.Part.Two.2024.2160p.WEB-DL.mkv"),
     "Dune Part Two 2024",
+  );
+
+  assert.equal(
+    mod.getRecentRoomMediaLabel(
+      {
+        seriesKey: "series_movies_bucket",
+        lastFilePath: "D:\\Movies\\The.Prestige.2006.1080p.UHD.BluRay.x265.HDR.10Bit.Pahe.in.mkv",
+      },
+      seriesMap,
+    ),
+    "The Prestige 2006",
   );
 
   assert.equal(mod.getRecentRoomMediaLabel({}, seriesMap), null);

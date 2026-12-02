@@ -2217,7 +2217,8 @@ button.ep-glass-pill:active:not(:disabled) {
   transition:
     transform 360ms cubic-bezier(0.22, 1.38, 0.34, 1),
     opacity 180ms var(--ease-glass),
-    box-shadow 220ms var(--ease-glass);
+    box-shadow 220ms var(--ease-glass),
+    filter 200ms var(--ease-glass);
 }
 
 .ep-glass-tray .ep-droplet-indicator.ep-droplet-core {
@@ -2225,14 +2226,14 @@ button.ep-glass-pill:active:not(:disabled) {
   overflow: hidden;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.12) 0%,
-    rgba(255, 255, 255, 0.055) 52%,
-    rgba(255, 255, 255, 0.075) 100%
+    rgba(255, 255, 255, 0.145) 0%,
+    rgba(255, 255, 255, 0.065) 52%,
+    rgba(255, 255, 255, 0.085) 100%
   );
   box-shadow:
-    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.26),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.10),
-    0 2px 8px -3px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.30),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 2px 10px -3px rgba(0, 0, 0, 0.44);
 }
 
 .ep-glass-tray .ep-droplet-indicator.ep-droplet-core::before {
@@ -2360,7 +2361,20 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .ep-droplet-core[data-morphing="true"] {
-  transform: scaleX(1.075) scaleY(0.91);
+  transform: scaleX(1.09) scaleY(0.92);
+  filter: brightness(1.12);
+}
+
+.ep-glass-tray .ep-droplet-indicator.ep-droplet-core[data-morphing="true"] {
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.38),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 4px 14px -4px rgba(0, 0, 0, 0.48);
+}
+
+.ep-glass-tray .ep-droplet-indicator.ep-droplet-core[data-pressed="true"] {
+  transform: scaleX(0.965) scaleY(0.94);
+  transition-duration: 85ms;
 }
 
 .ep-transport-lens.ep-droplet-indicator.ep-droplet-core {

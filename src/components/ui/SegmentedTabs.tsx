@@ -34,6 +34,7 @@ export function SegmentedTabs<T extends string>({
     width: 0,
   });
   const [morphing, setMorphing] = useState(false);
+  const [pressed, setPressed] = useState(false);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -66,7 +67,7 @@ export function SegmentedTabs<T extends string>({
   useEffect(() => {
     if (prevValueRef.current !== null && value !== null && prevValueRef.current !== value) {
       setMorphing(true);
-      const timer = window.setTimeout(() => setMorphing(false), 185);
+      const timer = window.setTimeout(() => setMorphing(false), 200);
       prevValueRef.current = value;
       return () => window.clearTimeout(timer);
     }
@@ -92,7 +93,7 @@ export function SegmentedTabs<T extends string>({
       {indicator.width > 0 && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute ${insetClass} left-0 transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.22,1.30,0.36,1)]`}
+          className={`pointer-events-none absolute ${insetClass} left-0 transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]`}
           style={{
             width: `${indicator.width}px`,
             transform: `translateX(${indicator.left}px)`,
@@ -100,6 +101,7 @@ export function SegmentedTabs<T extends string>({
         >
           <span
             data-morphing={morphing ? "true" : undefined}
+            data-pressed={pressed ? "true" : undefined}
             className="ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full"
           />
         </span>
@@ -117,6 +119,12 @@ export function SegmentedTabs<T extends string>({
             aria-selected={active}
             disabled={item.disabled}
             title={item.title}
+            onPointerDown={() => {
+              if (!item.disabled) setPressed(true);
+            }}
+            onPointerUp={() => setPressed(false)}
+            onPointerCancel={() => setPressed(false)}
+            onPointerLeave={() => setPressed(false)}
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
