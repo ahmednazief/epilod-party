@@ -1054,92 +1054,106 @@ mod windows_impl {
         } else {
             encoding_hint
         };
-        let (outcome, audio_duration_secs, synced_pb, applied_offset_ms) =
-            tokio::task::spawn_blocking(move || {
-                let cues = if let Some(bitmap_cues) = pre_parsed_cues {
-                    bitmap_cues
-                } else {
-                    let Some(ref target_pb) = sub_pb_clone else {
-                        let _ = fs::remove_file(&pcm_path_clone);
-                        return Err("Missing subtitle path for auto-sync.".to_string());
-                    };
-                    let sub_bytes = match fs::read(target_pb) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let _ = fs::remove_file(&pcm_path_clone);
-                            return Err(format!("Failed reading subtitle file: {e}"));
-                        }
-                    };
-                    let decoded = match decode_subtitle_bytes_with_hint(&sub_bytes, effective_hint)
-                    {
-                        Ok(d) => d,
-                        Err(e) => {
-                            let _ = fs::remove_file(&pcm_path_clone);
-                            return Err(e.to_string());
-                        }
-                    };
-                    match parse_subtitles(&decoded) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let _ = fs::remove_file(&pcm_path_clone);
-                            return Err(e.to_string());
-                        }
-                    }
+        let spawn_res = tokio::task::spawn_blocking(move || {
+            let cues = if let Some(bitmap_cues) = pre_parsed_cues {
+                bitmap_cues
+            } else {
+                let Some(ref target_pb) = sub_pb_clone else {
+                    let _ = fs::remove_file(&pcm_path_clone);
+                    return Err("Missing subtitle path for auto-sync.".to_string());
                 };
-
-                let mut pcm_file = match fs::File::open(&pcm_path_clone) {
-                    Ok(f) => f,
+                let sub_bytes = match fs::read(target_pb) {
+                    Ok(b) => b,
                     Err(e) => {
                         let _ = fs::remove_file(&pcm_path_clone);
-                        return Err(format!("Failed opening extracted audio PCM: {e}"));
+                        return Err(format!("Failed reading subtitle file: {e}"));
                     }
                 };
-                let mut builder = AudioEnvelopeBuilder::new();
-                let mut buf = vec![0u8; 65_536];
-                loop {
-                    if cancel_clone.load(Ordering::SeqCst) {
+                let decoded = match decode_subtitle_bytes_with_hint(&sub_bytes, effective_hint) {
+                    Ok(d) => d,
+                    Err(e) => {
                         let _ = fs::remove_file(&pcm_path_clone);
-                        return Err("Auto-sync cancelled.".to_string());
+                        return Err(e.to_string());
                     }
-                    let n = match pcm_file.read(&mut buf) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            let _ = fs::remove_file(&pcm_path_clone);
-                            return Err(format!("Failed reading extracted PCM: {e}"));
-                        }
-                    };
-                    if n == 0 {
-                        break;
+                };
+                match parse_subtitles(&decoded) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = fs::remove_file(&pcm_path_clone);
+                        return Err(e.to_string());
                     }
-                    builder.push_pcm_s16le_bytes(&buf[..n]);
                 }
-                let _ = fs::remove_file(&pcm_path_clone);
+            };
 
-                let envelope = builder.finish().map_err(|e| e.to_string())?;
-                let audio_duration_secs = envelope.len() as f64 / 100.0;
-                let outcome = auto_align_subtitles(&cues, &envelope, &AutoSyncConfig::default())
-                    .map_err(|e| e.to_string())?;
-
-                let _ = app_emit.emit(
-                    "autosync:progress",
-                    serde_json::json!({ "stage": "applying" }),
-                );
-                if let Some(ref target_pb) = sub_pb_clone {
-                    let synced_pb = write_rescaled_subtitle_file_with_transform(
-                        target_pb,
-                        &work_dir_clone,
-                        &outcome.transform,
-                        effective_hint,
-                    )?;
-                    let offset_ms = outcome.offset_ms;
-                    Ok((outcome, audio_duration_secs, Some(synced_pb), offset_ms))
-                } else {
-                    let delay_ms = resolve_in_place_delay_ms(&cues, &outcome);
-                    Ok((outcome, audio_duration_secs, None, delay_ms))
+            let mut pcm_file = match fs::File::open(&pcm_path_clone) {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = fs::remove_file(&pcm_path_clone);
+                    return Err(format!("Failed opening extracted audio PCM: {e}"));
                 }
-            })
-            .await
-            .map_err(|e| format!("Auto-sync worker failed: {e}"))??;
+            };
+            let mut builder = AudioEnvelopeBuilder::new();
+            let mut buf = vec![0u8; 65_536];
+            loop {
+                if cancel_clone.load(Ordering::SeqCst) {
+                    let _ = fs::remove_file(&pcm_path_clone);
+                    return Err("Auto-sync cancelled.".to_string());
+                }
+                let n = match pcm_file.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        let _ = fs::remove_file(&pcm_path_clone);
+                        return Err(format!("Failed reading extracted PCM: {e}"));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                builder.push_pcm_s16le_bytes(&buf[..n]);
+            }
+            let _ = fs::remove_file(&pcm_path_clone);
+
+            let envelope = builder.finish().map_err(|e| e.to_string())?;
+            let audio_duration_secs = envelope.len() as f64 / 100.0;
+            let outcome = auto_align_subtitles(&cues, &envelope, &AutoSyncConfig::default())
+                .map_err(|e| e.to_string())?;
+
+            let _ = app_emit.emit(
+                "autosync:progress",
+                serde_json::json!({ "stage": "applying" }),
+            );
+            if let Some(ref target_pb) = sub_pb_clone {
+                let synced_pb = write_rescaled_subtitle_file_with_transform(
+                    target_pb,
+                    &work_dir_clone,
+                    &outcome.transform,
+                    effective_hint,
+                )?;
+                let offset_ms = outcome.offset_ms;
+                Ok((outcome, audio_duration_secs, Some(synced_pb), offset_ms))
+            } else {
+                let delay_ms = resolve_in_place_delay_ms(&cues, &outcome);
+                Ok((outcome, audio_duration_secs, None, delay_ms))
+            }
+        })
+        .await
+        .map_err(|e| format!("Auto-sync worker failed: {e}"));
+
+        let (outcome, audio_duration_secs, synced_pb, applied_offset_ms) = match spawn_res {
+            Ok(Ok(val)) => val,
+            Ok(Err(e)) => {
+                if let Some(ref temp_sub) = temp_extracted_sub {
+                    let _ = tokio::fs::remove_file(temp_sub).await;
+                }
+                return Err(e);
+            }
+            Err(e) => {
+                if let Some(ref temp_sub) = temp_extracted_sub {
+                    let _ = tokio::fs::remove_file(temp_sub).await;
+                }
+                return Err(e);
+            }
+        };
 
         let segments_applied = outcome.transform.segment_count();
         let segments = match &outcome.transform {

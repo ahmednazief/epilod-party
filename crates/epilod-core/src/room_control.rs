@@ -540,10 +540,10 @@ fn encode_signed_snapshot_lines(
     body.extend_from_slice(&seq.to_be_bytes());
     body.extend_from_slice(&pubkey);
     push_len_prefixed_str(&mut body, wire_room.trim(), 128);
-    push_len_prefixed_str(&mut body, owner_username.trim(), 64);
+    push_len_prefixed_str(&mut body, owner_username.trim(), 192);
     body.push(clean_admins.len() as u8);
     for admin in &clean_admins {
-        push_len_prefixed_str(&mut body, admin, 64);
+        push_len_prefixed_str(&mut body, admin, 192);
     }
 
     let mut sign_input = Vec::with_capacity(SIGN_DOMAIN.len() + body.len());

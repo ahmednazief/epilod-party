@@ -394,14 +394,10 @@ test("voiceActions speaking predicates and multi-surface Voice UX components are
     "utf8",
   );
 
-  const partySidebar = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartySidebar.tsx"),
-    "utf8",
-  );
   const roomPanel = fs.readFileSync(path.join(REPO_ROOT, "src/components/RoomPanel.tsx"), "utf8");
   const globalsCss = fs.readFileSync(path.join(REPO_ROOT, "src/styles/globals.css"), "utf8");
 
-  assert.equal(partySidebar.includes("VoiceQuickSettingsTray"), true);
+  assert.equal(roomPanel.includes("VoiceQuickSettingsTray"), true);
   assert.equal(quickTray.includes('navigateTo("input", "push")'), true);
   assert.equal(quickTray.includes('navigateTo("output", "push")'), true);
   assert.equal(quickTray.includes('navigateTo("filters", "push")'), true);
@@ -409,8 +405,6 @@ test("voiceActions speaking predicates and multi-surface Voice UX components are
   assert.equal(quickTray.includes("anim-submenu-pop"), true);
   assert.equal(roomPanel.includes("ep-popover-bloom"), true);
   assert.equal(roomPanel.includes("ep-popover-bloom-out"), true);
-  assert.equal(partySidebar.includes("ep-popover-bloom"), true);
-  assert.equal(partySidebar.includes("ep-popover-bloom-out"), true);
   assert.equal(globalsCss.includes("@keyframes ep-submenu-push"), true);
   assert.equal(globalsCss.includes("@keyframes ep-submenu-pop"), true);
   assert.equal(transportBar.includes("Auto-ducking movie"), true);
@@ -513,10 +507,6 @@ test("clicking or pressing mute does not wake the hidden play bar", () => {
     path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
     "utf8",
   );
-  const partySidebarSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartySidebar.tsx"),
-    "utf8",
-  );
   const chatSidebarSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"),
     "utf8",
@@ -539,7 +529,6 @@ test("clicking or pressing mute does not wake the hidden play bar", () => {
   );
 
   // Sidebar surfaces (both docked and floating) are excluded from WatchRoom wakeChrome pointer handlers
-  assert.match(partySidebarSrc, /data-sidebar-surface="true"/);
   assert.match(chatSidebarSrc, /data-sidebar-surface="true"/);
   assert.equal(
     watchRoomSrc.split('closest(\'[data-docked-sidebar="true"], [data-sidebar-surface="true"]\')')
@@ -552,4 +541,36 @@ test("clicking or pressing mute does not wake the hidden play bar", () => {
     voiceControlsSrc,
     /aria-label=\{muted \? "Unmute microphone" : "Mute microphone"\}[\s\S]*?onPointerDown=\{\(e\) => e\.stopPropagation\(\)\}/,
   );
+});
+
+test("useVoiceStore.resetSession clears stale stream errors, warnings, and micTestActive", async () => {
+  setupMockLocalStorage();
+  const { useVoiceStore } = await bundleAndImport<typeof import("../src/store/useVoiceStore")>(
+    "src/store/useVoiceStore.ts",
+  );
+  useVoiceStore.setState({
+    joined: true,
+    joining: true,
+    btConfirmPending: true,
+    micTestActive: true,
+    streamStatus: "micBusy",
+    streamError: "Exclusive mode",
+    speakerLeakDetected: true,
+    bluetoothHfpDropped: true,
+    lowBandwidthWarning: true,
+    diagCaptureRecording: true,
+  });
+
+  useVoiceStore.getState().resetSession();
+  const after = useVoiceStore.getState();
+  assert.equal(after.joined, false);
+  assert.equal(after.joining, false);
+  assert.equal(after.btConfirmPending, false);
+  assert.equal(after.micTestActive, false);
+  assert.equal(after.streamStatus, "idle");
+  assert.equal(after.streamError, null);
+  assert.equal(after.speakerLeakDetected, false);
+  assert.equal(after.bluetoothHfpDropped, false);
+  assert.equal(after.lowBandwidthWarning, false);
+  assert.equal(after.diagCaptureRecording, false);
 });

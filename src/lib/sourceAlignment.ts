@@ -67,7 +67,13 @@ export function localToRoomSecs(
   if (segments && segments.length > 1) {
     for (let i = segments.length - 1; i >= 0; i--) {
       const seg = segments[i];
-      if (seg.holdRoomUntilSecs !== undefined && seg.holdRoomUntilSecs !== null) continue;
+      if (seg.holdRoomUntilSecs !== undefined && seg.holdRoomUntilSecs !== null) {
+        const holdLocal = seg.roomStartSecs * (Number.isFinite(seg.scale) && seg.scale > 0 ? seg.scale : 1) + seg.offsetSecs;
+        if (Math.abs(localSecs - holdLocal) <= 1.25) {
+          return Math.max(0, seg.roomStartSecs);
+        }
+        continue;
+      }
       const segScale = Number.isFinite(seg.scale) && seg.scale > 0 ? seg.scale : 1;
       const mapped = (localSecs - seg.offsetSecs) / segScale;
       const nextStart = segments[i + 1]?.roomStartSecs ?? Number.POSITIVE_INFINITY;

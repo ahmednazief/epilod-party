@@ -304,6 +304,13 @@ async fn https_request_bytes(
                 .map_err(|_| "Timed out reading subtitle payload.".to_string())?
                 .map_err(|e| format!("Error reading subtitle payload: {e}"))?;
             if n == 0 {
+                if (head.chunked && !decoder.is_finished())
+                    || head
+                        .content_length
+                        .is_some_and(|cl| (out.len() as u64) < cl)
+                {
+                    return Err("Subtitle payload ended prematurely.".to_string());
+                }
                 break;
             }
             if head.chunked {

@@ -44,7 +44,7 @@ export async function probePinnedRooms(
 ): Promise<RoomOccupancyDto[]> {
   if (!isDesktop() || rooms.length === 0) return [];
   return safeInvoke<RoomOccupancyDto[]>("probe_pinned_rooms", {
-    rooms: rooms.slice(0, 5),
+    rooms: rooms.slice(0, 6),
   });
 }
 

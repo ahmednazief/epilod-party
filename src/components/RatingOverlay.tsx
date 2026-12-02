@@ -39,7 +39,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   const miniMode = useAppStore((s) => s.miniMode);
 
   const loaded = usePlayerStore((s) => s.loaded);
-  const positionSecs = usePlayerStore((s) => s.positionSecs);
+  const positionSecs = usePlayerStore((s) => Math.floor(s.positionSecs));
   const durationSecs = usePlayerStore((s) => s.durationSecs);
   const endedAtEof = usePlayerStore((s) => s.endedAtEof);
 

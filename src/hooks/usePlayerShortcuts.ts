@@ -72,7 +72,12 @@ export function usePlayerShortcuts({
     );
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.altKey || e.metaKey) {
+      const isCtrlAudioDelay =
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.code === "BracketLeft" || e.code === "BracketRight");
+      if ((e.ctrlKey || e.altKey || e.metaKey) && !isCtrlAudioDelay) {
         return;
       }
       if (isTextEntryElement(e.target)) {

@@ -151,7 +151,30 @@ export const useSyncStore = create<SyncState>((set) => ({
       };
     }),
   setTimelineSegments: (timelineSegments) => set({ timelineSegments }),
-  setP2pStatus: (p2pStatus) => set({ p2pStatus }),
+  setP2pStatus: (p2pStatus) =>
+    set((s) => {
+      const prev = s.p2pStatus;
+      if (prev === p2pStatus) return s;
+      if (
+        prev &&
+        p2pStatus &&
+        prev.natMode === p2pStatus.natMode &&
+        prev.peers.length === p2pStatus.peers.length &&
+        prev.peers.every((a, i) => {
+          const b = p2pStatus.peers[i];
+          return (
+            a.username === b.username &&
+            a.transport === b.transport &&
+            a.rttMs === b.rttMs &&
+            a.autoAlignState === b.autoAlignState &&
+            a.summary === b.summary
+          );
+        })
+      ) {
+        return s;
+      }
+      return { p2pStatus };
+    }),
   setAlignMode: (alignMode) => set({ alignMode }),
   setAlignAnchor1: (alignAnchor1) => set({ alignAnchor1 }),
   setLiveRoomState: (liveRoomPositionSecs, liveRoomPaused) =>

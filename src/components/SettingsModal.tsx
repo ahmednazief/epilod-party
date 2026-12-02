@@ -19,12 +19,18 @@ import {
   AppVoiceWaveIcon,
   AppWrenchIcon,
 } from "./ui/AppIcons";
-import { PlayerPauseIcon } from "./ui/PlayerIcons";
+import { PlayerPauseIcon, PlayerTrashIcon } from "./ui/PlayerIcons";
 import { MenuEncodingIcon } from "./ui/MenuIcons";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clearLocalMatchCache } from "../hooks/usePartyFileMismatch";
 import { isDesktop, safeInvoke } from "../lib/bridge";
+import {
+  clearAllChatHistory,
+  deleteChatHistoryRoom,
+  listChatHistoryRooms,
+  type ChatRoomStorageInfo,
+} from "../lib/chatHistory";
 import {
   applyBackupEnvelope,
   buildBackupEnvelopeJson,
@@ -106,9 +112,10 @@ import {
 } from "../lib/voice";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
+import { formatRoomCodeDisplay } from "./HomeScreen";
 import { Button } from "./ui/Button";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
-import { GlassSwitchTrack } from "./ui/GlassSwitch";
+import { GlassSwitch, GlassSwitchTrack } from "./ui/GlassSwitch";
 import { AvatarPicker, ProfileAvatar } from "./ui/ProfileAvatar";
 import { Scrubber } from "./ui/Scrubber";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
@@ -309,6 +316,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const chatEdgeTabShape = useAppStore((s) => s.chatEdgeTabShape);
   const chatImageMode = useAppStore((s) => s.chatImageMode);
   const chatImageRetention = useAppStore((s) => s.chatImageRetention);
+  const saveChatHistory = useAppStore((s) => s.saveChatHistory);
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
   const playBarOpacity = useAppStore((s) => s.playBarOpacity);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
@@ -349,6 +357,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const setChatEdgeTabShape = useAppStore((s) => s.setChatEdgeTabShape);
   const setChatImageMode = useAppStore((s) => s.setChatImageMode);
   const setChatImageRetention = useAppStore((s) => s.setChatImageRetention);
+  const setSaveChatHistory = useAppStore((s) => s.setSaveChatHistory);
+  const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const setFullWidthPlayBar = useAppStore((s) => s.setFullWidthPlayBar);
   const setPlayBarOpacity = useAppStore((s) => s.setPlayBarOpacity);
   const setAutoCheckUpdates = useAppStore((s) => s.setAutoCheckUpdates);
@@ -454,6 +464,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const [voiceDiag, setVoiceDiag] = useState<VoiceDiagnosticsDto | null>(null);
   const [voiceAdvancedOpen, setVoiceAdvancedOpen] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [chatHistoryRooms, setChatHistoryRooms] = useState<ChatRoomStorageInfo[]>([]);
+  const [confirmClearAllChats, setConfirmClearAllChats] = useState(false);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageBusyAction, setStorageBusyAction] = useState<string | null>(null);
   const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
@@ -466,8 +478,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const refreshStorageStats = useCallback(async () => {
     setStorageLoading(true);
     try {
-      const stats = await storageGetStats(thumbCacheCapMb);
+      const [stats, chatRooms] = await Promise.all([
+        storageGetStats(thumbCacheCapMb),
+        listChatHistoryRooms(),
+      ]);
       setStorageStats(stats);
+      setChatHistoryRooms(chatRooms);
     } catch {
       // Keep previous stats on transient failure
     } finally {
@@ -480,6 +496,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       void refreshStorageStats();
     } else if (!open) {
       setPendingRestore(null);
+      setConfirmClearAllChats(false);
     }
   }, [open, tab, refreshStorageStats]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
@@ -798,7 +815,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Preferences"
@@ -1502,6 +1519,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     />
                   </div>
                 )}
+
+                <ComfortSwitchRow
+                  title="Save Chat History"
+                  tip="Keep room messages locally on this device"
+                  checked={saveChatHistory}
+                  onChange={setSaveChatHistory}
+                />
 
                 <ComfortSwitchRow
                   title="Subtle Party Sound Cues"
@@ -2209,8 +2233,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                   </div>
 
-                  <div className="ep-glass-well rounded-2xl divide-y divide-white/[0.06]">
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <div className="divide-y divide-white/[0.06]">
+                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white">Your Data</div>
                         <div className="text-[11px] text-secondary truncate">
@@ -2222,7 +2246,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       </span>
                     </div>
 
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white">Seekbar Thumbnails</div>
                         <div className="text-[11px] text-secondary">
@@ -2256,7 +2280,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       </div>
                     </div>
 
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white">Subtitle Cache</div>
                         <div className="text-[11px] text-secondary">
@@ -2289,7 +2313,121 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       </div>
                     </div>
 
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="px-1 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-white">Chat History</div>
+                          <div className="text-[11px] text-secondary">
+                            {chatHistoryRooms.length > 0
+                              ? `${chatHistoryRooms.length} ${chatHistoryRooms.length === 1 ? "room" : "rooms"} · ${formatBytesCompact(
+                                  storageStats?.chatHistoryBytes ??
+                                    chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
+                                )}`
+                              : "No saved chats"}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="inline-flex items-center gap-1.5 text-[11px] text-secondary select-none">
+                            <span>Save</span>
+                            <GlassSwitch
+                              checked={saveChatHistory}
+                              onChange={() => setSaveChatHistory(!saveChatHistory)}
+                              ariaLabel="Save chat history"
+                            />
+                          </div>
+                          <Button
+                            variant={confirmClearAllChats ? "danger" : "secondary"}
+                            size="sm"
+                            disabled={chatHistoryRooms.length === 0 || storageBusyAction !== null}
+                            onClick={async () => {
+                              if (!confirmClearAllChats) {
+                                setConfirmClearAllChats(true);
+                                return;
+                              }
+                              setStorageBusyAction("chats-all");
+                              setConfirmClearAllChats(false);
+                              try {
+                                await clearAllChatHistory();
+                                await refreshStorageStats();
+                                pushNote("info", "Cleared all saved chat history.");
+                              } catch (err) {
+                                pushNote("error", String(err));
+                              } finally {
+                                setStorageBusyAction(null);
+                              }
+                            }}
+                          >
+                            {confirmClearAllChats ? "Confirm?" : "Clear all"}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {chatHistoryRooms.length > 0 && (
+                        <div className="ep-menu-scroll max-h-[190px] overflow-y-auto pl-2.5 divide-y divide-white/[0.05]">
+                          {chatHistoryRooms.map((room) => {
+                            const matchedRecent = room.roomId
+                              ? recentRooms.find((r) => r.id === room.roomId)
+                              : undefined;
+                            const nick = matchedRecent?.nickname || room.nickname;
+                            const formattedCode =
+                              room.roomName === "Unknown room"
+                                ? "Unknown room"
+                                : room.literalRoom
+                                  ? room.roomName
+                                  : formatRoomCodeDisplay(room.roomName);
+                            const label = nick || formattedCode;
+                            return (
+                              <div
+                                key={room.roomHash}
+                                className="py-1.5 flex items-center justify-between gap-2.5 text-xs"
+                              >
+                                <div className="min-w-0 flex items-center gap-1.5">
+                                  <span className="truncate font-medium text-white">
+                                    {label}
+                                  </span>
+                                  {nick && room.roomName !== "Unknown room" && (
+                                    <span className="text-[10.5px] text-muted num shrink-0">
+                                      {formattedCode}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-[11px] font-medium text-secondary num">
+                                    {formatBytesCompact(room.sizeBytes)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={storageBusyAction !== null}
+                                    title={`Delete chat history for ${label}`}
+                                    aria-label={`Delete chat history for ${label}`}
+                                    onClick={async () => {
+                                      setStorageBusyAction(`chat:${room.roomHash}`);
+                                      setConfirmClearAllChats(false);
+                                      try {
+                                        await deleteChatHistoryRoom(
+                                          room.roomHash,
+                                          room.roomId || undefined,
+                                        );
+                                        await refreshStorageStats();
+                                      } catch (err) {
+                                        pushNote("error", String(err));
+                                      } finally {
+                                        setStorageBusyAction(null);
+                                      }
+                                    }}
+                                    className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer disabled:opacity-40"
+                                  >
+                                    <PlayerTrashIcon size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white">Other Cache &amp; Updates</div>
                         <div className="text-[11px] text-secondary">
@@ -2368,8 +2506,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </span>
                   </div>
 
-                  <div className="ep-glass-well rounded-2xl divide-y divide-white/[0.06]">
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <div className="divide-y divide-white/[0.06]">
+                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white">Manual Backup</div>
                         <div className="text-[11px] text-secondary truncate">
@@ -2573,12 +2711,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </button>
                   </div>
 
-                  <div className="ep-glass-well rounded-2xl divide-y divide-white/[0.06]">
+                  <div className="divide-y divide-white/[0.06]">
                     {storageStats && storageStats.snapshots.length > 0 ? (
                       storageStats.snapshots.map((snap) => (
                         <div
                           key={snap.fileName}
-                          className="px-3.5 py-2 flex items-center justify-between gap-3"
+                          className="px-1 py-2 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">

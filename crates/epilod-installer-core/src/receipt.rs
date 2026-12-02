@@ -721,15 +721,19 @@ pub fn collect_managed_delete_targets(
     let mut out = Vec::new();
     if let Some(rec) = receipt {
         for f in &rec.managed_files {
-            let norm = f.relative_path.replace('\\', "/");
-            if seen.insert(norm.to_ascii_lowercase()) {
-                out.push(install_dir.join(norm));
+            if let Ok(safe_rel) = crate::archive::sanitize_relative_path(&f.relative_path) {
+                let norm = safe_rel.to_string_lossy().replace('\\', "/");
+                if seen.insert(norm.to_ascii_lowercase()) {
+                    out.push(install_dir.join(safe_rel));
+                }
             }
         }
         for rel in [&rec.exe_relative_path, &rec.uninstaller_relative_path] {
-            let norm = rel.replace('\\', "/");
-            if seen.insert(norm.to_ascii_lowercase()) {
-                out.push(install_dir.join(norm));
+            if let Ok(safe_rel) = crate::archive::sanitize_relative_path(rel) {
+                let norm = safe_rel.to_string_lossy().replace('\\', "/");
+                if seen.insert(norm.to_ascii_lowercase()) {
+                    out.push(install_dir.join(safe_rel));
+                }
             }
         }
     } else {

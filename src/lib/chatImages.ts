@@ -1,3 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { isDesktop } from "./bridge";
 import type { MpvBackdropFrame } from "./mpv";
 
 export const CHAT_IMAGE_MAX_DIM = 1280;
@@ -25,7 +28,12 @@ export function base64ToObjectUrl(
   dataB64: string,
   mime = "image/webp",
 ): { objectUrl: string; byteLen: number } {
-  const binary = atob(dataB64);
+  let binary = "";
+  try {
+    binary = atob(dataB64);
+  } catch {
+    throw new Error("Invalid base64 image payload.");
+  }
   const len = binary.length;
   const bytes = new Uint8Array(len);
   for (let i = 0; i < len; i += 1) {
@@ -67,6 +75,9 @@ export async function compressImageToWebP(
     let inputBlob: Blob;
     if (typeof source === "string") {
       const res = await fetch(source);
+      if (!res.ok) {
+        throw new Error(`Failed loading image (${res.status}).`);
+      }
       inputBlob = await res.blob();
     } else {
       inputBlob = source;
@@ -107,7 +118,7 @@ export async function compressImageToWebP(
 
       if (!outBlob) throw new Error("Failed to encode WebP image.");
       if (outBlob.size <= maxBytes || attempt === qualities.length - 1) {
-        if (outBlob.size > 198 * 1024) {
+        if (outBlob.size > 148 * 1024) {
           throw new Error("Image is too complex to fit within the 200 KB P2P limit.");
         }
         const buf = await outBlob.arrayBuffer();
@@ -129,4 +140,49 @@ export async function compressImageToWebP(
       bitmap.close();
     }
   }
+}
+
+function resolveImageExtension(mime?: string): "png" | "jpg" | "webp" | "gif" {
+  const normalized = (mime ?? "").trim().toLowerCase();
+  if (normalized.includes("png")) return "png";
+  if (normalized.includes("jpeg") || normalized.includes("jpg")) return "jpg";
+  if (normalized.includes("gif")) return "gif";
+  return "webp";
+}
+
+/**
+ * Saves an active chat image (`blob:` or data URL) to the user's device via the
+ * native Save dialog on desktop or browser download fallback on web.
+ */
+export async function saveChatImageToDisk(objectUrl: string, mime?: string): Promise<boolean> {
+  if (!objectUrl) return false;
+  const response = await fetch(objectUrl);
+  const blob = await response.blob();
+  const ext = resolveImageExtension(mime || blob.type);
+  const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const defaultName = `epilod-photo-${dateTag}.${ext}`;
+
+  if (isDesktop()) {
+    const filterExts = Array.from(new Set([ext, "webp", "png", "jpg", "jpeg", "gif"]));
+    const chosenPath = await saveDialog({
+      title: "Save Image",
+      defaultPath: defaultName,
+      filters: [{ name: "Image", extensions: filterExts }],
+    });
+    if (!chosenPath) return false;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    await invoke("save_chat_image_file", {
+      path: chosenPath,
+      bytes: Array.from(bytes),
+    });
+    return true;
+  }
+
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = defaultName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  return true;
 }

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useSyncStore } from "./useSyncStore";
 
 export interface ActivePoll {
   id: string;
@@ -55,6 +56,13 @@ export const usePollStore = create<PollState>((set) => ({
       const cur = s.activePoll;
       if (!cur || cur.id !== pollId) return s;
       if (optionIdx === 255) {
+        const key = username.trim().toLowerCase();
+        const creatorKey = cur.creator.trim().toLowerCase();
+        const hostKey =
+          useSyncStore.getState().roomControl.hostUsername?.trim().toLowerCase() ?? "";
+        if (!key || (key !== creatorKey && (!hostKey || key !== hostKey))) {
+          return s;
+        }
         return { activePoll: { ...cur, closed: true } };
       }
       if (cur.closed || Date.now() > cur.expiresAtMs) return s;

@@ -94,19 +94,30 @@ export default {
         .split(",")
         .map(sanitizeRoomId)
         .filter(Boolean);
-      const rooms = Array.from(new Set([...repeated, ...commaList])).slice(0, MAX_PEEK_ROOMS);
+      const rawRooms = [...repeated, ...commaList];
       const proofsParam = url.searchParams.get("proofs") || "";
       const proofList = proofsParam ? proofsParam.split(",") : [];
+      const roomProofMap = new Map();
+      for (let i = 0; i < rawRooms.length; i++) {
+        const r = rawRooms[i];
+        if (!roomProofMap.has(r)) {
+          roomProofMap.set(r, proofList[i] || url.searchParams.get("proof") || null);
+        } else if (!roomProofMap.get(r) && proofList[i]) {
+          roomProofMap.set(r, proofList[i]);
+        }
+        if (roomProofMap.size >= MAX_PEEK_ROOMS) break;
+      }
+      const rooms = Array.from(roomProofMap.keys());
 
       if (rooms.length === 0) {
         return jsonResponse({ ok: true, rooms: {} });
       }
 
       const entries = await Promise.all(
-        rooms.map(async (room, idx) => {
+        rooms.map(async (room) => {
           try {
             const stub = getRoomStub(env, room, request);
-            const proof = proofList[idx] || url.searchParams.get("proof") || null;
+            const proof = roomProofMap.get(room) || null;
             const info = await stub.peek(proof);
             return [room, info];
           } catch {

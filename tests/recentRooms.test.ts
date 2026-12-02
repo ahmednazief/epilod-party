@@ -59,7 +59,7 @@ async function loadRecentRoomsBundle() {
   }
 }
 
-test("useRecentRoomsStore keeps max 3 unpinned recent rooms, sorts pinned first, and never stores passwords", async () => {
+test("useRecentRoomsStore keeps max 6 unpinned recent rooms, sorts pinned first, and never stores passwords", async () => {
   const store = installMockLocalStorage();
   const mod = await loadRecentRoomsBundle();
   mod.useRecentRoomsStore.getState().clearAll();
@@ -84,8 +84,8 @@ test("useRecentRoomsStore keeps max 3 unpinned recent rooms, sorts pinned first,
   }
 
   const rooms = mod.useRecentRoomsStore.getState().rooms;
-  assert.equal(rooms.length, 4);
-  assert.equal(rooms.filter((r: { pinned: boolean }) => !r.pinned).length, 3);
+  assert.equal(rooms.length, 7);
+  assert.equal(rooms.filter((r: { pinned: boolean }) => !r.pinned).length, 6);
   assert.equal(rooms[0].id, firstId);
   assert.equal(rooms[0].pinned, true);
   assert.equal(rooms[0].nickname, "Friday Night");

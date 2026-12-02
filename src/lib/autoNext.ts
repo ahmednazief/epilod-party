@@ -215,7 +215,7 @@ export function resolveEpisodeLoadSyncPlan(
       otherPeersWithFileCount: 0,
       compatiblePeerCount: 0,
       shouldResetRoomToZero: false,
-      shouldAutoPlay: true,
+      shouldAutoPlay: input.trigger === "autoNext",
       shouldSendPauseToRoom: false,
     };
   }
@@ -233,10 +233,7 @@ export function resolveEpisodeLoadSyncPlan(
   // Nobody else is already on this new target episode (we're solo in room or first to advance).
   if (compatiblePeers.length === 0) {
     const wantsPlay =
-      (otherPeersWithFile.length === 0 ||
-        input.trigger === "autoNext" ||
-        Boolean(input.wasPlayingBeforeLoad)) &&
-      !input.manuallyNotReadyBlocked;
+      input.trigger === "autoNext" && !input.manuallyNotReadyBlocked;
     return {
       otherPeersWithFileCount: otherPeersWithFile.length,
       compatiblePeerCount: 0,

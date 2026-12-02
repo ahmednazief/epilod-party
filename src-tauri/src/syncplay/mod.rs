@@ -679,9 +679,15 @@ impl SyncController {
                 None
             }
         };
-        if let Some(rt) = taken {
-            rt.task.abort();
-            let _ = rt.task.await;
+        if let Some(SyncRuntime { tx, mut task, .. }) = taken {
+            drop(tx);
+            if tokio::time::timeout(Duration::from_millis(250), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
         }
     }
 
@@ -2721,7 +2727,20 @@ where
                             }
                         }
                     }
-                    SyncCommand::SetFile(None) => {}
+                    SyncCommand::SetFile(None) => {
+                        sm.set_local_duration(None);
+                        p2p.try_send(P2pControlCmd::UpdateLocalMedia(None));
+                        if let Some(me) = find_participant_mut(&mut participants, &active_username) {
+                            me.file = None;
+                        }
+                        emit_participants(app, &participants, local_file, &room_control);
+                        if connected_emitted {
+                            let wire = encode_set_file("", None, 0.0, false);
+                            if writer.write_all(wire.as_bytes()).await.is_err() {
+                                break Err("Failed clearing file info on Syncplay.".to_string());
+                            }
+                        }
+                    }
                     SyncCommand::SetReady { is_ready, manual } => {
                         if let Ok(mut guard) = local_ready.lock() {
                             *guard = is_ready;
@@ -3746,7 +3765,7 @@ pub async fn probe_pinned_rooms(rooms: Vec<ProbeRoomRequest>) -> Vec<RoomOccupan
     let mut by_endpoint: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
     let mut invalid_results: Vec<RoomOccupancyDto> = Vec::new();
 
-    for req in rooms.into_iter().take(5) {
+    for req in rooms.into_iter().take(6) {
         let Ok(endpoint) = validate_endpoint(&req.server_host) else {
             invalid_results.push(RoomOccupancyDto {
                 id: req.id,

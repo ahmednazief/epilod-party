@@ -504,17 +504,25 @@ impl MpvController {
         let app_for_vo_ready = app.clone();
         let runtime_for_vo_ready = Arc::clone(&self.runtime);
         let has_media_for_vo_ready = Arc::clone(&self.has_media);
+        let loading_media_for_vo_ready = Arc::clone(&self.loading_media);
         let ui_visible_for_vo_ready = Arc::clone(&self.ui_visible);
         let vo_nudge_pending_cb = Arc::clone(&self.vo_nudge_pending);
         let vo_nudge_in_flight_cb = Arc::clone(&self.vo_nudge_in_flight);
         let vo_ready_cb: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |is_playback_restart| {
-            if is_playback_restart && !has_media_for_vo_ready.load(Ordering::SeqCst) {
+            if is_playback_restart
+                && !has_media_for_vo_ready.load(Ordering::SeqCst)
+                && !loading_media_for_vo_ready.load(Ordering::SeqCst)
+            {
                 let app_reveal = app_for_vo_ready.clone();
                 let runtime_reveal = Arc::clone(&runtime_for_vo_ready);
                 let has_media_reveal = Arc::clone(&has_media_for_vo_ready);
+                let loading_media_reveal = Arc::clone(&loading_media_for_vo_ready);
                 let ui_visible_reveal = Arc::clone(&ui_visible_for_vo_ready);
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(60)).await;
+                    if loading_media_reveal.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let ui_vis = ui_visible_reveal.load(Ordering::SeqCst);
                     let mut running = false;
                     if let Ok(mut guard) = runtime_reveal.lock() {
@@ -522,7 +530,7 @@ impl MpvController {
                             if rt.session_id == session_id {
                                 running = !matches!(rt.child.try_wait(), Ok(Some(_)))
                                     && is_child_window_alive(rt.hwnd);
-                                if running {
+                                if running && !loading_media_reveal.load(Ordering::SeqCst) {
                                     has_media_reveal.store(true, Ordering::SeqCst);
                                     set_child_visible(&rt.app, rt.hwnd, ui_vis);
                                 }
@@ -699,16 +707,14 @@ impl MpvController {
     }
 
     pub fn resize_for_window_size(&self, width: u32, height: u32) {
-        if width == 0 || height == 0 || !self.has_media.load(Ordering::Acquire) {
+        if width == 0 || height == 0 {
+            if let Ok(mut guard) = self.runtime.lock() {
+                if let Some(ref mut rt) = *guard {
+                    rt.last_rect = None;
+                }
+            }
             return;
         }
-        let rect = PhysicalRect {
-            x: 0,
-            y: 0,
-            width: width as i32,
-            height: height as i32,
-        };
-        let _ = self.resize(rect, false);
     }
 
     pub fn resize(&self, rect: PhysicalRect, force: bool) -> Result<(), String> {
@@ -788,13 +794,18 @@ impl MpvController {
             self.emit_surface_state_best_effort();
             return Err("Video player is not running.".to_string());
         };
-        if rt.tx.try_send(cmd_line).is_err() {
-            drop(guard);
-            self.has_media.store(false, Ordering::SeqCst);
-            self.emit_surface_state_best_effort();
-            return Err("Video player command queue is unavailable.".to_string());
+        match rt.tx.try_send(cmd_line) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err("Video player command queue is busy.".to_string())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                drop(guard);
+                self.has_media.store(false, Ordering::SeqCst);
+                self.emit_surface_state_best_effort();
+                Err("Video player command queue is unavailable.".to_string())
+            }
         }
-        Ok(())
     }
 
     /// Fix 18: Cleanly stop and await child exit up to 500ms before destroying HWND.

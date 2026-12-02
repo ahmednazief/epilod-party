@@ -43,6 +43,7 @@ export interface ChatMessage {
   reactions: Record<string, string[]>;
   via: ChatTransportVia;
   deliveryStatus?: ChatDeliveryStatus;
+  deliveryError?: string | null;
   image?: ChatImageAttachment;
 }
 
@@ -57,6 +58,7 @@ export interface ChatPeekItem {
 }
 
 const MAX_CHAT_MESSAGES = 300;
+const MAX_HYDRATED_CHAT_MESSAGES = 1500;
 const MAX_CHAT_PEEKS = 3;
 const CHAT_PEEK_TTL_MS = 5200;
 const TYPING_TTL_MS = 4200;
@@ -76,6 +78,24 @@ function safeRevokeObjectUrl(url: string | null | undefined): void {
   } catch {
     // Ignore revoke errors
   }
+}
+
+function appendMessageCapped(
+  messages: ChatMessage[],
+  nextMsg: ChatMessage,
+  historyLoadedCount = 0,
+): ChatMessage[] {
+  const cap =
+    historyLoadedCount > 0
+      ? Math.min(MAX_HYDRATED_CHAT_MESSAGES, historyLoadedCount + MAX_CHAT_MESSAGES)
+      : MAX_CHAT_MESSAGES;
+  const combined = [...messages, nextMsg];
+  if (combined.length <= cap) return combined;
+  const dropCount = combined.length - cap;
+  for (let i = 0; i < dropCount; i += 1) {
+    safeRevokeObjectUrl(combined[i]?.image?.objectUrl);
+  }
+  return combined.slice(dropCount);
 }
 
 function readStoredSidebarWidth(): number {
@@ -114,11 +134,17 @@ interface ChatState {
   pendingImageData: Record<string, string>;
   peeks: ChatPeekItem[];
   sidebarWidth: number;
+  historyRoomId: string | null;
+  hasMoreHistory: boolean;
+  loadingHistory: boolean;
+  historyLoadedCount: number;
+  historyIds: Record<string, true>;
+  sessionDividerBeforeId: string | null;
   setChatOpen: (open: boolean) => void;
   setReplyToId: (id: string | null) => void;
   setEditingMsgId: (id: string | null) => void;
   setSidebarWidth: (width: number) => void;
-  setMessageDeliveryStatus: (id: string, status: ChatDeliveryStatus) => void;
+  setMessageDeliveryStatus: (id: string, status: ChatDeliveryStatus, error?: string | null) => void;
   recordPeerSeen: (username: string, lastMsgId: string, nowMs?: number) => void;
   appendLocalImageMessage: (msg: {
     id: string;
@@ -202,6 +228,10 @@ interface ChatState {
   pruneExpiredTyping: (nowMs?: number) => void;
   dismissPeek: (id: string) => void;
   pruneExpiredPeeks: (nowMs?: number) => void;
+  setLoadingHistory: (loading: boolean) => void;
+  hydrateRoomHistory: (roomId: string, messages: ChatMessage[], hasMore: boolean) => void;
+  prependOlderHistory: (roomId: string, messages: ChatMessage[], hasMore: boolean) => void;
+  clearLoadedHistory: (roomId?: string) => void;
   clearChat: () => void;
 }
 
@@ -237,6 +267,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   pendingImageData: {},
   peeks: [],
   sidebarWidth: readStoredSidebarWidth(),
+  historyRoomId: null,
+  hasMoreHistory: false,
+  loadingHistory: false,
+  historyLoadedCount: 0,
+  historyIds: {},
+  sessionDividerBeforeId: null,
 
   setChatOpen: (open) =>
     set((s) => ({
@@ -267,14 +303,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ sidebarWidth: clamped });
   },
 
-  setMessageDeliveryStatus: (id, status) =>
+  setMessageDeliveryStatus: (id, status, error = null) =>
     set((s) => {
       const idx = s.messages.findIndex((m) => m.id === id && m.isSelf);
       if (idx === -1) return s;
       const target = s.messages[idx];
-      if (target.deliveryStatus === status) return s;
+      const nextErr = status === "failed" ? error : null;
+      if (target.deliveryStatus === status && (target.deliveryError ?? null) === nextErr) return s;
       const next = [...s.messages];
-      next[idx] = { ...target, deliveryStatus: status };
+      next[idx] = { ...target, deliveryStatus: status, deliveryError: nextErr };
       return { messages: next };
     }),
 
@@ -298,10 +335,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         deliveryStatus: "sending",
       };
       return {
-        messages: [...s.messages, nextMsg].slice(-MAX_CHAT_MESSAGES),
+        messages: appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount),
         replyToId: null,
         editingMsgId: null,
         unreadSinceId: null,
+        sessionDividerBeforeId:
+          s.sessionDividerBeforeId === null && s.historyLoadedCount > 0
+            ? nextMsg.id
+            : s.sessionDividerBeforeId,
       };
     }),
 
@@ -368,11 +409,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const nextUnreadSince = state.chatOpen ? null : state.unreadSinceId ?? msg.id;
 
     set({
-      messages: [...state.messages, nextMsg].slice(-MAX_CHAT_MESSAGES),
+      messages: appendMessageCapped(state.messages, nextMsg, state.historyLoadedCount),
       unreadCount: state.chatOpen ? 0 : state.unreadCount + 1,
       unreadSinceId: nextUnreadSince,
       typingPeers: nextTyping,
       peeks: nextPeeks,
+      sessionDividerBeforeId:
+        state.sessionDividerBeforeId === null && state.historyLoadedCount > 0
+          ? nextMsg.id
+          : state.sessionDividerBeforeId,
     });
     return true;
   },
@@ -429,12 +474,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     }
 
-    set((s) => ({
-      messages: s.messages.filter((m) => m.id !== msgId),
-      peeks: s.peeks.filter((p) => p.id !== msgId),
-      editingMsgId: s.editingMsgId === msgId ? null : s.editingMsgId,
-      replyToId: s.replyToId === msgId ? null : s.replyToId,
-    }));
+    set((s) => {
+      const nextMessages = s.messages.filter((m) => m.id !== msgId);
+      let nextDividerId = s.sessionDividerBeforeId;
+      if (nextDividerId === msgId) {
+        const deletedIdx = s.messages.findIndex((m) => m.id === msgId);
+        const afterMsg = s.messages
+          .slice(deletedIdx + 1)
+          .find((m) => m.kind === "message" && !s.historyIds[m.id]);
+        nextDividerId = afterMsg ? afterMsg.id : null;
+      }
+      let nextHistoryIds = s.historyIds;
+      let nextHistoryCount = s.historyLoadedCount;
+      if (s.historyIds[msgId]) {
+        nextHistoryIds = { ...s.historyIds };
+        delete nextHistoryIds[msgId];
+        nextHistoryCount = Math.max(0, nextHistoryCount - 1);
+      }
+      return {
+        messages: nextMessages,
+        peeks: s.peeks.filter((p) => p.id !== msgId),
+        editingMsgId: s.editingMsgId === msgId ? null : s.editingMsgId,
+        replyToId: s.replyToId === msgId ? null : s.replyToId,
+        sessionDividerBeforeId: nextDividerId,
+        historyIds: nextHistoryIds,
+        historyLoadedCount: nextHistoryCount,
+      };
+    });
     return true;
   },
 
@@ -549,6 +615,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         editedAtMs: null,
         reactions: {},
         via: "local",
+        deliveryStatus: "sending",
         image: {
           id: msg.id,
           width: msg.width,
@@ -563,10 +630,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
       };
       return {
-        messages: [...s.messages, nextMsg].slice(-MAX_CHAT_MESSAGES),
+        messages: appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount),
         replyToId: null,
         editingMsgId: null,
         unreadSinceId: null,
+        sessionDividerBeforeId:
+          s.sessionDividerBeforeId === null && s.historyLoadedCount > 0
+            ? nextMsg.id
+            : s.sessionDividerBeforeId,
       };
     }),
 
@@ -644,18 +715,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
       : state.peeks;
 
     set({
-      messages: [...state.messages, nextMsg].slice(-MAX_CHAT_MESSAGES),
+      messages: appendMessageCapped(state.messages, nextMsg, state.historyLoadedCount),
       pendingImageData: nextPending,
       unreadCount: state.chatOpen ? 0 : state.unreadCount + 1,
       unreadSinceId: state.chatOpen ? null : state.unreadSinceId ?? msg.id,
       peeks: nextPeeks,
+      sessionDividerBeforeId:
+        state.sessionDividerBeforeId === null && state.historyLoadedCount > 0
+          ? nextMsg.id
+          : state.sessionDividerBeforeId,
     });
     return true;
   },
 
   receiveRemoteImageData: (id, objectUrl, retention, nowMs = Date.now()) =>
     set((s) => {
-      const idx = s.messages.findIndex((m) => m.image?.id === id);
+      const idx = s.messages.findIndex((m) => !m.isSelf && m.image?.id === id);
       if (idx === -1) {
         // Meta hasn't arrived yet (race): buffer briefly, capped at 8 entries
         const nextPending = { ...s.pendingImageData };
@@ -779,6 +854,96 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return changed ? { messages: nextMessages } : s;
     }),
 
+  setLoadingHistory: (loadingHistory) => set({ loadingHistory }),
+
+  hydrateRoomHistory: (roomId, loadedMessages, hasMore) =>
+    set((s) => {
+      const liveIds = new Set(s.messages.map((m) => m.id));
+      const dedupedHistory: ChatMessage[] = [];
+      const seenHistory = new Set<string>();
+      const nextHistoryIds: Record<string, true> = { ...s.historyIds };
+      for (const msg of loadedMessages) {
+        if (seenHistory.has(msg.id) || liveIds.has(msg.id)) continue;
+        seenHistory.add(msg.id);
+        dedupedHistory.push(msg);
+        nextHistoryIds[msg.id] = true;
+      }
+      dedupedHistory.sort((a, b) => a.timestampMs - b.timestampMs);
+
+      const firstLiveMsg = s.messages.find((m) => m.kind === "message" && !nextHistoryIds[m.id]);
+      const combined = [...dedupedHistory, ...s.messages];
+      const nextHistoryCount = Object.keys(nextHistoryIds).length;
+
+      return {
+        historyRoomId: roomId,
+        messages: combined,
+        hasMoreHistory: hasMore,
+        loadingHistory: false,
+        historyLoadedCount: nextHistoryCount,
+        historyIds: nextHistoryIds,
+        sessionDividerBeforeId:
+          dedupedHistory.length > 0 && firstLiveMsg ? firstLiveMsg.id : s.sessionDividerBeforeId,
+      };
+    }),
+
+  prependOlderHistory: (roomId, olderMessages, hasMore) =>
+    set((s) => {
+      if (s.historyRoomId && s.historyRoomId !== roomId) {
+        return { loadingHistory: false };
+      }
+      const existingIds = new Set(s.messages.map((m) => m.id));
+      const freshOlder: ChatMessage[] = [];
+      const seen = new Set<string>();
+      const nextHistoryIds: Record<string, true> = { ...s.historyIds };
+      for (const msg of olderMessages) {
+        if (seen.has(msg.id) || existingIds.has(msg.id)) continue;
+        seen.add(msg.id);
+        freshOlder.push(msg);
+        nextHistoryIds[msg.id] = true;
+      }
+      freshOlder.sort((a, b) => a.timestampMs - b.timestampMs);
+
+      let combined = [...freshOlder, ...s.messages];
+      if (combined.length > MAX_HYDRATED_CHAT_MESSAGES) {
+        const dropCount = combined.length - MAX_HYDRATED_CHAT_MESSAGES;
+        for (let i = 0; i < dropCount; i += 1) {
+          const dropped = combined[i];
+          safeRevokeObjectUrl(dropped?.image?.objectUrl);
+          if (dropped) delete nextHistoryIds[dropped.id];
+        }
+        combined = combined.slice(dropCount);
+      }
+
+      return {
+        historyRoomId: roomId,
+        messages: combined,
+        hasMoreHistory: hasMore,
+        loadingHistory: false,
+        historyIds: nextHistoryIds,
+        historyLoadedCount: Object.keys(nextHistoryIds).length,
+      };
+    }),
+
+  clearLoadedHistory: (roomId) =>
+    set((s) => {
+      if (roomId && s.historyRoomId && s.historyRoomId !== roomId) return s;
+      const nextMessages = s.messages.filter((m) => {
+        if (s.historyIds[m.id]) {
+          safeRevokeObjectUrl(m.image?.objectUrl);
+          return false;
+        }
+        return true;
+      });
+      return {
+        messages: nextMessages,
+        hasMoreHistory: false,
+        loadingHistory: false,
+        historyLoadedCount: 0,
+        historyIds: {},
+        sessionDividerBeforeId: null,
+      };
+    }),
+
   clearChat: () =>
     set((s) => {
       for (const m of s.messages) {
@@ -798,6 +963,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         seenByPeer: {},
         pendingImageData: {},
         peeks: [],
+        historyRoomId: null,
+        hasMoreHistory: false,
+        loadingHistory: false,
+        historyLoadedCount: 0,
+        historyIds: {},
+        sessionDividerBeforeId: null,
       };
     }),
 }));

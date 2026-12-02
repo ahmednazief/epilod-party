@@ -243,10 +243,12 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
     window.addEventListener("pointerdown", handlePointerDown, true);
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("blur", handleBlur);
+    window.addEventListener("resize", handleBlur);
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("resize", handleBlur);
     };
   }, [onClose, position, openSubmenu]);
 

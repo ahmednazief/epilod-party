@@ -166,8 +166,9 @@ fn default_user_roots() -> Vec<PathBuf> {
 
 fn is_forbidden_root(path: &Path) -> bool {
     let lower = path.to_string_lossy().to_ascii_lowercase();
-    if lower.len() <= 3 && lower.ends_with(":\\") {
-        // Never crawl an entire drive root (e.g. C:\) automatically.
+    let trimmed = lower.trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        // Never crawl an entire drive root (e.g. C:\ or C:/) automatically.
         return true;
     }
     for comp in path.components() {

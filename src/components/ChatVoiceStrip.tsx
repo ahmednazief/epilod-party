@@ -1,10 +1,13 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { formatUserError } from "../lib/errors";
@@ -16,7 +19,7 @@ import { syncSetRoomAdmin, type Participant } from "../lib/syncplay";
 import { setSceneAlignMode, applyTimelineTransform } from "../lib/timelineActions";
 import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { formatVoiceHotkey } from "../lib/voice";
-import { isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
+import { isCaptureHealthy, isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -28,6 +31,7 @@ import {
   MemberActionMenuPortal,
   type MemberMenuCoords,
   resolveMemberAvatarStatus,
+  resolvePeerPingInfo,
   useAvatarHopRef,
   voiceTransportLabel,
 } from "./PartyLoungeShared";
@@ -41,7 +45,7 @@ import {
   AppVoiceTuneIcon,
 } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
-import { PartyAdminIcon, PartyHostIcon, PartyLeaveIcon } from "./ui/PlayerIcons";
+import { PartyAdminIcon, PartyHostIcon, PartyLeaveIcon, PartySignalIcon } from "./ui/PlayerIcons";
 import { PresenceAvatar } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
@@ -69,6 +73,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
+  const p2pStatus = useSyncStore((s) => s.p2pStatus);
 
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -109,7 +114,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   const [memberMenuCoords, setMemberMenuCoords] = useState<MemberMenuCoords | null>(null);
 
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const voiceSetupBtnRef = useRef<HTMLButtonElement | null>(null);
+  const collapsedSetupBtnRef = useRef<HTMLButtonElement | null>(null);
+  const expandedSetupBtnRef = useRef<HTMLButtonElement | null>(null);
   const voiceSetupBoxRef = useRef<HTMLDivElement | null>(null);
   const memberAnchorRefs = useRef<Record<string, HTMLElement | null>>({});
   const memberMenuBoxRef = useRef<HTMLDivElement | null>(null);
@@ -140,12 +146,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     timelineSegments.length > 1;
   const scaleCalibrated = Math.abs(timelineScale - 1.0) > 0.001;
 
-  const voiceCaptureHealthy =
-    voiceStreamStatus !== "micBusy" &&
-    voiceStreamStatus !== "permissionDenied" &&
-    voiceStreamStatus !== "reconnecting" &&
-    !voiceStreamError &&
-    !voiceBtHfpDropped;
+  const voiceCaptureHealthy = isCaptureHealthy(
+    voiceStreamStatus,
+    voiceStreamError,
+    voiceBtHfpDropped,
+  );
 
   const localSpeaking = isLocalVoiceSpeaking({
     joined: voiceJoined,
@@ -154,11 +159,31 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
   });
 
-  const getMemberMeta = (p: Participant) =>
-    buildMemberMeta({
-      participant: p,
+  const getMemberMeta = useCallback(
+    (p: Participant) =>
+      buildMemberMeta({
+        participant: p,
+        effectiveUsername,
+        ctrlLock,
+        syncConnected,
+        localLoaded,
+        scaleCalibrated,
+        hasTimelineAlignment,
+        voiceEnabled,
+        voiceJoined,
+        voiceMuted,
+        voiceDeafened,
+        voiceCaptureHealthy,
+        localSpeaking,
+        voiceRoster,
+        voiceSpeakingPeers,
+        voicePeerOverrides,
+      }),
+    [
       effectiveUsername,
       ctrlLock,
       syncConnected,
@@ -174,14 +199,20 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
       voiceRoster,
       voiceSpeakingPeers,
       voicePeerOverrides,
-    });
+    ],
+  );
 
   const localHasFile = localLoaded && !playerError && Boolean(selectedFileName?.trim());
-  const memberEntries = participants.map((p) => ({
-    participant: p,
-    meta: getMemberMeta(p),
-  }));
-  const voiceMembers = memberEntries.filter((m) => m.meta.peerInVoice);
+  const voiceMembers = useMemo(
+    () =>
+      participants
+        .map((p) => ({
+          participant: p,
+          meta: getMemberMeta(p),
+        }))
+        .filter((m) => m.meta.peerInVoice),
+    [participants, getMemberMeta],
+  );
   const blockedVoicePeers = voiceRoster.filter(
     (r) => r.inVoice && (r.transport === "blocked" || r.transport === "unavailable"),
   );
@@ -256,7 +287,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
 
     const updatePosition = () => {
       const strip = stripRef.current;
-      const btn = voiceSetupBtnRef.current;
+      const btn = expanded ? expandedSetupBtnRef.current : collapsedSetupBtnRef.current;
       if (!strip) {
         setVoiceSetupOpen(false);
         return;
@@ -281,10 +312,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     if (!voiceSetupOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      const insideSetupBtn =
+        Boolean(collapsedSetupBtnRef.current?.contains(target)) ||
+        Boolean(expandedSetupBtnRef.current?.contains(target));
       if (
         voiceSetupBoxRef.current &&
         !voiceSetupBoxRef.current.contains(target) &&
-        (!voiceSetupBtnRef.current || !voiceSetupBtnRef.current.contains(target))
+        !insideSetupBtn
       ) {
         setVoiceSetupOpen(false);
       }
@@ -388,6 +422,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             item.entry.participant.isReady === prevItem.entry.participant.isReady &&
             item.entry.participant.fileName === prevItem.entry.participant.fileName &&
             item.entry.participant.sourceRelation === prevItem.entry.participant.sourceRelation &&
+            item.entry.participant.suggestedFpsScale === prevItem.entry.participant.suggestedFpsScale &&
             item.entry.meta.peerKey === prevItem.entry.meta.peerKey &&
             item.entry.meta.peerSpeaking === prevItem.entry.meta.peerSpeaking &&
             item.entry.meta.peerLocallyMuted === prevItem.entry.meta.peerLocallyMuted &&
@@ -395,6 +430,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             item.entry.meta.voiceEntry?.muted === prevItem.entry.meta.voiceEntry?.muted &&
             item.entry.meta.voiceEntry?.deafened === prevItem.entry.meta.voiceEntry?.deafened &&
             item.entry.meta.voiceEntry?.transport === prevItem.entry.meta.voiceEntry?.transport &&
+            item.entry.meta.voiceEntry?.rttMs === prevItem.entry.meta.voiceEntry?.rttMs &&
+            item.entry.meta.voiceEntry?.lossPct === prevItem.entry.meta.voiceEntry?.lossPct &&
             item.entry.meta.isRowHost === prevItem.entry.meta.isRowHost &&
             item.entry.meta.isRowAdmin === prevItem.entry.meta.isRowAdmin
           );
@@ -420,44 +457,39 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   const stripEmpty =
     voiceEnabled && !voiceJoined && !voiceJoining && !btPreJoinConfirm && voiceMembers.length === 0;
 
-  const voiceAudioControls = (
-    <div className="flex items-center gap-0.5 shrink-0">
-      <VoiceMicDeafenPills
-        variant="flat"
-        size="sm"
-        muted={voiceMuted}
-        deafened={voiceDeafened}
-        speaking={localSpeaking}
-        captureHealthy={voiceCaptureHealthy}
-      />
-      <GlassHoverTip
-        label="Audio settings"
-        disabled={voiceSetupOpen}
-      >
-        <button
-          ref={voiceSetupBtnRef}
-          type="button"
-          aria-label="Voice & Audio Quick Setup"
-          aria-expanded={voiceSetupOpen}
-          onClick={() => {
-            setOpenMemberUser(null);
-            setVoiceSetupOpen((o) => !o);
-          }}
-          className={`ep-press h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
-            voiceSetupOpen
-              ? "bg-white/[0.12] text-white"
-              : "text-secondary hover:text-white hover:bg-white/[0.08]"
-          }`}
-        >
-          <AppVoiceTuneIcon active={voiceSetupOpen} size={14} />
-        </button>
-      </GlassHoverTip>
-    </div>
-  );
+  const activeVoiceMemberCount = renderedVoiceMembers.filter((m) => !m.exiting).length;
 
-  const voiceControlsCluster = (
+  const renderVoiceControlsCluster = (setupBtnRef: RefObject<HTMLButtonElement | null>) => (
     <div className="flex items-center gap-0.5 shrink-0">
-      {voiceAudioControls}
+      <div className="flex items-center gap-0.5 shrink-0">
+        <VoiceMicDeafenPills
+          variant="flat"
+          size="sm"
+          muted={voiceMuted}
+          deafened={voiceDeafened}
+          speaking={localSpeaking}
+          captureHealthy={voiceCaptureHealthy}
+        />
+        <GlassHoverTip label="Audio settings" disabled={voiceSetupOpen}>
+          <button
+            ref={setupBtnRef}
+            type="button"
+            aria-label="Voice & Audio Quick Setup"
+            aria-expanded={voiceSetupOpen}
+            onClick={() => {
+              setOpenMemberUser(null);
+              setVoiceSetupOpen((o) => !o);
+            }}
+            className={`ep-press h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
+              voiceSetupOpen
+                ? "bg-white/[0.12] text-white"
+                : "text-secondary hover:text-white hover:bg-white/[0.08]"
+            }`}
+          >
+            <AppVoiceTuneIcon active={voiceSetupOpen} size={14} />
+          </button>
+        </GlassHoverTip>
+      </div>
       <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-white/[0.08] shrink-0" />
       <GlassHoverTip label="Leave Voice Chat" detail="Stay in room" accent="bad">
         <button
@@ -507,7 +539,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
               <div className="min-w-0 flex items-center gap-2 overflow-visible">
                 {voiceMembers.length > 0 && !hideParticipants ? (
                   <>
-                    <div className="flex items-center gap-[11px] py-0.5 pl-1 shrink-0 overflow-visible">
+                    <div className="flex items-center gap-[11px] py-1 pl-1.5 shrink-0 overflow-visible">
                       {voiceMembers.slice(0, 3).map(({ participant: p, meta }) => {
                         const badge = formatParticipantMatchBadge(p, {
                           localHasFile,
@@ -641,7 +673,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
         ) : (
           <div key={stripMode} className="ep-voice-strip-swap">
             {/* Compact Voice Control Row (smoothly liquid-collapses when expanded) */}
-            <AnimatedCollapse open={!expanded} durationMs={320} variant="liquid">
+            <AnimatedCollapse
+              open={!expanded}
+              durationMs={320}
+              variant="liquid"
+              className="-mx-1.5 -my-1"
+              innerClassName="px-1.5 py-1"
+            >
               <div className="flex items-center justify-between gap-1 min-w-0 overflow-visible">
               <button
                 type="button"
@@ -738,7 +776,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                           ? "text-warn"
                           : voiceDeafened
                             ? "text-bad/90"
-                            : renderedVoiceMembers.length > 2
+                            : activeVoiceMemberCount > 2
                               ? "text-secondary"
                               : "text-white/90"
                   }`}
@@ -751,8 +789,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         ? "Deaf"
                         : voiceInputMode === "ptt"
                           ? formatVoiceHotkey(voicePttVk, voicePttMod)
-                          : !hideParticipants && renderedVoiceMembers.length > 2
-                            ? `+${renderedVoiceMembers.length - 2}`
+                          : !hideParticipants && activeVoiceMemberCount > 2
+                            ? `+${activeVoiceMemberCount - 2}`
                             : "Live"}
                 </span>
               </span>
@@ -764,7 +802,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             />
               </button>
 
-              {voiceControlsCluster}
+              {renderVoiceControlsCluster(collapsedSetupBtnRef)}
               </div>
             </AnimatedCollapse>
 
@@ -830,7 +868,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                             data-speaking={isTileSpeaking ? "true" : "false"}
                             className={`${
                               exiting ? "ep-voice-row-out pointer-events-none" : "ep-voice-row-in"
-                            } ep-voice-tile group relative rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
+                            } ep-voice-tile group relative min-w-0 overflow-hidden rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
                               meta.hasMemberActions ? "cursor-pointer" : ""
                             }`}
                           >
@@ -890,20 +928,51 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               />
                             </div>
 
-                            <div className="min-w-0 w-full flex items-center justify-center">
+                            <div className="min-w-0 w-full flex items-center justify-center gap-1">
                               <span
                                 title={meta.isSelf ? `${p.username} (you)` : p.username}
-                                className="text-[12px] font-medium text-white/95 truncate text-center"
+                                className="min-w-0 text-[12px] font-medium text-white/95 truncate text-center"
                               >
                                 {p.username}
                               </span>
+                              {!meta.isSelf && (() => {
+                                const p2pPeer =
+                                  p2pStatus?.peers.find(
+                                    (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
+                                  ) ?? null;
+                                const ping = resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
+                                if (!ping.isPoor) return null;
+                                return (
+                                  <GlassHoverTip
+                                    placement="top"
+                                    accent="bad"
+                                    tintRgb="248, 113, 113"
+                                    showDot={false}
+                                    labelClassName="text-bad font-semibold tabular-nums"
+                                    label={
+                                      ping.rttMs !== null
+                                        ? `${Math.round(ping.rttMs)} ms`
+                                        : "Poor"
+                                    }
+                                    delayMs={65}
+                                    className="inline-flex items-center shrink-0"
+                                  >
+                                    <span
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="inline-flex items-center justify-center"
+                                    >
+                                      <PartySignalIcon tier="poor" size={12} />
+                                    </span>
+                                  </GlassHoverTip>
+                                );
+                              })()}
                             </div>
                           </div>
                         );
                       })}
                     </div>
                   ) : (
-                    <div className="ep-menu-scroll max-h-[240px] overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 pr-0.5">
+                    <div className="ep-menu-scroll max-h-[240px] overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 pr-0.5 py-1">
                     {voiceMembers.map(({ participant: p, meta }, idx) => {
                       const isMenuOpen =
                         memberMenuCoords?.peerKey === meta.peerKey && openMemberUser === meta.peerKey;
@@ -1001,6 +1070,37 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {!meta.isSelf && (() => {
+                              const p2pPeer =
+                                p2pStatus?.peers.find(
+                                  (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
+                                ) ?? null;
+                              const ping = resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
+                              if (!ping.isPoor) return null;
+                              return (
+                                <GlassHoverTip
+                                  placement="top"
+                                  accent="bad"
+                                  tintRgb="248, 113, 113"
+                                  showDot={false}
+                                  labelClassName="text-bad font-semibold tabular-nums"
+                                  label={
+                                    ping.rttMs !== null
+                                      ? `${Math.round(ping.rttMs)} ms`
+                                      : "Poor"
+                                  }
+                                  delayMs={65}
+                                  className="inline-flex items-center shrink-0"
+                                >
+                                  <span
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center justify-center"
+                                  >
+                                    <PartySignalIcon tier="poor" size={12} />
+                                  </span>
+                                </GlassHoverTip>
+                              );
+                            })()}
                             {(meta.voiceEntry?.deafened || meta.voiceEntry?.muted || meta.peerLocallyMuted) && (
                               <span className="text-bad">
                                 {meta.voiceEntry?.deafened ? (
@@ -1046,7 +1146,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 {expanded && (
                   <div className="flex justify-center pt-0.5">
                     <div className="inline-flex items-center p-1 rounded-full bg-white/[0.045] ring-1 ring-white/[0.07]">
-                      {voiceControlsCluster}
+                      {renderVoiceControlsCluster(expandedSetupBtnRef)}
                     </div>
                   </div>
                 )}

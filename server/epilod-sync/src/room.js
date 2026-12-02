@@ -24,7 +24,7 @@ const RATE_LIMITS = {
   p2pSignal: { max: 12, windowMs: 60_000 },
   ping: { max: 6, windowMs: 10_000 },
   control: { max: 6, windowMs: 5_000 },
-  status: { max: 1, windowMs: 4_000 },
+  status: { max: 4, windowMs: 4_000 },
 };
 
 function log(level, event, fields = {}) {
@@ -33,15 +33,21 @@ function log(level, event, fields = {}) {
   } catch {}
 }
 
-function stripUnsafeUnicode(str) {
+function stripUnsafeUnicode(str, { allowNewlines = false, allowJoiners = false } = {}) {
   if (typeof str !== "string") return "";
-  return str
-    .replace(/[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, "")
-    .trim();
+  let clean = allowNewlines ? str.replace(/\r\n?/g, "\n") : str;
+  const controlPattern = allowNewlines
+    ? /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g
+    : /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+  clean = clean.replace(controlPattern, "");
+  if (!allowJoiners) {
+    clean = clean.replace(/[\u200C\u200D]/g, "");
+  }
+  return clean.trim();
 }
 
-function clampString(str, maxLen) {
-  const clean = stripUnsafeUnicode(str);
+function clampString(str, maxLen, opts = undefined) {
+  const clean = stripUnsafeUnicode(str, opts);
   return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
 }
 
@@ -499,8 +505,9 @@ export class RoomDO extends DurableObject {
 
     // Reclaim any stalled unauthenticated sockets before checking room capacity.
     this.evictStaleUnjoinedSockets();
+    const isReconn = url.searchParams.get("reconn") === "1";
     const activeCount = this.ctx.getWebSockets().length;
-    if (activeCount >= MAX_ROOM_USERS) {
+    if (activeCount >= (isReconn ? MAX_ROOM_USERS + 2 : MAX_ROOM_USERS)) {
       return new Response(
         JSON.stringify({ ok: false, error: "ROOM_FULL" }),
         {
@@ -821,9 +828,17 @@ export class RoomDO extends DurableObject {
         const targetLower = target.toLowerCase();
         const exists = state.admins.some((a) => a.toLowerCase() === targetLower);
         if (grant && !exists && state.admins.length < MAX_ROOM_USERS) {
-          state.admins.push(target);
+          const activeTarget = this.getActiveSockets().find(
+            ({ att: otherAtt }) => otherAtt.username.toLowerCase() === targetLower
+          );
+          if (!activeTarget) return;
+          state.admins.push(activeTarget.att.username);
           this.saveState(state);
-          this.broadcastRoomControl(state, { kind: "adminGranted", actor: att.username }, target);
+          this.broadcastRoomControl(
+            state,
+            { kind: "adminGranted", actor: att.username },
+            activeTarget.att.username
+          );
           this.broadcastParticipants(att.room, state);
         } else if (!grant && exists) {
           state.admins = state.admins.filter((a) => a.toLowerCase() !== targetLower);
@@ -875,7 +890,7 @@ export class RoomDO extends DurableObject {
       case "chat": {
         if (!this.checkRateLimit(ws, "chat")) return;
         const id = clampString(msg.id, 32);
-        const text = clampString(msg.text, MAX_CHAT_CHARS);
+        const text = clampString(msg.text, MAX_CHAT_CHARS, { allowNewlines: true, allowJoiners: true });
         const avatarId = clampString(msg.avatarId || "", 32);
         const replyToId = msg.replyToId ? clampString(msg.replyToId, 32) : null;
         if (!id || !text) return;
@@ -897,7 +912,7 @@ export class RoomDO extends DurableObject {
       case "chatEdit": {
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
-        const text = clampString(msg.text, MAX_CHAT_CHARS);
+        const text = clampString(msg.text, MAX_CHAT_CHARS, { allowNewlines: true, allowJoiners: true });
         if (!targetMsgId || !text) return;
         this.broadcastJson(
           {
@@ -929,7 +944,7 @@ export class RoomDO extends DurableObject {
       case "chatReact": {
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
-        const emoji = clampString(msg.emoji, 48);
+        const emoji = clampString(msg.emoji, 48, { allowJoiners: true });
         if (!targetMsgId || !emoji) return;
         this.broadcastJson(
           {
@@ -975,7 +990,7 @@ export class RoomDO extends DurableObject {
 
       case "reaction": {
         if (!this.checkRateLimit(ws, "chat")) return;
-        const emoji = clampString(msg.emoji, 48);
+        const emoji = clampString(msg.emoji, 48, { allowJoiners: true });
         const avatarId = clampString(msg.avatarId || "", 32);
         const count = Math.max(1, Math.min(25, Math.floor(Number(msg.count) || 1)));
         if (!emoji) return;
@@ -1161,6 +1176,17 @@ export class RoomDO extends DurableObject {
       }
     }
 
+    if (this.getActiveSockets().length >= MAX_ROOM_USERS) {
+      log("info", "hello.reject", { room: att.room, code: "ROOM_FULL" });
+      this.sendJson(ws, {
+        type: "error",
+        code: "ROOM_FULL",
+        message: "Room is full.",
+      });
+      ws.close(4009, "Room is full");
+      return;
+    }
+
     const reservedHostLower =
       !isEmptyReset &&
       !isValidHostReconnect &&
@@ -1285,11 +1311,16 @@ export class RoomDO extends DurableObject {
     const state = this.loadState();
     const remaining = this.getActiveSockets();
 
+    const departedLower = departedUsername.toLowerCase();
+    if (state.admins.some((a) => a.toLowerCase() === departedLower)) {
+      state.admins = state.admins.filter((a) => a.toLowerCase() !== departedLower);
+    }
+
     if (
       wasHost &&
       state.hostOnly &&
       state.hostUsername &&
-      state.hostUsername.toLowerCase() === departedUsername.toLowerCase()
+      state.hostUsername.toLowerCase() === departedLower
     ) {
       state.hostDisconnectedAt = nowMs;
     }
@@ -1301,22 +1332,7 @@ export class RoomDO extends DurableObject {
       await this.ctx.storage.setAlarm(nowMs + EMPTY_CLEANUP_ALARM_MS);
     } else {
       this.saveState(state);
-      const departedBase = String(departedUsername || "")
-        .trim()
-        .replace(/\s+\(\d+\)$/, "")
-        .trim()
-        .toLowerCase();
-      const stillPresent = remaining.some(
-        ({ att: rAtt }) =>
-          String(rAtt.username || "")
-            .trim()
-            .replace(/\s+\(\d+\)$/, "")
-            .trim()
-            .toLowerCase() === departedBase,
-      );
-      if (!stillPresent) {
-        this.broadcastJson({ type: "peerLeft", username: departedUsername });
-      }
+      this.broadcastJson({ type: "peerLeft", username: departedUsername });
       this.broadcastParticipants(roomName, state);
       await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
     }

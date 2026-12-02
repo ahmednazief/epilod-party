@@ -4,6 +4,7 @@ import {
   formatVoiceHotkey,
   releaseMicMonitorSurface,
   voiceListDevices,
+  voiceSetConfig,
   voiceStartMicMonitor,
   voiceStopMicMonitor,
   type VoiceDuckingMode,
@@ -111,7 +112,13 @@ export function VoiceQuickSettingsTray({
       })
       .catch(() => undefined);
     if (voiceEnabled) {
-      void voiceStartMicMonitor(useVoiceStore.getState().micTestActive).catch(() => undefined);
+      void voiceSetConfig(useVoiceStore.getState().toConfigDto())
+        .catch(() => undefined)
+        .then(() => {
+          if (!active) return;
+          return voiceStartMicMonitor(useVoiceStore.getState().micTestActive);
+        })
+        .catch(() => undefined);
     }
 
     return () => {

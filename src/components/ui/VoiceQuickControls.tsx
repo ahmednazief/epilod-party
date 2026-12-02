@@ -146,6 +146,7 @@ export function VoiceMicDeafenPills({
             aria-label={deafened ? "Undeafen" : "Deafen"}
             aria-pressed={deafened}
             data-tone={isFlat || isBare ? undefined : deafened ? "bad" : undefined}
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={() => toggleVoiceDeafen()}
             className={
               isFlat

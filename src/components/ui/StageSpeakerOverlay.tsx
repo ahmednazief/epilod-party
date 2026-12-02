@@ -22,7 +22,7 @@ interface AnimatedSpeaker {
 }
 
 const HOLD_MS = 0;
-const EXIT_MS = 120;
+const EXIT_MS = 160;
 
 /**
  * Passive top-left speaker pills shown when panels are hidden (fullscreen or idle chrome),
@@ -72,7 +72,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       const next: AnimatedSpeaker[] = [];
       for (const entry of prev) {
         if (activeKeys.has(entry.key)) {
-          next.push({ ...entry, exiting: false });
+          next.push(entry.exiting ? { ...entry, exiting: false } : entry);
         } else {
           next.push(entry);
         }
@@ -85,29 +85,34 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       }
       return next.slice(0, 4);
     });
-
-    // Schedule trailing hold -> exit -> remove for speakers no longer active
-    setRendered((current) => {
-      for (const entry of current) {
-        if (!activeKeys.has(entry.key) && !entry.exiting && holdTimersRef.current[entry.key] === undefined) {
-          const delay = enabled ? HOLD_MS : 0;
-          holdTimersRef.current[entry.key] = window.setTimeout(() => {
-            delete holdTimersRef.current[entry.key];
-            setRendered((list) =>
-              list.map((item) =>
-                item.key === entry.key ? { ...item, exiting: true } : item,
-              ),
-            );
-            exitTimersRef.current[entry.key] = window.setTimeout(() => {
-              delete exitTimersRef.current[entry.key];
-              setRendered((list) => list.filter((item) => item.key !== entry.key));
-            }, EXIT_MS);
-          }, delay);
-        }
-      }
-      return current;
-    });
   }, [enabled, speakers]);
+
+  // Schedule trailing hold -> exit -> remove for speakers no longer active
+  useEffect(() => {
+    const activeKeys = new Set(
+      (enabled ? speakers.slice(0, 4) : []).map((n) => n.trim().toLowerCase()),
+    );
+    for (const entry of rendered) {
+      if (
+        !activeKeys.has(entry.key) &&
+        !entry.exiting &&
+        holdTimersRef.current[entry.key] === undefined
+      ) {
+        const delay = enabled ? HOLD_MS : 0;
+        const entryKey = entry.key;
+        holdTimersRef.current[entryKey] = window.setTimeout(() => {
+          delete holdTimersRef.current[entryKey];
+          setRendered((list) =>
+            list.map((item) => (item.key === entryKey ? { ...item, exiting: true } : item)),
+          );
+          exitTimersRef.current[entryKey] = window.setTimeout(() => {
+            delete exitTimersRef.current[entryKey];
+            setRendered((list) => list.filter((item) => item.key !== entryKey));
+          }, EXIT_MS);
+        }, delay);
+      }
+    }
+  }, [rendered, enabled, speakers]);
 
   const showSelfChip =
     enabled && (!localCaptureHealthy || localDeafened || localMuted || localSpeaking);

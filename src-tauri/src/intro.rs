@@ -316,9 +316,10 @@ async fn run_command_stdout_with_cancel(
         .await
         .map_err(|_| "Extractor stdout task aborted".to_string())??;
 
-    if !status.success() && bytes.is_empty() {
+    if !status.success() && bytes.len() < 8000 {
         return Err(format!(
-            "Extractor exited cleanly without output ({})",
+            "Extractor failed with insufficient output ({} bytes, code {})",
+            bytes.len(),
             status
                 .code()
                 .map(|c| c.to_string())

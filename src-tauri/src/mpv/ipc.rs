@@ -99,9 +99,20 @@ where
 
     let mut ui_time_throttle = TimePosThrottle::ui_default();
     let mut eof_emitted = false;
-    let mut lines = BufReader::new(reader_half).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        match parse_line(&line) {
+    let mut reader = BufReader::new(reader_half);
+    let mut line_buf: Vec<u8> = Vec::with_capacity(1024);
+    loop {
+        line_buf.clear();
+        match reader.read_until(b'\n', &mut line_buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line_cow = String::from_utf8_lossy(&line_buf);
+        let line = line_cow.trim_end_matches(&['\r', '\n'][..]);
+        if line.is_empty() {
+            continue;
+        }
+        match parse_line(line) {
             Ok(MpvMessage::Event(ev)) => match ev {
                 MpvEvent::TimePos(position) => {
                     if loading_media.load(Ordering::SeqCst) {

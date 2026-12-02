@@ -16,6 +16,8 @@ interface GlassHoverTipProps {
   badge?: ReactNode;
   tintRgb?: string;
   accent?: "default" | "speaking" | "host" | "admin" | "ok" | "warn" | "bad";
+  showDot?: boolean;
+  labelClassName?: string;
   placement?: "top" | "bottom";
   delayMs?: number;
   disabled?: boolean;
@@ -49,6 +51,8 @@ export function GlassHoverTip({
   badge,
   tintRgb,
   accent = "default",
+  showDot = true,
+  labelClassName = "text-white/95",
   placement = "top",
   delayMs = 115,
   disabled = false,
@@ -186,7 +190,7 @@ export function GlassHoverTip({
                 ? { bottom: `${payload.value.bottom}px` }
                 : {}),
             }}
-            className="pointer-events-none fixed z-[90] -translate-x-1/2"
+            className="pointer-events-none fixed z-[95] -translate-x-1/2"
           >
             <div
               ref={tipRef}
@@ -196,7 +200,7 @@ export function GlassHoverTip({
                   ? ({ "--ep-tip-accent": tintRgb } as CSSProperties)
                   : undefined
               }
-              className={`ep-glass-hover-tip h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap ${
+              className={`ep-glass-hover-tip max-w-[min(280px,calc(100vw-24px))] h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap ${
                 payload.exiting
                   ? payload.value.resolvedPlacement === "top"
                     ? "ep-hover-tip-out-top"
@@ -206,15 +210,17 @@ export function GlassHoverTip({
                     : "ep-hover-tip-in-bottom"
               }`}
             >
-              {dotClass && <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />}
-              <span className="text-[11.5px] font-medium tracking-tight text-white/95 leading-none">
+              {showDot && dotClass && (
+                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
+              )}
+              <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
                 {label}
               </span>
               {badge && <span className="inline-flex items-center shrink-0">{badge}</span>}
               {detail && (
                 <>
-                  <span className="text-[10px] text-white/30">·</span>
-                  <span className="text-[10px] font-medium text-white/60">{detail}</span>
+                  <span className="text-[10px] text-white/30 shrink-0">·</span>
+                  <span className="text-[10px] font-medium text-white/60 shrink-0">{detail}</span>
                 </>
               )}
             </div>

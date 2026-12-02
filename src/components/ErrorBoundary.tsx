@@ -54,10 +54,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       this.state.errorDetail || this.state.errorMessage || "Unknown error",
     ].join("\n\n");
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(() => {
-        this.setState({ copied: true });
-        window.setTimeout(() => this.setState({ copied: false }), 2000);
-      });
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          this.setState({ copied: true });
+          window.setTimeout(() => this.setState({ copied: false }), 2000);
+        })
+        .catch(() => undefined);
     }
   };
 
@@ -96,7 +99,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render(): ReactNode {
     if (this.state.errorMessage) {
       return (
-        <div className="ep-amethyst-canvas fixed inset-0 z-50 flex items-center justify-center text-primary p-6">
+        <div className="ep-amethyst-canvas fixed inset-0 z-[100] flex items-center justify-center text-primary p-6">
           <div
             data-tauri-drag-region
             className="absolute top-0 inset-x-0 z-20 h-11 flex items-center justify-end px-3"

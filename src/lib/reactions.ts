@@ -71,6 +71,14 @@ const pendingWireCounts = new Map<string, number>();
 let wireFlushTimer: number | null = null;
 let lastImmediateSentAt = 0;
 
+export function resetReactionsWireQueue(): void {
+  pendingWireCounts.clear();
+  if (wireFlushTimer !== null) {
+    globalThis.clearTimeout(wireFlushTimer);
+    wireFlushTimer = null;
+  }
+}
+
 function flushWireReactions(): void {
   wireFlushTimer = null;
   if (pendingWireCounts.size === 0) return;

@@ -1,6 +1,8 @@
 import { formatUserError } from "./errors";
 import { playSoundCue } from "./soundEffects";
 import {
+  VOICE_HEALTH_NOTE_TAG,
+  VOICE_PEER_BLOCKED_NOTE_TAG,
   voiceJoin,
   voiceLeave,
   voiceListDevices,
@@ -8,11 +10,11 @@ import {
   type VoicePeerRosterDto,
 } from "./voice";
 import { useNotificationStore } from "../store/useNotificationStore";
+import { useAppStore } from "../store/useAppStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 
-export const VOICE_HEALTH_NOTE_TAG = "voice-health-alert";
-export const VOICE_PEER_BLOCKED_NOTE_TAG = "voice-peer-blocked";
+export { VOICE_HEALTH_NOTE_TAG, VOICE_PEER_BLOCKED_NOTE_TAG };
 
 function isMovieActivelyPlaying(): boolean {
   const p = usePlayerStore.getState();
@@ -34,17 +36,26 @@ export interface VoiceSpeakingCheckInput {
   localGateOpen: boolean;
   localSpeaking?: boolean;
   streamStatus: string;
+  streamError?: string | null;
+  bluetoothHfpDropped?: boolean;
   speakingPeers: readonly string[];
   roster: readonly VoicePeerRosterDto[];
   peerOverrides: Record<string, PeerVoiceOverride>;
 }
 
 /** Returns true when the local mic capture pipeline is not blocked or stalled. */
-export function isCaptureHealthy(streamStatus: string): boolean {
+export function isCaptureHealthy(
+  streamStatus: string,
+  streamError?: string | null,
+  bluetoothHfpDropped?: boolean,
+): boolean {
   return (
     streamStatus !== "micBusy" &&
     streamStatus !== "reconnecting" &&
-    streamStatus !== "permissionDenied"
+    streamStatus !== "permissionDenied" &&
+    streamStatus !== "error" &&
+    !streamError &&
+    !bluetoothHfpDropped
   );
 }
 
@@ -54,7 +65,14 @@ export function isCaptureHealthy(streamStatus: string): boolean {
 export function isLocalVoiceSpeaking(
   v: Pick<
     VoiceSpeakingCheckInput,
-    "joined" | "muted" | "deafened" | "localGateOpen" | "localSpeaking" | "streamStatus"
+    | "joined"
+    | "muted"
+    | "deafened"
+    | "localGateOpen"
+    | "localSpeaking"
+    | "streamStatus"
+    | "streamError"
+    | "bluetoothHfpDropped"
   >,
 ): boolean {
   return (
@@ -62,7 +80,7 @@ export function isLocalVoiceSpeaking(
     !v.muted &&
     !v.deafened &&
     (v.localSpeaking ?? v.localGateOpen) &&
-    isCaptureHealthy(v.streamStatus)
+    isCaptureHealthy(v.streamStatus, v.streamError, v.bluetoothHfpDropped)
   );
 }
 
@@ -99,6 +117,8 @@ export function getActiveVoiceSpeakerNames(
     const key = peerName.trim().toLowerCase();
     if (!key || key === selfKey) continue;
     if (v.peerOverrides[key]?.muted) continue;
+    const entry = v.roster.find((r) => r.username.trim().toLowerCase() === key);
+    if (entry && (!entry.inVoice || entry.muted || entry.deafened)) continue;
     names.push(peerName);
   }
   return names;
@@ -114,25 +134,39 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
     return "ignored";
   }
 
+  // Claim joining lock before any async device/IPC work so rapid double-clicks cannot race.
+  store.setJoining(true);
+
   const listenOnly = Boolean(options.listenOnly);
-  let latestDevices = store.devices;
-  if (!latestDevices) {
-    latestDevices = await voiceListDevices(store.inputDevice, store.outputDevice).catch(() => null);
-    if (latestDevices) {
-      useVoiceStore.getState().setDevices(latestDevices);
-    }
-  }
-
-  if (!listenOnly && !options.skipBtCheck && latestDevices?.activeInputIsBluetooth) {
-    return "needsBtConfirm";
-  }
-
-  useVoiceStore.getState().setJoining(true);
   try {
-    const stateNow = useVoiceStore.getState();
-    await voiceSetConfig(stateNow.toConfigDto());
-    stateNow.syncAllPeerVolumesToBackend();
+    let latestDevices = useVoiceStore.getState().devices;
+    if (!latestDevices) {
+      latestDevices = await voiceListDevices(store.inputDevice, store.outputDevice).catch(() => null);
+      if (latestDevices) {
+        useVoiceStore.getState().setDevices(latestDevices);
+      }
+    }
+
+    const beforeJoin = useVoiceStore.getState();
+    if (!beforeJoin.joining || !beforeJoin.voiceEnabled || !useAppStore.getState().roomCode) {
+      beforeJoin.setJoining(false);
+      return "ignored";
+    }
+
+    if (!listenOnly && !options.skipBtCheck && latestDevices?.activeInputIsBluetooth) {
+      beforeJoin.setJoining(false);
+      return "needsBtConfirm";
+    }
+
+    await voiceSetConfig(beforeJoin.toConfigDto());
+    beforeJoin.syncAllPeerVolumesToBackend();
     await voiceJoin(listenOnly);
+    const afterJoin = useVoiceStore.getState();
+    if (!afterJoin.joining || !afterJoin.voiceEnabled || !useAppStore.getState().roomCode) {
+      await voiceLeave().catch(() => undefined);
+      afterJoin.setJoining(false);
+      return "ignored";
+    }
     useVoiceStore.setState({
       muted: listenOnly,
       deafened: false,
@@ -154,6 +188,7 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
 export async function leaveVoiceSession(): Promise<void> {
   const store = useVoiceStore.getState();
   if (!store.joined && !store.joining) return;
+  store.setJoining(false);
   await voiceLeave().catch(() => undefined);
   useVoiceStore.getState().setJoined(false);
   useVoiceStore.setState({
@@ -183,6 +218,7 @@ export async function toggleVoiceSession(
 /** Toggles local mic mute and plays a playback-ducked audio cue. */
 export function toggleVoiceMute(): boolean {
   const store = useVoiceStore.getState();
+  if (!store.joined) return store.muted;
   const next = !store.muted;
   store.setMuted(next);
   store.flashMicCue(next);
@@ -193,6 +229,7 @@ export function toggleVoiceMute(): boolean {
 /** Toggles deafen while preserving prior mic mute state on undeafen. */
 export function toggleVoiceDeafen(): boolean {
   const store = useVoiceStore.getState();
+  if (!store.joined) return store.deafened;
   const next = !store.deafened;
   store.setDeafened(next);
   playSoundCue(next ? "voiceDeafened" : "voiceUndeafened", { moviePlaying: isMovieActivelyPlaying() });

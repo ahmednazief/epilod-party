@@ -101,10 +101,12 @@ export function validateServerEndpointInput(raw: string): EndpointValidation {
   }
 
   host = host.replace(/^\[|\]$/g, "");
-  if (!host || /\s/.test(host)) {
+  if (!host || /[\s@/\\?#]/.test(host)) {
     return { ok: false, reason: "Server hostname contains invalid characters." };
   }
 
-  const normalized = lastColon > 0 && !clean.endsWith("]") ? `${host}:${port}` : `${host}:8999`;
+  const formattedHost = host.includes(":") ? `[${host}]` : host;
+  const normalized =
+    lastColon > 0 && !clean.endsWith("]") ? `${formattedHost}:${port}` : `${formattedHost}:8999`;
   return { ok: true, endpoint: normalized };
 }

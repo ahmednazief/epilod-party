@@ -11,6 +11,9 @@ export const VOICE_MOD_CTRL = 1;
 export const VOICE_MOD_ALT = 2;
 export const VOICE_MOD_SHIFT = 4;
 
+export const VOICE_HEALTH_NOTE_TAG = "voice-health-alert";
+export const VOICE_PEER_BLOCKED_NOTE_TAG = "voice-peer-blocked";
+
 export interface VoiceConfigDto {
   voiceEnabled: boolean;
   inputDevice: string;

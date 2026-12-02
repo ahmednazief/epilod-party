@@ -262,7 +262,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
         ) : (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 min-h-[34px]">
-              <div className="flex items-center gap-2 min-w-0 flex-nowrap">
+              <div className="flex items-center gap-2 min-w-0 flex-nowrap overflow-hidden">
                 {inlineViewers.map(({ participant: p, meta }) => (
                   <ViewerCircleItem
                     key={p.username}
@@ -328,7 +328,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
               durationMs={240}
               variant="liquid"
             >
-              <div className="flex flex-wrap items-center gap-2 pt-0.5 pb-1">
+              <div className="ep-menu-scroll max-h-[144px] overflow-y-auto overflow-x-hidden flex flex-wrap items-center gap-2 pt-0.5 pb-1 pr-0.5">
                 {watchingOnlyMembers.slice(MAX_INLINE_VIEWERS).map(({ participant: p, meta }, idx) => (
                   <div
                     key={p.username}

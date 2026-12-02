@@ -19,6 +19,7 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["Shift", "M"], label: "Mute / Unmute video audio", category: "Playback" },
   { keys: ["I"], label: "Skip detected intro", category: "Playback" },
   { keys: ["[", "]"], label: "Playback speed ±0.1× (when un-synced)", category: "Playback" },
+  { keys: ["Ctrl", "[", "]"], label: "Audio delay −50ms / +50ms", category: "Playback" },
   { keys: ["V"], label: "Toggle subtitle visibility", category: "Subtitles" },
   { keys: ["S"], label: "Cycle subtitle track", category: "Subtitles" },
   { keys: ["Z", "X"], label: "Subtitle timing −0.1s / +0.1s", category: "Subtitles" },

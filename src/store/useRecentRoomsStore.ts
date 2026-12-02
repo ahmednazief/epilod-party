@@ -13,7 +13,7 @@ import {
   validateServerEndpointInput,
 } from "../lib/webviewHardening";
 
-export const RECENT_ROOMS_MAX = 3;
+export const RECENT_ROOMS_MAX = 6;
 export const PINNED_ROOMS_MAX = 20;
 const STORAGE_KEY = "recentRooms";
 

@@ -164,11 +164,14 @@ impl ClockSyncEstimator {
     }
 
     pub fn record_pong(&mut self, client_send_ms: f64, client_recv_ms: f64, server_time_ms: f64) {
-        if !client_send_ms.is_finite() || !client_recv_ms.is_finite() || !server_time_ms.is_finite()
+        if !client_send_ms.is_finite()
+            || !client_recv_ms.is_finite()
+            || !server_time_ms.is_finite()
+            || client_recv_ms < client_send_ms
         {
             return;
         }
-        let rtt = (client_recv_ms - client_send_ms).max(0.0);
+        let rtt = client_recv_ms - client_send_ms;
         let midpoint = client_send_ms + rtt * 0.5;
         let candidate_offset = server_time_ms - midpoint;
         self.push_sample(client_recv_ms, rtt, candidate_offset);
@@ -187,11 +190,16 @@ impl ClockSyncEstimator {
             || !t2_server_recv_ms.is_finite()
             || !t3_server_send_ms.is_finite()
             || !t4_client_recv_ms.is_finite()
+            || t4_client_recv_ms < t1_client_send_ms
         {
             return;
         }
         let server_proc = (t3_server_send_ms - t2_server_recv_ms).max(0.0);
-        let rtt = ((t4_client_recv_ms - t1_client_send_ms) - server_proc).max(0.0);
+        let raw_rtt = t4_client_recv_ms - t1_client_send_ms;
+        if server_proc > raw_rtt + 50.0 {
+            return;
+        }
+        let rtt = (raw_rtt - server_proc).max(0.0);
         let candidate_offset = ((t2_server_recv_ms - t1_client_send_ms)
             + (t3_server_send_ms - t4_client_recv_ms))
             * 0.5;

@@ -60,8 +60,9 @@ export function NotificationStrip({
       const seen = new Set<number>();
       for (const entry of prev) {
         seen.add(entry.item.id);
-        if (activeIds.has(entry.item.id)) {
-          next.push({ item: entry.item, exiting: false });
+        const fresh = items.find((i) => i.id === entry.item.id);
+        if (fresh) {
+          next.push({ item: fresh, exiting: false });
         } else if (!prefersReducedMotion()) {
           next.push({ item: entry.item, exiting: true });
         }

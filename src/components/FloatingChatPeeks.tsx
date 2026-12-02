@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore, type ChatPeekItem } from "../store/useChatStore";
 import { AppCloseIcon } from "./ui/AppIcons";
@@ -35,6 +35,17 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
 
   const [rendered, setRendered] = useState<AnimatedPeekEntry[]>([]);
+  const exitTimersRef = useRef<Map<string, number>>(new Map());
+  const hidden = !roomCode || chatOpen || popoverOpen;
+
+  useEffect(() => {
+    return () => {
+      for (const timer of exitTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      exitTimersRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (peeks.length === 0) return;
@@ -46,7 +57,24 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
 
   // Keep exiting items mounted briefly for smooth liquid fade/slide out
   useEffect(() => {
+    if (hidden) {
+      for (const timer of exitTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      exitTimersRef.current.clear();
+      setRendered((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
     const activeIds = new Set(peeks.map((p) => p.id));
+    for (const id of activeIds) {
+      const existingTimer = exitTimersRef.current.get(id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        exitTimersRef.current.delete(id);
+      }
+    }
+
     setRendered((prev) => {
       const next: AnimatedPeekEntry[] = [];
       for (const entry of prev) {
@@ -66,15 +94,18 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
       }
       return next.slice(-4);
     });
-  }, [peeks]);
+  }, [peeks, hidden]);
 
   useEffect(() => {
-    const hasExiting = rendered.some((e) => e.exiting);
-    if (!hasExiting) return;
-    const timer = window.setTimeout(() => {
-      setRendered((prev) => prev.filter((e) => !e.exiting));
-    }, 210);
-    return () => window.clearTimeout(timer);
+    for (const entry of rendered) {
+      if (!entry.exiting || exitTimersRef.current.has(entry.item.id)) continue;
+      const id = entry.item.id;
+      const timer = window.setTimeout(() => {
+        exitTimersRef.current.delete(id);
+        setRendered((prev) => prev.filter((e) => e.item.id !== id || !e.exiting));
+      }, 210);
+      exitTimersRef.current.set(id, timer);
+    }
   }, [rendered]);
 
   useEffect(() => {
@@ -85,7 +116,6 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
     return () => window.clearTimeout(settled);
   }, [rendered.length, chromeVisible, fullWidthPlayBar, chatOpen, popoverOpen]);
 
-  const hidden = !roomCode || chatOpen || popoverOpen;
   if (hidden || rendered.length === 0) {
     return null;
   }

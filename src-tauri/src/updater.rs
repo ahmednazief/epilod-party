@@ -1156,7 +1156,9 @@ fn check_directory_acl_writable(dir: &Path) -> Result<(), String> {
         if sec_status == ERROR_INVALID_FUNCTION || sec_status == ERROR_NOT_SUPPORTED {
             return Ok(());
         }
-        return Ok(());
+        return Err(format!(
+            "Failed checking install folder permissions (Win32 error {sec_status})."
+        ));
     }
 
     struct SdGuard(PSECURITY_DESCRIPTOR);

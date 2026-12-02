@@ -108,13 +108,13 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
   const handleMinimize = async () => {
     if (!isDesktop()) return;
-    await getCurrentWindow().minimize();
+    await getCurrentWindow().minimize().catch(() => undefined);
   };
 
   const handleToggleMaximize = async () => {
     if (!isDesktop()) return;
     const win = getCurrentWindow();
-    await win.toggleMaximize();
+    await win.toggleMaximize().catch(() => undefined);
     try {
       setIsMaximized(await win.isMaximized());
     } catch {
@@ -124,7 +124,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
   const handleClose = async () => {
     if (!isDesktop()) return;
-    await getCurrentWindow().close();
+    await getCurrentWindow().close().catch(() => undefined);
   };
 
   const handleToggleAlwaysOnTop = async () => {

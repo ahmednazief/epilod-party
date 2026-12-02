@@ -307,6 +307,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   setJoining: (joining) => set({ joining }),
   setBtConfirmPending: (btConfirmPending) => set({ btConfirmPending }),
   setMuted: (muted) => {
+    const prev = get();
+    const prevMuted = prev.muted;
+    const prevDeafened = prev.deafened;
+    const prevPreDeafenMuted = prev.preDeafenMuted;
     set((s) => {
       const clearingDeafen = !muted && s.deafened;
       return {
@@ -315,9 +319,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
         preDeafenMuted: clearingDeafen ? false : s.preDeafenMuted,
       };
     });
-    void voiceSetMute(muted).catch(() => undefined);
+    void voiceSetMute(muted).catch(() => {
+      set({ muted: prevMuted, deafened: prevDeafened, preDeafenMuted: prevPreDeafenMuted });
+    });
   },
   setDeafened: (deafened) => {
+    const prev = get();
+    const prevMuted = prev.muted;
+    const prevDeafened = prev.deafened;
+    const prevPreDeafenMuted = prev.preDeafenMuted;
     set((s) => {
       if (deafened === s.deafened) return s;
       if (deafened) {
@@ -332,7 +342,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
         muted: s.preDeafenMuted,
       };
     });
-    void voiceSetDeafen(deafened).catch(() => undefined);
+    void voiceSetDeafen(deafened).catch(() => {
+      set({ muted: prevMuted, deafened: prevDeafened, preDeafenMuted: prevPreDeafenMuted });
+    });
   },
   applyLocalState: (muted, deafened, pttActive) =>
     set((s) => ({
@@ -386,8 +398,45 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       localGateOpen,
       localSpeaking: localSpeaking ?? localGateOpen,
     }),
-  setSpeakingPeers: (speakingPeers) => set({ speakingPeers }),
-  setRoster: (roster) => set({ roster }),
+  setSpeakingPeers: (speakingPeers) =>
+    set((s) => {
+      if (
+        s.speakingPeers.length === speakingPeers.length &&
+        s.speakingPeers.every((p, i) => p === speakingPeers[i])
+      ) {
+        return s;
+      }
+      return { speakingPeers };
+    }),
+  setRoster: (roster) =>
+    set((s) => {
+      if (
+        s.roster.length === roster.length &&
+        s.roster.every((a, i) => {
+          const b = roster[i];
+          return (
+            a.username === b.username &&
+            a.voiceId === b.voiceId &&
+            a.epoch === b.epoch &&
+            a.inVoice === b.inVoice &&
+            a.muted === b.muted &&
+            a.deafened === b.deafened &&
+            a.transport === b.transport &&
+            a.relayVia === b.relayVia &&
+            a.rttMs === b.rttMs &&
+            a.lossPct === b.lossPct &&
+            a.jitterMs === b.jitterMs &&
+            a.bitrateKbps === b.bitrateKbps &&
+            a.qualityBars === b.qualityBars &&
+            a.healthReason === b.healthReason &&
+            a.healthFix === b.healthFix
+          );
+        })
+      ) {
+        return s;
+      }
+      return { roster };
+    }),
   setDevices: (devices) => set({ devices }),
   setDiagCaptureRecording: (diagCaptureRecording) => set({ diagCaptureRecording }),
   setDiagCaptureResult: (diagCaptureResult) => set({ diagCaptureResult }),
@@ -402,32 +451,32 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       if (patch.masterVolume !== undefined) {
         next.masterVolume = clampMasterVolume(patch.masterVolume);
       }
-      writeStorage("ep.voice.enabled", next.voiceEnabled ? "true" : "false");
-      writeStorage("ep.voice.inputDevice", next.inputDevice);
-      writeStorage("ep.voice.outputDevice", next.outputDevice);
-      writeStorage("ep.voice.inputMode", next.inputMode);
-      writeStorage("ep.voice.pttVk", String(next.pttVk));
-      writeStorage("ep.voice.pttMod", String(next.pttMod));
-      writeStorage("ep.voice.muteVk", String(next.muteVk));
-      writeStorage("ep.voice.muteMod", String(next.muteMod));
-      writeStorage("ep.voice.deafenVk", String(next.deafenVk));
-      writeStorage("ep.voice.deafenMod", String(next.deafenMod));
-      writeStorage("ep.voice.hotkeyScope", next.hotkeyScope);
-      writeStorage("ep.voice.sensitivityDb", String(next.sensitivityDb));
-      writeStorage("ep.voice.autoSensitivity", next.autoSensitivity ? "true" : "false");
-      writeStorage("ep.voice.noiseMode", next.noiseMode);
-      writeStorage("ep.voice.compression", next.compressionEnabled ? "true" : "false");
-      writeStorage("ep.voice.duckingMode", next.duckingMode);
-      writeStorage("ep.voice.cinemaTightGate", next.cinemaTightGate ? "true" : "false");
-      writeStorage("ep.voice.noisyRoomMode", next.noisyRoomMode ? "true" : "false");
-      writeStorage("ep.voice.spatialPan", next.spatialPan ? "true" : "false");
-      writeStorage("ep.voice.echoGuard", next.echoGuardEnabled ? "true" : "false");
-      writeStorage("ep.voice.aecEnabled", next.aecEnabled ? "true" : "false");
-      writeStorage("ep.voice.engineMode", next.engineMode);
-      writeStorage("ep.voice.useWindowsCommAec.v2", next.useWindowsCommAec ? "true" : "false");
-      writeStorage("ep.voice.allowRelayForOthers", next.allowRelayForOthers ? "true" : "false");
-      writeStorage("ep.voice.allowRelayedVoice", next.allowRelayedVoice ? "true" : "false");
-      writeStorage("ep.voice.masterVolume", String(next.masterVolume));
+      if (patch.voiceEnabled !== undefined) writeStorage("ep.voice.enabled", next.voiceEnabled ? "true" : "false");
+      if (patch.inputDevice !== undefined) writeStorage("ep.voice.inputDevice", next.inputDevice);
+      if (patch.outputDevice !== undefined) writeStorage("ep.voice.outputDevice", next.outputDevice);
+      if (patch.inputMode !== undefined) writeStorage("ep.voice.inputMode", next.inputMode);
+      if (patch.pttVk !== undefined) writeStorage("ep.voice.pttVk", String(next.pttVk));
+      if (patch.pttMod !== undefined) writeStorage("ep.voice.pttMod", String(next.pttMod));
+      if (patch.muteVk !== undefined) writeStorage("ep.voice.muteVk", String(next.muteVk));
+      if (patch.muteMod !== undefined) writeStorage("ep.voice.muteMod", String(next.muteMod));
+      if (patch.deafenVk !== undefined) writeStorage("ep.voice.deafenVk", String(next.deafenVk));
+      if (patch.deafenMod !== undefined) writeStorage("ep.voice.deafenMod", String(next.deafenMod));
+      if (patch.hotkeyScope !== undefined) writeStorage("ep.voice.hotkeyScope", next.hotkeyScope);
+      if (patch.sensitivityDb !== undefined) writeStorage("ep.voice.sensitivityDb", String(next.sensitivityDb));
+      if (patch.autoSensitivity !== undefined) writeStorage("ep.voice.autoSensitivity", next.autoSensitivity ? "true" : "false");
+      if (patch.noiseMode !== undefined) writeStorage("ep.voice.noiseMode", next.noiseMode);
+      if (patch.compressionEnabled !== undefined) writeStorage("ep.voice.compression", next.compressionEnabled ? "true" : "false");
+      if (patch.duckingMode !== undefined) writeStorage("ep.voice.duckingMode", next.duckingMode);
+      if (patch.cinemaTightGate !== undefined) writeStorage("ep.voice.cinemaTightGate", next.cinemaTightGate ? "true" : "false");
+      if (patch.noisyRoomMode !== undefined) writeStorage("ep.voice.noisyRoomMode", next.noisyRoomMode ? "true" : "false");
+      if (patch.spatialPan !== undefined) writeStorage("ep.voice.spatialPan", next.spatialPan ? "true" : "false");
+      if (patch.echoGuardEnabled !== undefined) writeStorage("ep.voice.echoGuard", next.echoGuardEnabled ? "true" : "false");
+      if (patch.aecEnabled !== undefined) writeStorage("ep.voice.aecEnabled", next.aecEnabled ? "true" : "false");
+      if (patch.engineMode !== undefined) writeStorage("ep.voice.engineMode", next.engineMode);
+      if (patch.useWindowsCommAec !== undefined) writeStorage("ep.voice.useWindowsCommAec.v2", next.useWindowsCommAec ? "true" : "false");
+      if (patch.allowRelayForOthers !== undefined) writeStorage("ep.voice.allowRelayForOthers", next.allowRelayForOthers ? "true" : "false");
+      if (patch.allowRelayedVoice !== undefined) writeStorage("ep.voice.allowRelayedVoice", next.allowRelayedVoice ? "true" : "false");
+      if (patch.masterVolume !== undefined) writeStorage("ep.voice.masterVolume", String(next.masterVolume));
       return next;
     });
     if (wasEnabled && patch.voiceEnabled === false) {
@@ -463,19 +512,36 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
     }
   },
 
-  resetSession: () =>
+  resetSession: () => {
+    if (micCueTimer) {
+      clearTimeout(micCueTimer);
+      micCueTimer = null;
+    }
     set({
       joined: false,
       joining: false,
+      btConfirmPending: false,
       muted: false,
       deafened: false,
       preDeafenMuted: false,
       pttActive: false,
+      micTestActive: false,
+      streamStatus: "idle",
+      streamError: null,
+      speakerLeakDetected: false,
+      bluetoothHfpDropped: false,
+      lowBandwidthWarning: false,
+      windowsCommAecActive: false,
+      aecBackend: "none",
+      localLevelDb: -90,
+      localSpeechProb: 0,
       localGateOpen: false,
       localSpeaking: false,
       speakingPeers: [],
       roster: [],
       micCue: null,
       calibration: null,
-    }),
+      diagCaptureRecording: false,
+    });
+  },
 }));

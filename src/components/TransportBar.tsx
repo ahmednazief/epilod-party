@@ -41,6 +41,7 @@ import {
   type ThumbnailSprite,
 } from "../lib/thumbnails";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
+import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import { isCaptureHealthy, isLocalVoiceSpeaking, isParticipantSpeaking } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore } from "../store/useChatStore";
@@ -619,6 +620,22 @@ export const TransportBar = memo(function TransportBar({
 
   const setVolume = usePlayerStore((s) => s.setVolume);
   const [socialHover, setSocialHover] = useState<"chat" | "reactions" | null>(null);
+  const [entered, setEntered] = useState(() => prefersReducedMotion());
+
+  useEffect(() => {
+    if (entered) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setEntered(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [entered]);
+
+  const visuallyVisible = visible && entered;
 
   const syncStatus = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
@@ -787,7 +804,7 @@ export const TransportBar = memo(function TransportBar({
     if (leftTooWide || rightTooWide) {
       setFitLevel((lvl) => Math.min(5, lvl + 1));
     }
-  });
+  }, [barLayout.isTwoRowControls, fitLevel, layoutKey, loaded]);
 
   const rightDockRef = useRef<HTMLDivElement | null>(null);
   const rightBtnRefs = useRef<Partial<Record<RightCapsuleTab, HTMLButtonElement | null>>>({});
@@ -1838,11 +1855,12 @@ export const TransportBar = memo(function TransportBar({
     <div
       ref={outerBarRef}
       aria-hidden={!visible}
+      data-full-width={fullWidthPlayBar ? "true" : "false"}
       className={`w-full flex flex-col items-center gap-2 select-none pointer-events-none ep-chrome-transition origin-bottom ${outerPadClass} ${
-        visible
+        visuallyVisible
           ? "opacity-100 translate-y-0 scale-100"
           : fullWidthPlayBar
-            ? "opacity-0 translate-y-full"
+            ? "opacity-0 translate-y-6"
             : "opacity-0 translate-y-5 scale-[0.982]"
       }`}
     >
@@ -1867,7 +1885,7 @@ export const TransportBar = memo(function TransportBar({
         onMouseEnter={() => onBarHoverChange?.(true)}
         onMouseLeave={() => onBarHoverChange?.(false)}
         className={`${capsuleClass} ${isMini ? "space-y-1.5" : "space-y-2"} ${
-          visible ? "pointer-events-auto" : "pointer-events-none"
+          visuallyVisible ? "pointer-events-auto" : "pointer-events-none"
         }`}
       >
         {isExtended && (

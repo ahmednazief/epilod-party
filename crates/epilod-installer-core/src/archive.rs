@@ -982,12 +982,12 @@ fn extract_v2_entries<F: FnMut(ExtractProgress)>(
     ));
     let call_reader: Box<dyn Read> = Box::new(LzmaReader::new_mem_limit(
         open_slice(archive_path, call_start, hdr.call_len)?,
-        u32::MAX,
+        CALL_JUMP_DICT_MAX,
         None,
     )?);
     let jump_reader: Box<dyn Read> = Box::new(LzmaReader::new_mem_limit(
         open_slice(archive_path, jump_start, hdr.jump_len)?,
-        u32::MAX,
+        CALL_JUMP_DICT_MAX,
         None,
     )?);
     let rc_reader: Box<dyn Read> = Box::new(open_slice(archive_path, rc_start, hdr.rc_len)?);

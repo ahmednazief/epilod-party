@@ -40,6 +40,8 @@ export function SelectMenu<T extends string = string>({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const highlightedIdxRef = useRef<number>(-1);
   const [menuStyle, setMenuStyle] = useState<{
     left: number;
     width: number;
@@ -109,7 +111,18 @@ export function SelectMenu<T extends string = string>({
   }, [open, placement]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      highlightedIdxRef.current = -1;
+      return;
+    }
+    const initialIdx = Math.max(
+      0,
+      options.findIndex((o) => o.value === value),
+    );
+    highlightedIdxRef.current = initialIdx;
+    const focusTimer = window.requestAnimationFrame(() => {
+      optionRefs.current[initialIdx]?.focus({ preventScroll: true });
+    });
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -125,15 +138,33 @@ export function SelectMenu<T extends string = string>({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        return;
+      }
+      if (options.length === 0) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        e.stopPropagation();
+        const cur = highlightedIdxRef.current >= 0 ? highlightedIdxRef.current : initialIdx;
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? (cur + 1) % options.length
+            : e.key === "ArrowUp"
+              ? (cur - 1 + options.length) % options.length
+              : e.key === "Home"
+                ? 0
+                : options.length - 1;
+        highlightedIdxRef.current = nextIdx;
+        optionRefs.current[nextIdx]?.focus();
       }
     };
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.cancelAnimationFrame(focusTimer);
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open]);
+  }, [open, options, value]);
 
   const listMenu = usePresencePayload(open && menuStyle ? menuStyle : null, 170);
 
@@ -158,15 +189,21 @@ export function SelectMenu<T extends string = string>({
         } ep-glass-submenu fixed z-[80] overflow-hidden rounded-2xl py-2 flex flex-col`}
       >
         <div className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1.5 flex flex-col gap-0.5">
-          {options.map((opt) => {
+          {options.map((opt, idx) => {
             const active = opt.value === value;
             return (
               <button
                 key={opt.value}
+                ref={(el) => {
+                  optionRefs.current[idx] = el;
+                }}
                 type="button"
                 role="option"
                 aria-selected={active}
                 data-active={active}
+                onFocus={() => {
+                  highlightedIdxRef.current = idx;
+                }}
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);

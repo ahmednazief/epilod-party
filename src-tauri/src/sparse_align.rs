@@ -104,6 +104,7 @@ pub async fn extract_pcm_window_8k(
                 let take = n.min(MAX_PCM_BYTES_PER_WINDOW.saturating_sub(pcm.len()));
                 pcm.extend_from_slice(&chunk[..take]);
                 if pcm.len() >= MAX_PCM_BYTES_PER_WINDOW {
+                    let _ = child.kill().await;
                     break;
                 }
             }
@@ -118,10 +119,14 @@ pub async fn extract_pcm_window_8k(
         }
     }
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("ffmpeg wait failed: {e}"))?;
+    let status = match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
+        Ok(res) => res.map_err(|e| format!("ffmpeg wait failed: {e}"))?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err("ffmpeg wait timed out".to_string());
+        }
+    };
     let err_bytes = drain_err.await.unwrap_or_default();
     if pcm.len() < 8000 && !status.success() {
         let msg = String::from_utf8_lossy(&err_bytes).trim().to_string();

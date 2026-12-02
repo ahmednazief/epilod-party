@@ -237,7 +237,7 @@ export const useIntroStore = create<IntroState>((set, get) => ({
       saveCachedIntroDataForKey(targetKey, segments, outro);
     }
     const currentKey = get().videoKey ?? "";
-    if (targetKey && currentKey && targetKey !== currentKey) {
+    if (targetKey && targetKey !== currentKey) {
       return;
     }
     set({ segments, outro, detecting: false });

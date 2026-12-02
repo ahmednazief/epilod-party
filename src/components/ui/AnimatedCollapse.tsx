@@ -37,14 +37,14 @@ export function AnimatedCollapse({
       setRevealed(true);
       return;
     }
-    // Wait two frames so CSS computes initial 0fr state before transitioning to 1fr.
-    let innerFrame = 0;
-    const outerFrame = window.requestAnimationFrame(() => {
-      innerFrame = window.requestAnimationFrame(() => setRevealed(true));
+    let frame1 = 0;
+    let frame2 = 0;
+    frame1 = window.requestAnimationFrame(() => {
+      frame2 = window.requestAnimationFrame(() => setRevealed(true));
     });
     return () => {
-      window.cancelAnimationFrame(outerFrame);
-      if (innerFrame) window.cancelAnimationFrame(innerFrame);
+      window.cancelAnimationFrame(frame1);
+      window.cancelAnimationFrame(frame2);
     };
   }, [open]);
 

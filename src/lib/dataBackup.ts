@@ -59,6 +59,7 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.chatEdgeTabShape",
   "ep.chatImageMode",
   "ep.chatImageRetention",
+  "ep.saveChatHistory.v1",
   "ep.recentEmojis",
   "ep.reactionPresets",
   "ep.fullWidthPlayBar",
@@ -182,7 +183,7 @@ export function computeBackupChecksum(data: BackupDataPayload): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-export function collectBackupData(): BackupDataPayload {
+export function collectBackupData(stripPaths = true): BackupDataPayload {
   const settings: Record<string, string> = {};
   if (typeof localStorage !== "undefined") {
     for (const key of SETTINGS_STORAGE_KEYS) {
@@ -192,7 +193,8 @@ export function collectBackupData(): BackupDataPayload {
   }
 
   const series = useSeriesProgressStore.getState().series;
-  const resume = stripResumeFilePaths(useResumeStore.getState().entries);
+  const rawResume = useResumeStore.getState().entries;
+  const resume = stripPaths ? stripResumeFilePaths(rawResume) : rawResume;
   const ratings = useRatingStore.getState().personalByMediaId;
   const partyRatings = useRatingStore.getState().partyByMediaId;
   const rooms = sanitizeRoomsForBackup(useRecentRoomsStore.getState().rooms);
@@ -244,7 +246,7 @@ export function parseAndValidateBackup(rawJson: string): BackupPreviewSummary {
   }
 
   const expected = computeBackupChecksum(env.data);
-  if (env.checksum && env.checksum !== expected) {
+  if (typeof env.checksum !== "string" || !env.checksum || env.checksum !== expected) {
     throw new Error("Backup checksum mismatch — the file may be corrupted or edited.");
   }
 
@@ -383,6 +385,9 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   if (typeof settings["ep.rememberPlaybackPosition"] === "string") {
     app.setRememberPlaybackPosition(settings["ep.rememberPlaybackPosition"] !== "false");
   }
+  if (typeof settings["ep.saveChatHistory.v1"] === "string") {
+    app.setSaveChatHistory(settings["ep.saveChatHistory.v1"] !== "false");
+  }
   // Touch voice/subtitle stores cleanly if hydrated from disk
   void useSubtitleStore.getState();
   void useVoiceStore.getState();
@@ -472,7 +477,7 @@ export async function applyBackupEnvelope(
 let syncTimer: number | null = null;
 
 export async function syncAllUserdataDomainsNow(): Promise<void> {
-  const payload = collectBackupData();
+  const payload = collectBackupData(false);
   const domains: Record<StorageDomain, unknown> = {
     settings: payload.settings,
     progress: payload.progress,
@@ -509,6 +514,15 @@ function hasAnyLocalUserdata(): boolean {
 
 let bootstrapPromise: Promise<void> | null = null;
 
+function safeParseDomain<T>(raw: string | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function bootstrapUserdataStorage(appVersion = "0.1.5"): Promise<void> {
   if (bootstrapPromise) return bootstrapPromise;
   bootstrapPromise = (async () => {
@@ -522,17 +536,18 @@ export function bootstrapUserdataStorage(appVersion = "0.1.5"): Promise<void> {
       if (!hasAnyLocalUserdata() && hasDiskData) {
         // Auto-recover from %APPDATA%\Epilod Party\userdata after WebView reset or clean reinstall
         const parsedPayload: BackupDataPayload = {
-          settings: diskDomains.settings ? (JSON.parse(diskDomains.settings) as Record<string, string>) : {},
-          progress: diskDomains.progress
-            ? (JSON.parse(diskDomains.progress) as BackupDataPayload["progress"])
-            : { series: {}, resume: {} },
-          ratings: diskDomains.ratings
-            ? (JSON.parse(diskDomains.ratings) as Record<string, PersonalEpisodeRating>)
-            : {},
-          prefs: diskDomains.prefs
-            ? (JSON.parse(diskDomains.prefs) as BackupDataPayload["prefs"])
-            : { subtitlePrefs: {}, seriesTrackPrefs: {}, sourceAlignments: {} },
-          rooms: diskDomains.rooms ? (JSON.parse(diskDomains.rooms) as RecentRoomEntry[]) : [],
+          settings: safeParseDomain<Record<string, string>>(diskDomains.settings, {}),
+          progress: safeParseDomain<BackupDataPayload["progress"]>(diskDomains.progress, {
+            series: {},
+            resume: {},
+          }),
+          ratings: safeParseDomain<Record<string, PersonalEpisodeRating>>(diskDomains.ratings, {}),
+          prefs: safeParseDomain<BackupDataPayload["prefs"]>(diskDomains.prefs, {
+            subtitlePrefs: {},
+            seriesTrackPrefs: {},
+            sourceAlignments: {},
+          }),
+          rooms: safeParseDomain<RecentRoomEntry[]>(diskDomains.rooms, []),
         };
         await applyBackupEnvelope(
           {

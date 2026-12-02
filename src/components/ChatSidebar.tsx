@@ -33,7 +33,8 @@ import {
   textMentionsUsername,
   togglePartyChatReaction,
 } from "../lib/chat";
-import { compressImageToWebP, formatBytesCompact } from "../lib/chatImages";
+import { loadChatHistoryPage, updateChatHistoryRoomNickname } from "../lib/chatHistory";
+import { compressImageToWebP, formatBytesCompact, saveChatImageToDisk } from "../lib/chatImages";
 import { captureCleanFrozenFrame, mpvSetVisible, safeMpvCall } from "../lib/mpv";
 import { getCachedSeekbarThumbnails, getThumbnailFrameStyle } from "../lib/thumbnails";
 import {
@@ -71,6 +72,12 @@ import {
   type ChatMessage,
 } from "../store/useChatStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import {
+  buildRecentRoomId,
+  normalizeRecentServerHost,
+  useRecentRoomsStore,
+} from "../store/useRecentRoomsStore";
+import { useNotificationStore } from "../store/useNotificationStore";
 import { usePollStore } from "../store/usePollStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
@@ -80,8 +87,10 @@ import { PartyViewersStrip } from "./PartyViewersStrip";
 import { formatRoomCodeDisplay } from "./HomeScreen";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import {
+  AppCheckIcon,
   AppChevronIcon,
   AppCloseIcon,
+  AppDownloadIcon,
   AppPlusIcon,
   AppResetIcon,
   AppSearchIcon,
@@ -129,7 +138,7 @@ interface ChatSidebarProps {
   exiting: boolean;
   width?: number;
   topChromeOffset: boolean;
-  roomPanelOpen?: boolean;
+  suppressVoiceLounge?: boolean;
   onClose: () => void;
   onLeaveRoom?: () => void;
   onSeekToTimestamp: (secs: number) => void;
@@ -233,6 +242,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   exiting,
   width,
   topChromeOffset,
+  suppressVoiceLounge = false,
   onClose,
   onLeaveRoom,
   onSeekToTimestamp,
@@ -253,6 +263,12 @@ export const ChatSidebar = memo(function ChatSidebar({
   const sidebarWidth = useChatStore((s) => s.sidebarWidth);
   const resolvedSidebarWidth = width ?? sidebarWidth;
   const setSidebarWidth = useChatStore((s) => s.setSidebarWidth);
+  const historyRoomId = useChatStore((s) => s.historyRoomId);
+  const hasMoreHistory = useChatStore((s) => s.hasMoreHistory);
+  const loadingHistory = useChatStore((s) => s.loadingHistory);
+  const sessionDividerBeforeId = useChatStore((s) => s.sessionDividerBeforeId);
+  const setLoadingHistory = useChatStore((s) => s.setLoadingHistory);
+  const prependOlderHistory = useChatStore((s) => s.prependOlderHistory);
 
   const username = useAppStore((s) => s.username);
   const localAvatarId = useAppStore((s) => s.avatarId);
@@ -334,8 +350,63 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [voiceExpanded, setVoiceExpanded] = useState(false);
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
   const [roomLinkCopied, setRoomLinkCopied] = useState(false);
+  const [editingRoomName, setEditingRoomName] = useState(false);
+  const [roomNameDraft, setRoomNameDraft] = useState("");
+  const roomNameInputRef = useRef<HTMLInputElement | null>(null);
   const roomCopyTimerRef = useRef<number | null>(null);
   const roomLinkCopyTimerRef = useRef<number | null>(null);
+
+  const recentRooms = useRecentRoomsStore((s) => s.rooms);
+  const setRecentRoomNickname = useRecentRoomsStore((s) => s.setNickname);
+  const currentRoomId = useMemo(() => {
+    const clean = roomCode.trim();
+    if (!clean) return null;
+    return buildRecentRoomId(clean, normalizeRecentServerHost(serverEndpoint), literalRoom);
+  }, [roomCode, serverEndpoint, literalRoom]);
+  const currentRoomEntry = currentRoomId
+    ? recentRooms.find((r) => r.id === currentRoomId)
+    : undefined;
+  const roomNickname = currentRoomEntry?.nickname?.trim() || "";
+
+  const startEditingRoomName = useCallback(() => {
+    if (!roomCode.trim()) return;
+    setRoomNameDraft(roomNickname);
+    setEditingRoomName(true);
+    window.setTimeout(() => {
+      roomNameInputRef.current?.focus();
+      roomNameInputRef.current?.select();
+    }, 20);
+  }, [roomCode, roomNickname]);
+
+  const commitRoomName = useCallback(() => {
+    setEditingRoomName(false);
+    if (!currentRoomId || !roomCode.trim()) return;
+    const trimmed = roomNameDraft.trim().slice(0, 40);
+    if (trimmed === roomNickname) return;
+    if (currentRoomEntry) {
+      setRecentRoomNickname(currentRoomId, trimmed);
+    } else if (trimmed) {
+      const appNow = useAppStore.getState();
+      useRecentRoomsStore.getState().recordJoin({
+        roomName: roomCode.trim(),
+        serverHost: normalizeRecentServerHost(serverEndpoint),
+        literalRoom,
+        hasPassword: Boolean(appNow.serverPassword),
+        hostOnly: appNow.hostOnlyRoom,
+        nickname: trimmed,
+      });
+    }
+    void updateChatHistoryRoomNickname(currentRoomId, trimmed);
+  }, [
+    currentRoomId,
+    roomCode,
+    roomNameDraft,
+    roomNickname,
+    currentRoomEntry,
+    setRecentRoomNickname,
+    serverEndpoint,
+    literalRoom,
+  ]);
   const [atBottom, setAtBottom] = useState(true);
   const [unseenBelow, setUnseenBelow] = useState(0);
   const [pulsingMsgId, setPulsingMsgId] = useState<string | null>(null);
@@ -355,6 +426,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [imageError, setImageError] = useState<string | null>(null);
   const [dragOverImage, setDragOverImage] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
+    msgId: string;
     objectUrl: string;
     caption?: string;
   } | null>(null);
@@ -397,6 +469,9 @@ export const ChatSidebar = memo(function ChatSidebar({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const prevMsgCountRef = useRef(messages.length);
+  const lastLatestMsgIdRef = useRef<string | null>(messages[messages.length - 1]?.id ?? null);
+  const prevMsgIdsRef = useRef<Set<string>>(new Set(messages.map((m) => m.id)));
+  const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const atBottomRef = useRef(true);
   atBottomRef.current = atBottom;
@@ -436,7 +511,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
       const vh = typeof window !== "undefined" ? window.innerHeight : 720;
       const approxWidth = expanded ? 256 : 176;
-      const approxHeight = expanded ? 290 : 34;
+      const approxHeight = expanded ? 360 : 34;
       const preferredLeft = expanded
         ? isSelf
           ? rect.right - approxWidth
@@ -513,6 +588,32 @@ export const ChatSidebar = memo(function ChatSidebar({
         },
       });
     }
+    if (
+      target.image?.status === "ready" &&
+      target.image.objectUrl &&
+      (!target.image.spoiler || target.image.revealed)
+    ) {
+      items.push({
+        id: "save-image",
+        label: "Save Image…",
+        icon: <AppDownloadIcon size={13} />,
+        onSelect: () => {
+          const imgUrl = target.image?.objectUrl;
+          if (!imgUrl) return;
+          void saveChatImageToDisk(imgUrl)
+            .then((saved) => {
+              if (saved) {
+                useNotificationStore.getState().push("success", "Image saved.");
+              }
+            })
+            .catch((err) => {
+              useNotificationStore
+                .getState()
+                .push("error", err instanceof Error ? err.message : "Could not save image.");
+            });
+        },
+      });
+    }
     if (target.isSelf) {
       items.push({ id: "div-self", type: "divider" });
       if (canEditChatMessage(target)) {
@@ -553,14 +654,26 @@ export const ChatSidebar = memo(function ChatSidebar({
           : null,
     [editTarget, replyTarget],
   );
+  const activePollId = activePoll?.id ?? null;
+  const activePollClosed = activePoll?.closed ?? true;
+  const activePollExpiresAtMs = activePoll?.expiresAtMs ?? 0;
   useEffect(() => {
-    if (!activePoll || activePoll.closed) return;
-    setPollNowTick(Date.now());
-    const id = window.setInterval(() => setPollNowTick(Date.now()), 1000);
+    if (!activePollId || activePollClosed) return;
+    const now = Date.now();
+    setPollNowTick(now);
+    if (now >= activePollExpiresAtMs) return;
+    const id = window.setInterval(() => {
+      const t = Date.now();
+      setPollNowTick(t);
+      if (t >= activePollExpiresAtMs) {
+        window.clearInterval(id);
+      }
+    }, 1000);
     return () => window.clearInterval(id);
-  }, [activePoll]);
+  }, [activePollId, activePollClosed, activePollExpiresAtMs]);
 
   const handleCreatePoll = async () => {
+    if (syncStatus.state !== "connected") return;
     const q = pollQuestion.trim().slice(0, 80);
     const opts = pollOptions.map((o) => o.trim().slice(0, 32)).filter(Boolean).slice(0, 4);
     if (!q || opts.length < 2) return;
@@ -581,6 +694,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   };
 
   const handleVotePoll = async (pollId: string, optionIdx: number) => {
+    if (syncStatus.state !== "connected") return;
     castOrReceiveVote(pollId, effectiveUsername, optionIdx);
     await syncSendPollVote(pollId, optionIdx).catch(() => undefined);
   };
@@ -630,7 +744,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   }, [attachMenuOpen, optionsOpen, reactionPopover]);
 
   useEffect(() => {
-    if (!attachMenuOpen && !optionsOpen && !emojiOpen && !reactionPopover) return;
+    if (!attachMenuOpen && !optionsOpen && !emojiOpen && !reactionPopover && !pollDraftOpen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -644,12 +758,24 @@ export const ChatSidebar = memo(function ChatSidebar({
           setEditingQuickSlot(null);
         } else if (emojiOpen) {
           setEmojiOpen(false);
+        } else if (pollDraftOpen) {
+          setPollDraftOpen(false);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [attachMenuOpen, optionsOpen, emojiOpen, reactionPopover]);
+  }, [attachMenuOpen, optionsOpen, emojiOpen, reactionPopover, pollDraftOpen]);
+
+  useEffect(() => {
+    if (!reactionPopover) return;
+    const onResize = () => {
+      setReactionPopover(null);
+      setEditingQuickSlot(null);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [reactionPopover]);
 
   const activeTypingNames = useMemo(() => {
     const now = Date.now();
@@ -695,18 +821,79 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
   }, []);
 
+  useLayoutEffect(() => {
+    const pending = pendingPrependScrollRef.current;
+    if (!pending) return;
+    pendingPrependScrollRef.current = null;
+    const el = scrollRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - pending.scrollHeight;
+    if (delta > 0) {
+      el.scrollTop = pending.scrollTop + delta;
+    }
+  }, [messages]);
+
   useEffect(() => {
     const prev = prevMsgCountRef.current;
-    prevMsgCountRef.current = messages.length;
-    if (messages.length <= prev) return;
+    const prevLastId = lastLatestMsgIdRef.current;
+    const prevIds = prevMsgIdsRef.current;
+    const latest = messages[messages.length - 1] ?? null;
 
-    const latest = messages[messages.length - 1];
-    if (latest?.isSelf || atBottomRef.current) {
+    prevMsgCountRef.current = messages.length;
+    lastLatestMsgIdRef.current = latest?.id ?? null;
+    prevMsgIdsRef.current = new Set(messages.map((m) => m.id));
+
+    if (!latest || latest.id === prevLastId) {
+      return;
+    }
+
+    if (prev === 0 && prevLastId === null) {
+      requestAnimationFrame(() => scrollToBottom("auto"));
+      return;
+    }
+
+    let addedCount = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (prevIds.has(messages[i].id)) break;
+      addedCount += 1;
+    }
+    if (addedCount <= 0) {
+      return;
+    }
+
+    if (latest.isSelf || atBottomRef.current) {
       requestAnimationFrame(() => scrollToBottom("smooth"));
     } else {
-      setUnseenBelow((c) => c + (messages.length - prev));
+      setUnseenBelow((c) => c + addedCount);
     }
   }, [messages, scrollToBottom]);
+
+  const handleLoadEarlierHistory = useCallback(async () => {
+    if (!historyRoomId || loadingHistory || !hasMoreHistory) return;
+    const oldest = messages.find((m) => m.kind === "message");
+    if (!oldest) return;
+    const el = scrollRef.current;
+    setLoadingHistory(true);
+    try {
+      const page = await loadChatHistoryPage(historyRoomId, oldest.timestampMs, 80);
+      if (el) {
+        pendingPrependScrollRef.current = {
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+        };
+      }
+      prependOlderHistory(historyRoomId, page.messages, page.hasMore);
+    } catch {
+      setLoadingHistory(false);
+    }
+  }, [
+    historyRoomId,
+    loadingHistory,
+    hasMoreHistory,
+    messages,
+    setLoadingHistory,
+    prependOlderHistory,
+  ]);
 
   useLayoutEffect(() => {
     const ta = textareaRef.current;
@@ -783,6 +970,19 @@ export const ChatSidebar = memo(function ChatSidebar({
     });
     setImageError(null);
   }, []);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const stillValid = messages.some(
+      (m) =>
+        m.id === lightboxImage.msgId &&
+        m.image?.status === "ready" &&
+        m.image.objectUrl === lightboxImage.objectUrl,
+    );
+    if (!stillValid) {
+      setLightboxImage(null);
+    }
+  }, [lightboxImage, messages]);
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -905,13 +1105,19 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   useEffect(() => {
     if (!chatOpen || !atBottom || messages.length === 0) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-    const latestFromPeer = [...messages]
-      .reverse()
-      .find((m) => m.kind === "message" && !m.isSelf);
-    if (latestFromPeer) {
-      notifyPartyChatSeen(latestFromPeer.id);
-    }
+    const sendSeenIfVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      const latestFromPeer = [...messages]
+        .reverse()
+        .find((m) => m.kind === "message" && !m.isSelf);
+      if (latestFromPeer) {
+        notifyPartyChatSeen(latestFromPeer.id);
+      }
+    };
+    sendSeenIfVisible();
+    if (typeof document === "undefined") return;
+    document.addEventListener("visibilitychange", sendSeenIfVisible);
+    return () => document.removeEventListener("visibilitychange", sendSeenIfVisible);
   }, [atBottom, chatOpen, messages]);
 
   const latestSelfMsgId = useMemo(() => {
@@ -1060,6 +1266,9 @@ export const ChatSidebar = memo(function ChatSidebar({
   );
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (mentionCandidates.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1278,8 +1487,10 @@ export const ChatSidebar = memo(function ChatSidebar({
     [durationSecs, seekbarThumbnails, selectedFilePath],
   );
 
-  const renderMessageContent = (msg: ChatMessage) => {
-    const tokens = parseChatTokens(msg.text);
+  const renderMessageContent = (
+    msg: ChatMessage,
+    tokens: ReturnType<typeof parseChatTokens> = parseChatTokens(msg.text),
+  ) => {
     return tokens.map((tok, i) => {
       switch (tok.type) {
         case "timestamp":
@@ -1405,60 +1616,130 @@ export const ChatSidebar = memo(function ChatSidebar({
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="inline-flex items-center gap-1.5 shrink-0">
+        <div
+          className={`flex-1 min-w-0 ${
+            roomNickname && !editingRoomName
+              ? "flex flex-col gap-1"
+              : "flex items-center gap-2"
+          }`}
+        >
+          <div
+            className={
+              editingRoomName
+                ? "flex flex-1 items-center gap-1.5 min-w-0"
+                : roomNickname
+                  ? "flex items-center gap-1.5 min-w-0 w-full"
+                  : "inline-flex items-center gap-1.5 min-w-0"
+            }
+          >
             <WatchPartyIcon bare size={15} className="shrink-0" />
-            <h2 className="text-[14px] font-semibold tracking-tight text-white leading-none whitespace-nowrap">
-              Party
-            </h2>
-          </div>
-          {roomCode && (
-            <GlassHoverTip
-              label={
-                roomCodeCopied
-                  ? "Room code copied!"
-                  : roomLinkCopied
-                    ? "Invite link copied!"
-                    : "Copy room code"
-              }
-              detail="Right-click to copy invite link"
-              accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
-            >
+            {editingRoomName ? (
+              <div className="relative flex-1 min-w-0 anim-pop-in">
+                <input
+                  ref={roomNameInputRef}
+                  type="text"
+                  value={roomNameDraft}
+                  maxLength={40}
+                  placeholder="Room name…"
+                  aria-label="Room name"
+                  onChange={(e) => setRoomNameDraft(e.target.value)}
+                  onBlur={commitRoomName}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitRoomName();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditingRoomName(false);
+                    }
+                  }}
+                  className="ep-glass-input w-full h-7.5 pl-2.5 pr-7 rounded-xl text-[12.5px] font-semibold text-white placeholder:text-muted focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Save room name"
+                  title="Save (Enter)"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={commitRoomName}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 h-5.5 w-5.5 rounded-lg inline-flex items-center justify-center text-accent-soft hover:text-white hover:bg-white/[0.10] transition-colors duration-150 cursor-pointer"
+                >
+                  <AppCheckIcon size={12} />
+                </button>
+              </div>
+            ) : roomCode ? (
               <button
+                key={roomNickname || "party"}
                 type="button"
-                data-copied={roomCodeCopied || roomLinkCopied ? "true" : "false"}
-                onClick={() => void handleCopyRoomCode()}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void handleCopyRoomLink();
-                }}
-                aria-label="Copy room code"
-                className={`group ep-bar-pill ep-room-code-pill ep-press h-6.5 px-2 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-medium leading-none tracking-[0.07em] num cursor-pointer shrink-0 translate-y-[0.5px] ${
-                  roomCodeCopied || roomLinkCopied
-                    ? "text-ok"
-                    : "text-secondary hover:text-white"
-                }`}
+                onClick={startEditingRoomName}
+                title="Click to rename room"
+                aria-label="Rename room"
+                className="group/rname anim-pop-in -ml-1 px-1.5 py-0.5 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 min-w-0 max-w-full cursor-pointer text-left"
               >
-                <span className="truncate max-w-[118px] leading-none">
-                  {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
-                </span>
-                <PartyCopyIcon
-                  copied={roomCodeCopied || roomLinkCopied}
-                  size={12}
-                  className={
-                    roomCodeCopied || roomLinkCopied
-                      ? "opacity-100 shrink-0"
-                      : "opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
-                  }
+                <h2 className="text-[14px] font-semibold tracking-tight text-white leading-none truncate">
+                  {roomNickname || "Party"}
+                </h2>
+                <PlayerEditIcon
+                  size={11}
+                  className="text-muted opacity-0 group-hover/rname:opacity-100 transition-opacity shrink-0"
                 />
               </button>
-            </GlassHoverTip>
+            ) : (
+              <h2 className="text-[14px] font-semibold tracking-tight text-white leading-none whitespace-nowrap">
+                Party
+              </h2>
+            )}
+          </div>
+          {roomCode && !editingRoomName && (
+            <div className={`anim-pop-in ${roomNickname ? "pl-[21px]" : "shrink-0"}`}>
+              <GlassHoverTip
+                label={
+                  roomCodeCopied
+                    ? "Room code copied!"
+                    : roomLinkCopied
+                      ? "Invite link copied!"
+                      : "Copy room code"
+                }
+                detail="Right-click to copy invite link"
+                accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
+              >
+                <button
+                  type="button"
+                  data-copied={roomCodeCopied || roomLinkCopied ? "true" : "false"}
+                  onClick={() => void handleCopyRoomCode()}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void handleCopyRoomLink();
+                  }}
+                  aria-label="Copy room code"
+                  className={`group ep-bar-pill ep-room-code-pill ep-press rounded-full inline-flex items-center gap-1.5 font-medium leading-none tracking-[0.07em] num cursor-pointer shrink-0 translate-y-[0.5px] ${
+                    roomNickname ? "h-5.5 px-1.5 text-[11px]" : "h-6.5 px-2 text-[12.5px]"
+                  } ${
+                    roomCodeCopied || roomLinkCopied
+                      ? "text-ok"
+                      : "text-secondary hover:text-white"
+                  }`}
+                >
+                  <span className="truncate max-w-[118px] leading-none">
+                    {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
+                  </span>
+                  <PartyCopyIcon
+                    copied={roomCodeCopied || roomLinkCopied}
+                    size={roomNickname ? 11 : 12}
+                    className={
+                      roomCodeCopied || roomLinkCopied
+                        ? "opacity-100 shrink-0"
+                        : "opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
+                    }
+                  />
+                </button>
+              </GlassHoverTip>
+            </div>
           )}
         </div>
 
         <div ref={optionsMenuRef} className="relative flex items-center gap-1.5 shrink-0">
-          {syncStatus.state !== "connected" ? (
+          {!editingRoomName && (syncStatus.state !== "connected" ? (
             <button
               type="button"
               onClick={() => {
@@ -1467,7 +1748,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 }
               }}
               title={syncStatus.state === "error" ? "Click to retry connection" : "Connecting…"}
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium ${
+              className={`anim-pop-in inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium ${
                 syncStatus.state === "error"
                   ? "text-bad hover:bg-white/[0.08] cursor-pointer"
                   : "text-warn cursor-default"
@@ -1486,7 +1767,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               onClick={() => setVoiceExpanded(false)}
               title="Collapse Voice Lounge"
               aria-label="Collapse Voice Lounge"
-              className="ep-press h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
+              className="ep-press anim-pop-in h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
             >
               <AppVoiceIcon active size={12} className="text-ok shrink-0" />
               <span className="num">
@@ -1496,14 +1777,16 @@ export const ChatSidebar = memo(function ChatSidebar({
                     const key = p.username.trim().toLowerCase();
                     return (
                       key === effectiveUsername.trim().toLowerCase() ||
-                      voiceRoster.some((r) => r.username.trim().toLowerCase() === key)
+                      voiceRoster.some(
+                        (r) => r.inVoice && r.username.trim().toLowerCase() === key,
+                      )
                     );
                   }).length,
                 )}
               </span>
               <AppChevronIcon direction="up" size={10} className="text-muted/80 shrink-0" />
             </button>
-          ) : null}
+          ) : null)}
 
           <button
             type="button"
@@ -1536,6 +1819,22 @@ export const ChatSidebar = memo(function ChatSidebar({
                     Room
                   </div>
                 )}
+                {roomCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      startEditingRoomName();
+                    }}
+                    className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <PlayerEditIcon size={14} className="shrink-0 text-secondary" />
+                      <span>{roomNickname ? "Rename room" : "Name this room"}</span>
+                    </span>
+                  </button>
+                )}
+
                 {roomCode && (
                   <button
                     type="button"
@@ -1897,9 +2196,13 @@ export const ChatSidebar = memo(function ChatSidebar({
         </div>
       </div>
 
-      {/* Expandable Voice Lounge Strip + Watching-Only Viewers Row below */}
-      <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={setVoiceExpanded} />
-      <PartyViewersStrip />
+      {/* Expandable Voice Lounge Strip + Watching-Only Viewers Row below (hidden when Voice Stage is active) */}
+      <AnimatedCollapse open={!suppressVoiceLounge} variant="liquid">
+        <div>
+          <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={setVoiceExpanded} />
+          <PartyViewersStrip />
+        </div>
+      </AnimatedCollapse>
 
       {/* Messages Feed */}
       <div className="relative flex-1 min-h-0 flex flex-col">
@@ -1936,62 +2239,87 @@ export const ChatSidebar = memo(function ChatSidebar({
               )}
             </div>
           ) : (
-            messages.map((msg, idx) => {
-              const showUnreadDivider = unreadSinceId === msg.id;
+            <>
+              {hasMoreHistory && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    disabled={loadingHistory}
+                    onClick={() => void handleLoadEarlierHistory()}
+                    className="ep-bar-pill ep-press px-3 py-1 rounded-full text-[11px] font-medium text-secondary hover:text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingHistory ? "Loading…" : "Load earlier messages"}
+                  </button>
+                </div>
+              )}
+              {messages.map((msg, idx) => {
+                const showUnreadDivider = unreadSinceId === msg.id;
+                const showSessionDivider = sessionDividerBeforeId === msg.id;
 
-              if (msg.kind === "system") {
-                return (
-                  <div key={msg.id} className="py-2 text-center">
-                    <span className="text-[11px] text-muted/75">{msg.text}</span>
-                  </div>
+                if (msg.kind === "system") {
+                  return (
+                    <div key={msg.id} className="py-2 text-center">
+                      <span className="text-[11px] text-muted/75">{msg.text}</span>
+                    </div>
+                  );
+                }
+
+                const showTimeDivider = shouldShowTimeDivider(messages, idx);
+                const groupPos = computeMessageGroupPosition(messages, idx);
+                const showSenderHeader =
+                  !msg.isSelf && (groupPos === "solo" || groupPos === "first");
+                const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                const prevHasBottomChips = Boolean(
+                  prevMsg &&
+                    ((prevMsg.kind === "message" &&
+                      Object.values(prevMsg.reactions).some((u) => u.length > 0)) ||
+                      (seenPeersByMsgId[prevMsg.id]?.length ?? 0) > 0),
                 );
-              }
+                const spacerTop =
+                  idx === 0
+                    ? ""
+                    : groupPos === "solo" || groupPos === "first"
+                      ? "mt-4"
+                      : prevHasBottomChips
+                        ? "mt-3.5"
+                        : "mt-1.5";
 
-              const showTimeDivider = shouldShowTimeDivider(messages, idx);
-              const groupPos = computeMessageGroupPosition(messages, idx);
-              const showSenderHeader =
-                !msg.isSelf && (groupPos === "solo" || groupPos === "first");
-              const prevMsg = idx > 0 ? messages[idx - 1] : null;
-              const prevHasBottomChips = Boolean(
-                prevMsg &&
-                  ((prevMsg.kind === "message" &&
-                    Object.values(prevMsg.reactions).some((u) => u.length > 0)) ||
-                    (seenPeersByMsgId[prevMsg.id]?.length ?? 0) > 0),
-              );
-              const spacerTop =
-                idx === 0
-                  ? ""
-                  : groupPos === "solo" || groupPos === "first"
-                    ? "mt-4"
-                    : prevHasBottomChips
-                      ? "mt-3.5"
-                      : "mt-1.5";
+                const quotedMsg = msg.replyToId ? messageById.get(msg.replyToId) : null;
+                const senderIsHost =
+                  roomControl.hostUsername?.trim().toLowerCase() ===
+                  msg.sender.trim().toLowerCase();
+                const resolvedAvatar = resolvePeerAvatarId(
+                  msg.sender,
+                  effectiveUsername,
+                  localAvatarId,
+                  peerAvatars,
+                  msg.avatarId,
+                );
+                const peerTint = hideParticipants
+                  ? "text-secondary"
+                  : resolvePeerNameTint(msg.sender);
+                const mentionsMe =
+                  !msg.isSelf && textMentionsUsername(msg.text, effectiveUsername);
+                const isJumboEmoji =
+                  !msg.image && !quotedMsg && !msg.editedAtMs && isPureEmojiMessage(msg.text);
+                const parsedTokens = msg.text ? parseChatTokens(msg.text) : [];
+                const reactionEntries = Object.entries(msg.reactions).filter(
+                  ([, users]) => users.length > 0,
+                );
 
-              const quotedMsg = msg.replyToId ? messageById.get(msg.replyToId) : null;
-              const senderIsHost =
-                roomControl.hostUsername?.trim().toLowerCase() ===
-                msg.sender.trim().toLowerCase();
-              const resolvedAvatar = resolvePeerAvatarId(
-                msg.sender,
-                effectiveUsername,
-                localAvatarId,
-                peerAvatars,
-                msg.avatarId,
-              );
-              const peerTint = hideParticipants
-                ? "text-secondary"
-                : resolvePeerNameTint(msg.sender);
-              const mentionsMe =
-                !msg.isSelf && textMentionsUsername(msg.text, effectiveUsername);
-              const isJumboEmoji =
-                !quotedMsg && !msg.editedAtMs && isPureEmojiMessage(msg.text);
-              const reactionEntries = Object.entries(msg.reactions).filter(
-                ([, users]) => users.length > 0,
-              );
+                return (
+                  <div key={msg.id}>
+                    {showSessionDivider && (
+                      <div className="my-3 flex items-center gap-2.5 select-none">
+                        <div className="h-px flex-1 bg-white/[0.08]" />
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-muted/75">
+                          New session
+                        </span>
+                        <div className="h-px flex-1 bg-white/[0.08]" />
+                      </div>
+                    )}
 
-              return (
-                <div key={msg.id}>
-                  {showTimeDivider && (
+                    {showTimeDivider && (
                     <div className="my-2.5 text-center select-none">
                       <span className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num">
                         {formatChatClock(msg.timestampMs)}
@@ -2104,7 +2432,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                           if ((e.target as HTMLElement).closest("button")) return;
                           togglePartyChatReaction(msg.id, "❤️");
                         }}
-                        className={`relative break-words whitespace-pre-wrap select-text ${
+                        className={`relative max-w-full min-w-0 break-words whitespace-pre-wrap select-text ${
                           msg.image
                             ? `flex flex-col ${msg.isSelf ? "items-end ep-chat-msg-in-right" : "items-start ep-chat-msg-in-left"} ${
                                 pulsingMsgId === msg.id ? "ep-chat-target-pulse rounded-2xl" : ""
@@ -2148,6 +2476,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                         revealImageSpoiler(msg.image.id);
                                       } else if (msg.image?.objectUrl) {
                                         setLightboxImage({
+                                          msgId: msg.id,
                                           objectUrl: msg.image.objectUrl,
                                           caption: msg.text || undefined,
                                         });
@@ -2237,14 +2566,14 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   : undefined
                               }
                             >
-                              {renderMessageContent(msg)}
+                              {renderMessageContent(msg, parsedTokens)}
                             </div>
                           )}
 
                           {!msg.image &&
                             localSprite &&
                             (() => {
-                              const tsTok = parseChatTokens(msg.text).find(
+                              const tsTok = parsedTokens.find(
                                 (t): t is Extract<ReturnType<typeof parseChatTokens>[number], { type: "timestamp" }> =>
                                   t.type === "timestamp",
                               );
@@ -2317,6 +2646,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                           <button
                             type="button"
                             onClick={() => retryPartyChatMessage(msg.id)}
+                            title={
+                              msg.deliveryError ||
+                              (syncStatus.state !== "connected"
+                                ? "Not connected to room — click to retry."
+                                : "Message failed to deliver — click to retry.")
+                            }
                             className="inline-flex items-center gap-1 text-[10.5px] font-medium text-bad hover:text-white transition-colors cursor-pointer leading-none"
                           >
                             <span>Not delivered · Retry</span>
@@ -2390,7 +2725,8 @@ export const ChatSidebar = memo(function ChatSidebar({
                   </div>
                 </div>
               );
-            })
+            })}
+            </>
           )}
 
           {/* Live Typing Indicator */}
@@ -2629,6 +2965,7 @@ export const ChatSidebar = memo(function ChatSidebar({
             </div>
             <input
               type="text"
+              dir="auto"
               value={pollQuestion}
               maxLength={80}
               onChange={(e) => setPollQuestion(e.target.value)}
@@ -2640,6 +2977,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <div key={idx} className="flex items-center gap-1.5">
                   <input
                     type="text"
+                    dir="auto"
                     value={opt}
                     maxLength={32}
                     onChange={(e) =>

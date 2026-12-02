@@ -73,7 +73,7 @@ export async function applyDeepLinkInvite(
   options?: { requireConfirm?: boolean },
 ): Promise<void> {
   const app = useAppStore.getState();
-  const targetEndpoint = CLOUD_ENDPOINT;
+  const targetEndpoint = invite.serverHost?.trim() || CLOUD_ENDPOINT;
   const targetId = buildRecentRoomId(invite.roomName, targetEndpoint, invite.literalRoom);
   const currentId =
     app.screen === "room" && app.roomCode
@@ -160,7 +160,7 @@ export function subscribeAppDeepLinks(): () => void {
     try {
       const fn = await onDeepLinkInvite((invite) => {
         if (active) {
-          void dispatchInviteOnce(invite);
+          void dispatchInviteOnce(invite).catch(() => undefined);
         }
       });
       if (!active) {

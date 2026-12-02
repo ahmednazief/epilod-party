@@ -815,20 +815,6 @@ export function PartyCreateIcon({ size = 16, className = "" }: PlayerIconProps) 
   );
 }
 
-/**
- * Custom dual-blade server switch icon for backup sync route fallback.
- */
-export function PartyServerIcon({ size = 13, className = "" }: PlayerIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <rect x="4" y="4.5" width="16" height="6" rx="2.2" fill="#FFFFFF" fillOpacity="0.08" stroke="#E2E8F0" strokeWidth="1.6" />
-      <rect x="4" y="13.5" width="16" height="6" rx="2.2" fill="#A78BFA" fillOpacity="0.14" stroke="#C4B5FD" strokeWidth="1.6" />
-      <circle cx="8" cy="7.5" r="1" fill="#F8FAFC" />
-      <circle cx="8" cy="16.5" r="1" fill="#DDD6FE" />
-    </svg>
-  );
-}
-
 export function PlayerSkipIntroIcon({ size = 16, className = "" }: PlayerIconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
@@ -1507,135 +1493,6 @@ export function PlayerCollapseRightIcon({ size = 15, className = "" }: PlayerIco
 }
 
 /**
- * Leftward dock-collapse glyph for the Left Party Lounge.
- */
-export function PlayerCollapseLeftIcon({ size = 15, className = "" }: PlayerIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path d="M18.5 12H10" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-      <path
-        d="M13.5 8.2L9.7 12L13.5 15.8"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d="M6 5.5V18.5" stroke="currentColor" strokeOpacity="0.85" strokeWidth="1.75" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/**
- * Custom Liquid-Glass Left Party & Voice Lounge icon with sculpted theater frame,
- * luminous docked lounge column, and active Royal Purple crystal refraction.
- */
-export function PartyDockLeftIcon({
-  size = 15,
-  active = false,
-  className = "",
-}: PlayerIconProps & { active?: boolean }) {
-  const uid = useId().replace(/:/g, "");
-  const gradId = `ep-dock-left-fill-${uid}`;
-  const sheenId = `ep-dock-left-sheen-${uid}`;
-
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="5" x2="12" y2="19" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-          <stop offset="55%" stopColor="#E9D5FF" stopOpacity="0.90" />
-          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.94" />
-        </linearGradient>
-        <linearGradient id={sheenId} x1="3" y1="4" x2="18" y2="14" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-
-      <rect
-        x="2.8"
-        y="4.2"
-        width="18.4"
-        height="15.6"
-        rx="4.2"
-        fill="currentColor"
-        fillOpacity={active ? "0.10" : "0.05"}
-        stroke="currentColor"
-        strokeOpacity={active ? "0.92" : "0.86"}
-        strokeWidth="1.6"
-      />
-
-      {active ? (
-        <>
-          <rect x="4.8" y="6.1" width="6.2" height="11.8" rx="2.1" fill={`url(#${gradId})`} />
-          <rect x="4.8" y="6.1" width="6.2" height="11.8" rx="2.1" fill={`url(#${sheenId})`} />
-          <circle cx="7.9" cy="9.4" r="1.15" fill="#18122B" />
-          <path d="M6.4 13.1H9.4" stroke="#18122B" strokeWidth="1.35" strokeLinecap="round" />
-          <path d="M6.7 15.3H9.1" stroke="#18122B" strokeOpacity="0.7" strokeWidth="1.2" strokeLinecap="round" />
-        </>
-      ) : (
-        <>
-          <rect
-            x="4.8"
-            y="6.1"
-            width="6.2"
-            height="11.8"
-            rx="2.1"
-            fill="currentColor"
-            fillOpacity="0.22"
-            stroke="currentColor"
-            strokeOpacity="0.7"
-            strokeWidth="1.1"
-          />
-          <circle cx="7.9" cy="9.4" r="0.95" fill="currentColor" />
-          <path d="M6.6 13.1H9.2" stroke="currentColor" strokeOpacity="0.85" strokeWidth="1.2" strokeLinecap="round" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-/**
- * Custom Liquid-Glass Unpin-to-Play-Bar glyph with floating capsule pill and crystal sheen.
- */
-export function PartyUnpinIcon({ size = 14, className = "" }: PlayerIconProps) {
-  const uid = useId().replace(/:/g, "");
-  const pillId = `ep-unpin-pill-${uid}`;
-
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={pillId} x1="6" y1="13" x2="18" y2="18" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.95" />
-          <stop offset="100%" stopColor="#C4B5FD" stopOpacity="0.88" />
-        </linearGradient>
-      </defs>
-      <rect
-        x="2.8"
-        y="4.2"
-        width="18.4"
-        height="15.6"
-        rx="4.2"
-        fill="currentColor"
-        fillOpacity="0.06"
-        stroke="currentColor"
-        strokeOpacity="0.86"
-        strokeWidth="1.6"
-      />
-      <rect x="5.8" y="13.4" width="12.4" height="4.1" rx="2.05" fill={`url(#${pillId})`} />
-      <path
-        d="M12 7.4V10.9M12 10.9L9.9 8.9M12 10.9L14.1 8.9"
-        stroke="currentColor"
-        strokeOpacity="0.82"
-        strokeWidth="1.45"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-/**
  * Custom iOS 27 Liquid-Glass sculpted rating star with soft squircle-rounded points,
  * translucent warm-gold glass body, inner refraction glow, and top-left specular crescent.
  */
@@ -2062,37 +1919,6 @@ export function PlayerMessageReceiptIcon({
 }
 
 /**
- * Custom faceted clock icon for live in-room session timers.
- */
-export function PartyRoomTimerIcon({
-  size = 11,
-  className = "",
-}: {
-  size?: number;
-  className?: string;
-}) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.45" strokeOpacity="0.9" />
-      <path
-        d="M8 4.4V8.1L10.6 9.7"
-        stroke="currentColor"
-        strokeWidth="1.45"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-/**
  * Bespoke concentric sculpted crystal micro-badge for PresenceAvatar corners.
  * Draws a rich deep tonal rim (same hue family as the jewel, noticeably darker)
  * and the inner faceted crystal jewel in one shared (8, 8) SVG coordinate space.
@@ -2219,6 +2045,90 @@ export function PlayerTrashIcon({ size = 14, className = "" }: PlayerIconProps) 
         strokeWidth="1.55"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+export type PartySignalTier = "good" | "fair" | "poor" | "unknown";
+
+/**
+ * Custom Liquid-Glass sculpted crystal signal/ping meter icon.
+ * Renders 4 rounded glass capsule bars with tier-matched luminescence
+ * and an alert spark when ping/loss is poor.
+ */
+export function PartySignalIcon({
+  tier = "good",
+  size = 14,
+  className = "",
+}: PlayerIconProps & { tier?: PartySignalTier }) {
+  const uid = useId().replace(/:/g, "");
+  const glowId = `ep-sig-glow-${uid}`;
+  const activeColor =
+    tier === "poor"
+      ? "#F87171"
+      : tier === "fair"
+        ? "#FBBF24"
+        : tier === "good"
+          ? "#4ADE80"
+          : "rgba(255,255,255,0.45)";
+  const dimColor =
+    tier === "poor"
+      ? "rgba(248, 113, 113, 0.20)"
+      : "rgba(255, 255, 255, 0.16)";
+  const litCount =
+    tier === "good" ? 4 : tier === "fair" ? 3 : tier === "poor" ? 1 : 0;
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={activeColor} stopOpacity="0.45" />
+          <stop offset="100%" stopColor={activeColor} stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {tier === "poor" && <circle cx="17.5" cy="6.5" r="5" fill={`url(#${glowId})`} />}
+      <rect
+        x="3.2"
+        y="14.2"
+        width="3.2"
+        height="6.3"
+        rx="1.6"
+        fill={litCount >= 1 ? activeColor : dimColor}
+      />
+      <rect
+        x="8.0"
+        y="11.0"
+        width="3.2"
+        height="9.5"
+        rx="1.6"
+        fill={litCount >= 2 ? activeColor : dimColor}
+      />
+      <rect
+        x="12.8"
+        y="7.6"
+        width="3.2"
+        height="12.9"
+        rx="1.6"
+        fill={litCount >= 3 ? activeColor : dimColor}
+      />
+      <rect
+        x="17.6"
+        y="4.2"
+        width="3.2"
+        height="16.3"
+        rx="1.6"
+        fill={litCount >= 4 ? activeColor : dimColor}
+      />
+      {tier === "poor" && (
+        <circle cx="19.2" cy="5.4" r="2.1" fill="#EF4444" stroke="rgba(12,12,20,0.9)" strokeWidth="0.9" />
+      )}
     </svg>
   );
 }

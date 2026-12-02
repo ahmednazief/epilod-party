@@ -343,7 +343,7 @@ pub fn check_directory_acl_writable(dir: &Path) -> Result<(), String> {
             // fall back cleanly to the definitive probe on Verify/Install.
             return Ok(());
         }
-        return Ok(());
+        return Err(format_permission_denied_message(dir));
     }
 
     struct SdGuard(PSECURITY_DESCRIPTOR);

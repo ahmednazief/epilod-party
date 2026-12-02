@@ -102,6 +102,12 @@ impl CloudOutbox {
                     self.playback = Some(OutboxPlayback::Seek(p));
                 }
             }
+            SyncCommand::ResetForNewFile => {
+                self.file = Some(None);
+                self.ready = Some((false, false));
+                self.playback = None;
+                self.latest_seek = None;
+            }
             c @ (SyncCommand::SendChat { .. }
             | SyncCommand::SendChatEdit { .. }
             | SyncCommand::SendChatDelete { .. }
@@ -774,7 +780,10 @@ async fn run_single_cloud_session(
     p2p_chat_fallback_rx: &mut mpsc::Receiver<ChatFallbackPacket>,
     p2p_chat_react_fallback_rx: &mut mpsc::Receiver<ChatReactFallbackPacket>,
 ) -> CloudSessionExit {
-    let ws_url = build_cloud_ws_url(endpoint, wire_room);
+    let mut ws_url = build_cloud_ws_url(endpoint, wire_room);
+    if reconnects > 0 {
+        ws_url.push_str("&reconn=1");
+    }
     let tls_active = endpoint.to_ascii_lowercase().starts_with("wss://");
 
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
@@ -2179,6 +2188,27 @@ async fn run_single_cloud_session(
                 let Some(cmd) = cmd else {
                     break CloudSessionExit::Clean;
                 };
+                if !was_connected {
+                    match &cmd {
+                        SyncCommand::SetFile(_)
+                        | SyncCommand::SetReady { .. }
+                        | SyncCommand::UserPlay(_)
+                        | SyncCommand::UserPause(_)
+                        | SyncCommand::UserSeek(_)
+                        | SyncCommand::SendChat { .. }
+                        | SyncCommand::SendChatEdit { .. }
+                        | SyncCommand::SendChatDelete { .. }
+                        | SyncCommand::SendChatReact { .. }
+                        | SyncCommand::SendChatSeen { .. }
+                        | SyncCommand::SendReaction { .. }
+                        | SyncCommand::SendRatingVote { .. }
+                        | SyncCommand::SendSubtitleShare { .. } => {
+                            outbox.push(cmd);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 match cmd {
                     SyncCommand::SetFile(meta) => {
                         let wire = meta.as_ref().map(to_wire_file);
@@ -2268,6 +2298,10 @@ async fn run_single_cloud_session(
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
+                            } else if !mpv.note_paused(true) {
+                                let req = mpv.next_request_id();
+                                let _ = mpv.send_command(set_pause_cmd(req, true));
+                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
                             }
                             continue;
                         }
@@ -2358,6 +2392,10 @@ async fn run_single_cloud_session(
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
+                            } else if !mpv.note_paused(true) {
+                                let req = mpv.next_request_id();
+                                let _ = mpv.send_command(set_pause_cmd(req, true));
+                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
                             }
                             continue;
                         }
@@ -2407,6 +2445,10 @@ async fn run_single_cloud_session(
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
+                            } else if !mpv.note_paused(true) {
+                                let req = mpv.next_request_id();
+                                let _ = mpv.send_command(set_pause_cmd(req, true));
+                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
                             }
                             continue;
                         }
@@ -2446,6 +2488,11 @@ async fn run_single_cloud_session(
                     SyncCommand::ResetForNewFile => {
                         is_scrubbing = false;
                         scrubbing_started_at = None;
+                        pending_seek_pos = None;
+                        pending_seek_deadline = None;
+                        pending_remote_state = None;
+                        pending_remote_deadline = None;
+                        needs_initial_media_sync = false;
                         if let Ok(mut g) = timeline_transform.lock() {
                             *g = TimelineTransform::default();
                         }
@@ -2463,6 +2510,10 @@ async fn run_single_cloud_session(
                         let _ = mpv.send_command(set_speed_cmd(req, 1.0));
                         let _ = app.emit("sync://timeline-transform", TimelineTransform::default());
                         let _ = app.emit("sync://timeline-segments", Vec::<TimelineSegment>::new());
+                        if !was_connected {
+                            outbox.push(SyncCommand::ResetForNewFile);
+                            continue;
+                        }
                         if let Some(frame) = send_msg(&CloudClientMsg::File { file: None }) {
                             let _ = ws_tx.send(frame).await;
                         }

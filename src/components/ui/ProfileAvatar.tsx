@@ -132,7 +132,13 @@ function hexToRgbTriplet(hex: string): string {
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
   if ([r, g, b].some((n) => Number.isNaN(n))) return "167, 139, 250";
-  return `${r}, ${g}, ${b}`;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (lum >= 132) return `${r}, ${g}, ${b}`;
+  const t = Math.min(0.68, Math.max(0.18, (136 - lum) / Math.max(1, 255 - lum)));
+  const lr = Math.round(r + (255 - r) * t);
+  const lg = Math.round(g + (255 - g) * t);
+  const lb = Math.round(b + (255 - b) * t);
+  return `${lr}, ${lg}, ${lb}`;
 }
 
 /** Extracts the signature RGB color ("r, g, b") for any preset or custom avatar. */

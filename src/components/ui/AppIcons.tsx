@@ -126,6 +126,36 @@ export function AppPlusIcon({ size = 14, className = "" }: AppIconProps) {
 }
 
 /**
+ * Custom dual-tone crystal Room History emblem (open arc with amethyst hands).
+ */
+export function AppRoomHistoryIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M4.4 11.4A7.7 7.7 0 1 1 6.7 17.5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <path
+        d="M3.4 7.8V11.6H7.2"
+        stroke="#C4B5FD"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12.2 8.2V12.2L15 13.8"
+        stroke="#DDD6FE"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * Custom frosted crystal Folder icon with subtle amethyst pocket crease.
  */
 export function AppFolderIcon({ size = 14, className = "" }: AppIconProps) {
@@ -770,31 +800,6 @@ export function AppLogsIcon({ size = 14, active = false, className = "" }: AppIc
       />
       <rect x="12" y="13.5" width="4.8" height="2" rx="1" fill={`url(#${glyphId})`} />
       <rect x="13" y="9.1" width="3.8" height="1.7" rx="0.85" fill="#FFFFFF" fillOpacity="0.45" />
-    </svg>
-  );
-}
-
-/**
- * Custom beveled cryptographic Shield verification crest.
- */
-export function AppShieldIcon({ size = 13, className = "" }: AppIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path
-        d="M12 3.5L19 6.3V11.6C19 15.8 16 19.2 12 20.6C8 19.2 5 15.8 5 11.6V6.3L12 3.5Z"
-        fill="currentColor"
-        fillOpacity="0.16"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M8.8 12.1L11 14.3L15.4 9.7"
-        stroke="currentColor"
-        strokeWidth="1.85"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   );
 }
@@ -1865,6 +1870,112 @@ export function AppMiniPlayerIcon({
         stroke={active ? "#EDE9FE" : "currentColor"}
         strokeOpacity={active ? "0.95" : "0.86"}
         strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted amethyst crystal Magic Wand icon for secure password generation.
+ */
+export function AppMagicWandIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const shaftId = `ep-wand-shaft-${uid}`;
+  const tipId = `ep-wand-tip-${uid}`;
+  const facetId = `ep-wand-facet-${uid}`;
+  const clipId = `ep-wand-clip-${uid}`;
+  const tipStar =
+    "M16.2 3.2L17.55 6.45L20.8 7.8L17.55 9.15L16.2 12.4L14.85 9.15L11.6 7.8L14.85 6.45L16.2 3.2Z";
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={shaftId} x1="4" y1="20" x2="14" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#94A3B8" />
+          <stop offset="55%" stopColor="#E2E8F0" />
+          <stop offset="100%" stopColor="#FFFFFF" />
+        </linearGradient>
+        <linearGradient id={tipId} x1="12" y1="3.5" x2="20.5" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="52%" stopColor="#DDD6FE" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+        <linearGradient id={facetId} x1="16" y1="7.8" x2="20.8" y2="12.4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#C4B5FD" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#7C3AED" stopOpacity="0.55" />
+        </linearGradient>
+        <clipPath id={clipId}>
+          <path d={tipStar} />
+        </clipPath>
+      </defs>
+      <path
+        d="M3.8 18.3L12.1 10L14 11.9L5.7 20.2C5.18 20.72 4.32 20.72 3.8 20.2C3.28 19.68 3.28 18.82 3.8 18.3Z"
+        fill={`url(#${shaftId})`}
+        stroke="#FFFFFF"
+        strokeOpacity="0.45"
+        strokeWidth="0.7"
+        strokeLinejoin="round"
+      />
+      <path d="M10.4 11.7L12.3 13.6" stroke="#8B5CF6" strokeWidth="1.5" strokeLinecap="round" />
+      <path d={tipStar} fill={`url(#${tipId})`} />
+      <g clipPath={`url(#${clipId})`}>
+        <path d="M16.2 3H21.5V13H16.2V3Z" fill={`url(#${facetId})`} />
+      </g>
+      <path d={tipStar} stroke="#FFFFFF" strokeOpacity="0.7" strokeWidth="0.65" strokeLinejoin="round" />
+      <path
+        d="M7.8 4.4L8.45 6.15L10.2 6.8L8.45 7.45L7.8 9.2L7.15 7.45L5.4 6.8L7.15 6.15L7.8 4.4Z"
+        fill="#DDD6FE"
+      />
+      <path
+        d="M19.2 14.4L19.75 15.85L21.2 16.4L19.75 16.95L19.2 18.4L18.65 16.95L17.2 16.4L18.65 15.85L19.2 14.4Z"
+        fill="#C4B5FD"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted emerald crystal seal with white checkmark for copied confirmation.
+ */
+export function AppCopiedBadgeIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-copied-bg-${uid}`;
+  const rimId = `ep-copied-rim-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#6EE7B7" />
+          <stop offset="48%" stopColor="#34D399" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id={rimId} x1="4" y1="3" x2="18" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ECFDF5" stopOpacity="0.88" />
+          <stop offset="100%" stopColor="#10B981" stopOpacity="0.35" />
+        </linearGradient>
+      </defs>
+      <circle
+        cx="12"
+        cy="12"
+        r="9.2"
+        fill={`url(#${bgId})`}
+        stroke={`url(#${rimId})`}
+        strokeWidth="1.2"
+      />
+      <path
+        d="M7.2 6.8A6.8 6.8 0 0 1 16.8 6.8"
+        stroke="#FFFFFF"
+        strokeOpacity="0.45"
+        strokeWidth="1"
+        strokeLinecap="round"
+      />
+      <path
+        d="M8 12.4L10.8 15.2L16.4 9.2"
+        stroke="#FFFFFF"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );

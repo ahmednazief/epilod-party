@@ -1139,6 +1139,7 @@ impl VoiceController {
         self.shared.duck.set_mode(cfg.ducking_mode);
         if was_disabled {
             self.leave_voice();
+            self.stop_mic_monitor();
         }
         if in_changed || out_changed {
             self.shared
@@ -1983,9 +1984,16 @@ fn setup_and_run_wasapi_comm_capture(
 
     let mut byte_buf = vec![0u8; buffer_frames * 4 * 4];
     while !stop_worker.load(Ordering::Acquire) {
-        match capture_client.read_from_device(&mut byte_buf) {
-            Ok((frames_read, info)) => {
-                if frames_read > 0 {
+        let mut device_err = false;
+        loop {
+            if stop_worker.load(Ordering::Acquire) {
+                break;
+            }
+            match capture_client.read_from_device(&mut byte_buf) {
+                Ok((frames_read, info)) => {
+                    if frames_read == 0 {
+                        break;
+                    }
                     shared_worker
                         .last_in_cb_ms
                         .store(shared_worker.now_ms(), Ordering::Relaxed);
@@ -2002,11 +2010,15 @@ fn setup_and_run_wasapi_comm_capture(
                         }
                     }
                 }
+                Err(_) => {
+                    device_err = true;
+                    break;
+                }
             }
-            Err(_) => {
-                err_worker.store(true, Ordering::Release);
-                break;
-            }
+        }
+        if device_err {
+            err_worker.store(true, Ordering::Release);
+            break;
         }
         let _ = h_event.wait_for_event(100);
     }
@@ -2053,8 +2065,8 @@ fn try_open_wasapi_comm_input_stream(
         })
         .ok()?;
 
-    let Ok(aec_active) = ready_rx.recv() else {
-        let _ = join.join();
+    let Ok(aec_active) = ready_rx.recv_timeout(Duration::from_secs(3)) else {
+        stop.store(true, Ordering::Release);
         return None;
     };
 
@@ -3378,9 +3390,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             if is_open != was_gate_open {
                 shared.gate_transitions.fetch_add(1, Ordering::Relaxed);
             }
+            let level_due = !eff_muted
+                || shared.mic_monitor.load(Ordering::Relaxed)
+                || calibrator.is_some();
             if is_open != was_gate_open
                 || is_local_speaking != was_local_speaking
-                || last_level_emit.elapsed() >= Duration::from_millis(50)
+                || (level_due && last_level_emit.elapsed() >= Duration::from_millis(50))
             {
                 last_level_emit = now;
                 if let Some(ref app) = *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
@@ -3469,18 +3484,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                     .map(|t| {
-                        let roster = t.roster_snapshot();
-                        let l = roster
-                            .iter()
-                            .filter(|r| r.in_voice)
-                            .map(|r| r.loss_pct)
-                            .fold(0.0f32, f32::max);
-                        let rtt = roster
-                            .iter()
-                            .filter(|r| r.in_voice)
-                            .filter_map(|r| r.rtt_ms)
-                            .max()
-                            .unwrap_or(0);
+                        let l = (t.max_voice_loss_x10.load(Ordering::Relaxed) as f32) / 10.0;
+                        let rtt = t.max_voice_rtt_ms.load(Ordering::Relaxed);
                         let (up, _, _) = t.relay_stats();
                         (l, rtt, t.tx_target_count(), up)
                     })
@@ -3686,6 +3691,7 @@ fn run_mix_rx_thread(
     let mut last_transport_ptr: usize = 0;
     let mut lb_idle_ticks: u32 = 0;
     let mut last_speaking_set: Vec<String> = Vec::new();
+    let mut last_roster_gen: u64 = u64::MAX;
     let mut last_speaking_emit = Instant::now();
     let mut last_dev_check = Instant::now();
     let mut last_telem_push = Instant::now();
@@ -3759,6 +3765,7 @@ fn run_mix_rx_thread(
                         .active_output_name
                         .write()
                         .unwrap_or_else(|e| e.into_inner()) = Some(name);
+                    let mut resampler_ok = true;
                     if rate != VOICE_SAMPLE_RATE as u32 {
                         if let Ok(rs) = FastFixedIn::<f32>::new(
                             rate as f64 / VOICE_SAMPLE_RATE as f64,
@@ -3774,11 +3781,19 @@ fn run_mix_rx_thread(
                                 in_buf,
                                 out_buf,
                             });
+                        } else {
+                            resampler_ok = false;
+                            out_resampler = None;
+                            shared.record_log(&format!(
+                                "voice.output resampler init failed for {rate} Hz"
+                            ));
                         }
                     } else {
                         out_resampler = None;
                     }
-                    active_out = Some((stream, prod, rate));
+                    if resampler_ok {
+                        active_out = Some((stream, prod, rate));
+                    }
                 }
                 Err(msg) => {
                     let _ = out_watchdog.on_open_failure(now_ms);
@@ -3801,8 +3816,8 @@ fn run_mix_rx_thread(
             }
             if shared.in_voice.load(Ordering::Acquire) {
                 tr.drain_rx_packets(|pkt| {
-                    if !peers.contains_key(&pkt.origin_key) && peers.len() >= 8 {
-                        return; // Cap total decoders at 8
+                    if !peers.contains_key(&pkt.origin_key) && peers.len() >= 16 {
+                        return; // Cap total decoders at 16
                     }
                     if !peers.contains_key(&pkt.origin_key) {
                         // Never panic here: release builds use panic = "abort".
@@ -3892,15 +3907,19 @@ fn run_mix_rx_thread(
         let mut peer_cnt = 0usize;
         let mut underrun_sum = 0u64;
 
-        // Prune stale peer decoders whenever P2P roster changes (including last peer leaving!)
+        // Prune stale peer decoders only when P2P roster generation changes
         if let Some(ref tr) = *shared.transport.read().unwrap_or_else(|e| e.into_inner()) {
-            let active_set: HashSet<String> = tr
-                .roster_snapshot()
-                .into_iter()
-                .filter(|r| r.in_voice)
-                .map(|r| r.username.to_ascii_lowercase())
-                .collect();
-            peers.retain(|k, _| active_set.contains(k));
+            let gen = tr.roster_gen.load(Ordering::Relaxed);
+            if gen != last_roster_gen {
+                last_roster_gen = gen;
+                let active_set: HashSet<String> = tr
+                    .roster_snapshot()
+                    .into_iter()
+                    .filter(|r| r.in_voice)
+                    .map(|r| r.username.to_ascii_lowercase())
+                    .collect();
+                peers.retain(|k, _| active_set.contains(k));
+            }
         }
 
         let is_aura = cfg.engine_mode == VoiceEngineModeWire::Aura;
@@ -4062,10 +4081,11 @@ fn run_mix_rx_thread(
             shared.duck.tick_20ms();
         }
 
-        // Emit speaking roster when changed or every 250 ms
+        // Emit speaking roster when changed, or every 250 ms while someone is actively speaking
         active_speakers.sort();
         if active_speakers != last_speaking_set
-            || last_speaking_emit.elapsed() >= Duration::from_millis(250)
+            || (!active_speakers.is_empty()
+                && last_speaking_emit.elapsed() >= Duration::from_millis(250))
         {
             last_speaking_set = active_speakers.clone();
             last_speaking_emit = Instant::now();

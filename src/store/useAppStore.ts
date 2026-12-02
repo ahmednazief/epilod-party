@@ -31,9 +31,19 @@ import { useNotificationStore } from "./useNotificationStore";
 import { useIntroStore } from "./useIntroStore";
 import { usePlayerStore } from "./usePlayerStore";
 import { usePlaylistStore } from "./usePlaylistStore";
+import {
+  clearAllChatDeliveryTimers,
+  resetSeenThrottle,
+  resetTypingThrottle,
+} from "../lib/chat";
 import { clearReactions } from "./useReactionStore";
 import { clearPartyChat } from "./useChatStore";
 import { useSubtitleStore } from "./useSubtitleStore";
+import {
+  VOICE_HEALTH_NOTE_TAG,
+  VOICE_PEER_BLOCKED_NOTE_TAG,
+  voiceLeave,
+} from "../lib/voice";
 import { useSyncStore } from "./useSyncStore";
 import { useVoiceStore } from "./useVoiceStore";
 
@@ -165,6 +175,7 @@ interface AppState {
   chatEdgeTabShape: ChatEdgeTabShape;
   chatImageMode: ChatImageMode;
   chatImageRetention: ChatImageRetention;
+  saveChatHistory: boolean;
   partyDisplayMode: PartyDisplayMode;
   partySidebarOpen: boolean;
   partySidebarWidth: number;
@@ -226,6 +237,7 @@ interface AppState {
   setChatEdgeTabShape: (shape: ChatEdgeTabShape) => void;
   setChatImageMode: (mode: ChatImageMode) => void;
   setChatImageRetention: (retention: ChatImageRetention) => void;
+  setSaveChatHistory: (enabled: boolean) => void;
   setPartyDisplayMode: (mode: PartyDisplayMode) => void;
   setPartySidebarOpen: (open: boolean) => void;
   setPartySidebarWidth: (width: number) => void;
@@ -253,6 +265,7 @@ interface AppState {
     hostOnlyRoom?: boolean,
     creatingRoom?: boolean,
   ) => void;
+  leaveParty: () => void;
   leaveRoom: () => void;
   setSelectedFile: (path: string | null, name: string | null) => void;
 }
@@ -341,6 +354,8 @@ const initialChatImageMode: ChatImageMode = (() => {
 })();
 const initialChatImageRetention: ChatImageRetention =
   readStorage("ep.chatImageRetention", "30m") === "session" ? "session" : "30m";
+const initialSaveChatHistory: boolean =
+  readStorage("ep.saveChatHistory.v1", "true") !== "false";
 const initialPartyDisplayMode: PartyDisplayMode =
   readStorage("ep.partyDisplayMode.v1", "popover") === "sidebar" ? "sidebar" : "popover";
 const initialPartySidebarWidth: number = (() => {
@@ -449,6 +464,7 @@ export const useAppStore = create<AppState>((set) => ({
   chatEdgeTabShape: initialChatEdgeTabShape,
   chatImageMode: initialChatImageMode,
   chatImageRetention: initialChatImageRetention,
+  saveChatHistory: initialSaveChatHistory,
   partyDisplayMode: initialPartyDisplayMode,
   partySidebarOpen: initialPartyDisplayMode === "sidebar",
   partySidebarWidth: initialPartySidebarWidth,
@@ -715,6 +731,11 @@ export const useAppStore = create<AppState>((set) => ({
     useChatStore.getState().syncImageRetention(chatImageRetention);
   },
 
+  setSaveChatHistory: (saveChatHistory) => {
+    writeStorage("ep.saveChatHistory.v1", String(saveChatHistory));
+    set({ saveChatHistory });
+  },
+
   setPartyDisplayMode: (partyDisplayMode) => {
     writeStorage("ep.partyDisplayMode.v1", partyDisplayMode);
     set({
@@ -857,8 +878,43 @@ export const useAppStore = create<AppState>((set) => ({
       };
     }),
 
-  leaveRoom: () => {
+  leaveParty: () => {
+    const voiceState = useVoiceStore.getState();
+    if (voiceState.joined || voiceState.joining) {
+      void voiceLeave().catch(() => undefined);
+    }
     clearReactions();
+    clearAllChatDeliveryTimers();
+    resetTypingThrottle();
+    resetSeenThrottle();
+    clearPartyChat();
+    useSyncStore.getState().reset();
+    const noteStore = useNotificationStore.getState();
+    noteStore.dismissByTagPrefix(NOT_READY_TAG_PREFIX);
+    noteStore.dismissByTagPrefix(PEER_LEFT_TAG_PREFIX);
+    noteStore.dismissByTag(LOCAL_DISCONNECT_TAG);
+    noteStore.dismissByTag(VOICE_HEALTH_NOTE_TAG);
+    noteStore.dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);
+    useSubtitleStore.getState().clearSharedSubtitles();
+    useVoiceStore.getState().resetSession();
+    usePollStore.getState().resetSession();
+    set({
+      roomCode: "",
+      hostOnlyRoom: false,
+      creatingRoom: false,
+      peerAvatars: {},
+    });
+  },
+
+  leaveRoom: () => {
+    const voiceState = useVoiceStore.getState();
+    if (voiceState.joined || voiceState.joining) {
+      void voiceLeave().catch(() => undefined);
+    }
+    clearReactions();
+    clearAllChatDeliveryTimers();
+    resetTypingThrottle();
+    resetSeenThrottle();
     clearPartyChat();
     usePlayerStore.getState().reset();
     useIntroStore.getState().resetForVideo(null);
@@ -867,6 +923,8 @@ export const useAppStore = create<AppState>((set) => ({
     noteStore.dismissByTagPrefix(NOT_READY_TAG_PREFIX);
     noteStore.dismissByTagPrefix(PEER_LEFT_TAG_PREFIX);
     noteStore.dismissByTag(LOCAL_DISCONNECT_TAG);
+    noteStore.dismissByTag(VOICE_HEALTH_NOTE_TAG);
+    noteStore.dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);
     useSubtitleStore.getState().clearLoadedTrack();
     useSubtitleStore.getState().clearSecondaryTrack();
     useSubtitleStore.getState().clearSharedSubtitles();
@@ -877,6 +935,7 @@ export const useAppStore = create<AppState>((set) => ({
     set({
       screen: "home",
       roomCode: "",
+      literalRoom: false,
       hostOnlyRoom: false,
       creatingRoom: false,
       peerAvatars: {},

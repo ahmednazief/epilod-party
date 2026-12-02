@@ -48,11 +48,6 @@ import {
   describeSyncEndpoint,
 } from "../lib/syncStatusDisplay";
 import {
-  LOCAL_DISCONNECT_TAG,
-  NOT_READY_TAG_PREFIX,
-  PEER_LEFT_TAG_PREFIX,
-} from "../lib/syncReady";
-import {
   applyTimelineTransform,
   captureSceneAnchor,
   captureSecondDriftAnchor,
@@ -66,9 +61,6 @@ import { sanitizeRoomCodeInput } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
-import { clearPartyChat } from "../store/useChatStore";
-import { clearReactions } from "../store/useReactionStore";
-import { useSubtitleStore } from "../store/useSubtitleStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
@@ -104,6 +96,7 @@ import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
 import { formatVoiceHotkey, type VoicePeerRosterDto } from "../lib/voice";
 import {
   getActiveVoiceSpeakerNames,
+  isCaptureHealthy,
   isLocalVoiceSpeaking,
   toggleVoiceSession,
 } from "../lib/voiceActions";
@@ -344,16 +337,16 @@ export const RoomPanel = memo(function RoomPanel({
   const prewarmedMidMovieRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open || roomCode) return;
+    if (roomCode) return;
     const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
     const key = `${ep}|${draftMidMovieCode}`;
     if (!ep || prewarmedMidMovieRef.current === key) return;
     prewarmedMidMovieRef.current = key;
     void syncPrewarm(ep, draftMidMovieCode);
-  }, [open, roomCode, serverEndpoint, draftMidMovieCode]);
+  }, [roomCode, serverEndpoint, draftMidMovieCode]);
 
   useEffect(() => {
-    if (!open || roomCode || literalRoom) return;
+    if (roomCode || literalRoom) return;
     const cleaned = joinCode.replace(/\D/g, "");
     if (cleaned.length !== 6) return;
     const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
@@ -364,7 +357,7 @@ export const RoomPanel = memo(function RoomPanel({
       void syncPrewarm(ep, cleaned);
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [open, roomCode, literalRoom, joinCode, serverEndpoint]);
+  }, [roomCode, literalRoom, joinCode, serverEndpoint]);
 
   useEffect(() => {
     let active = true;
@@ -380,10 +373,11 @@ export const RoomPanel = memo(function RoomPanel({
       unlisten?.();
     };
   }, []);
-  const voiceCaptureHealthy =
-    voiceStreamStatus !== "micBusy" &&
-    voiceStreamStatus !== "reconnecting" &&
-    voiceStreamStatus !== "permissionDenied";
+  const voiceCaptureHealthy = isCaptureHealthy(
+    voiceStreamStatus,
+    voiceStreamError,
+    voiceBtHfpDropped,
+  );
   const localSpeaking = isLocalVoiceSpeaking({
     joined: voiceJoined,
     muted: voiceMuted,
@@ -391,6 +385,8 @@ export const RoomPanel = memo(function RoomPanel({
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
   });
   const voiceControlsPresence = useAnimatedPresence(voiceEnabled && voiceJoined, 180);
 
@@ -718,17 +714,7 @@ export const RoomPanel = memo(function RoomPanel({
   };
 
   const handleLeaveParty = () => {
-    setHostOnlyRoom(false);
-    setRoomCode("");
-    useSyncStore.getState().reset();
-    useVoiceStore.getState().resetSession();
-    clearPartyChat();
-    clearReactions();
-    useSubtitleStore.getState().clearSharedSubtitles();
-    const noteStore = useNotificationStore.getState();
-    noteStore.dismissByTagPrefix(NOT_READY_TAG_PREFIX);
-    noteStore.dismissByTagPrefix(PEER_LEFT_TAG_PREFIX);
-    noteStore.dismissByTag(LOCAL_DISCONNECT_TAG);
+    useAppStore.getState().leaveParty();
     pushNote("info", "Left Watch Party — continuing solo playback.");
   };
 
@@ -1182,39 +1168,44 @@ export const RoomPanel = memo(function RoomPanel({
 
       {!roomCode ? (
         <div className="anim-tab-in flex flex-col gap-3.5 px-1 pb-0.5">
-          <div className="space-y-2">
-            <p className="text-[11.5px] text-secondary leading-relaxed">
-              Start a synced room while your video keeps playing, or paste a friend’s code to join.
-            </p>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={handleStartPartyMidMovie}
+              className="ep-glass-primary-pill ep-press w-full h-9.5 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white cursor-pointer"
+            >
+              <PartyCreateIcon size={15} className="shrink-0" />
+              <span>Create Room</span>
+            </button>
             <button
               type="button"
               role="switch"
               aria-checked={hostOnlyMidMovie}
               onClick={() => setHostOnlyMidMovie((prev) => !prev)}
-              className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl bg-white/[0.045] hover:bg-white/[0.08] text-left cursor-pointer"
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl text-left cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5 min-w-0">
-                <PartyHostIcon size={13} className="shrink-0" />
-                <span className="text-[11.5px] font-medium text-primary truncate">
+                <PartyHostIcon size={12} className="shrink-0 text-secondary" />
+                <span className="text-[11.5px] text-secondary truncate">
                   Only host can control
                 </span>
               </span>
               <GlassSwitchTrack checked={hostOnlyMidMovie} size="sm" />
             </button>
-            <button
-              type="button"
-              onClick={handleStartPartyMidMovie}
-              className="ep-glass-primary-pill ep-press w-full h-9 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white cursor-pointer"
-            >
-              <PartyCreateIcon size={16} className="shrink-0" />
-              <span>Start Watch Party</span>
-            </button>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] font-medium text-secondary">
-                {literalRoom ? "Join Syncplay room" : "Join with 6-digit code"}
+              <span
+                className={`text-[11.5px] font-medium ${
+                  verifyingJoin ? "text-ok" : "text-secondary"
+                }`}
+              >
+                {verifyingJoin
+                  ? "Joining…"
+                  : literalRoom
+                    ? "Join Syncplay room"
+                    : "Join with code"}
               </span>
               {!literalRoom && (
                 <button
@@ -1222,7 +1213,7 @@ export const RoomPanel = memo(function RoomPanel({
                   onClick={() => void handlePasteMidMovie()}
                   className="ep-bar-icon-btn h-6.5 px-2 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                 >
-                  <PartyPasteIcon size={13} className="shrink-0" />
+                  <PartyPasteIcon size={12} className="shrink-0" />
                   <span>Paste</span>
                 </button>
               )}
@@ -1235,7 +1226,7 @@ export const RoomPanel = memo(function RoomPanel({
                   name="roomPanelJoinName"
                   type="text"
                   value={joinCode}
-                  placeholder="Exact room name…"
+                  placeholder="Room name…"
                   aria-label="Room Name"
                   onChange={(e) => setJoinCode(sanitizeRoomCodeInput(e.target.value, true))}
                   className="ep-glass-input flex-1 h-8.5 px-3 rounded-xl text-xs num tracking-wide text-primary placeholder:tracking-normal placeholder:text-muted focus:outline-none min-w-0"
@@ -1245,18 +1236,13 @@ export const RoomPanel = memo(function RoomPanel({
                 </Button>
               </form>
             ) : (
-              <div className="space-y-1.5">
-                <OtpCodeInput
-                  compact
-                  value={joinCode}
-                  verifying={verifyingJoin}
-                  onChange={setJoinCode}
-                  onComplete={handleAutoVerifyOtp}
-                />
-                <div className={`text-[10.5px] ${verifyingJoin ? "text-ok font-medium" : "text-muted"}`}>
-                  {verifyingJoin ? "Joining room…" : "Connects automatically once all 6 digits are entered"}
-                </div>
-              </div>
+              <OtpCodeInput
+                compact
+                value={joinCode}
+                verifying={verifyingJoin}
+                onChange={setJoinCode}
+                onComplete={handleAutoVerifyOtp}
+              />
             )}
           </div>
         </div>

@@ -525,36 +525,6 @@ export function AvatarCustomizerStudio({
 
         {activeTab === "hair" && (
           <div className="space-y-2.5">
-            {recipe.headwear !== 0 && (
-              <div className="ep-glass-well rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-secondary truncate">
-                  Wearing{" "}
-                  <span className="text-white font-medium">
-                    {HEADWEAR_OPTIONS[recipe.headwear]?.label ?? "Headwear"}
-                  </span>
-                </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab("extras");
-                      setExtrasSubTab("headwear");
-                    }}
-                    className="ep-glass-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
-                  >
-                    Change
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateField("headwear", 0)}
-                    className="ep-glass-pill-active ep-press h-6 px-2 rounded-full text-[10px] font-semibold text-white cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            )}
-
             <ColorSwatchStrip
               label={hairFilter === "hijab" || isHijab ? "Hijab Color" : "Hair Color"}
               colors={hairFilter === "hijab" || isHijab ? HIJAB_COLORS : HAIR_COLORS}
@@ -674,33 +644,6 @@ export function AvatarCustomizerStudio({
 
         {activeTab === "eyes" && (
           <div className="space-y-2.5">
-            {recipe.eyewear !== 0 && (
-              <div className="ep-glass-well rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-secondary truncate">
-                  Wearing{" "}
-                  <span className="text-white font-medium">
-                    {EYEWEAR_OPTIONS[recipe.eyewear]?.label ?? "Glasses"}
-                  </span>
-                </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("glasses")}
-                    className="ep-glass-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
-                  >
-                    Change
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateField("eyewear", 0)}
-                    className="ep-glass-pill-active ep-press h-6 px-2 rounded-full text-[10px] font-semibold text-white cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            )}
-
             <SegmentedTabs
               ariaLabel="Eyes sub-category"
               size="sm"
@@ -920,11 +863,6 @@ export function AvatarCustomizerStudio({
                     );
                   })}
                 </div>
-                {isHijab && (
-                  <p className="text-[10.5px] text-secondary/80 text-center pt-0.5">
-                    Caps &amp; beanies are locked while wearing Hijab — clips, crowns &amp; headsets stay unlocked.
-                  </p>
-                )}
               </>
             ) : (
               <div className={`grid grid-cols-4 ${gridGapClass}`}>

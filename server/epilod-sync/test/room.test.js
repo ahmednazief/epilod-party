@@ -323,6 +323,42 @@ describe("RoomDO baseline & hardening", () => {
     }
     const extra = await connect(room);
     expect(extra.status).toBe(409);
+
+    // Reconnecting member with matching clientId can reclaim their slot even at 16/16 capacity
+    const reconnRes = await SELF.fetch(
+      `https://epilod-sync.test/ws?v=1&room=${encodeURIComponent(room)}&reconn=1`,
+      { headers: { Upgrade: "websocket", "CF-Connecting-IP": "198.51.100.42" } }
+    );
+    expect(reconnRes.status).toBe(101);
+    const reconnSock = reconnRes.webSocket;
+    reconnSock.accept();
+    const reconnQueue = [];
+    reconnSock.addEventListener("message", (ev) => {
+      try {
+        reconnQueue.push(JSON.parse(ev.data));
+      } catch {}
+    });
+    // Fake clientId on a full room is still rejected in handleHello with ROOM_FULL
+    reconnSock.send(
+      JSON.stringify({
+        type: "hello",
+        username: "Intruder",
+        clientId: "ffff0000000000000000000000009999",
+      })
+    );
+    const errMsg = await new Promise((resolve, reject) => {
+      const start = Date.now();
+      const poll = () => {
+        const idx = reconnQueue.findIndex((m) => m.type === "error");
+        if (idx !== -1) return resolve(reconnQueue.splice(idx, 1)[0]);
+        if (Date.now() - start > 2000) return reject(new Error("Timed out waiting for ROOM_FULL"));
+        setTimeout(poll, 10);
+      };
+      poll();
+    });
+    expect(errMsg.code).toBe("ROOM_FULL");
+    reconnSock.close();
+
     for (const c of clients) c.close();
   });
 
@@ -512,8 +548,67 @@ describe("RoomDO baseline & hardening", () => {
     expect(w2Reconn.username).toBe("Viewer (2)");
     expect(w2Reconn.participants.map((p) => p.username).sort()).toEqual(["Viewer", "Viewer (2)"]);
 
+    // When Viewer (2) legitimately leaves while Viewer remains, Viewer receives peerLeft for Viewer (2)
+    v2Reconnected.close();
+    const leftMsg = await v1.nextMsg("peerLeft");
+    expect(leftMsg.username).toBe("Viewer (2)");
+
     v1.close();
     v2.close();
-    v2Reconnected.close();
+  });
+
+  it("preserves newlines, ZWNJ, and ZWJ emojis in chat/reactions while stripping control/bidi chars", async () => {
+    const room = `test-unicode-${Math.random().toString(36).slice(2)}`;
+    const a = await connect(room);
+    await hello(a, { username: "Alice", claimEmpty: true });
+    const b = await connect(room);
+    await hello(b, { username: "Bob" });
+
+    a.send({
+      type: "chat",
+      id: "m1",
+      text: "line1\nline2\u202E\u200F ❤️‍🔥 👨‍👩‍👧‍👦 می\u200Cخواهم",
+      avatarId: "luna",
+    });
+    const chatMsg = await b.nextMsg("chat");
+    expect(chatMsg.text).toBe("line1\nline2 ❤️‍🔥 👨‍👩‍👧‍👦 می\u200Cخواهم");
+
+    a.send({ type: "chatReact", targetMsgId: "m1", emoji: "❤️‍🔥" });
+    const reactMsg = await b.nextMsg("chatReact");
+    expect(reactMsg.emoji).toBe("❤️‍🔥");
+
+    a.send({ type: "reaction", emoji: "🤦‍♂️", avatarId: "luna", count: 1 });
+    const burstMsg = await b.nextMsg("reaction");
+    expect(burstMsg.emoji).toBe("🤦‍♂️");
+
+    a.close();
+    b.close();
+  });
+
+  it("revokes admin when an admin disconnects so a new joiner with the same name cannot inherit admin", async () => {
+    const room = `test-admin-leave-${Math.random().toString(36).slice(2)}`;
+    const host = await connect(room);
+    await hello(host, { username: "Alice", hostOnly: true, claimEmpty: true });
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+
+    host.send({ type: "setAdmin", username: "Bob", grant: true });
+    await host.nextMsg("roomControl");
+    const bobRc = await bob.nextMsg("roomControl");
+    expect(bobRc.roomControl.localIsAdmin).toBe(true);
+
+    // Bob disconnects cleanly
+    bob.close();
+    await host.nextMsg("peerLeft");
+    await host.nextMsg("participants");
+
+    // Different user joins with Bob's name
+    const newBob = await connect(room);
+    const wNewBob = await hello(newBob, { username: "Bob" });
+    expect(wNewBob.roomControl.localIsAdmin).toBe(false);
+    expect(wNewBob.roomControl.adminUsernames).not.toContain("Bob");
+
+    host.close();
+    newBob.close();
   });
 });

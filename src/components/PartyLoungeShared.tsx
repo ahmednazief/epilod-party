@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { formatParticipantMatchBadge } from "../lib/fileMismatch";
-import type { Participant, RoomControlState } from "../lib/syncplay";
+import type { Participant } from "../lib/syncplay";
 import { computeParticipantDrift } from "../lib/syncHealth";
 import type { ControllerLockState } from "../lib/syncController";
 import { formatSignedOffset, isIdentityTransform } from "../lib/sourceAlignment";
@@ -11,12 +11,7 @@ import type { VoicePeerRosterDto } from "../lib/voice";
 import { useAppStore } from "../store/useAppStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
-import { useVoiceStore } from "../store/useVoiceStore";
-
-export interface PeerVolumeOverride {
-  volume: number;
-  muted: boolean;
-}
+import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 import { formatClock } from "./TransportBar";
 import { AppMicIcon, AppSpeakerVolumeIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
@@ -27,8 +22,10 @@ import {
   PartyFpsMatchIcon,
   PartyHostIcon,
   PartyMismatchIcon,
+  PartySignalIcon,
   PartyViewersIcon,
   PlayerReadyIcon,
+  type PartySignalTier,
 } from "./ui/PlayerIcons";
 import { PresenceAvatar, type PresenceStatus } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
@@ -50,6 +47,56 @@ export function voiceTransportLabel(transport: string | undefined): string {
     default:
       return "Direct P2P";
   }
+}
+
+export interface PeerPingInfo {
+  rttMs: number | null;
+  lossPct: number;
+  tier: PartySignalTier;
+  isPoor: boolean;
+  label: string;
+  detail: string;
+}
+
+export function resolvePeerPingInfo(
+  voiceEntry: VoicePeerRosterDto | null,
+  p2pPeer: { rttMs?: number | null; transport?: string } | null,
+): PeerPingInfo {
+  const rawRtt = voiceEntry?.rttMs ?? p2pPeer?.rttMs ?? null;
+  const rttMs =
+    typeof rawRtt === "number" && Number.isFinite(rawRtt) && rawRtt >= 0
+      ? Math.round(rawRtt)
+      : null;
+  const lossPct =
+    typeof voiceEntry?.lossPct === "number" && Number.isFinite(voiceEntry.lossPct)
+      ? Math.max(0, voiceEntry.lossPct)
+      : 0;
+
+  let tier: PartySignalTier = "unknown";
+  if (rttMs !== null) {
+    if (rttMs >= 180 || lossPct >= 5) {
+      tier = "poor";
+    } else if (rttMs >= 90 || lossPct >= 2) {
+      tier = "fair";
+    } else {
+      tier = "good";
+    }
+  }
+
+  const isPoor = tier === "poor";
+  const label = rttMs !== null ? `${rttMs} ms` : "No signal";
+  let detail = "Measuring connection...";
+  if (rttMs !== null) {
+    if (tier === "poor") {
+      detail = lossPct >= 1 ? `High ping · ${lossPct.toFixed(0)}% loss` : "High ping";
+    } else if (tier === "fair") {
+      detail = lossPct >= 1 ? `Fair · ${lossPct.toFixed(0)}% loss` : "Fair connection";
+    } else {
+      detail = lossPct >= 1 ? `Good · ${lossPct.toFixed(0)}% loss` : "Low latency";
+    }
+  }
+
+  return { rttMs, lossPct, tier, isPoor, label, detail };
 }
 
 export const ParticipantDriftBadge = memo(function ParticipantDriftBadge({
@@ -175,7 +222,7 @@ export interface MemberMetaInput {
   localSpeaking: boolean;
   voiceRoster: VoicePeerRosterDto[];
   voiceSpeakingPeers: string[];
-  voicePeerOverrides: Record<string, PeerVolumeOverride>;
+  voicePeerOverrides: Record<string, PeerVoiceOverride>;
 }
 
 export interface MemberMetaResult {
@@ -189,7 +236,7 @@ export interface MemberMetaResult {
   voiceEntry: VoicePeerRosterDto | null;
   peerInVoice: boolean;
   peerSpeaking: boolean;
-  peerVolOv: PeerVolumeOverride;
+  peerVolOv: PeerVoiceOverride;
   peerLocallyMuted: boolean;
   hasMemberActions: boolean;
 }
@@ -390,6 +437,7 @@ export function MemberActionMenuPortal({
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
+  const p2pStatus = useSyncStore((s) => s.p2pStatus);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -479,6 +527,10 @@ export function MemberActionMenuPortal({
   const hasSelfReadyAction = Boolean(menuMeta.isSelf && onToggleReady);
   const hasPeerVoiceAction = Boolean(!menuMeta.isSelf && menuMeta.peerInVoice);
   const hasQuickFpsAction = Boolean(menuMeta.canQuickFixFps && menuPeer.suggestedFpsScale);
+  const p2pPeer = !menuMeta.isSelf
+    ? p2pStatus?.peers.find((pp) => pp.username.trim().toLowerCase() === menuMeta.peerKey) ?? null
+    : null;
+  const pingInfo = resolvePeerPingInfo(menuMeta.voiceEntry, p2pPeer);
 
   if (typeof document === "undefined") return null;
 
@@ -520,7 +572,10 @@ export function MemberActionMenuPortal({
 
         <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5">
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate">
+            <span
+              title={menuPeer.username}
+              className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate"
+            >
               {menuPeer.username}
             </span>
             <span
@@ -575,6 +630,28 @@ export function MemberActionMenuPortal({
             {matchBadge.text}
           </span>
         </div>
+
+        {!menuMeta.isSelf && pingInfo.rttMs !== null && (
+          <div className="w-full h-[30px] px-3 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium leading-none min-w-0">
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                <PartySignalIcon tier={pingInfo.tier} size={13} />
+              </span>
+              <span
+                className={`num ${
+                  pingInfo.tier === "poor"
+                    ? "text-bad"
+                    : pingInfo.tier === "fair"
+                      ? "text-warn"
+                      : "text-ok"
+                }`}
+              >
+                {pingInfo.label}
+              </span>
+            </span>
+            <span className="text-[10.5px] text-white/55 truncate">{pingInfo.detail}</span>
+          </div>
+        )}
 
         {hasSelfReadyAction && onToggleReady && (
           <button
@@ -735,20 +812,12 @@ export function resolveMemberAvatarStatus(opts: {
   return "none";
 }
 
-export function resolveHostPeerPosition(
-  participants: Participant[],
-  roomControl: RoomControlState,
-): number | null {
-  const hostPeer = roomControl.hostUsername
-    ? participants.find(
-        (hp) =>
-          hp.username.trim().toLowerCase() === roomControl.hostUsername?.trim().toLowerCase(),
-      )
-    : undefined;
-  return hostPeer && hostPeer.position > 0 ? hostPeer.position : null;
+export function clearAvatarHopSpots(): void {
+  avatarZoneSpots.clear();
+  liveAvatarRefs.clear();
 }
 
-export type AvatarHopZone = "voice" | "watching";
+export type AvatarHopZone = "voice" | "watching" | "stage";
 
 interface RecordedAvatarSpot {
   zone: AvatarHopZone;
@@ -760,9 +829,10 @@ interface RecordedAvatarSpot {
 }
 
 const avatarZoneSpots = new Map<string, RecordedAvatarSpot>();
+const liveAvatarRefs = new Map<string, { zone: AvatarHopZone; el: HTMLSpanElement }>();
 
 /**
- * Tracks an avatar's last screen position per zone ("voice" vs "watching") and plays
+ * Tracks an avatar's last screen position per zone ("voice" vs "watching" vs "stage") and plays
  * a 60fps parabolic FLIP hop via a fixed portal clone whenever a member moves between zones.
  */
 export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
@@ -775,8 +845,32 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
     const toRect = el.getBoundingClientRect();
     if (toRect.width <= 0 || toRect.height <= 0) return;
 
-    const prev = avatarZoneSpots.get(peerKey);
     const now = performance.now();
+    let prev: RecordedAvatarSpot | undefined;
+    for (const live of liveAvatarRefs.values()) {
+      if (live.zone === zone || !live.el.isConnected) continue;
+      // Match same peerKey prefix stored under `<zone>:<peerKey>`
+      if (live.el.dataset.hopPeer !== peerKey) continue;
+      const lr = live.el.getBoundingClientRect();
+      if (lr.width > 0 && lr.height > 0) {
+        prev = {
+          zone: live.zone,
+          left: lr.left,
+          top: lr.top,
+          width: lr.width,
+          height: lr.height,
+          ts: now,
+        };
+        break;
+      }
+    }
+    if (!prev) {
+      prev = avatarZoneSpots.get(peerKey);
+    }
+
+    el.dataset.hopPeer = peerKey;
+    const regKey = `${zone}:${peerKey}`;
+    liveAvatarRefs.set(regKey, { zone, el });
 
     avatarZoneSpots.set(peerKey, {
       zone,
@@ -813,14 +907,16 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
       const fromCy = prev.top + prev.height / 2;
       const initToCx = toRect.left + toRect.width / 2;
       const initToCy = toRect.top + toRect.height / 2;
+      const isStageHop = prev.zone === "stage" || zone === "stage";
 
       if (Math.abs(fromCx - initToCx) > 4 || Math.abs(fromCy - initToCy) > 4) {
-        const fromScale = Math.max(0.55, Math.min(1.6, prev.width / toRect.width));
+        const fromScale = Math.max(0.4, Math.min(2.2, prev.width / toRect.width));
         const clone = el.cloneNode(true) as HTMLElement;
         clone.querySelectorAll<HTMLElement>("*").forEach((node) => {
           node.style.animation = "none";
         });
         clone.style.animation = "none";
+        clone.style.opacity = "1";
         clone.style.position = "fixed";
         clone.style.left = "0px";
         clone.style.top = "0px";
@@ -828,7 +924,7 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
         clone.style.height = `${toRect.height}px`;
         clone.style.margin = "0";
         clone.style.pointerEvents = "none";
-        clone.style.zIndex = "85";
+        clone.style.zIndex = isStageHop ? "95" : "85";
         clone.style.transformOrigin = "center center";
         clone.style.willChange = "transform";
         document.body.appendChild(clone);
@@ -836,9 +932,14 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
 
         el.style.opacity = "0";
 
-        const durationMs = 360;
+        const durationMs = isStageHop ? 460 : 360;
         const startMs = performance.now();
-        const arcLift = zone === "voice" ? 13 : 10;
+        const dist = Math.hypot(initToCx - fromCx, initToCy - fromCy);
+        const arcLift = isStageHop
+          ? Math.min(72, Math.max(28, dist * 0.14))
+          : zone === "voice"
+            ? 13
+            : 10;
 
         const tick = (frameNow: number) => {
           const curRect = el.getBoundingClientRect();
@@ -847,16 +948,26 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
             return;
           }
           const t = Math.min(1, (frameNow - startMs) / durationMs);
-          const ease = 1 - Math.pow(1 - t, 3);
+          const cubicOut = 1 - Math.pow(1 - t, 3);
+          const ease = isStageHop
+            ? cubicOut + Math.sin(t * Math.PI * 1.15) * (1 - t) * 0.06
+            : cubicOut;
           const toCx = curRect.left + curRect.width / 2;
           const toCy = curRect.top + curRect.height / 2;
+          const mid = Math.sin(t * Math.PI);
           const cx = fromCx + (toCx - fromCx) * ease;
-          const cy = fromCy + (toCy - fromCy) * ease - Math.sin(t * Math.PI) * arcLift;
+          const cy = fromCy + (toCy - fromCy) * ease - mid * arcLift;
           const scale = fromScale + (1 - fromScale) * ease;
+          const stretch = isStageHop ? mid * 0.11 : 0;
+          const scaleX = scale * (1 + stretch);
+          const scaleY = scale * (1 - stretch * 0.72);
+          const tiltDeg = isStageHop ? Math.sign(toCx - fromCx || 1) * mid * 7.5 : 0;
           const tx = cx - curRect.width / 2;
           const ty = cy - curRect.height / 2;
 
-          clone.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+          clone.style.transform = isStageHop
+            ? `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`
+            : `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
 
           if (t < 1) {
             rafId = window.requestAnimationFrame(tick);
@@ -871,6 +982,9 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
 
     return () => {
       cleanup();
+      if (liveAvatarRefs.get(regKey)?.el === el) {
+        liveAvatarRefs.delete(regKey);
+      }
       const latest = el.getBoundingClientRect();
       if (latest.width > 0 && latest.height > 0) {
         avatarZoneSpots.set(peerKey, {

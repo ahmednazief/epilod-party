@@ -298,13 +298,13 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   );
   assert.match(
     watchRoomSrc,
-    /if \(!useAppStore\.getState\(\)\.roomCode\) \{\s*usePlayerStore\.getState\(\)\.setPaused\(false\);\s*await mpvSetPause\(false\);/,
+    /if \(!appNow\.roomCode\) \{\s*const shouldAutoPlaySolo = trigger === "autoNext";\s*usePlayerStore\.getState\(\)\.setPaused\(!shouldAutoPlaySolo\);\s*await mpvSetPause\(!shouldAutoPlaySolo\);/,
   );
 
   // Party mode also auto-plays when not locked and no peer file is active, and room transitions keep mpv alive
   assert.match(
     watchRoomSrc,
-    /if \(!lockNow\.lockedForLocalUser && otherPeersWithFile\.length === 0\) \{\s*usePlayerStore\.getState\(\)\.setPaused\(false\);\s*await mpvSetPause\(false\);[\s\S]*?syncUserPlay\(0\)/,
+    /if \(!lockNow\.lockedForLocalUser && otherPeersWithFile\.length === 0\) \{\s*if \(trigger === "autoNext"\) \{\s*usePlayerStore\.getState\(\)\.setPaused\(false\);\s*await mpvSetPause\(false\);[\s\S]*?syncUserPlay\(0\)/,
   );
   const roomEffectBlock =
     watchRoomSrc.match(/useEffect\(\(\) => \{\s*const timer = roomCode[\s\S]*?\}, \[roomCode\]\);/)?.[0] ??

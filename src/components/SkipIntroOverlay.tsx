@@ -197,8 +197,8 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           {shouldAutoSkip && (
             <span
               aria-hidden="true"
-              className="ep-intro-countdown-fill absolute inset-y-0 left-0 pointer-events-none origin-left"
-              style={{ width: `${Math.round(autoProgress * 100)}%` }}
+              className="ep-intro-countdown-fill absolute inset-0 pointer-events-none origin-left"
+              style={{ transform: `scaleX(${autoProgress})` }}
             />
           )}
           <span className="relative z-[1] flex items-center gap-2">

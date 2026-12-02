@@ -130,3 +130,49 @@ test("buildContinueWatchingItems combines series resume progress and standalone 
   assert.equal(items[1].badgeText, "Resume S01E03");
   assert.equal(items[1].timeLeftLabel, "30m left");
 });
+
+test("buildContinueWatchingItems preserves linkedRoom when collapsing multi-season folders", async () => {
+  const mod = await loadBundle();
+  const s1Folder = "D:\\Shows\\Severance\\Season 1";
+  const s2Folder = "D:\\Shows\\Severance\\Season 2";
+  const s1Key = mod.buildSeriesKey(s1Folder);
+  const s2Key = mod.buildSeriesKey(s2Folder);
+
+  const items = mod.buildContinueWatchingItems(
+    {
+      [s1Key]: {
+        seriesKey: s1Key,
+        folderPath: s1Folder,
+        folderName: "Season 1",
+        lastEpisodeKey: "S01E09",
+        watchedKeys: ["S01E01"],
+        updatedAt: 1000,
+      },
+      [s2Key]: {
+        seriesKey: s2Key,
+        folderPath: s2Folder,
+        folderName: "Season 2",
+        lastEpisodeKey: "S02E01",
+        watchedKeys: [],
+        updatedAt: 2000,
+      },
+    },
+    {},
+    [
+      {
+        id: "wss://sync.epilod.app::482915::0",
+        roomName: "482915",
+        serverHost: "wss://sync.epilod.app",
+        literalRoom: false,
+        hasPassword: false,
+        seriesKey: s1Key,
+        lastJoinedAt: 1500,
+        pinned: false,
+      },
+    ],
+    4,
+  );
+
+  assert.equal(items.length, 1);
+  assert.equal(items[0].linkedRoom?.roomName, "482915");
+});

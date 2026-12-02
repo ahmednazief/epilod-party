@@ -60,7 +60,7 @@ pub struct P2pAutoAlignment {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P2pPeerStatusDto {
     pub username: String,
@@ -70,14 +70,14 @@ pub struct P2pPeerStatusDto {
     pub summary: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct P2pStatusPayload {
     pub nat_mode: String,
     pub peers: Vec<P2pPeerStatusDto>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoicePeerRosterDto {
     pub username: String,
@@ -140,6 +140,9 @@ pub struct VoiceTransportHandle {
     pub allow_relay_for_others: AtomicBool,
     pub allow_relayed_voice: AtomicBool,
     pub local_loss_pct_x10: AtomicU16,
+    pub max_voice_loss_x10: AtomicU16,
+    pub max_voice_rtt_ms: AtomicU32,
+    pub roster_gen: AtomicU64,
     pub last_voice_tx_rx_ms: AtomicU64,
     pub udp_would_block_events: AtomicU32,
     pub rx_rate_limited_drops: AtomicU64,
@@ -176,6 +179,9 @@ impl VoiceTransportHandle {
             allow_relay_for_others: AtomicBool::new(true),
             allow_relayed_voice: AtomicBool::new(true),
             local_loss_pct_x10: AtomicU16::new(0),
+            max_voice_loss_x10: AtomicU16::new(0),
+            max_voice_rtt_ms: AtomicU32::new(0),
+            roster_gen: AtomicU64::new(0),
             last_voice_tx_rx_ms: AtomicU64::new(0),
             udp_would_block_events: AtomicU32::new(0),
             rx_rate_limited_drops: AtomicU64::new(0),
@@ -1279,7 +1285,7 @@ fn compute_relay_stream_cap(est_upload_kbps: u32, on_battery: bool) -> usize {
         return if est_upload_kbps >= 1500 { 2 } else { 1 };
     }
     if est_upload_kbps >= 2000 {
-        4
+        8
     } else if est_upload_kbps >= 900 {
         3
     } else if est_upload_kbps >= 450 || est_upload_kbps == 0 {
@@ -1598,23 +1604,31 @@ fn rebuild_voice_routing(
                 break;
             }
             let mut forwards = Vec::new();
-            for blocked in &orig_peer.voice_blocked_peers {
-                let target_key = blocked.to_ascii_lowercase();
-                if target_key == *orig_key || target_key == local_username.to_ascii_lowercase() {
+            for (target_key, target_peer) in peers.iter() {
+                if target_key == orig_key || target_key == &local_username.to_ascii_lowercase() {
                     continue;
                 }
-                if let Some(target_peer) = peers.get(&target_key) {
-                    if is_direct_peer(target_peer)
-                        && target_peer.voice_in_call
-                        && !target_peer.voice_deafened
-                        && target_peer.voice_allow_relayed_voice
-                    {
-                        if let Some(t_addr) = target_peer.active_addr {
-                            forwards.push(VoiceRelayForward {
-                                target_addr: t_addr,
-                                target_tx: Arc::clone(&target_peer.voice_tx),
-                            });
-                        }
+                let orig_blocks_target = orig_peer
+                    .voice_blocked_peers
+                    .iter()
+                    .any(|b| b == target_key);
+                let target_blocks_orig = target_peer
+                    .voice_blocked_peers
+                    .iter()
+                    .any(|b| b == orig_key);
+                if !(orig_blocks_target || target_blocks_orig) {
+                    continue;
+                }
+                if is_direct_peer(target_peer)
+                    && target_peer.voice_in_call
+                    && !target_peer.voice_deafened
+                    && target_peer.voice_allow_relayed_voice
+                {
+                    if let Some(t_addr) = target_peer.active_addr {
+                        forwards.push(VoiceRelayForward {
+                            target_addr: t_addr,
+                            target_tx: Arc::clone(&target_peer.voice_tx),
+                        });
                     }
                 }
             }
@@ -1628,21 +1642,63 @@ fn rebuild_voice_routing(
         .store(relay_routes.len().min(255) as u8, Ordering::Relaxed);
 
     roster.sort_by_key(|a| a.username.to_lowercase());
-    {
+    let max_loss_x10 = roster
+        .iter()
+        .filter(|r| r.in_voice)
+        .map(|r| (r.loss_pct * 10.0).round().clamp(0.0, 1000.0) as u16)
+        .max()
+        .unwrap_or(0);
+    let max_rtt_ms = roster
+        .iter()
+        .filter(|r| r.in_voice)
+        .filter_map(|r| r.rtt_ms)
+        .max()
+        .unwrap_or(0);
+    voice_handle
+        .max_voice_loss_x10
+        .store(max_loss_x10, Ordering::Relaxed);
+    voice_handle
+        .max_voice_rtt_ms
+        .store(max_rtt_ms, Ordering::Relaxed);
+
+    let targets_changed = {
+        let r = voice_handle
+            .tx_targets
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        r.len() != tx_targets.len()
+            || r.iter().zip(tx_targets.iter()).any(|(a, b)| {
+                a.peer_key != b.peer_key
+                    || a.addr != b.addr
+                    || !Arc::ptr_eq(&a.tx_crypto, &b.tx_crypto)
+            })
+    };
+    if targets_changed {
         let mut w = voice_handle
             .tx_targets
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *w = tx_targets;
     }
-    {
-        let mut r = voice_handle
+
+    let roster_changed = {
+        let r = voice_handle
             .latest_roster
-            .write()
+            .read()
             .unwrap_or_else(|e| e.into_inner());
-        *r = roster.clone();
+        *r != roster
+    };
+    if roster_changed {
+        {
+            let mut r = voice_handle
+                .latest_roster
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *r = roster.clone();
+        }
+        voice_handle.roster_gen.fetch_add(1, Ordering::Relaxed);
+        emit_opt(app, "voice://roster", roster);
     }
-    emit_opt(app, "voice://roster", roster);
     vid_changed
 }
 
@@ -3640,7 +3696,12 @@ async fn run_p2p_actor(
                                     }
                                 }
                             }
-                            if peer.last_keepalive_at.elapsed() >= Duration::from_secs(3) {
+                            let keepalive_interval = if voice_active || peer.voice_in_call {
+                                Duration::from_secs(1)
+                            } else {
+                                Duration::from_secs(3)
+                            };
+                            if peer.last_keepalive_at.elapsed() >= keepalive_interval {
                                 peer.last_keepalive_at = Instant::now();
                                 let ping_ts = now_ms;
                                 peer.pending_pings.insert(ping_ts, Instant::now());
@@ -3806,7 +3867,11 @@ async fn run_p2p_actor(
                         }
                     }
                 }
-                if voice_active && last_voice_broadcast_at.elapsed() >= Duration::from_secs(4) {
+                if voice_active
+                    && (last_voice_broadcast_at.elapsed() >= Duration::from_secs(4)
+                        || (status_dirty
+                            && last_voice_broadcast_at.elapsed() >= Duration::from_millis(500)))
+                {
                     last_voice_broadcast_at = Instant::now();
                     broadcast_local_voice_state(
                         &local_username,
@@ -3874,9 +3939,14 @@ async fn run_p2p_actor(
                     );
                     voice_handle.est_upload_kbps.store(est, Ordering::Relaxed);
                 }
-                if last_voice_eval_at.elapsed() >= Duration::from_secs(10) {
+                let voice_eval_interval = if voice_active || any_peer_in_voice {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_secs(3)
+                };
+                if last_voice_eval_at.elapsed() >= voice_eval_interval {
                     last_voice_eval_at = Instant::now();
-                    if voice_active || any_peer_in_voice {
+                    if !peers.is_empty() || voice_active || any_peer_in_voice {
                         status_dirty = true;
                     }
                 }
@@ -4051,6 +4121,7 @@ async fn forward_chat_relay(
     };
     let pace_for_voice = payload.len() > P2P_CHUNK_PAYLOAD_BYTES * 8;
     let now_ms = epoch_ms(start_instant);
+    let mut unavailable: Vec<String> = Vec::new();
     for raw_target in relay_targets.into_iter().take(16) {
         let target_key = raw_target.to_ascii_lowercase();
         if target_key == peer_key
@@ -4059,13 +4130,14 @@ async fn forward_chat_relay(
         {
             continue;
         }
+        let mut forwarded = false;
         if let Some(target_peer) = peers.get_mut(&target_key) {
             if matches!(
                 target_peer.state,
                 LinkTransportState::DirectLan | LinkTransportState::DirectWan
             ) && target_peer.active_addr.is_some()
             {
-                let _ = send_reliable_payload_paced(
+                if send_reliable_payload_paced(
                     target_peer,
                     &payload,
                     sock_v4,
@@ -4073,8 +4145,22 @@ async fn forward_chat_relay(
                     now_ms,
                     pace_for_voice,
                 )
-                .await;
+                .await
+                {
+                    forwarded = true;
+                }
             }
+        }
+        if !forwarded {
+            unavailable.push(target_key);
+        }
+    }
+    if !unavailable.is_empty() {
+        if let Some(origin_peer) = peers.get_mut(peer_key) {
+            let nack = P2pDatagramMessage::RelayUnavailable {
+                targets: unavailable,
+            };
+            let _ = send_datagram_message(origin_peer, &nack, sock_v4, sock_v6).await;
         }
     }
 }
@@ -4989,16 +5075,49 @@ async fn handle_peer_app_msg(
     }
 
     if matches!(msg, P2pAppMessage::VoiceRosterRequest) {
+        let now_ms = epoch_ms(start_instant);
         broadcast_local_voice_state(
             local_username,
             peers,
             voice_handle,
             sock_v4,
             sock_v6,
-            epoch_ms(start_instant),
+            now_ms,
             Some(peer_key),
         )
         .await;
+        // Also share known active voice peers with the requester so 1-hop relayed peers
+        // learn each other's voice_id/epoch immediately without waiting for periodic refresh.
+        let known_voice_msgs: Vec<Vec<u8>> = peers
+            .iter()
+            .filter(|(k, p)| *k != peer_key && p.voice_in_call && p.voice_id > 0)
+            .filter_map(|(_, p)| {
+                serde_json::to_vec(&P2pAppMessage::VoiceState {
+                    username: p.username.clone(),
+                    voice_id: p.voice_id,
+                    epoch: p.voice_epoch,
+                    in_voice: p.voice_in_call,
+                    muted: p.voice_muted,
+                    deafened: p.voice_deafened,
+                    loss_pct_x10: (p.voice_loss_pct * 10.0).round().clamp(0.0, 1000.0) as u16,
+                    allow_relay_for_others: p.voice_allow_relay_for_others,
+                    allow_relayed_voice: p.voice_allow_relayed_voice,
+                    voice_gen: p.voice_gen,
+                    on_battery: p.voice_on_battery,
+                    est_upload_kbps: p.voice_est_upload_kbps,
+                    relay_cap: p.voice_relay_cap,
+                    blocked_voice_peers: p.voice_blocked_peers.clone(),
+                    relay_targets: Vec::new(),
+                    ttl: 0,
+                })
+                .ok()
+            })
+            .collect();
+        if let Some(requester) = peers.get_mut(peer_key) {
+            for payload in known_voice_msgs {
+                let _ = send_reliable_payload(requester, &payload, sock_v4, sock_v6, now_ms).await;
+            }
+        }
         return;
     }
 

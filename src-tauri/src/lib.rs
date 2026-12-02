@@ -1,4 +1,5 @@
 pub mod autosync;
+pub mod chat_history;
 pub mod job_object;
 
 #[cfg(windows)]
@@ -2352,6 +2353,39 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn save_chat_image_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+        const MAX_IMAGE_SAVE_BYTES: usize = 20 * 1024 * 1024;
+        if bytes.is_empty() {
+            return Err("Image payload is empty.".to_string());
+        }
+        if bytes.len() > MAX_IMAGE_SAVE_BYTES {
+            return Err("Image exceeds maximum 20 MB save limit.".to_string());
+        }
+        let clean = epilod_core::validation::validate_local_path_syntax(&path)
+            .map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let p = std::path::Path::new(&clean);
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+                return Err("Unsupported image file extension.".to_string());
+            }
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed creating target folder: {e}"))?;
+                }
+            }
+            std::fs::write(p, &bytes).map_err(|e| format!("Failed writing image file: {e}"))
+        })
+        .await
+        .map_err(|e| format!("Save image task failed: {e}"))?
+    }
+
+    #[tauri::command]
     async fn storage_import_backup(path: String) -> Result<String, String> {
         tokio::task::spawn_blocking(move || crate::storage::import_backup_file(&path))
             .await
@@ -2400,6 +2434,91 @@ mod windows_app {
         tokio::task::spawn_blocking(crate::storage::open_userdata_folder)
             .await
             .map_err(|e| format!("Open userdata folder task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_append_event(
+        room_meta: crate::chat_history::ChatRoomMetaInput,
+        event: crate::chat_history::ChatHistoryEvent,
+    ) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
+            let root = crate::storage::userdata_root_dir()
+                .ok_or_else(|| "User data folder path unavailable".to_string())?;
+            crate::chat_history::append_event_in(&root, room_meta, event)
+        })
+        .await
+        .map_err(|e| format!("Chat history append task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_load_page(
+        room_id: String,
+        before_ts_ms: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<crate::chat_history::ChatHistoryPageDto, String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(crate::chat_history::ChatHistoryPageDto {
+                    messages: Vec::new(),
+                    has_more: false,
+                    total_count: 0,
+                });
+            };
+            crate::chat_history::load_page_in(&root, &room_id, before_ts_ms, limit.unwrap_or(80))
+        })
+        .await
+        .map_err(|e| format!("Chat history load task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_list_rooms() -> Result<Vec<crate::chat_history::ChatRoomStorageDto>, String>
+    {
+        tokio::task::spawn_blocking(|| {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(Vec::new());
+            };
+            crate::chat_history::list_rooms_in(&root)
+        })
+        .await
+        .map_err(|e| format!("Chat history list task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_delete_room(room_hash: String) -> Result<u64, String> {
+        tokio::task::spawn_blocking(move || {
+            let root = crate::storage::userdata_root_dir()
+                .ok_or_else(|| "User data folder path unavailable".to_string())?;
+            crate::chat_history::delete_room_in(&root, &room_hash)
+        })
+        .await
+        .map_err(|e| format!("Chat history delete task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_clear_all() -> Result<u64, String> {
+        tokio::task::spawn_blocking(|| {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(0);
+            };
+            crate::chat_history::clear_all_in(&root)
+        })
+        .await
+        .map_err(|e| format!("Chat history clear task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_set_nickname(
+        room_id: String,
+        nickname: Option<String>,
+    ) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(());
+            };
+            crate::chat_history::update_room_nickname_in(&root, &room_id, nickname.as_deref())
+        })
+        .await
+        .map_err(|e| format!("Chat history nickname task failed: {e}"))?
     }
 
     #[tauri::command]
@@ -3040,11 +3159,18 @@ mod windows_app {
                 storage_clear_cache,
                 storage_set_thumb_cap_mb,
                 storage_export_backup,
+                save_chat_image_file,
                 storage_import_backup,
                 storage_create_snapshot,
                 storage_list_snapshots,
                 storage_read_snapshot,
                 storage_open_userdata_folder,
+                chat_history_append_event,
+                chat_history_load_page,
+                chat_history_list_rooms,
+                chat_history_delete_room,
+                chat_history_clear_all,
+                chat_history_set_nickname,
                 probe_pinned_rooms,
                 find_local_media_matches,
                 check_local_files_exist,

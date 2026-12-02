@@ -28,6 +28,8 @@ pub struct StorageStatsDto {
     pub thumbs_files: u64,
     pub subtitles_bytes: u64,
     pub subtitles_files: u64,
+    pub chat_history_bytes: u64,
+    pub chat_history_rooms: u64,
     pub other_cache_bytes: u64,
     pub userdata_path: String,
     pub thumb_cache_cap_mb: u64,
@@ -73,16 +75,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| "Invalid target filename".to_string())?;
-    let tmp_path = parent.join(format!("{file_name}.{}.tmp", std::process::id()));
+    static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
 
     fs::write(&tmp_path, bytes).map_err(|e| format!("Failed writing temp file: {e}"))?;
     if let Err(err) = fs::rename(&tmp_path, path) {
-        // Fallback when destination exists on Windows FS edge cases
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp_path, path).map_err(|e2| {
+        // Fallback: copy over destination without deleting it first so a failed rename
+        // never destroys the existing good file.
+        if let Err(copy_err) = fs::copy(&tmp_path, path) {
             let _ = fs::remove_file(&tmp_path);
-            format!("Failed finalizing atomic write ({err}; retry: {e2})")
-        })?;
+            return Err(format!(
+                "Failed finalizing atomic write ({err}; copy fallback: {copy_err})"
+            ));
+        }
+        let _ = fs::remove_file(&tmp_path);
     }
     Ok(())
 }
@@ -113,7 +120,7 @@ pub fn read_userdata_domain_in(root: &Path, domain: &str) -> Result<Option<Strin
 pub fn read_all_userdata_domains_in(root: &Path) -> Result<HashMap<String, String>, String> {
     let mut out = HashMap::new();
     for domain in VALID_DOMAINS {
-        if let Some(content) = read_userdata_domain_in(root, domain)? {
+        if let Ok(Some(content)) = read_userdata_domain_in(root, domain) {
             out.insert(domain.to_string(), content);
         }
     }
@@ -311,6 +318,9 @@ pub fn compute_storage_stats_with_dirs(
     let (userdata_bytes, _) = userdata_root.map(dir_size_and_files).unwrap_or((0, 0));
     let (thumbs_bytes, thumbs_files) = thumbs_dir.map(dir_size_and_files).unwrap_or((0, 0));
     let (subtitles_bytes, subtitles_files) = subs_dir.map(dir_size_and_files).unwrap_or((0, 0));
+    let (chat_history_bytes, chat_history_rooms) = userdata_root
+        .map(crate::chat_history::compute_chat_history_bytes_in)
+        .unwrap_or((0, 0));
 
     let mut other_cache_bytes = 0u64;
     if let Some(local) = local_root {
@@ -330,6 +340,8 @@ pub fn compute_storage_stats_with_dirs(
         thumbs_files,
         subtitles_bytes,
         subtitles_files,
+        chat_history_bytes,
+        chat_history_rooms,
         other_cache_bytes,
         userdata_path: userdata_root
             .map(|p| p.to_string_lossy().into_owned())

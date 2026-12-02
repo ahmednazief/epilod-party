@@ -274,7 +274,7 @@ test("Custom frameless TitleBar and consumer Smoked-Amethyst UX invariants hold 
   const homeSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/HomeScreen.tsx"), "utf8");
   assert.equal(homeSrc.includes("<TitleBar"), true);
   assert.equal(homeSrc.includes("ep-amethyst-canvas"), true);
-  assert.equal(homeSrc.includes("Room password & options"), true);
+  assert.equal(homeSrc.includes("Room options"), true);
 
   const watchSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
   assert.equal(watchSrc.includes("<TitleBar"), true);
@@ -769,15 +769,15 @@ test("TransportBar play bar options retain an active liquid-glass pill and morph
 
 test("Watch Party lobby uses a single unboxed glass sheet without nested container boxes or separating strokes", () => {
   const homeSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/HomeScreen.tsx"), "utf8");
-  assert.equal(homeSrc.includes("ep-glass-well"), false);
+  const partyStart = homeSrc.indexOf('key="party"');
+  assert.ok(partyStart !== -1, 'Expected key="party" view in HomeScreen.tsx');
+  const partySlice = homeSrc.slice(partyStart, homeSrc.indexOf("{dragBanner.mounted", partyStart));
+  assert.equal(partySlice.includes("ep-glass-well"), false);
   assert.equal(homeSrc.includes("ep-hairline-divider"), false);
   assert.equal(homeSrc.includes("bg-white/[0.04]"), false);
   assert.equal(homeSrc.includes("bg-white/[0.06] rounded-full"), false);
   assert.equal(homeSrc.includes("rounded-[22px]"), false);
 
-  const partyStart = homeSrc.indexOf('key="party"');
-  assert.ok(partyStart !== -1, 'Expected key="party" view in HomeScreen.tsx');
-  const partySlice = homeSrc.slice(partyStart, homeSrc.indexOf("{dragBanner.mounted", partyStart));
   const partySheets = partySlice.match(/\bep-glass-sheet\b/g) ?? [];
   assert.equal(partySheets.length, 1, "Watch Party lobby should use exactly one outer glass sheet");
   assert.doesNotMatch(partySlice, /text-\[10\.5px\] text-secondary truncate/);
@@ -1177,11 +1177,15 @@ test("TransportBar, PlaybackPanel, SkipIntroOverlay, and WatchRoom adapt cleanly
   );
   assert.match(skipSrc, /--ep-playbar-clearance/);
 
+  const watchLayoutSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/lib/watchRoomLayout.ts"),
+    "utf8",
+  );
   const watchSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
     "utf8",
   );
-  assert.match(watchSrc, /stageAvailableW/);
+  assert.match(watchLayoutSrc, /stageAvailableW/);
   assert.match(watchSrc, /data-stage-container="true"/);
 });
 

@@ -79,11 +79,7 @@ test("computeMpvMarginRatios computes independent left and right GPU ratios", ()
   assert.equal(leftOnly.rightRatio, 0);
 });
 
-test("PartySidebar, ChatSidebar cleanup, and mpv left-margin invariants hold", () => {
-  const partySrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartySidebar.tsx"),
-    "utf8",
-  );
+test("PartyLoungeShared, ChatSidebar cleanup, and mpv left-margin invariants hold", () => {
   const sharedSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/PartyLoungeShared.tsx"),
     "utf8",
@@ -95,13 +91,7 @@ test("PartySidebar, ChatSidebar cleanup, and mpv left-margin invariants hold", (
   const globalsCss = fs.readFileSync(path.join(REPO_ROOT, "src/styles/globals.css"), "utf8");
   const mpvSrc = fs.readFileSync(path.join(REPO_ROOT, "src/lib/mpv.ts"), "utf8");
 
-  assert.match(partySrc, /ep-party-dock-slot/);
-  assert.match(partySrc, /data-docked-sidebar/);
-  assert.match(partySrc, /ep-menu-scroll/);
-  assert.equal(partySrc.includes("<svg"), false);
   assert.equal(sharedSrc.includes("<svg"), false);
-  assert.equal(partySrc.includes("ep-hairline-divider"), false);
-  assert.equal(partySrc.includes('role="separator"'), false);
 
   assert.match(globalsCss, /\.ep-party-sidebar\s*\{[^}]*background-color:\s*#0c0c15/);
   assert.match(globalsCss, /\.ep-party-dock-slot\s*\{[^}]*background-color:\s*#060608/);

@@ -17,6 +17,8 @@ export interface StorageStats {
   thumbsFiles: number;
   subtitlesBytes: number;
   subtitlesFiles: number;
+  chatHistoryBytes: number;
+  chatHistoryRooms: number;
   otherCacheBytes: number;
   userdataPath: string;
   thumbCacheCapMb: number;
@@ -89,6 +91,8 @@ export async function storageGetStats(fallbackCapMb = 24): Promise<StorageStats>
       thumbsFiles: 0,
       subtitlesBytes: 0,
       subtitlesFiles: 0,
+      chatHistoryBytes: 0,
+      chatHistoryRooms: 0,
       otherCacheBytes: 0,
       userdataPath: "%APPDATA%\\Epilod Party\\userdata",
       thumbCacheCapMb: fallbackCapMb,
@@ -116,6 +120,9 @@ export async function storageExportBackup(path: string, payloadJson: string): Pr
 }
 
 export async function storageImportBackup(path: string): Promise<string> {
+  if (!isDesktop()) {
+    throw new Error("Importing backup files from disk requires the desktop app.");
+  }
   return safeInvoke<string>("storage_import_backup", { path });
 }
 
@@ -162,5 +169,8 @@ export async function storageReadSnapshot(fileName: string): Promise<string> {
 }
 
 export async function storageOpenUserdataFolder(): Promise<string> {
+  if (!isDesktop()) {
+    throw new Error("Opening the userdata folder requires the desktop app.");
+  }
   return safeInvoke<string>("storage_open_userdata_folder");
 }

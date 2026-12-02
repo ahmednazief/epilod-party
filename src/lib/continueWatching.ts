@@ -167,12 +167,14 @@ export function buildContinueWatchingItems(
         ...(existing.relatedSeriesKeys ?? []),
         entry.seriesKey,
       ];
+      candidate.linkedRoom = candidate.linkedRoom ?? existing.linkedRoom;
       seriesByShowGroup.set(groupKey, candidate);
     } else {
       existing.relatedSeriesKeys = [
         ...(existing.relatedSeriesKeys ?? []),
         entry.seriesKey,
       ];
+      existing.linkedRoom = existing.linkedRoom ?? candidate.linkedRoom;
     }
   }
 

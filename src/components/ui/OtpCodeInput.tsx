@@ -26,12 +26,14 @@ export function OtpCodeInput({
 }: OtpCodeInputProps) {
   const otpId = useId();
   const [slots, setSlots] = useState<string[]>(() => toSixSlots(value));
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lastCompletedRef = useRef<string>("");
 
   // Sync external updates (e.g. "Paste Code" button or reset) without collapsing intentional gaps while typing.
   useEffect(() => {
-    const joined = slots.join("");
+    const joined = slotsRef.current.join("");
     const normalizedExternal = value.replace(/\D/g, "").slice(0, 6);
     if (normalizedExternal !== joined) {
       setSlots(toSixSlots(normalizedExternal));
@@ -39,7 +41,7 @@ export function OtpCodeInput({
         lastCompletedRef.current = "";
       }
     }
-  }, [value, slots]);
+  }, [value]);
 
   useEffect(() => {
     if (autoFocusFirst && !disabled) {

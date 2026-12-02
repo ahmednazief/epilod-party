@@ -1,4 +1,10 @@
 import { playSoundCue } from "./soundEffects";
+import {
+  persistChatDelete,
+  persistChatEdit,
+  persistChatMessage,
+  persistChatReaction,
+} from "./chatHistory";
 import { resolveEffectiveUsername } from "./syncController";
 import {
   syncRequestChatImage,
@@ -16,7 +22,6 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 
 export const MAX_CHAT_MESSAGE_CHARS = 500;
-export const MESSAGE_QUICK_REACTIONS = ["❤️", "😂", "🔥", "😱"] as const;
 const CHAT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const GROUP_WINDOW_MS = 2 * 60 * 1000;
 
@@ -47,6 +52,34 @@ export function sanitizeChatDraft(raw: string): string | null {
 
 const DELIVERY_TIMEOUT_MS = 8500;
 const pendingDeliveryTimers = new Map<string, number>();
+const pendingImageRequestTimers = new Map<string, number>();
+const pendingFailedImagePayloads = new Map<
+  string,
+  {
+    caption: string | null;
+    spoiler: boolean;
+    width: number;
+    height: number;
+    dataB64: string;
+    replyToId: string | null;
+  }
+>();
+
+export function clearAllChatDeliveryTimers(): void {
+  for (const timer of pendingDeliveryTimers.values()) {
+    if (typeof window !== "undefined") {
+      window.clearTimeout(timer);
+    }
+  }
+  pendingDeliveryTimers.clear();
+  for (const timer of pendingImageRequestTimers.values()) {
+    if (typeof window !== "undefined") {
+      window.clearTimeout(timer);
+    }
+  }
+  pendingImageRequestTimers.clear();
+  pendingFailedImagePayloads.clear();
+}
 
 export function clearChatDeliveryTimer(id: string): void {
   const existing = pendingDeliveryTimers.get(id);
@@ -65,7 +98,9 @@ function scheduleDeliveryTimeout(id: string): void {
     pendingDeliveryTimers.delete(id);
     const msg = useChatStore.getState().messages.find((m) => m.id === id && m.isSelf);
     if (msg && msg.deliveryStatus === "sending") {
-      useChatStore.getState().setMessageDeliveryStatus(id, "failed");
+      useChatStore
+        .getState()
+        .setMessageDeliveryStatus(id, "failed", "Delivery timed out — click to retry.");
     }
   }, DELIVERY_TIMEOUT_MS);
   pendingDeliveryTimers.set(id, timer);
@@ -90,6 +125,12 @@ export function sendPartyChatMessage(rawText: string, replyToId?: string | null)
     text: cleanText,
     replyToId: cleanReply,
   });
+  const appendedMsg = useChatStore
+    .getState()
+    .messages.find((m) => m.id === id && m.isSelf);
+  if (appendedMsg) {
+    persistChatMessage(appendedMsg);
+  }
 
   if (sync.status.state === "connected") {
     const peerCount = sync.participants.filter(
@@ -102,11 +143,15 @@ export function sendPartyChatMessage(rawText: string, replyToId?: string | null)
     }
     void syncSendChat(id, cleanText, avatarId, cleanReply).catch(() => {
       clearChatDeliveryTimer(id);
-      useChatStore.getState().setMessageDeliveryStatus(id, "failed");
+      useChatStore
+        .getState()
+        .setMessageDeliveryStatus(id, "failed", "Failed to send message — click to retry.");
     });
     void syncSendChatTyping(false);
   } else {
-    useChatStore.getState().setMessageDeliveryStatus(id, "failed");
+    useChatStore
+      .getState()
+      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
   }
   return true;
 }
@@ -115,19 +160,50 @@ export function retryPartyChatMessage(id: string): boolean {
   const app = useAppStore.getState();
   if (!app.roomCode) return false;
   const msg = useChatStore.getState().messages.find((m) => m.id === id && m.isSelf);
-  if (!msg || !msg.text) return false;
+  if (!msg) return false;
 
   const sync = useSyncStore.getState();
   if (sync.status.state !== "connected") {
-    useChatStore.getState().setMessageDeliveryStatus(id, "failed");
+    useChatStore
+      .getState()
+      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
     return false;
   }
+
+  const failedImage = pendingFailedImagePayloads.get(id);
+  if (msg.image && failedImage) {
+    useChatStore.getState().setMessageDeliveryStatus(id, "sending");
+    void syncSendChatImage({
+      id: msg.id,
+      avatarId: app.avatarId,
+      caption: failedImage.caption,
+      spoiler: failedImage.spoiler,
+      width: failedImage.width,
+      height: failedImage.height,
+      dataB64: failedImage.dataB64,
+      replyToId: failedImage.replyToId,
+    })
+      .then(() => {
+        pendingFailedImagePayloads.delete(id);
+        useChatStore.getState().setMessageDeliveryStatus(id, "delivered");
+      })
+      .catch(() => {
+        useChatStore
+          .getState()
+          .setMessageDeliveryStatus(id, "failed", "Failed to send photo — click to retry.");
+      });
+    return true;
+  }
+
+  if (!msg.text) return false;
 
   useChatStore.getState().setMessageDeliveryStatus(id, "sending");
   scheduleDeliveryTimeout(id);
   void syncSendChat(msg.id, msg.text, app.avatarId, msg.replyToId).catch(() => {
     clearChatDeliveryTimer(msg.id);
-    useChatStore.getState().setMessageDeliveryStatus(msg.id, "failed");
+    useChatStore
+      .getState()
+      .setMessageDeliveryStatus(msg.id, "failed", "Failed to send message — click to retry.");
   });
   return true;
 }
@@ -150,14 +226,17 @@ export function sendPartyChatEdit(targetMsgId: string, rawText: string): boolean
 
   const sync = useSyncStore.getState();
   const sender = resolveEffectiveUsername(sync.status, app.username);
+  const editedAtMs = Date.now();
 
   const ok = useChatStore.getState().applyMessageEdit(targetMsgId, sender, cleanText, {
     isSelf: true,
+    editedAtMs,
   });
   if (!ok) return false;
+  persistChatEdit(targetMsgId, cleanText, editedAtMs);
 
   if (sync.status.state === "connected") {
-    void syncSendChatEdit(targetMsgId, cleanText);
+    void syncSendChatEdit(targetMsgId, cleanText).catch(() => undefined);
     void syncSendChatTyping(false);
   }
   return true;
@@ -170,10 +249,12 @@ export function sendPartyChatDelete(targetMsgId: string): boolean {
   const sender = resolveEffectiveUsername(sync.status, app.username);
 
   clearChatDeliveryTimer(targetMsgId);
+  pendingFailedImagePayloads.delete(targetMsgId);
   const ok = useChatStore.getState().applyMessageDelete(targetMsgId, sender, {
     isSelf: true,
   });
   if (!ok) return false;
+  persistChatDelete(targetMsgId);
 
   if (sync.status.state === "connected") {
     void syncSendChatDelete(targetMsgId).catch(() => undefined);
@@ -195,6 +276,7 @@ export function togglePartyChatReaction(targetMsgId: string, emoji: string): boo
 
   const ok = chatStore.toggleMessageReaction(targetMsgId, sender, emoji);
   if (!ok) return false;
+  persistChatReaction(targetMsgId, emoji, sender, !wasReacted);
 
   if (!wasReacted) {
     const player = usePlayerStore.getState();
@@ -202,7 +284,7 @@ export function togglePartyChatReaction(targetMsgId: string, emoji: string): boo
   }
 
   if (sync.status.state === "connected") {
-    void syncSendChatReact(targetMsgId, emoji);
+    void syncSendChatReact(targetMsgId, emoji).catch(() => undefined);
   }
   return true;
 }
@@ -291,7 +373,16 @@ export async function sendPartyChatImage(params: {
   replyToId?: string | null;
 }): Promise<boolean> {
   const app = useAppStore.getState();
-  if (!app.roomCode) return false;
+  if (!app.roomCode) {
+    if (typeof URL !== "undefined") {
+      try {
+        URL.revokeObjectURL(params.objectUrl);
+      } catch {
+        // Ignore blob URL revoke errors
+      }
+    }
+    return false;
+  }
   const sync = useSyncStore.getState();
   const sender = resolveEffectiveUsername(sync.status, app.username);
   const avatarId = app.avatarId;
@@ -312,11 +403,44 @@ export async function sendPartyChatImage(params: {
     retention: app.chatImageRetention,
     replyToId: cleanReply,
   });
+  const appendedImgMsg = useChatStore
+    .getState()
+    .messages.find((m) => m.id === id && m.isSelf);
+  if (appendedImgMsg) {
+    persistChatMessage(appendedImgMsg);
+  }
 
   if (sync.status.state === "connected") {
-    await syncSendChatImage({
-      id,
-      avatarId,
+    try {
+      await syncSendChatImage({
+        id,
+        avatarId,
+        caption: cleanCaption || null,
+        spoiler: params.spoiler,
+        width: params.width,
+        height: params.height,
+        dataB64: params.dataB64,
+        replyToId: cleanReply,
+      });
+      pendingFailedImagePayloads.delete(id);
+      useChatStore.getState().setMessageDeliveryStatus(id, "delivered");
+      void syncSendChatTyping(false);
+    } catch {
+      pendingFailedImagePayloads.set(id, {
+        caption: cleanCaption || null,
+        spoiler: params.spoiler,
+        width: params.width,
+        height: params.height,
+        dataB64: params.dataB64,
+        replyToId: cleanReply,
+      });
+      useChatStore
+        .getState()
+        .setMessageDeliveryStatus(id, "failed", "Failed to send photo — click to retry.");
+      return false;
+    }
+  } else {
+    pendingFailedImagePayloads.set(id, {
       caption: cleanCaption || null,
       spoiler: params.spoiler,
       width: params.width,
@@ -324,26 +448,39 @@ export async function sendPartyChatImage(params: {
       dataB64: params.dataB64,
       replyToId: cleanReply,
     });
-    void syncSendChatTyping(false);
+    useChatStore
+      .getState()
+      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
+    return false;
   }
   return true;
 }
 
 export function requestPartyChatImage(id: string, sender: string): void {
+  const prevTimer = pendingImageRequestTimers.get(id);
+  if (prevTimer !== undefined && typeof window !== "undefined") {
+    window.clearTimeout(prevTimer);
+    pendingImageRequestTimers.delete(id);
+  }
   useChatStore.getState().markImageLoading(id);
-  const timeoutId =
-    typeof window !== "undefined"
-      ? window.setTimeout(() => {
-          const msg = useChatStore
-            .getState()
-            .messages.find((m) => m.image?.id === id);
-          if (msg?.image?.status === "loading") {
-            useChatStore.getState().markImageFailed(id);
-          }
-        }, 12_000)
-      : null;
+  if (typeof window !== "undefined") {
+    const timeoutId = window.setTimeout(() => {
+      pendingImageRequestTimers.delete(id);
+      const msg = useChatStore
+        .getState()
+        .messages.find((m) => m.image?.id === id);
+      if (msg?.image?.status === "loading") {
+        useChatStore.getState().markImageFailed(id);
+      }
+    }, 12_000);
+    pendingImageRequestTimers.set(id, timeoutId);
+  }
   void syncRequestChatImage(id, sender).catch(() => {
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    const t = pendingImageRequestTimers.get(id);
+    if (t !== undefined && typeof window !== "undefined") {
+      window.clearTimeout(t);
+      pendingImageRequestTimers.delete(id);
+    }
     useChatStore.getState().markImageFailed(id);
   });
 }

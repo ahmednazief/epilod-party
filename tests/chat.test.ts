@@ -638,3 +638,122 @@ test("Message editing skips 'edited' marker on unchanged text and enforces 5-min
   );
   assert.equal(store.getState().messages[0].text, "hello universe");
 });
+
+test("receiveRemoteImageData ignores colliding IDs on self-sent images and leaveRoom clears timers", async () => {
+  setupMockLocalStorage();
+  const { chatStore, appStore } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+
+  store.getState().appendLocalImageMessage({
+    id: "selfImg1",
+    sender: "Alice",
+    avatarId: "alice",
+    caption: "local",
+    width: 640,
+    height: 360,
+    byteLen: 1000,
+    spoiler: false,
+    objectUrl: "blob:local-original",
+    retention: "session",
+  });
+
+  // Remote image packet with colliding ID must not overwrite self image
+  store.getState().receiveRemoteImageData("selfImg1", "blob:remote-hijack", "session");
+  const selfMsg = store.getState().messages.find((m) => m.id === "selfImg1");
+  assert.equal(selfMsg?.image?.objectUrl, "blob:local-original");
+
+  appStore.useAppStore.getState().enterRoom("123456");
+  appStore.useAppStore.getState().leaveRoom();
+  assert.equal(store.getState().messages.length, 0);
+});
+
+test("useChatStore hydrates persisted history, sets session divider on first live message, prepends older pages, and clears room history", async () => {
+  setupMockLocalStorage();
+  const { chatStore } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+
+  const roomId = "wss://sync.epilod.app::482915::0";
+  store.getState().hydrateRoomHistory(
+    roomId,
+    [
+      {
+        id: "hist2",
+        kind: "message",
+        sender: "Maya",
+        avatarId: "maya",
+        text: "Earlier 2",
+        replyToId: null,
+        isSelf: false,
+        timestampMs: 2000,
+        editedAtMs: null,
+        reactions: {},
+        via: "syncplay",
+      },
+    ],
+    true,
+  );
+
+  assert.equal(store.getState().messages.length, 1);
+  assert.equal(store.getState().hasMoreHistory, true);
+  assert.equal(store.getState().sessionDividerBeforeId, null);
+
+  // First live message sets the session divider
+  store.getState().appendLocalMessage({
+    id: "live1",
+    sender: "Alice",
+    avatarId: "alice",
+    text: "Back for Ep 2!",
+    timestampMs: 5000,
+  });
+  assert.equal(store.getState().sessionDividerBeforeId, "live1");
+
+  // Prepending older history deduplicates and preserves order
+  store.getState().prependOlderHistory(
+    roomId,
+    [
+      {
+        id: "hist1",
+        kind: "message",
+        sender: "Alice",
+        avatarId: "alice",
+        text: "Earlier 1",
+        replyToId: null,
+        isSelf: true,
+        timestampMs: 1000,
+        editedAtMs: null,
+        reactions: {},
+        via: "local",
+      },
+      {
+        id: "hist2",
+        kind: "message",
+        sender: "Maya",
+        avatarId: "maya",
+        text: "Duplicate should be skipped",
+        replyToId: null,
+        isSelf: false,
+        timestampMs: 2000,
+        editedAtMs: null,
+        reactions: {},
+        via: "syncplay",
+      },
+    ],
+    false,
+  );
+
+  assert.deepEqual(
+    store.getState().messages.map((m) => m.id),
+    ["hist1", "hist2", "live1"],
+  );
+  assert.equal(store.getState().hasMoreHistory, false);
+
+  // Clearing loaded history removes persisted messages while keeping live session messages
+  store.getState().clearLoadedHistory(roomId);
+  assert.deepEqual(
+    store.getState().messages.map((m) => m.id),
+    ["live1"],
+  );
+  assert.equal(store.getState().sessionDividerBeforeId, null);
+});

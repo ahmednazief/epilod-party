@@ -578,8 +578,9 @@ export function resolveAutoOpenPartyMedia(
     return { action: "none", suppressBanner: false };
   }
 
+  const targetPeerFile = input.mismatch.targetPeerFileName?.trim() || "";
   const targetRaw =
-    input.mismatch.targetPeerFileName?.trim() ||
+    targetPeerFile ||
     input.mismatch.matchedPlaylistItem?.title?.trim() ||
     "";
   const targetFileKey = targetRaw ? getFileDisplayName(targetRaw).toLowerCase() : "";
@@ -590,10 +591,10 @@ export function resolveAutoOpenPartyMedia(
   const remotePeersMatchingTarget = input.participants.filter((p) => {
     const key = normalizePeerBaseKey(p.username);
     if (!key || key === localBaseKey || !p.fileName?.trim()) return false;
-    if (!targetRaw) return true;
+    if (!targetPeerFile) return true;
     return (
       getFileDisplayName(p.fileName).toLowerCase() ===
-      getFileDisplayName(targetRaw).toLowerCase()
+      getFileDisplayName(targetPeerFile).toLowerCase()
     );
   });
 

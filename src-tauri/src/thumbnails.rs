@@ -143,8 +143,12 @@ pub fn prune_thumbnail_cache(dir: &Path, max_bytes: u64) -> u64 {
             .is_some_and(|n| n.ends_with(".tmp.jpg"))
         {
             if let Ok(m) = entry.metadata() {
-                if std::fs::remove_file(&p).is_ok() {
-                    // Track removed orphan temp bytes if needed; excluded from live cache total
+                let is_stale_orphan = m
+                    .modified()
+                    .ok()
+                    .and_then(|mt| mt.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() > 120);
+                if is_stale_orphan && std::fs::remove_file(&p).is_ok() {
                     let _ = m.len();
                 }
             }
@@ -426,7 +430,10 @@ impl ThumbnailController {
         } else {
             1.0
         };
-        let tmp_path = target_path.with_extension(format!("{}.tmp.jpg", std::process::id()));
+        static RESUME_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let tmp_seq = RESUME_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path =
+            target_path.with_extension(format!("{}.{tmp_seq}.tmp.jpg", std::process::id()));
 
         let mut cmd = Command::new(&ffmpeg_exe);
         cmd.args([
