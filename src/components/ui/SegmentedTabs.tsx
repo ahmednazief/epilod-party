@@ -120,7 +120,7 @@ export function SegmentedTabs<T extends string>({
             disabled={item.disabled}
             title={item.title}
             onPointerDown={() => {
-              if (!item.disabled) setPressed(true);
+              if (!item.disabled && active) setPressed(true);
             }}
             onPointerUp={() => setPressed(false)}
             onPointerCancel={() => setPressed(false)}

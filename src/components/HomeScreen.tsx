@@ -1339,7 +1339,7 @@ export function HomeScreen() {
                       aria-label="Recent rooms"
                       aria-expanded={recentRoomsMenuOpen}
                       onClick={() => setRecentRoomsMenuOpen((v) => !v)}
-                      className={`ep-bar-pill ep-press h-6.5 w-6.5 rounded-full inline-flex items-center justify-center cursor-pointer transition-colors ${
+                      className={`ep-bar-pill ep-press h-6.5 w-6.5 rounded-full inline-flex items-center justify-center cursor-pointer ${
                         recentRoomsMenuOpen
                           ? "text-white bg-white/[0.16]"
                           : "text-secondary hover:text-white"
@@ -1591,7 +1591,7 @@ export function HomeScreen() {
                                     void deleteResumeThumbnail(item.thumbKey);
                                   }
                                 }}
-                                className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer transition-opacity"
+                                className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer"
                               >
                                 <AppCloseIcon size={12} />
                               </button>

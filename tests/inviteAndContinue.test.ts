@@ -230,6 +230,35 @@ test("buildContinueWatchingItems skips polluted generic folder series entries an
   assert.equal(items[1].kind, "movie");
   assert.equal(items[1].title, "The Prestige 2006");
 
+  const dedicatedMovieFolder = "D:\\Films\\Heat (1995)";
+  const dedicatedMovieKey = mod.buildSeriesKey(dedicatedMovieFolder);
+  const legacyCompletedItems = mod.buildContinueWatchingItems(
+    {
+      [dedicatedMovieKey]: {
+        seriesKey: dedicatedMovieKey,
+        folderPath: dedicatedMovieFolder,
+        folderName: "Heat (1995)",
+        lastEpisodeKey: "heat 1995 remastered 720p bluray x264-pahe in",
+        watchedKeys: ["heat 1995 remastered 720p bluray x264-pahe in"],
+        updatedAt: 4000,
+      },
+    },
+    {
+      "heat-legacy::10200": {
+        positionSecs: 9300,
+        durationSecs: 10200,
+        updatedAt: 4100,
+        filePath: `${dedicatedMovieFolder}\\Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv`,
+        fileName: "Heat.1995.Remastered.720p.BluRay.x264-Pahe.in.mkv",
+      },
+    },
+    [],
+    4,
+  );
+  assert.equal(legacyCompletedItems.length, 1);
+  assert.equal(legacyCompletedItems[0].kind, "movie");
+  assert.equal(legacyCompletedItems[0].title, "Heat 1995");
+
   assert.equal(
     mod.isLikelySeriesPlaylist(
       [

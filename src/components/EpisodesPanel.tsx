@@ -41,6 +41,7 @@ import {
   buildEpisodeKey,
   buildSeriesKey,
   extractParentFolderPath,
+  isLikelySeriesPlaylist,
 } from "../lib/seriesProgress";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { useAppStore } from "../store/useAppStore";
@@ -164,7 +165,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   }, [ratingShowTitle]);
 
   const seriesFolderPath = items.length > 0 ? extractParentFolderPath(items[0].path) : "";
-  const seriesKey = seriesFolderPath ? buildSeriesKey(seriesFolderPath) : "";
+  const isSeriesPlaylist = isLikelySeriesPlaylist(items, folderName);
+  const seriesKey =
+    isSeriesPlaylist && seriesFolderPath ? buildSeriesKey(seriesFolderPath) : "";
   const watchedSet = new Set(seriesKey && seriesMap[seriesKey] ? seriesMap[seriesKey].watchedKeys : []);
 
   const [epContextMenu, setEpContextMenu] = useState<{
@@ -807,37 +810,41 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   onClose?.();
                 },
               },
-              {
-                id: "toggle-watched",
-                label: targetWatched ? "Mark as unwatched" : "Mark as watched",
-                icon: <PlayerWatchedCheckIcon watched={!targetWatched} size={14} />,
-                onSelect: () => {
-                  const key = upsertSeries({
-                    folderPath: seriesFolderPath,
-                    folderName: cleanFolderTitle,
-                  });
-                  if (key) markWatched(key, targetKey, !targetWatched);
-                },
-              },
-              ...(targetIdx > 0
+              ...(trackWatchedEpisodes && seriesKey
                 ? [
                     {
-                      id: "mark-above-watched",
-                      label: "Mark all above as watched",
-                      icon: <PlayerWatchedCheckIcon watched size={14} />,
+                      id: "toggle-watched",
+                      label: targetWatched ? "Mark as unwatched" : "Mark as watched",
+                      icon: <PlayerWatchedCheckIcon watched={!targetWatched} size={14} />,
                       onSelect: () => {
                         const key = upsertSeries({
                           folderPath: seriesFolderPath,
                           folderName: cleanFolderTitle,
                         });
-                        if (key) {
-                          const aboveKeys = items
-                            .slice(0, targetIdx + 1)
-                            .map((it) => buildEpisodeKey(it));
-                          markAllAboveWatched(key, aboveKeys);
-                        }
+                        if (key) markWatched(key, targetKey, !targetWatched);
                       },
                     },
+                    ...(targetIdx > 0
+                      ? [
+                          {
+                            id: "mark-above-watched",
+                            label: "Mark all above as watched",
+                            icon: <PlayerWatchedCheckIcon watched size={14} />,
+                            onSelect: () => {
+                              const key = upsertSeries({
+                                folderPath: seriesFolderPath,
+                                folderName: cleanFolderTitle,
+                              });
+                              if (key) {
+                                const aboveKeys = items
+                                  .slice(0, targetIdx + 1)
+                                  .map((it) => buildEpisodeKey(it));
+                                markAllAboveWatched(key, aboveKeys);
+                              }
+                            },
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
             ];

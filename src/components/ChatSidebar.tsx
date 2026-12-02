@@ -1804,6 +1804,18 @@ export const ChatSidebar = memo(function ChatSidebar({
             <PlayerMoreIcon size={16} />
           </button>
 
+          {!docked && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Party Chat"
+              title="Close chat (C)"
+              className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+            >
+              <AppCloseIcon size={13} />
+            </button>
+          )}
+
           {optionsPresence.mounted && (
             <div
               className={`ep-glass-submenu ep-menu-scroll origin-top-right absolute right-0 top-9 z-30 w-[272px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
@@ -2857,7 +2869,7 @@ export const ChatSidebar = memo(function ChatSidebar({
             key={name}
             type="button"
             onClick={() => applyMention(name)}
-            className={`ep-press px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors duration-150 ${
+            className={`ep-press px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer ${
               i === mentionIdx
                 ? "bg-accent/45 text-white"
                 : "bg-white/[0.06] text-secondary hover:text-white hover:bg-white/[0.10]"

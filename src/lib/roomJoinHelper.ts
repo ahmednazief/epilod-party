@@ -2,7 +2,11 @@ import { consumePendingDeepLink, onDeepLinkInvite, type DeepLinkInvite } from ".
 import { dpapiUnprotectSecret } from "./localLibrary";
 import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
-import { pickInitialSeriesIndex, type SeriesProgressEntry } from "./seriesProgress";
+import {
+  isValidSeriesProgressEntry,
+  pickInitialSeriesIndex,
+  type SeriesProgressEntry,
+} from "./seriesProgress";
 import { syncDisconnect } from "./syncplay";
 import {
   CLOUD_ENDPOINT,
@@ -25,7 +29,7 @@ export async function loadMediaForRecentRoom(
 ): Promise<boolean> {
   const { setSelectedFile } = useAppStore.getState();
   const linkedSeries = room.seriesKey ? seriesMap[room.seriesKey] : undefined;
-  if (linkedSeries?.folderPath) {
+  if (linkedSeries?.folderPath && isValidSeriesProgressEntry(linkedSeries)) {
     try {
       const scan = await scanMediaPaths([linkedSeries.folderPath]);
       if (scan.items.length > 0) {

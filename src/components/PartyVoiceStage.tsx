@@ -1137,7 +1137,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                                 e.stopPropagation();
                                 toggleMemberMenu(meta.peerKey);
                               }}
-                              className={`ep-bar-icon-btn ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer transition-[opacity,background-color,color] ${
+                              className={`ep-bar-icon-btn ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer ${
                                 openMemberUser === meta.peerKey
                                   ? "opacity-100 bg-white/[0.14] text-white"
                                   : "opacity-55 group-hover:opacity-100 text-white/80 hover:text-white hover:bg-white/[0.10]"

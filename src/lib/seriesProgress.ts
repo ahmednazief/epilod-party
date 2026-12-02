@@ -90,7 +90,7 @@ export function isValidSeriesProgressEntry(
   if (!entry) return false;
   if (isGenericMediaBucketFolder(entry.folderName)) return false;
   if (
-    entry.watchedKeys.length === 0 &&
+    !entry.watchedKeys.some(isEpisodeCodeKey) &&
     entry.lastEpisodeKey &&
     !isEpisodeCodeKey(entry.lastEpisodeKey) &&
     MOVIE_RELEASE_TOKEN_RE.test(entry.lastEpisodeKey)

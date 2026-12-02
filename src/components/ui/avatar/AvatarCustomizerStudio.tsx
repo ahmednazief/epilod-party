@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AppArrowIcon,
   AppCheckIcon,
@@ -12,7 +12,7 @@ import {
   AppSkinIcon,
   AppSmileIcon,
 } from "../AppIcons";
-import { SegmentedTabs } from "../SegmentedTabs";
+import { SegmentedTabs, type SegmentedTabItem } from "../SegmentedTabs";
 import { CustomAvatarSvgContent, type AvatarMannequinMode } from "./CustomAvatarRenderer";
 import {
   ACC_COLORS,
@@ -64,6 +64,50 @@ const STUDIO_ICON_TABS: ReadonlyArray<{
   { id: "glasses", label: "Glasses & Shades", Icon: AppGlassesIcon },
   { id: "outfit", label: "Outfit", Icon: AppOutfitIcon },
   { id: "extras", label: "Headwear & Backdrop", Icon: AppExtrasIcon },
+];
+
+const HAIR_FILTER_ITEMS_GIRL: ReadonlyArray<SegmentedTabItem<"all" | HairCategory>> = [
+  { value: "all", label: "All" },
+  { value: "short", label: "Short" },
+  { value: "long", label: "Long" },
+  { value: "hijab", label: "Hijab" },
+];
+
+const HAIR_FILTER_ITEMS_BOY: ReadonlyArray<SegmentedTabItem<"all" | HairCategory>> = [
+  { value: "all", label: "All" },
+  { value: "short", label: "Short" },
+  { value: "long", label: "Long" },
+];
+
+const HAIR_SECTIONS_GIRL: ReadonlyArray<{ cat: HairCategory; title: string }> = [
+  { cat: "short", title: "Short Hair" },
+  { cat: "long", title: "Long Hair" },
+  { cat: "hijab", title: "Hijab" },
+];
+
+const HAIR_SECTIONS_BOY: ReadonlyArray<{ cat: HairCategory; title: string }> = [
+  { cat: "short", title: "Short Hair" },
+  { cat: "long", title: "Long Hair" },
+];
+
+const EYES_SUB_TABS: ReadonlyArray<SegmentedTabItem<"shape" | "brows">> = [
+  { value: "shape", label: "Eye Shape" },
+  { value: "brows", label: "Eyebrows" },
+];
+
+const FACE_SUB_TABS: ReadonlyArray<SegmentedTabItem<"mood" | "beard">> = [
+  { value: "mood", label: "Expression" },
+  { value: "beard", label: "Facial Hair" },
+];
+
+const EYEWEAR_SUB_TABS: ReadonlyArray<SegmentedTabItem<"optical" | "sun">> = [
+  { value: "optical", label: "Optical" },
+  { value: "sun", label: "Sunglasses" },
+];
+
+const EXTRAS_SUB_TABS: ReadonlyArray<SegmentedTabItem<"headwear" | "backdrop">> = [
+  { value: "headwear", label: "Headwear" },
+  { value: "backdrop", label: "Backdrop" },
 ];
 
 function MiniRecipePreview({
@@ -133,7 +177,7 @@ function ColorSwatchStrip({
                 aria-pressed={active}
                 title={c.label}
                 style={{ backgroundColor: c.hex }}
-                className={`ep-press relative w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(0.22,1.3,0.36,1)] ${
+                className={`ep-press relative w-6 h-6 rounded-full flex items-center justify-center cursor-pointer ${
                   active
                     ? "ring-2 ring-white ring-offset-2 ring-offset-[#12111c] scale-110 shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
                     : "ring-1 ring-white/20 hover:scale-110"
@@ -183,6 +227,49 @@ export function AvatarCustomizerStudio({
   const [extrasSubTab, setExtrasSubTab] = useState<"headwear" | "backdrop">("headwear");
   const [popSeq, setPopSeq] = useState(0);
   const [shuffleSpin, setShuffleSpin] = useState(false);
+
+  const railContainerRef = useRef<HTMLDivElement | null>(null);
+  const railButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const prevRailTabRef = useRef<StudioTab>(activeTab);
+  const [railIndicator, setRailIndicator] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 0,
+  });
+  const [railMorphing, setRailMorphing] = useState(false);
+  const [railPressed, setRailPressed] = useState(false);
+
+  useLayoutEffect(() => {
+    const container = railContainerRef.current;
+    if (!container) return;
+
+    const measure = () => {
+      const activeBtn = railButtonRefs.current[activeTab];
+      if (!activeBtn) {
+        setRailIndicator({ left: 0, width: 0 });
+        return;
+      }
+      setRailIndicator({
+        left: activeBtn.offsetLeft,
+        width: activeBtn.offsetWidth,
+      });
+    };
+
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(container);
+    return () => {
+      ro?.disconnect();
+    };
+  }, [activeTab, compact]);
+
+  useEffect(() => {
+    if (prevRailTabRef.current !== activeTab) {
+      setRailMorphing(true);
+      const timer = window.setTimeout(() => setRailMorphing(false), 200);
+      prevRailTabRef.current = activeTab;
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeTab]);
 
   const draftGirlHairRef = useRef<number>(
     recipe.base === 0 ? coerceHairForBase(recipe.hairStyle, "girl") : 18,
@@ -324,10 +411,6 @@ export function AvatarCustomizerStudio({
 
   const isHijab = isHijabStyle(recipe.hairStyle);
   const activeBg = BG_THEMES[recipe.bgTheme] ?? BG_THEMES[0];
-  const activeTabIdx = Math.max(
-    0,
-    STUDIO_ICON_TABS.findIndex((t) => t.id === activeTab),
-  );
   const tileAvatarSize = compact ? 48 : 52;
   const heroSize = compact ? 96 : 104;
   const gridGapClass = compact ? "gap-1.5" : "gap-2";
@@ -351,7 +434,7 @@ export function AvatarCustomizerStudio({
       aria-label={label}
       aria-pressed={active}
       title={disabled && disabledTip ? disabledTip : label}
-      className={`ep-press relative rounded-2xl py-1.5 px-1 flex items-center justify-center transition-colors duration-150 ${
+      className={`ep-press relative rounded-2xl py-1.5 px-1 flex items-center justify-center ${
         disabled
           ? "opacity-30 cursor-not-allowed bg-white/[0.02]"
           : active
@@ -454,32 +537,48 @@ export function AvatarCustomizerStudio({
 
         {/* Single-Row Custom Icon Category Rail with Sliding Droplet Indicator */}
         <div
+          ref={railContainerRef}
           role="tablist"
           aria-label="Character customization categories"
           className="ep-glass-tray relative grid grid-cols-7 gap-1 p-1 rounded-full"
         >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1 bottom-1 left-1 transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1.28,0.36,1)]"
-            style={{
-              width: "calc((100% - 8px) / 7)",
-              transform: `translateX(${activeTabIdx * 100}%)`,
-            }}
-          >
-            <span className="ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full" />
-          </span>
+          {railIndicator.width > 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1 bottom-1 left-0 transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]"
+              style={{
+                width: `${railIndicator.width}px`,
+                transform: `translateX(${railIndicator.left}px)`,
+              }}
+            >
+              <span
+                data-morphing={railMorphing ? "true" : undefined}
+                data-pressed={railPressed ? "true" : undefined}
+                className="ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full"
+              />
+            </span>
+          )}
           {STUDIO_ICON_TABS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
             return (
               <button
                 key={id}
+                ref={(el) => {
+                  railButtonRefs.current[id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
                 aria-label={label}
                 title={label}
+                onPointerDown={() => {
+                  if (active) setRailPressed(true);
+                }}
+                onPointerUp={() => setRailPressed(false)}
+                onPointerCancel={() => setRailPressed(false)}
+                onPointerLeave={() => setRailPressed(false)}
                 onClick={() => setActiveTab(id)}
-                className={`ep-press relative z-10 h-7.5 rounded-full flex items-center justify-center cursor-pointer transition-colors duration-200 ${
+                className={`ep-press relative z-10 h-7.5 rounded-full flex items-center justify-center cursor-pointer ${
                   active
                     ? "text-white"
                     : "ep-tray-option text-secondary hover:text-white"
@@ -526,30 +625,10 @@ export function AvatarCustomizerStudio({
         {activeTab === "hair" && (() => {
           const effectiveHairFilter: "all" | HairCategory =
             recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter;
-          const hairFilterItems: ReadonlyArray<{ value: "all" | HairCategory; label: string }> =
-            recipe.base === 0
-              ? [
-                  { value: "all", label: "All" },
-                  { value: "short", label: "Short" },
-                  { value: "long", label: "Long" },
-                  { value: "hijab", label: "Hijab" },
-                ]
-              : [
-                  { value: "all", label: "All" },
-                  { value: "short", label: "Short" },
-                  { value: "long", label: "Long" },
-                ];
+          const hairFilterItems =
+            recipe.base === 0 ? HAIR_FILTER_ITEMS_GIRL : HAIR_FILTER_ITEMS_BOY;
           const hairSections =
-            recipe.base === 0
-              ? ([
-                  { cat: "short", title: "Short Hair" },
-                  { cat: "long", title: "Long Hair" },
-                  { cat: "hijab", title: "Hijab" },
-                ] as const)
-              : ([
-                  { cat: "short", title: "Short Hair" },
-                  { cat: "long", title: "Long Hair" },
-                ] as const);
+            recipe.base === 0 ? HAIR_SECTIONS_GIRL : HAIR_SECTIONS_BOY;
 
           return (
             <div className="space-y-2.5">
@@ -635,10 +714,7 @@ export function AvatarCustomizerStudio({
               size="sm"
               fullWidth
               value={eyesSubTab}
-              items={[
-                { value: "shape", label: "Eye Shape" },
-                { value: "brows", label: "Eyebrows" },
-              ]}
+              items={EYES_SUB_TABS}
               onChange={setEyesSubTab}
             />
 
@@ -694,10 +770,7 @@ export function AvatarCustomizerStudio({
                 size="sm"
                 fullWidth
                 value={faceSubTab}
-                items={[
-                  { value: "mood", label: "Expression" },
-                  { value: "beard", label: "Facial Hair" },
-                ]}
+                items={FACE_SUB_TABS}
                 onChange={setFaceSubTab}
               />
             )}
@@ -745,10 +818,7 @@ export function AvatarCustomizerStudio({
               size="sm"
               fullWidth
               value={eyewearFilter}
-              items={[
-                { value: "optical", label: "Optical" },
-                { value: "sun", label: "Sunglasses" },
-              ]}
+              items={EYEWEAR_SUB_TABS}
               onChange={setEyewearFilter}
             />
 
@@ -818,10 +888,7 @@ export function AvatarCustomizerStudio({
               size="sm"
               fullWidth
               value={extrasSubTab}
-              items={[
-                { value: "headwear", label: "Headwear" },
-                { value: "backdrop", label: "Backdrop" },
-              ]}
+              items={EXTRAS_SUB_TABS}
               onChange={setExtrasSubTab}
             />
 
