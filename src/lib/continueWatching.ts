@@ -1,8 +1,15 @@
 import { getFileDisplayName } from "./fileDrop";
-import { formatDisplayMediaTitle, formatSeasonFolderTitle } from "./playlist";
+import {
+  formatDisplayMediaTitle,
+  formatEpisodeBadge,
+  formatSeasonFolderTitle,
+  parseEpisodeCode,
+} from "./playlist";
 import type { ResumeEntry } from "./resume";
 import {
   extractParentFolderPath,
+  isEpisodeCodeKey,
+  isGenericMediaBucketFolder,
   isValidSeriesProgressEntry,
   normalizeFolderPath,
   type SeriesProgressEntry,
@@ -13,6 +20,8 @@ export interface ContinueWatchingItem {
   kind: "series" | "movie";
   id: string;
   title: string;
+  showTitle: string;
+  seasonLabel: string | null;
   badgeText: string | null;
   progressRatio: number | null;
   timeLeftLabel: string | null;
@@ -43,6 +52,63 @@ export function formatTimeLeftShort(positionSecs: number, durationSecs: number):
   return remMins > 0 ? `${hrs}h ${remMins}m left` : `${hrs}h left`;
 }
 
+function splitShowAndSeasonTitle(
+  formatted: string,
+  episodeKey?: string | null,
+): { showTitle: string; seasonLabel: string | null } {
+  const splitMatch = formatted.match(/^(.*?)\s*·\s*(Season\s+\d+)$/i);
+  if (splitMatch) {
+    return {
+      showTitle: splitMatch[1].trim() || formatted,
+      seasonLabel: splitMatch[2].trim(),
+    };
+  }
+  let seasonLabel: string | null = null;
+  if (episodeKey) {
+    const epMatch = episodeKey.trim().match(/^S0*(\d{1,2})E\d+/i);
+    if (epMatch) {
+      seasonLabel = `Season ${Number(epMatch[1])}`;
+    }
+  }
+  return { showTitle: formatted, seasonLabel };
+}
+
+function extractSeriesContextFromPath(filePath: string): {
+  showTitle: string | null;
+  seasonLabel: string | null;
+} {
+  const parentPath = extractParentFolderPath(filePath);
+  if (!parentPath) return { showTitle: null, seasonLabel: null };
+  const parentName = getFileDisplayName(parentPath);
+  if (!parentName || isGenericMediaBucketFolder(parentName)) {
+    return { showTitle: null, seasonLabel: null };
+  }
+  const parentFormatted = formatSeasonFolderTitle(parentName);
+  if (/^Season\s+\d+$/i.test(parentFormatted) || parentFormatted === "Season Queue") {
+    const grandPath = extractParentFolderPath(parentPath);
+    const grandName = grandPath ? getFileDisplayName(grandPath) : "";
+    const grandFormatted =
+      grandName && !isGenericMediaBucketFolder(grandName)
+        ? formatSeasonFolderTitle(grandName)
+        : "";
+    const showTitle =
+      grandFormatted &&
+      grandFormatted !== "Season Queue" &&
+      !/^Season\s+\d+$/i.test(grandFormatted)
+        ? splitShowAndSeasonTitle(grandFormatted).showTitle
+        : null;
+    return {
+      showTitle,
+      seasonLabel: /^Season\s+\d+$/i.test(parentFormatted) ? parentFormatted : null,
+    };
+  }
+  const split = splitShowAndSeasonTitle(parentFormatted);
+  return {
+    showTitle: split.showTitle || null,
+    seasonLabel: split.seasonLabel,
+  };
+}
+
 function formatSeriesContinueTitle(entry: SeriesProgressEntry): string {
   const formatted = formatSeasonFolderTitle(entry.folderName);
   if (/^Season\s+\d+$/i.test(formatted) || formatted === "Season Queue") {
@@ -52,6 +118,7 @@ function formatSeriesContinueTitle(entry: SeriesProgressEntry): string {
     if (
       parentFormatted &&
       parentFormatted !== "Season Queue" &&
+      !isGenericMediaBucketFolder(parentName) &&
       !/^Season\s+\d+$/i.test(parentFormatted)
     ) {
       return formatted === "Season Queue" ? parentFormatted : `${parentFormatted} · ${formatted}`;
@@ -122,6 +189,10 @@ export function buildContinueWatchingItems(
 
     const linkedRoom = recentRooms.find((r) => r.seriesKey === entry.seriesKey);
     const activeResume = findMatchingResumeForSeries(entry, resumeEntries);
+    // Continue Watching is strictly an offline/solo feature; exclude rooms & party-linked media.
+    if (linkedRoom || activeResume?.entry.linkedRoomId) {
+      continue;
+    }
     const hasResume =
       activeResume &&
       activeResume.entry.durationSecs > 0 &&
@@ -146,10 +217,17 @@ export function buildContinueWatchingItems(
           : lastEp
         : null;
 
+    const { showTitle, seasonLabel } = splitShowAndSeasonTitle(
+      formatSeriesContinueTitle(entry),
+      lastEp,
+    );
+
     const candidate: ContinueWatchingItem = {
       kind: "series",
       id: `series:${entry.seriesKey}`,
-      title: formatSeriesContinueTitle(entry),
+      title: showTitle,
+      showTitle,
+      seasonLabel,
       badgeText,
       progressRatio,
       timeLeftLabel,
@@ -157,7 +235,6 @@ export function buildContinueWatchingItems(
       seriesEntry: entry,
       relatedSeriesKeys: [entry.seriesKey],
       thumbKey: activeResume?.key,
-      linkedRoom,
     };
 
     const groupKey = deriveShowGroupKey(entry);
@@ -169,14 +246,12 @@ export function buildContinueWatchingItems(
         ...(existing.relatedSeriesKeys ?? []),
         entry.seriesKey,
       ];
-      candidate.linkedRoom = candidate.linkedRoom ?? existing.linkedRoom;
       seriesByShowGroup.set(groupKey, candidate);
     } else {
       existing.relatedSeriesKeys = [
         ...(existing.relatedSeriesKeys ?? []),
         entry.seriesKey,
       ];
-      existing.linkedRoom = existing.linkedRoom ?? candidate.linkedRoom;
     }
   }
 
@@ -186,23 +261,51 @@ export function buildContinueWatchingItems(
 
   for (const [resumeKey, entry] of Object.entries(resumeEntries)) {
     if (!entry.filePath || !entry.fileName || entry.durationSecs <= 0) continue;
+    if (entry.linkedRoomId) continue;
     const parentNorm = normalizeFolderPath(extractParentFolderPath(entry.filePath));
     if (parentNorm && coveredFolders.has(parentNorm)) {
       continue;
     }
 
-    const display = formatDisplayMediaTitle(getFileDisplayName(entry.fileName));
-    const title = display.title || getFileDisplayName(entry.fileName);
-    const linkedRoom = entry.linkedRoomId
-      ? recentRooms.find((r) => r.id === entry.linkedRoomId)
-      : undefined;
+    const fileName = getFileDisplayName(entry.fileName);
+    const display = formatDisplayMediaTitle(fileName);
+    const epCode = parseEpisodeCode(fileName);
     const progressRatio = Math.max(0.02, Math.min(0.98, entry.positionSecs / entry.durationSecs));
     const timeLeftLabel = formatTimeLeftShort(entry.positionSecs, entry.durationSecs);
 
+    if (epCode) {
+      const pathCtx = extractSeriesContextFromPath(entry.filePath);
+      const cleanFallbackTitle = !isEpisodeCodeKey(display.title.replace(/\s+/g, ""))
+        ? display.title
+        : "";
+      const showTitle =
+        display.subtitle || pathCtx.showTitle || cleanFallbackTitle || fileName;
+      const seasonLabel =
+        epCode.season !== null ? `Season ${epCode.season}` : pathCtx.seasonLabel;
+      items.push({
+        kind: "series",
+        id: `series-resume:${resumeKey}`,
+        title: showTitle,
+        showTitle,
+        seasonLabel,
+        badgeText: `Resume ${formatEpisodeBadge(epCode)}`,
+        progressRatio,
+        timeLeftLabel,
+        updatedAt: entry.updatedAt,
+        resumeKey,
+        resumeEntry: entry,
+        thumbKey: resumeKey,
+      });
+      continue;
+    }
+
+    const title = display.title || fileName;
     items.push({
       kind: "movie",
       id: `movie:${resumeKey}`,
       title,
+      showTitle: title,
+      seasonLabel: null,
       badgeText: "Movie",
       progressRatio,
       timeLeftLabel,
@@ -210,7 +313,6 @@ export function buildContinueWatchingItems(
       resumeKey,
       resumeEntry: entry,
       thumbKey: resumeKey,
-      linkedRoom,
     });
   }
 

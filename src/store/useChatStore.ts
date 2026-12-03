@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { unregisterChatImageObjectUrl } from "../lib/chatImages";
 
 export type ChatTransportVia = "local" | "p2p" | "p2pRelay" | "syncplay" | "system";
 export type ChatDeliveryStatus = "sending" | "delivered" | "failed";
@@ -71,6 +72,7 @@ export const DEFAULT_CHAT_SIDEBAR_WIDTH = 440;
 
 function safeRevokeObjectUrl(url: string | null | undefined): void {
   if (!url) return;
+  unregisterChatImageObjectUrl(url);
   try {
     if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
       URL.revokeObjectURL(url);
@@ -467,11 +469,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (!matchesOwner) return false;
 
     if (target.image?.objectUrl) {
-      try {
-        URL.revokeObjectURL(target.image.objectUrl);
-      } catch {
-        // ignore invalid blob URL
-      }
+      safeRevokeObjectUrl(target.image.objectUrl);
     }
 
     set((s) => {

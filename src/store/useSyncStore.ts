@@ -10,6 +10,7 @@ import type {
   P2pStatusPayload,
   Participant,
   RoomControlState,
+  SyncHealthPayload,
   SyncStatusPayload,
 } from "../lib/syncplay";
 
@@ -43,6 +44,7 @@ interface SyncState {
   timelineScale: number;
   timelineSegments: TimelineSegment[];
   p2pStatus: P2pStatusPayload | null;
+  syncHealth: SyncHealthPayload | null;
   alignMode: boolean;
   alignAnchor1: SceneAnchor | null;
   liveRoomPositionSecs: number;
@@ -59,6 +61,7 @@ interface SyncState {
   setTimelineTransform: (tx: Partial<TimelineTransform>) => void;
   setTimelineSegments: (segments: TimelineSegment[]) => void;
   setP2pStatus: (p2p: P2pStatusPayload | null) => void;
+  setSyncHealth: (syncHealth: SyncHealthPayload | null) => void;
   setAlignMode: (enabled: boolean) => void;
   setAlignAnchor1: (anchor: SceneAnchor | null) => void;
   setLiveRoomState: (position: number, paused: boolean) => void;
@@ -83,6 +86,7 @@ export const useSyncStore = create<SyncState>((set) => ({
   timelineScale: 1.0,
   timelineSegments: [],
   p2pStatus: null,
+  syncHealth: null,
   alignMode: false,
   alignAnchor1: null,
   liveRoomPositionSecs: 0,
@@ -175,6 +179,7 @@ export const useSyncStore = create<SyncState>((set) => ({
       }
       return { p2pStatus };
     }),
+  setSyncHealth: (syncHealth) => set({ syncHealth }),
   setAlignMode: (alignMode) => set({ alignMode }),
   setAlignAnchor1: (alignAnchor1) => set({ alignAnchor1 }),
   setLiveRoomState: (liveRoomPositionSecs, liveRoomPaused) =>
@@ -211,6 +216,7 @@ export const useSyncStore = create<SyncState>((set) => ({
       timelineScale: 1.0,
       timelineSegments: [],
       p2pStatus: null,
+      syncHealth: null,
       alignMode: false,
       alignAnchor1: null,
       liveRoomPositionSecs: 0,

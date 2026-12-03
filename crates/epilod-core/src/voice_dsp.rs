@@ -2256,6 +2256,8 @@ pub struct PeerJitterBuffer {
     current_gap_frames: u32,
     max_gap_frames: u32,
     clean_frames_since_stall: u32,
+    recent_outcomes: VecDeque<bool>,
+    idle_ticks: u32,
 }
 
 impl Default for PeerJitterBuffer {
@@ -2289,6 +2291,8 @@ impl PeerJitterBuffer {
             current_gap_frames: 0,
             max_gap_frames: 0,
             clean_frames_since_stall: 0,
+            recent_outcomes: VecDeque::with_capacity(100),
+            idle_ticks: 0,
         }
     }
 
@@ -2302,6 +2306,15 @@ impl PeerJitterBuffer {
         self.drift_sample_count = 0;
         self.consecutive_underruns = 0;
         self.current_gap_frames = 0;
+        self.recent_outcomes.clear();
+        self.idle_ticks = 0;
+    }
+
+    fn record_outcome(&mut self, arrived: bool) {
+        if self.recent_outcomes.len() >= 100 {
+            self.recent_outcomes.pop_front();
+        }
+        self.recent_outcomes.push_back(arrived);
     }
 
     pub fn current_delay_ms(&self) -> usize {
@@ -2329,12 +2342,12 @@ impl PeerJitterBuffer {
     }
 
     pub fn loss_pct(&self) -> f32 {
-        let total = self.total_pushed + self.total_lost;
-        if total == 0 {
-            0.0
-        } else {
-            ((self.total_lost as f64 / total as f64) * 100.0) as f32
+        let total = self.recent_outcomes.len();
+        if total < 10 {
+            return 0.0;
         }
+        let lost = self.recent_outcomes.iter().filter(|&&ok| !ok).count();
+        ((lost as f64 / total as f64) * 100.0) as f32
     }
 
     /// Returns true while a talkspurt is active or queued frames remain in the buffer.
@@ -2412,6 +2425,7 @@ impl PeerJitterBuffer {
             self.frames.insert(ext_seq, pkt);
         }
         self.in_talkspurt = true;
+        self.idle_ticks = 0;
     }
 
     /// Pops one 20 ms step for playback. Caller should decode immediately before the next push.
@@ -2419,6 +2433,13 @@ impl PeerJitterBuffer {
         let eff_target = self.effective_target_frames();
         if !self.started {
             if self.frames.len() < eff_target {
+                if self.frames.is_empty() {
+                    // Preserve real loss across brief pauses (< 5 s), then fade out stale outcomes
+                    self.idle_ticks = self.idle_ticks.saturating_add(1);
+                    if self.idle_ticks >= 250 && (self.idle_ticks - 250) % 10 == 0 {
+                        self.recent_outcomes.pop_front();
+                    }
+                }
                 return (None, false, false);
             }
             if let Some(&first_seq) = self.frames.keys().next() {
@@ -2465,6 +2486,7 @@ impl PeerJitterBuffer {
         }
 
         if let Some(pkt) = self.frames.remove(&self.next_play_seq) {
+            self.record_outcome(true);
             self.next_play_seq += 1;
             self.consecutive_underruns = 0;
             self.current_gap_frames = 0;
@@ -2497,6 +2519,9 @@ impl PeerJitterBuffer {
             return (None, false, false);
         }
 
+        if !self.frames.is_empty() {
+            self.record_outcome(false);
+        }
         self.total_lost += 1;
         self.underrun_count += 1;
         self.consecutive_underruns = self.consecutive_underruns.saturating_add(1);
@@ -4382,5 +4407,115 @@ mod tests {
             erle_db >= 10.0,
             "Always-on headset WebRTC AEC3 must cancel faint short-burst headset bleed; got {erle_db:.2} dB"
         );
+    }
+
+    #[test]
+    fn jitter_buffer_sliding_window_loss_ignores_vad_silence_tails_and_recovers() {
+        let mut jb = PeerJitterBuffer::new();
+
+        // Clean talkspurt of 20 frames followed by trailing VAD silence drain (no false loss!)
+        for seq in 1..=20u16 {
+            jb.push(
+                JitterPacket {
+                    seq,
+                    epoch: 1,
+                    ts_48k: (seq as u32) * 960,
+                    end_of_talk: seq == 20,
+                    opus: vec![1, 2],
+                },
+                (seq as u64) * 20,
+            );
+            let _ = jb.pop_step();
+        }
+        for _ in 0..10 {
+            let _ = jb.pop_step();
+        }
+        assert_eq!(jb.loss_pct(), 0.0);
+
+        // Talkspurt with 5 genuine mid-stream packet drops
+        let skipped = [38u16, 39, 44, 48, 50];
+        for seq in 30..=55u16 {
+            if skipped.contains(&seq) {
+                continue;
+            }
+            jb.push(
+                JitterPacket {
+                    seq,
+                    epoch: 1,
+                    ts_48k: (seq as u32) * 960,
+                    end_of_talk: seq == 55,
+                    opus: vec![1, 2],
+                },
+                (seq as u64) * 20,
+            );
+        }
+        for _ in 0..30 {
+            let _ = jb.pop_step();
+        }
+        let mid_loss = jb.loss_pct();
+        assert!(
+            mid_loss > 4.0 && mid_loss < 25.0,
+            "Expected ~10% sliding-window packet loss after 5 mid-stream drops, got {mid_loss}"
+        );
+
+        // 105 subsequent clean sequential frames push old drops out of the 100-frame window
+        for seq in 60..=165u16 {
+            jb.push(
+                JitterPacket {
+                    seq,
+                    epoch: 1,
+                    ts_48k: (seq as u32) * 960,
+                    end_of_talk: seq == 165,
+                    opus: vec![1, 2],
+                },
+                (seq as u64) * 20,
+            );
+            let _ = jb.pop_step();
+        }
+        for _ in 0..5 {
+            let _ = jb.pop_step();
+        }
+        assert_eq!(jb.loss_pct(), 0.0);
+    }
+
+    #[test]
+    fn jitter_buffer_decays_stale_loss_after_extended_silence() {
+        let mut jb = PeerJitterBuffer::new();
+        let skipped = [12u16, 15];
+        for seq in 1..=25u16 {
+            if !skipped.contains(&seq) {
+                jb.push(
+                    JitterPacket {
+                        seq,
+                        epoch: 1,
+                        ts_48k: (seq as u32) * 960,
+                        end_of_talk: seq == 25,
+                        opus: vec![1, 2],
+                    },
+                    (seq as u64) * 20,
+                );
+            }
+            let _ = jb.pop_step();
+        }
+        for _ in 0..10 {
+            let _ = jb.pop_step();
+        }
+        let loss_after_speech = jb.loss_pct();
+        assert!(
+            loss_after_speech > 0.0,
+            "expected non-zero loss right after talkspurt with drops, got {loss_after_speech}"
+        );
+
+        // Brief pause (< 5 s / 250 ticks) keeps the measured loss visible
+        for _ in 0..100 {
+            let _ = jb.pop_step();
+        }
+        assert_eq!(jb.loss_pct(), loss_after_speech);
+
+        // Extended silence/mute decays stale outcomes cleanly back to 0.0%
+        for _ in 0..1200 {
+            let _ = jb.pop_step();
+        }
+        assert_eq!(jb.loss_pct(), 0.0);
     }
 }

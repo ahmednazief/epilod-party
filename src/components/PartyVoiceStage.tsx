@@ -38,6 +38,7 @@ import {
   type MemberMetaResult,
   resolveMemberAvatarStatus,
   resolvePeerPingInfo,
+  resolveSelfRttMs,
   useAvatarHopRef,
 } from "./PartyLoungeShared";
 import {
@@ -59,7 +60,6 @@ import {
   PartyCopyIcon,
   PartyHostIcon,
   PartyLeaveIcon,
-  PartyLinkIcon,
   PartySignalIcon,
   PlayerChatIcon,
   PlayerEyeIcon,
@@ -80,7 +80,6 @@ export interface PartyVoiceStageProps {
   unreadChatCount: number;
   onChooseFile: () => void;
   onChooseFolder: () => void;
-  onOpenStreamUrl: () => void;
   onToggleChat: () => void;
   onOpenSettings: () => void;
 }
@@ -116,7 +115,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   unreadChatCount,
   onChooseFile,
   onChooseFolder,
-  onOpenStreamUrl,
   onToggleChat,
   onOpenSettings,
 }: PartyVoiceStageProps) {
@@ -135,6 +133,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
   const p2pStatus = useSyncStore((s) => s.p2pStatus);
+  const syncHealth = useSyncStore((s) => s.syncHealth);
 
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -213,6 +212,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   }, [voiceJoined]);
 
   const syncConnected = status.state === "connected";
+  const selfRttMs = resolveSelfRttMs(syncHealth, voiceRoster, p2pStatus);
   const effectiveUsername = resolveEffectiveUsername(status, username);
   const ctrlLock = useMemo(
     () => getControllerLockState(syncConnected, participants, effectiveUsername, roomControl),
@@ -863,18 +863,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
                         <span>Choose Series Folder</span>
                       </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMediaMenuOpen(false);
-                          onOpenStreamUrl();
-                        }}
-                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-left"
-                      >
-                        <PartyLinkIcon size={14} className="shrink-0 text-secondary" />
-                        <span>Open Stream URL…</span>
-                      </button>
                     </div>
                   )}
                 </div>
@@ -1031,7 +1019,9 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
                         ) ?? null
                       : null;
-                    const ping = !meta.isSelf ? resolvePeerPingInfo(meta.voiceEntry, p2pPeer) : null;
+                    const ping = meta.isSelf
+                      ? resolvePeerPingInfo(null, selfRttMs !== null ? { rttMs: selfRttMs } : null)
+                      : resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
 
                     return (
                       <div
@@ -1323,8 +1313,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               </div>
             )}
 
-            <span className="h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
-
             {/* Media Launcher */}
             <div className="flex items-center gap-1.5">
               <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
@@ -1335,19 +1323,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 <AppSeasonFolderIcon size={14} />
                 <span className="hidden sm:inline">Season Folder</span>
               </Button>
-              <GlassHoverTip label="Open Stream URL" placement="top">
-                <button
-                  type="button"
-                  onClick={onOpenStreamUrl}
-                  aria-label="Open Stream URL"
-                  className="ep-bar-icon-btn ep-press h-8 w-8 rounded-full flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
-                >
-                  <PartyLinkIcon size={14} />
-                </button>
-              </GlassHoverTip>
             </div>
-
-            <span className="h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
 
             {/* Unread Chat Toggle & Settings */}
             <div className="flex items-center gap-1.5">

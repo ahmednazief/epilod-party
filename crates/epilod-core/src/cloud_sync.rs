@@ -155,6 +155,7 @@ pub struct ClockSyncEstimator {
     offset_ms: f64,
     jitter_ms: f64,
     last_rtt_ms: Option<f64>,
+    smoothed_rtt_ms: Option<f64>,
     sample_count: u32,
 }
 
@@ -288,6 +289,10 @@ impl ClockSyncEstimator {
             self.jitter_ms = (self.jitter_ms * (1.0 - alpha) + delta * alpha).min(1_500.0);
         }
         self.last_rtt_ms = Some(rtt_ms);
+        self.smoothed_rtt_ms = Some(match self.smoothed_rtt_ms {
+            None => rtt_ms,
+            Some(prev) => prev * 0.7 + rtt_ms * 0.3,
+        });
     }
 
     /// Returns true when clock sync has too few samples or only high-RTT bufferbloated samples,
@@ -315,6 +320,10 @@ impl ClockSyncEstimator {
 
     pub fn last_rtt_ms(&self) -> Option<f64> {
         self.last_rtt_ms
+    }
+
+    pub fn smoothed_rtt_ms(&self) -> Option<f64> {
+        self.smoothed_rtt_ms
     }
 
     pub fn jitter_ms(&self) -> f64 {
@@ -841,12 +850,22 @@ pub enum CloudServerMsg {
     },
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudPeekPeer {
+    pub username: String,
+    #[serde(default)]
+    pub avatar_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudPeekRoomInfo {
     pub online_count: usize,
     #[serde(default)]
     pub usernames_preview: Vec<String>,
+    #[serde(default)]
+    pub peers_preview: Vec<CloudPeekPeer>,
     pub active_media_hint: Option<String>,
     #[serde(default)]
     pub locked: bool,
@@ -1331,5 +1350,28 @@ mod tests {
         assert!((clock.best_rtt_ms().unwrap() - 40.0).abs() < 0.01);
         assert!((clock.offset_ms() - 500.0).abs() < 0.01);
         assert!(!clock.needs_fast_calibration());
+    }
+
+    #[test]
+    fn smoothed_rtt_damps_single_spike_and_tracks_sustained_change() {
+        let mut clock = ClockSyncEstimator::new();
+        assert_eq!(clock.smoothed_rtt_ms(), None);
+
+        clock.record_rtt_only(40.0);
+        assert!((clock.smoothed_rtt_ms().unwrap() - 40.0).abs() < 0.01);
+
+        // Single 340ms spike moves smoothed RTT by 30%: 40 * 0.7 + 340 * 0.3 = 130ms
+        clock.record_rtt_only(340.0);
+        assert!((clock.smoothed_rtt_ms().unwrap() - 130.0).abs() < 0.01);
+
+        // Quick return to 40ms pulls smoothed RTT down cleanly
+        clock.record_rtt_only(40.0);
+        assert!((clock.smoothed_rtt_ms().unwrap() - 103.0).abs() < 0.01);
+
+        // Sustained 250ms connection converges toward ~250ms smoothly
+        for _ in 0..10 {
+            clock.record_rtt_only(250.0);
+        }
+        assert!(clock.smoothed_rtt_ms().unwrap() > 240.0);
     }
 }

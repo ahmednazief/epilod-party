@@ -61,6 +61,11 @@ import { sanitizeRoomCodeInput } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import {
+  buildRecentRoomId,
+  normalizeRecentServerHost,
+  useRecentRoomsStore,
+} from "../store/useRecentRoomsStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
@@ -254,6 +259,16 @@ export const RoomPanel = memo(function RoomPanel({
 
   const status = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
+  const currentRoomNickname = useRecentRoomsStore((s) => {
+    const cleanCode = roomCode.trim();
+    if (!cleanCode) return null;
+    const roomId = buildRecentRoomId(
+      cleanCode,
+      normalizeRecentServerHost(serverEndpoint),
+      literalRoom,
+    );
+    return s.rooms.find((r) => r.id === roomId)?.nickname?.trim() || null;
+  });
   const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
   const [roomClockMs, setRoomClockMs] = useState(() => Date.now());
   useEffect(() => {
@@ -1319,9 +1334,24 @@ export const RoomPanel = memo(function RoomPanel({
                   </GlassHoverTip>
                 )}
               </div>
-              <div className="text-[19px] leading-tight font-semibold tracking-[0.16em] text-white num truncate">
-                {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
-              </div>
+              {currentRoomNickname ? (
+                <div className="space-y-0.5 min-w-0">
+                  <div
+                    dir="auto"
+                    className="text-[17px] leading-tight font-semibold text-white truncate"
+                    title={currentRoomNickname}
+                  >
+                    {currentRoomNickname}
+                  </div>
+                  <div className="text-[11px] leading-tight tracking-[0.14em] text-muted num truncate">
+                    {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[19px] leading-tight font-semibold tracking-[0.16em] text-white num truncate">
+                  {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">

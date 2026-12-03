@@ -64,6 +64,7 @@ import { OPEN_FILE_EVENT } from "../lib/openFile";
 import { base64ToObjectUrl } from "../lib/chatImages";
 import { clearAllChatDeliveryTimers } from "../lib/chat";
 import { resetReactionsWireQueue } from "../lib/reactions";
+import { generateRandomRoomName } from "../lib/roomNames";
 import {
   buildEpisodeRatingId,
   buildRatingKey,
@@ -74,14 +75,12 @@ import { resolveFullscreenChromeState } from "../lib/fullscreenUi";
 import { logFrontendEvent } from "../lib/logger";
 import {
   captureCleanFrozenFrame,
-  deriveStreamDisplayName,
   enqueueMpvLifecycle,
   getLastCleanFreezeFrame,
   isMpvNotRunningError,
   mpvAddSubtitle,
   mpvGetSurfaceState,
   mpvLoad,
-  mpvLoadStreamUrl,
   mpvResize,
   mpvSeek,
   mpvSetAudioDelay,
@@ -241,10 +240,12 @@ import {
   onChatDelivery,
   onSyncChatSeen,
   onSyncChatTyping,
+  onSyncHealth,
   onSyncIntroSkipVote,
   onSyncPeerAvatar,
   onSyncPollCreate,
   onSyncPollVote,
+  onSyncRoomName,
   onSyncSubtitleShared,
   onSyncRoomControl,
   onSyncRoomRerolled,
@@ -257,6 +258,7 @@ import {
   syncDisconnect,
   syncForceResync,
   syncSendAvatarPresence,
+  syncSendRoomName,
   syncSetFile,
   syncSetChatImageMode,
   syncSetReady,
@@ -306,6 +308,7 @@ import {
   persistChatEdit,
   persistChatMessage,
   persistChatReaction,
+  updateChatHistoryRoomNickname,
 } from "../lib/chatHistory";
 import { usePlayerStore } from "../store/usePlayerStore";
 import {
@@ -527,10 +530,6 @@ export function WatchRoom() {
   const [recoveryTick, setRecoveryTick] = useState(0);
   const [loadingMedia, setLoadingMedia] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const [streamModalOpen, setStreamModalOpen] = useState(false);
-  const [streamUrlInput, setStreamUrlInput] = useState("");
-  const [streamUrlError, setStreamUrlError] = useState<string | null>(null);
-  const [streamLoading, setStreamLoading] = useState(false);
   const [popoverPos, setPopoverPos] = useState<CapsulePopoverLayout | null>(null);
   const [windowWidth, setWindowWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1280,
@@ -566,14 +565,61 @@ export function WatchRoom() {
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const syncPhase = useSyncStore((s) => s.status.state);
   const participantCount = useSyncStore((s) => s.participants.length);
+  const participantKey = useSyncStore((s) =>
+    s.participants
+      .map((p) => p.username.trim().toLowerCase())
+      .sort()
+      .join(","),
+  );
+  const lastAvatarIdRef = useRef(avatarId);
 
   useEffect(() => {
-    if (!roomCode || syncPhase !== "connected" || participantCount <= 1) return;
+    if (!roomCode || syncPhase !== "connected") {
+      lastAvatarIdRef.current = avatarId;
+      return;
+    }
+    const avatarChanged = lastAvatarIdRef.current !== avatarId;
+    lastAvatarIdRef.current = avatarId;
+    const delayMs = avatarChanged ? 1500 : 500;
     const timer = window.setTimeout(() => {
       void syncSendAvatarPresence(avatarId).catch(() => undefined);
-    }, 650);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [roomCode, syncPhase, participantCount, avatarId]);
+  }, [roomCode, syncPhase, participantKey, avatarId]);
+
+  const prevRoomParticipantCountRef = useRef(0);
+  const pendingCreatedRoomNameRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!roomCode || syncPhase !== "connected") {
+      prevRoomParticipantCountRef.current = 0;
+      if (!roomCode) {
+        pendingCreatedRoomNameRef.current = null;
+      }
+      return;
+    }
+    const prevCount = prevRoomParticipantCountRef.current;
+    prevRoomParticipantCountRef.current = participantCount;
+    if (participantCount <= 1 || participantCount <= prevCount) return;
+
+    const ctrlNow = useSyncStore.getState().roomControl;
+    if (prevCount === 0 && !ctrlNow.localIsHost) return;
+    if (!(ctrlNow.localIsHost || !ctrlNow.hostUsername)) return;
+
+    const appNow = useAppStore.getState();
+    const roomId = buildRecentRoomId(
+      roomCode.trim(),
+      normalizeRecentServerHost(appNow.serverEndpoint),
+      literalRoom,
+    );
+    const savedNickname =
+      useRecentRoomsStore.getState().rooms.find((r) => r.id === roomId)?.nickname?.trim() || "";
+    if (!savedNickname) return;
+
+    const timer = window.setTimeout(() => {
+      void syncSendRoomName(savedNickname).catch(() => undefined);
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [roomCode, syncPhase, participantCount, literalRoom]);
   const voiceCaptureHealthy =
     voiceStreamStatus !== "micBusy" &&
     voiceStreamStatus !== "reconnecting" &&
@@ -753,6 +799,7 @@ export function WatchRoom() {
       folderPath,
       folderName: plNow.folderName || "Series",
       lastEpisodeKey: epKey,
+      totalEpisodes: plNow.items.length,
     });
     if (seriesKey) {
       useSeriesProgressStore.getState().markWatched(seriesKey, epKey, true);
@@ -1819,6 +1866,11 @@ export function WatchRoom() {
             appNow.creatingRoom && !literalRoom && /^\d{6}$/.test(roomCode);
           if (claimEmpty) {
             appNow.setCreatingRoom(false);
+            pendingCreatedRoomNameRef.current = generateRandomRoomName(
+              useRecentRoomsStore.getState().rooms.map((r) => r.nickname ?? ""),
+            );
+          } else {
+            pendingCreatedRoomNameRef.current = null;
           }
           await syncConnect({
             endpoint,
@@ -2526,6 +2578,8 @@ export function WatchRoom() {
             if (status.state === "connected") {
               const appNow = useAppStore.getState();
               if (appNow.roomCode) {
+                const createdNickname = pendingCreatedRoomNameRef.current;
+                pendingCreatedRoomNameRef.current = null;
                 useRecentRoomsStore.getState().recordJoin({
                   roomName: appNow.roomCode,
                   serverHost: appNow.serverEndpoint,
@@ -2533,7 +2587,16 @@ export function WatchRoom() {
                   hasPassword: Boolean(appNow.serverPassword),
                   hostOnly: appNow.hostOnlyRoom,
                   lastFilePath: appNow.selectedFilePath || undefined,
+                  nickname: createdNickname || undefined,
                 });
+                if (createdNickname) {
+                  const createdRoomId = buildRecentRoomId(
+                    appNow.roomCode,
+                    normalizeRecentServerHost(appNow.serverEndpoint),
+                    appNow.literalRoom,
+                  );
+                  void updateChatHistoryRoomNickname(createdRoomId, createdNickname);
+                }
               }
             } else {
               useNotificationStore.getState().dismissByTagPrefix(NOT_READY_TAG_PREFIX);
@@ -2977,9 +3040,57 @@ export function WatchRoom() {
             if (!active) return;
             useIntroStore.getState().recordSkipVote(vote.segKey, vote.username);
           }),
+          onSyncHealth((health) => {
+            if (!active) return;
+            useSyncStore.getState().setSyncHealth(health);
+          }),
           onSyncPeerAvatar((peerAv) => {
             if (!active) return;
             useAppStore.getState().setPeerAvatar(peerAv.username, peerAv.avatarId);
+          }),
+          onSyncRoomName((payload) => {
+            if (!active) return;
+            const appNow = useAppStore.getState();
+            const syncNow = useSyncStore.getState();
+            const effUserNow = resolveEffectiveUsername(syncNow.status, appNow.username);
+            const isSelf =
+              payload.username.trim().toLowerCase() === effUserNow.trim().toLowerCase();
+            if (isSelf && !payload.silent) {
+              return;
+            }
+            const cleanCode = appNow.roomCode?.trim();
+            if (!cleanCode) return;
+            const normHost = normalizeRecentServerHost(appNow.serverEndpoint);
+            const targetRoomId = buildRecentRoomId(cleanCode, normHost, appNow.literalRoom);
+            const cleanName = payload.roomName.trim().slice(0, 40);
+            const recentStore = useRecentRoomsStore.getState();
+            const existing = recentStore.rooms.find((r) => r.id === targetRoomId);
+            const currentNickname = existing?.nickname?.trim() || "";
+            if (cleanName === currentNickname) return;
+
+            if (existing) {
+              recentStore.setNickname(targetRoomId, cleanName);
+            } else if (cleanName) {
+              recentStore.recordJoin({
+                roomName: cleanCode,
+                serverHost: normHost,
+                literalRoom: appNow.literalRoom,
+                hasPassword: Boolean(appNow.serverPassword),
+                hostOnly: appNow.hostOnlyRoom,
+                nickname: cleanName,
+              });
+            }
+            void updateChatHistoryRoomNickname(targetRoomId, cleanName);
+            if (!payload.silent && !isSelf && currentNickname) {
+              pushNote(
+                "info",
+                cleanName
+                  ? `${payload.username} renamed the room to "${cleanName}"`
+                  : `${payload.username} reset the room name`,
+                4500,
+                "room-name-sync",
+              );
+            }
           }),
           onSyncPollCreate((poll) => {
             if (!active) return;
@@ -4112,6 +4223,7 @@ export function WatchRoom() {
       folderPath,
       folderName: plNow.folderName,
       lastEpisodeKey: buildEpisodeKey(epItem),
+      totalEpisodes: plNow.items.length,
     });
     if (seriesKey) {
       useRecentRoomsStore.getState().setSeriesKey(roomId, seriesKey);
@@ -4133,6 +4245,7 @@ export function WatchRoom() {
             folderPath,
             folderName: plNow.folderName,
             lastEpisodeKey: buildEpisodeKey(epItem),
+            totalEpisodes: plNow.items.length,
           });
         }
       }
@@ -4376,25 +4489,29 @@ export function WatchRoom() {
       ? "hover"
       : chatEdgeTabMode;
   useEffect(() => {
-    if (!roomCode || chatSidebarOpen || effectiveEdgeTabMode !== "hover") {
+    if (!roomCode || effectiveEdgeTabMode !== "hover" || chatResizing) {
       setEdgeTabHovered(false);
     }
-  }, [roomCode, chatSidebarOpen, effectiveEdgeTabMode]);
+  }, [roomCode, effectiveEdgeTabMode, chatResizing]);
+  const edgeRailHiddenDuringFloatingExit =
+    !chatSidebarOpen && chatSidebarPresence.mounted && !chatDocked;
   const edgeRailVisible =
     Boolean(roomCode) &&
-    !chatSidebarOpen &&
-    !chatSidebarPresence.mounted &&
+    !chatResizing &&
+    !edgeRailHiddenDuringFloatingExit &&
     effectiveEdgeTabMode !== "off" &&
     (effectiveEdgeTabMode === "pinned" ||
       edgeTabHovered ||
-      (chatTriggerPlacement === "edge" && (showFloatingCapsule || unreadChatCount > 0 || voiceJoined)));
+      (chatTriggerPlacement === "edge" &&
+        (showFloatingCapsule || (!chatSidebarOpen && (unreadChatCount > 0 || voiceJoined)))));
   const edgeRailPinned =
     Boolean(roomCode) &&
-    !chatSidebarOpen &&
-    !chatSidebarPresence.mounted &&
+    !chatResizing &&
+    !edgeRailHiddenDuringFloatingExit &&
+    effectiveEdgeTabMode !== "off" &&
     (effectiveEdgeTabMode === "pinned" ||
       (effectiveEdgeTabMode === "hover" && edgeTabHovered) ||
-      (chatTriggerPlacement === "edge" && unreadChatCount > 0));
+      (chatTriggerPlacement === "edge" && !chatSidebarOpen && unreadChatCount > 0));
   const backdropPresence = useAnimatedPresence(
     Boolean(
       showFloatingCapsule ||
@@ -4660,93 +4777,12 @@ export function WatchRoom() {
     },
   ];
 
-  useEffect(() => {
-    if (!streamModalOpen) return;
-    if (loaded) {
-      safeMpvCall(mpvSetVisible(false), "streamModal:hideMpv");
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setStreamModalOpen(false);
-        setStreamUrlError(null);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      if (
-        loaded &&
-        !useAppStore.getState().settingsOpen &&
-        !useAppStore.getState().shortcutsOpen
-      ) {
-        safeMpvCall(mpvSetVisible(true), "streamModal:showMpv");
-      }
-    };
-  }, [loaded, streamModalOpen]);
-
-  const handleLoadStreamUrl = async () => {
-    const raw = streamUrlInput.trim();
-    if (!raw || streamLoading) return;
-    setStreamLoading(true);
-    setStreamUrlError(null);
-    try {
-      await ensureMpvStarted();
-      const displayName = deriveStreamDisplayName(raw);
-      const playerNow = usePlayerStore.getState();
-      playerNow.setPositionSecs(0);
-      playerNow.setDurationSecs(0);
-      playerNow.setEndedAtEof(false);
-      playerNow.setPaused(true);
-      useSyncStore.getState().resetTimelineAlignment();
-      await mpvLoadStreamUrl(raw);
-      usePlayerStore.getState().setLoaded(true);
-      usePlayerStore.getState().setPaused(true);
-      await mpvSetPause(true);
-      setSelectedFile(raw, displayName);
-      const syncNow = useSyncStore.getState();
-      if (syncNow.status.state === "connected") {
-        const effUserNow = resolveEffectiveUsername(
-          syncNow.status,
-          useAppStore.getState().username,
-        );
-        const lockNow = getControllerLockState(
-          true,
-          syncNow.participants,
-          effUserNow,
-          syncNow.roomControl,
-        );
-        if (!lockNow.lockedForLocalUser) {
-          void syncUserSeek(0);
-          void syncUserPause(0);
-        }
-        void syncSetFile({ name: displayName, sizeBytes: 0, durationSecs: 0 }).catch(
-          () => undefined,
-        );
-      }
-      setStreamModalOpen(false);
-      setStreamUrlInput("");
-    } catch (err) {
-      setStreamUrlError(formatUserError(err, "Could not load stream URL."));
-    } finally {
-      setStreamLoading(false);
-    }
-  };
-
   const mediaOpenSubmenuEntries: ContextMenuEntry[] = [
     {
       id: "open-file",
       label: "Open Video File(s)…",
       icon: <OpenMediaIcon bare size={14} />,
       onSelect: () => void handleChooseFile(),
-    },
-    {
-      id: "open-stream-url",
-      label: "Open Stream URL…",
-      icon: <PlayerPlayIcon size={14} />,
-      onSelect: () => {
-        setStreamUrlError(null);
-        setStreamModalOpen(true);
-      },
     },
     {
       id: "open-folder",
@@ -5295,7 +5331,7 @@ export function WatchRoom() {
           visible={backdropPresence.mounted}
           playing={!paused}
           viewportRef={stageRef}
-          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${presencePopups.length}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
+          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${presencePopups.length}:${edgeRailVisible}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
           pausedRefreshKey={`${pausedPosHalf}:${seekSettledTick}:${viewportTick}`}
         />
         {seekCuePresence.mounted && seekCuePresence.value && (
@@ -5509,10 +5545,6 @@ export function WatchRoom() {
             unreadChatCount={unreadChatCount}
             onChooseFile={() => void handleChooseFile()}
             onChooseFolder={() => void handleChooseSeasonFolder()}
-            onOpenStreamUrl={() => {
-              setStreamUrlError(null);
-              setStreamModalOpen(true);
-            }}
             onToggleChat={toggleChatSidebar}
             onOpenSettings={() => openSettings()}
           />
@@ -5685,8 +5717,7 @@ export function WatchRoom() {
       {/* Liquid Glass right-edge Chat tab (hover-reveal, always-visible, or off via Settings) */}
       {roomCode &&
         effectiveEdgeTabMode !== "off" &&
-        !chatSidebarOpen &&
-        !chatSidebarPresence.mounted && (
+        !edgeRailHiddenDuringFloatingExit && (
           <div
             onMouseEnter={() => {
               if (effectiveEdgeTabMode === "hover") setEdgeTabHovered(true);
@@ -5694,20 +5725,29 @@ export function WatchRoom() {
             onMouseLeave={() => {
               if (effectiveEdgeTabMode === "hover") setEdgeTabHovered(false);
             }}
-            className={`absolute right-0 top-[14%] bottom-[14%] z-[36] flex items-center justify-end ${
-              effectiveEdgeTabMode === "hover" ? "w-14" : "pointer-events-none"
+            style={
+              chatSidebarOpen && !chatDocked
+                ? { right: `${effectiveChatWidth}px` }
+                : undefined
+            }
+            className={`absolute top-[14%] bottom-[14%] flex items-center justify-end ${
+              chatSidebarOpen && !chatDocked ? "z-[41]" : "right-0 z-[36]"
+            } ${
+              effectiveEdgeTabMode === "hover" && !chatResizing ? "w-14" : "pointer-events-none"
             }`}
           >
             <button
               type="button"
               data-glass-region="true"
+              data-open={chatSidebarOpen ? "true" : "false"}
+              aria-expanded={chatSidebarOpen}
               onClick={() => {
                 setEdgeTabHovered(false);
                 wakeChrome();
-                setChatSidebarOpenSmooth(true);
+                setChatSidebarOpenSmooth(!chatSidebarOpen);
               }}
-              aria-label="Open Party Chat"
-              title="Open Party Chat (C)"
+              aria-label={chatSidebarOpen ? "Close Party Chat" : "Open Party Chat"}
+              title={chatSidebarOpen ? "Close Party Chat (C)" : "Open Party Chat (C)"}
               className={`ep-chat-edge-rail pointer-events-auto relative flex flex-col items-center justify-center cursor-pointer ${
                 chatEdgeTabShape === "circle"
                   ? "ep-chat-edge-rail--circle w-10 h-10 rounded-full mr-3"
@@ -5719,7 +5759,7 @@ export function WatchRoom() {
               }`}
             >
               <AppChevronIcon direction="left" size={16} className="text-white/90 shrink-0" />
-              {unreadChatCount > 0 ? (
+              {!chatSidebarOpen && unreadChatCount > 0 ? (
                 <span
                   className={
                     chatEdgeTabShape === "circle"
@@ -5729,7 +5769,7 @@ export function WatchRoom() {
                 >
                   {unreadChatCount > 9 ? "9+" : unreadChatCount}
                 </span>
-              ) : voiceJoined ? (
+              ) : !chatSidebarOpen && voiceJoined ? (
                 <span
                   aria-hidden="true"
                   className={`${
@@ -5810,67 +5850,6 @@ export function WatchRoom() {
         <Suspense fallback={null}>
           <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
         </Suspense>
-      )}
-      {streamModalOpen && (
-        <div
-          role="dialog"
-          aria-label="Open Stream URL"
-          onClick={() => setStreamModalOpen(false)}
-          className="fixed inset-0 z-[85] ep-modal-backdrop flex items-center justify-center p-4 anim-backdrop-in"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleLoadStreamUrl();
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className="ep-glass-sheet w-full max-w-md rounded-2xl p-4 space-y-3 anim-modal-in"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-white">Open Stream URL</h2>
-                <p className="text-[11.5px] text-muted mt-0.5">
-                  Paste a public https:// video or HLS (.m3u8) stream link.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setStreamModalOpen(false)}
-                aria-label="Close stream dialog"
-                className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-              >
-                <AppCloseIcon size={14} />
-              </button>
-            </div>
-            <input
-              type="url"
-              autoFocus
-              value={streamUrlInput}
-              onChange={(e) => setStreamUrlInput(e.target.value)}
-              placeholder="https://cdn.example.com/video.mp4"
-              className="ep-glass-input w-full h-10 px-3.5 rounded-xl text-sm text-primary placeholder:text-muted focus:outline-none"
-            />
-            {streamUrlError && (
-              <p className="text-[11px] text-bad leading-snug">{streamUrlError}</p>
-            )}
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setStreamModalOpen(false)}
-                className="ep-press px-3 py-1.5 rounded-full text-xs text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!streamUrlInput.trim() || streamLoading}
-                className="ep-press px-4 py-1.5 rounded-full bg-accent hover:bg-accent-soft text-xs font-semibold text-white disabled:opacity-45 cursor-pointer"
-              >
-                {streamLoading ? "Loading…" : "Load Stream"}
-              </button>
-            </div>
-          </form>
-        </div>
       )}
     </div>
   );

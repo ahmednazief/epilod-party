@@ -8,13 +8,14 @@ use epilod_core::matching::{
 };
 use epilod_core::mpv_ipc::{set_pause_cmd, set_speed_cmd};
 use epilod_core::p2p::{
-    decode_ep2_avatar, decode_epcr_chat_react, decode_epp_poll_create, decode_epq_poll_vote,
-    decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating, encode_ep2_avatar,
-    encode_epcr_chat_react, encode_epr_reaction, encode_ept_chat_chunks, encode_epv_rating,
-    ChatFallbackPacket, ChatReactFallbackPacket, EptChatReassembler, RatingVotePacket,
-    ReactionFallbackPacket, EP2_AVATAR_PREFIX, EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX,
-    EP_CHAT_TEXT_PREFIX, EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX,
-    EP_REACTION_CHAT_PREFIX, MAX_REACTION_BURST_COUNT,
+    decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epp_poll_create,
+    decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating,
+    encode_ep2_avatar, encode_epcr_chat_react, encode_epn_room_name, encode_epr_reaction,
+    encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket,
+    EptChatReassembler, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
+    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_POLL_CREATE_PREFIX,
+    EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX, EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX,
+    MAX_REACTION_BURST_COUNT,
 };
 use epilod_core::room_code::{
     generate as generate_room_code, is_six_digit_code, normalize as normalize_room_code,
@@ -118,6 +119,9 @@ pub enum SyncCommand {
         avatar_id: String,
         hearted: bool,
     },
+    SendRoomName {
+        room_name: String,
+    },
     SendChat {
         id: String,
         text: String,
@@ -216,11 +220,19 @@ pub struct ProbeRoomRequest {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RoomPeerPreviewDto {
+    pub username: String,
+    pub avatar_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomOccupancyDto {
     pub id: String,
     pub ok: bool,
     pub online_count: usize,
     pub usernames_preview: Vec<String>,
+    pub peers_preview: Vec<RoomPeerPreviewDto>,
     pub active_media_hint: Option<String>,
     pub checked_at: u64,
 }
@@ -825,6 +837,10 @@ impl SyncController {
             avatar_id,
             hearted,
         });
+    }
+
+    pub fn send_room_name(&self, room_name: String) {
+        self.try_send(SyncCommand::SendRoomName { room_name });
     }
 
     pub fn send_chat(
@@ -2351,6 +2367,18 @@ where
                                     }),
                                 );
                             }
+                        } else if trimmed.starts_with(EP_ROOM_NAME_PREFIX) {
+                            if !sender.eq_ignore_ascii_case(&active_username) {
+                                if let Some(room_name) = decode_epn_room_name(trimmed) {
+                                    let _ = app.emit(
+                                        "sync://room-name",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "roomName": room_name,
+                                        }),
+                                    );
+                                }
+                            }
                         } else if trimmed.starts_with(EP_CHAT_TEXT_PREFIX)
                             && !sender.eq_ignore_ascii_case(&active_username)
                         {
@@ -3147,6 +3175,17 @@ where
                             }
                         }
                     }
+                    SyncCommand::SendRoomName { room_name } => {
+                        let has_other_peer = participants
+                            .values()
+                            .any(|p| !p.username.eq_ignore_ascii_case(&active_username));
+                        if connected_emitted && has_other_peer {
+                            let line = encode_epn_room_name(&room_name);
+                            if pending_ept_lines.len() < 48 {
+                                pending_ept_lines.push_back(line);
+                            }
+                        }
+                    }
                     SyncCommand::SendChat {
                         id,
                         text,
@@ -3621,6 +3660,7 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             })
@@ -3654,6 +3694,7 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             })
@@ -3670,6 +3711,7 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                     ok: false,
                     online_count: 0,
                     usernames_preview: Vec::new(),
+                    peers_preview: Vec::new(),
                     active_media_hint: None,
                     checked_at,
                 });
@@ -3682,6 +3724,7 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             });
@@ -3732,12 +3775,20 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 }
             }
             let online_count = usernames.len();
-            usernames.truncate(4);
+            usernames.truncate(12);
+            let peers_preview = usernames
+                .iter()
+                .map(|u| RoomPeerPreviewDto {
+                    username: u.clone(),
+                    avatar_id: None,
+                })
+                .collect();
             out.push(RoomOccupancyDto {
                 id: id.clone(),
                 ok: true,
                 online_count,
                 usernames_preview: usernames,
+                peers_preview,
                 active_media_hint: media_hint,
                 checked_at,
             });
@@ -3747,12 +3798,55 @@ async fn probe_endpoint_batch<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             });
         }
     }
 
+    out
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomWatchTargetDto {
+    pub id: String,
+    pub ws_url: String,
+}
+
+fn resolve_probe_room_target(req: &ProbeRoomRequest) -> Option<(String, String, String)> {
+    let endpoint = validate_endpoint(&req.server_host).ok()?;
+    let wire_room = resolve_syncplay_room(&req.room_name, req.literal_room).ok()?;
+    let six_digit = if !req.literal_room && is_six_digit_code(&req.room_name) {
+        normalize_room_code(&req.room_name).ok()
+    } else {
+        None
+    };
+    let peek_secret = six_digit.unwrap_or_else(|| wire_room.clone());
+    Some((endpoint, wire_room, peek_secret))
+}
+
+/// Builds authenticated `/watch` WebSocket URLs for instant home occupancy push updates.
+pub fn build_room_watch_targets(rooms: Vec<ProbeRoomRequest>) -> Vec<RoomWatchTargetDto> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for req in rooms.into_iter().take(6) {
+        if !seen.insert(req.id.clone()) {
+            continue;
+        }
+        let Some((endpoint, wire_room, peek_secret)) = resolve_probe_room_target(&req) else {
+            continue;
+        };
+        if !is_cloud_ws_endpoint(&endpoint) {
+            continue;
+        }
+        if let Some(ws_url) =
+            crate::cloud_sync::build_cloud_watch_url(&endpoint, &wire_room, &peek_secret)
+        {
+            out.push(RoomWatchTargetDto { id: req.id, ws_url });
+        }
+    }
     out
 }
 
@@ -3765,35 +3859,19 @@ pub async fn probe_pinned_rooms(rooms: Vec<ProbeRoomRequest>) -> Vec<RoomOccupan
     let mut by_endpoint: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
     let mut invalid_results: Vec<RoomOccupancyDto> = Vec::new();
 
-    for req in rooms.into_iter().take(6) {
-        let Ok(endpoint) = validate_endpoint(&req.server_host) else {
+    for req in rooms.into_iter().take(8) {
+        let Some((endpoint, wire_room, peek_secret)) = resolve_probe_room_target(&req) else {
             invalid_results.push(RoomOccupancyDto {
                 id: req.id,
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             });
             continue;
         };
-        let Ok(wire_room) = resolve_syncplay_room(&req.room_name, req.literal_room) else {
-            invalid_results.push(RoomOccupancyDto {
-                id: req.id,
-                ok: false,
-                online_count: 0,
-                usernames_preview: Vec::new(),
-                active_media_hint: None,
-                checked_at,
-            });
-            continue;
-        };
-        let six_digit = if !req.literal_room && is_six_digit_code(&req.room_name) {
-            normalize_room_code(&req.room_name).ok()
-        } else {
-            None
-        };
-        let peek_secret = six_digit.unwrap_or_else(|| wire_room.clone());
         by_endpoint
             .entry(endpoint)
             .or_default()
@@ -3820,6 +3898,7 @@ pub async fn probe_pinned_rooms(rooms: Vec<ProbeRoomRequest>) -> Vec<RoomOccupan
                         ok: false,
                         online_count: 0,
                         usernames_preview: Vec::new(),
+                        peers_preview: Vec::new(),
                         active_media_hint: None,
                         checked_at,
                     })
@@ -3846,6 +3925,7 @@ pub async fn probe_pinned_rooms(rooms: Vec<ProbeRoomRequest>) -> Vec<RoomOccupan
                     ok: false,
                     online_count: 0,
                     usernames_preview: Vec::new(),
+                    peers_preview: Vec::new(),
                     active_media_hint: None,
                     checked_at,
                 })

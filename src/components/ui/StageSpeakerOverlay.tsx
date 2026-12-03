@@ -126,7 +126,8 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
     >
       {showSelfChip && (
         <div
-          className={`ep-bar-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-1.5 text-xs font-medium anim-pop-in ${
+          data-glass-region="true"
+          className={`ep-glass-liquid-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-1.5 text-xs font-medium anim-pop-in ${
             !localCaptureHealthy
               ? "text-warn"
               : localDeafened || localMuted
@@ -176,9 +177,10 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       {rendered.map((speaker) => (
         <div
           key={speaker.key}
+          data-glass-region="true"
           className={`${
             speaker.exiting ? "anim-pop-out" : "anim-pop-in"
-          } ep-bar-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
+          } ep-glass-liquid-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
         >
           <PresenceAvatar
             avatarId={resolvePeerAvatarId(speaker.name, localUsername, localAvatarId, peerAvatars)}

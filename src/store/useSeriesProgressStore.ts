@@ -14,6 +14,7 @@ interface SeriesProgressState {
     folderPath: string;
     folderName: string;
     lastEpisodeKey?: string | null;
+    totalEpisodes?: number;
   }) => string | null;
   markWatched: (seriesKey: string, episodeKey: string, watched: boolean) => void;
   markAllAboveWatched: (seriesKey: string, episodeKeys: readonly string[]) => void;
@@ -35,6 +36,12 @@ function sanitizeLoadedSeriesMap(raw: unknown): Record<string, SeriesProgressEnt
     if (typeof rec.folderPath !== "string" || !rec.folderPath.trim()) continue;
     const seriesKey = typeof rec.seriesKey === "string" && rec.seriesKey.trim() ? rec.seriesKey : key;
     if (!seriesKey) continue;
+    const totalEpisodes =
+      typeof rec.totalEpisodes === "number" &&
+      Number.isFinite(rec.totalEpisodes) &&
+      rec.totalEpisodes >= 1
+        ? Math.round(rec.totalEpisodes)
+        : undefined;
     out[seriesKey] = {
       seriesKey,
       folderPath: rec.folderPath.trim(),
@@ -46,6 +53,7 @@ function sanitizeLoadedSeriesMap(raw: unknown): Record<string, SeriesProgressEnt
       watchedKeys: Array.isArray(rec.watchedKeys)
         ? rec.watchedKeys.filter((k): k is string => typeof k === "string" && Boolean(k))
         : [],
+      ...(totalEpisodes !== undefined ? { totalEpisodes } : {}),
       updatedAt:
         typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     };
@@ -56,10 +64,16 @@ function sanitizeLoadedSeriesMap(raw: unknown): Record<string, SeriesProgressEnt
 export const useSeriesProgressStore = create<SeriesProgressState>((set, get) => ({
   series: sanitizeLoadedSeriesMap(loadJson<unknown>(STORAGE_KEY, {})),
 
-  upsertSeries: ({ folderPath, folderName, lastEpisodeKey }) => {
+  upsertSeries: ({ folderPath, folderName, lastEpisodeKey, totalEpisodes }) => {
     const seriesKey = buildSeriesKey(folderPath);
     if (!seriesKey) return null;
     const existing = get().series[seriesKey];
+    const normalizedTotal =
+      typeof totalEpisodes === "number" &&
+      Number.isFinite(totalEpisodes) &&
+      totalEpisodes >= 1
+        ? Math.round(totalEpisodes)
+        : existing?.totalEpisodes;
     const nextEntry: SeriesProgressEntry = {
       seriesKey,
       folderPath: folderPath.trim(),
@@ -67,6 +81,7 @@ export const useSeriesProgressStore = create<SeriesProgressState>((set, get) => 
       lastEpisodeKey:
         lastEpisodeKey !== undefined ? lastEpisodeKey : (existing?.lastEpisodeKey ?? null),
       watchedKeys: existing?.watchedKeys ?? [],
+      ...(normalizedTotal !== undefined ? { totalEpisodes: normalizedTotal } : {}),
       updatedAt: Date.now(),
     };
     const next = trimLruMap(

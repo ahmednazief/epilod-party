@@ -688,6 +688,25 @@ export interface PollVoteEventPayload {
   username: string;
 }
 
+export interface RoomNamePayload {
+  username: string;
+  roomName: string;
+  silent?: boolean;
+}
+
+export async function syncSendRoomName(roomName: string): Promise<void> {
+  await safeInvoke("sync_send_room_name", { roomName });
+}
+
+export async function onSyncRoomName(
+  cb: (payload: RoomNamePayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<RoomNamePayload>("sync://room-name", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
 export async function syncSendPollCreate(params: {
   id: string;
   question: string;

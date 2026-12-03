@@ -17,7 +17,10 @@ async function loadBundle() {
         contents: `
           export * from "./src/lib/inviteLinks.ts";
           export * from "./src/lib/continueWatching.ts";
+          export * from "./src/lib/mediaPoster.ts";
+          export * from "./src/lib/roomNames.ts";
           export * from "./src/lib/seriesProgress.ts";
+          export * from "./src/store/useRecentRoomsStore.ts";
         `,
         resolveDir: REPO_ROOT,
         loader: "ts",
@@ -35,8 +38,12 @@ async function loadBundle() {
       parseInviteLink: typeof import("../src/lib/inviteLinks").parseInviteLink;
       buildContinueWatchingItems: typeof import("../src/lib/continueWatching").buildContinueWatchingItems;
       formatTimeLeftShort: typeof import("../src/lib/continueWatching").formatTimeLeftShort;
+      cleanPosterQuery: typeof import("../src/lib/mediaPoster").cleanPosterQuery;
+      FUNNY_ROOM_NAMES: typeof import("../src/lib/roomNames").FUNNY_ROOM_NAMES;
+      generateRandomRoomName: typeof import("../src/lib/roomNames").generateRandomRoomName;
       buildSeriesKey: typeof import("../src/lib/seriesProgress").buildSeriesKey;
       isLikelySeriesPlaylist: typeof import("../src/lib/seriesProgress").isLikelySeriesPlaylist;
+      getRecentRoomMediaLabel: typeof import("../src/store/useRecentRoomsStore").getRecentRoomMediaLabel;
     };
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -132,7 +139,7 @@ test("buildContinueWatchingItems combines series resume progress and standalone 
   assert.equal(items[1].timeLeftLabel, "30m left");
 });
 
-test("buildContinueWatchingItems preserves linkedRoom when collapsing multi-season folders", async () => {
+test("buildContinueWatchingItems excludes online room-linked series and collapses offline seasons", async () => {
   const mod = await loadBundle();
   const s1Folder = "D:\\Shows\\Severance\\Season 1";
   const s2Folder = "D:\\Shows\\Severance\\Season 2";
@@ -175,7 +182,8 @@ test("buildContinueWatchingItems preserves linkedRoom when collapsing multi-seas
   );
 
   assert.equal(items.length, 1);
-  assert.equal(items[0].linkedRoom?.roomName, "482915");
+  assert.equal(items[0].seasonLabel, "Season 2");
+  assert.equal(items[0].linkedRoom, undefined);
 });
 
 test("buildContinueWatchingItems skips polluted generic folder series entries and isLikelySeriesPlaylist rejects movies", async () => {
@@ -290,4 +298,75 @@ test("buildContinueWatchingItems skips polluted generic folder series entries an
     ),
     true,
   );
+});
+
+test("buildContinueWatchingItems and getRecentRoomMediaLabel resolve series title and season for standalone episodes and cleanPosterQuery strips season/year noise", async () => {
+  const mod = await loadBundle();
+
+  assert.equal(mod.cleanPosterQuery("Severance · Season 2"), "Severance");
+  assert.equal(mod.cleanPosterQuery("Dune Part Two (2024)"), "Dune Part Two");
+  assert.equal(mod.cleanPosterQuery("The Prestige 2006"), "The Prestige");
+
+  const linkedRoom = {
+    id: "wss://epilod-sync.ahmednazief.workers.dev::482915::0",
+    roomName: "482915",
+    serverHost: "wss://epilod-sync.ahmednazief.workers.dev",
+    literalRoom: false,
+    hasPassword: false,
+    nickname: "Series Night",
+    lastFilePath: "D:\\Shows\\Breaking Bad\\Season 1\\S01E05 - Gray Matter.mkv",
+    lastJoinedAt: 5000,
+    pinned: false,
+  };
+
+  const items = mod.buildContinueWatchingItems(
+    {},
+    {
+      "sev-s2e3::2800": {
+        positionSecs: 900,
+        durationSecs: 2800,
+        updatedAt: 5200,
+        filePath: "D:\\Downloads\\Severance.S02E03.Who.Is.Alive.mkv",
+        fileName: "Severance.S02E03.Who.Is.Alive.mkv",
+      },
+      "bb-s1e5::2900": {
+        positionSecs: 1100,
+        durationSecs: 2900,
+        updatedAt: 5100,
+        filePath: "D:\\Shows\\Breaking Bad\\Season 1\\S01E05 - Gray Matter.mkv",
+        fileName: "S01E05 - Gray Matter.mkv",
+        linkedRoomId: linkedRoom.id,
+      },
+    },
+    [linkedRoom],
+    4,
+  );
+
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "series");
+  assert.equal(items[0].title, "Severance");
+  assert.equal(items[0].showTitle, "Severance");
+  assert.equal(items[0].seasonLabel, "Season 2");
+  assert.equal(items[0].badgeText, "Resume S02E03");
+  assert.equal(items[0].linkedRoom, undefined);
+
+  const roomLabel = mod.getRecentRoomMediaLabel(linkedRoom, {}, null);
+  assert.equal(roomLabel, "Breaking Bad · S01E05");
+});
+
+test("generateRandomRoomName picks non-empty funny names within length limit and avoids excluded names", async () => {
+  const mod = await loadBundle();
+
+  assert.ok(mod.FUNNY_ROOM_NAMES.includes("Zinger Sandwich"));
+  assert.ok(mod.FUNNY_ROOM_NAMES.includes("Banana"));
+  for (const name of mod.FUNNY_ROOM_NAMES) {
+    assert.ok(name.trim().length > 0 && name.trim().length <= 40, `Invalid length for ${name}`);
+  }
+
+  const excluded = mod.FUNNY_ROOM_NAMES.slice(0, mod.FUNNY_ROOM_NAMES.length - 1);
+  const lastRemaining = mod.FUNNY_ROOM_NAMES[mod.FUNNY_ROOM_NAMES.length - 1];
+  assert.equal(mod.generateRandomRoomName(excluded), lastRemaining);
+
+  const fallbackPick = mod.generateRandomRoomName(mod.FUNNY_ROOM_NAMES);
+  assert.ok(mod.FUNNY_ROOM_NAMES.includes(fallbackPick));
 });

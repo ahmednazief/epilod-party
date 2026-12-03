@@ -13,8 +13,12 @@ import {
   AppMagicWandIcon,
   AppPinIcon,
   AppResetIcon,
-  AppRoomHistoryIcon,
   AppSparkleIcon,
+  ContinuePosterPlaceholderIcon,
+  ContinueSoloBadgeIcon,
+  RoomCodeCopyIcon,
+  RoomLiveWaveIcon,
+  RoomPinIcon,
 } from "./ui/AppIcons";
 import { MenuMediaDiscIcon } from "./ui/MenuIcons";
 import {
@@ -25,7 +29,8 @@ import {
   PlayerEyeIcon,
   PlayerSettingsIcon,
 } from "./ui/PlayerIcons";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { isDesktop } from "../lib/bridge";
 import { formatUserError } from "../lib/errors";
 import { getFileDisplayName } from "../lib/fileDrop";
@@ -33,7 +38,8 @@ import {
   buildContinueWatchingItems,
   type ContinueWatchingItem,
 } from "../lib/continueWatching";
-import { deleteResumeThumbnail, getResumeThumbnail } from "../lib/thumbnails";
+import { fetchMediaPoster, getCachedMediaPoster } from "../lib/mediaPoster";
+import { deleteResumeThumbnail } from "../lib/thumbnails";
 import {
   formatInviteClipboardText,
   parseInviteLink,
@@ -41,6 +47,7 @@ import {
 import {
   checkLocalFilesExist,
   dpapiProtectSecret,
+  getRoomWatchTargets,
   probePinnedRooms,
   type RoomOccupancyDto,
 } from "../lib/localLibrary";
@@ -49,7 +56,7 @@ import {
   loadMediaForRecentRoom as loadMediaForRecentRoomShared,
   resolveSavedRoomPassword,
 } from "../lib/roomJoinHelper";
-import { scanMediaPaths } from "../lib/playlist";
+import { parseEpisodeCode, scanMediaPaths } from "../lib/playlist";
 import {
   buildSeriesKey,
   extractParentFolderPath,
@@ -86,7 +93,52 @@ import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import { LogoMark } from "./ui/LogoMark";
 import { OtpCodeInput } from "./ui/OtpCodeInput";
-import { AvatarPicker, ProfileAvatar } from "./ui/ProfileAvatar";
+import { AvatarPicker, ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
+
+function EpisodeProgressRing({ ratio, size = 13 }: { ratio: number; size?: number }) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-ep-ring-${uid}`;
+  const clamped = Math.max(0.06, Math.min(1, ratio));
+  const r = 4.8;
+  const c = 2 * Math.PI * r;
+  const dashOffset = c * (1 - clamped);
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.52} />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity={0.9} />
+        </linearGradient>
+      </defs>
+      <circle
+        cx="7"
+        cy="7"
+        r={r}
+        stroke="rgba(255, 255, 255, 0.14)"
+        strokeWidth="1.7"
+      />
+      <circle
+        cx="7"
+        cy="7"
+        r={r}
+        transform="rotate(-90 7 7)"
+        stroke={`url(#${gradId})`}
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={dashOffset}
+      />
+    </svg>
+  );
+}
 
 export function generateRoomCode(): string {
   const digits: string[] = [];
@@ -154,9 +206,569 @@ export function formatRoomCodeDisplay(code: string): string {
   return trimmed;
 }
 
+interface ResolvedOccupancyPeer {
+  username: string;
+  avatarId: string | null;
+}
+
+function resolveOccupancyPeers(occupancy: RoomOccupancyDto | undefined): ResolvedOccupancyPeer[] {
+  if (!occupancy?.ok || occupancy.onlineCount <= 0) return [];
+  if (Array.isArray(occupancy.peersPreview) && occupancy.peersPreview.length > 0) {
+    return occupancy.peersPreview.map((p) => ({
+      username: p.username,
+      avatarId: p.avatarId?.trim() || null,
+    }));
+  }
+  return occupancy.usernamesPreview.map((username) => ({
+    username,
+    avatarId: null,
+  }));
+}
+
+interface RoomSeriesProgressInfo {
+  showTitle: string;
+  season: number | null;
+  episode: number | null;
+  currentEp: number | null;
+  totalEpisodes: number | null;
+  ratio: number | null;
+  counterText: string;
+  compactCounterText: string;
+}
+
+function getRoomSeriesProgress(
+  room: RecentRoomEntry,
+  seriesMap: Record<string, SeriesProgressEntry>,
+  mediaLabel: string | null,
+  activeMediaHint?: string | null,
+): RoomSeriesProgressInfo | null {
+  const seriesEntry = room.seriesKey ? seriesMap[room.seriesKey] : undefined;
+  const candidateText =
+    seriesEntry?.lastEpisodeKey || mediaLabel || activeMediaHint || "";
+  const parsed =
+    parseEpisodeCode(seriesEntry?.lastEpisodeKey || "") ??
+    parseEpisodeCode(mediaLabel || "") ??
+    parseEpisodeCode(activeMediaHint || "");
+
+  // Movies must never render episode counters or episode progress bars.
+  if (!seriesEntry && !parsed) {
+    return null;
+  }
+
+  const season = parsed?.season ?? null;
+  const episode = parsed?.episode ?? null;
+  const watchedCount = seriesEntry?.watchedKeys.length ?? 0;
+  const currentEp = episode ?? (watchedCount > 0 ? watchedCount : null);
+  const rawTotal = seriesEntry?.totalEpisodes;
+  const totalEpisodes =
+    typeof rawTotal === "number" &&
+    Number.isFinite(rawTotal) &&
+    rawTotal >= Math.max(1, currentEp ?? 1)
+      ? Math.round(rawTotal)
+      : null;
+
+  const ratio =
+    currentEp !== null && totalEpisodes !== null && totalEpisodes >= 1
+      ? Math.max(0.05, Math.min(1, currentEp / totalEpisodes))
+      : null;
+
+  const showTitle =
+    (mediaLabel || "")
+      .replace(/\s*·\s*(?:S\d{1,3}E\d{1,4}|E\d{1,4})\s*$/i, "")
+      .replace(/\s+(?:S\d{1,3}E\d{1,4}|E\d{1,4})\s*$/i, "")
+      .trim() ||
+    seriesEntry?.folderName?.trim() ||
+    candidateText;
+
+  const seasonPrefix = season !== null ? `S${season} · ` : "";
+  const counterText =
+    currentEp !== null
+      ? totalEpisodes !== null
+        ? `${seasonPrefix}Ep ${currentEp} / ${totalEpisodes}`
+        : `${seasonPrefix}Ep ${currentEp}`
+      : totalEpisodes !== null
+        ? `${totalEpisodes} eps`
+        : "";
+
+  const compactCounterText =
+    currentEp !== null
+      ? totalEpisodes !== null
+        ? `${seasonPrefix}${currentEp}/${totalEpisodes}`
+        : season !== null
+          ? `S${String(season).padStart(2, "0")}E${String(currentEp).padStart(2, "0")}`
+          : `Ep ${currentEp}`
+      : totalEpisodes !== null
+        ? `${totalEpisodes} eps`
+        : "";
+
+  if (!showTitle && !counterText) return null;
+
+  return {
+    showTitle,
+    season,
+    episode,
+    currentEp,
+    totalEpisodes,
+    ratio,
+    counterText,
+    compactCounterText,
+  };
+}
+
+function LivePresencePill({
+  occupancy,
+  localUsername,
+  localAvatarId,
+  peerAvatars,
+  compact = false,
+  variant = "pill",
+  showHoverRoster = false,
+}: {
+  occupancy: RoomOccupancyDto | undefined;
+  localUsername: string;
+  localAvatarId: AvatarId;
+  peerAvatars: Record<string, AvatarId>;
+  compact?: boolean;
+  variant?: "pill" | "strip";
+  showHoverRoster?: boolean;
+}) {
+  const peers = resolveOccupancyPeers(occupancy);
+  const totalCount = occupancy?.onlineCount ?? 0;
+  const pillRef = useRef<HTMLSpanElement | null>(null);
+  const waveRef = useRef<HTMLSpanElement | null>(null);
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [waveHover, setWaveHover] = useState(false);
+  const [anchorRect, setAnchorRect] = useState<{
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
+  const [waveRect, setWaveRect] = useState<{
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } | null>(null);
+
+  if (!occupancy?.ok || totalCount <= 0) return null;
+
+  const visibleAvatars = peers.slice(0, 2);
+  const overflowCount = Math.max(0, totalCount - visibleAvatars.length);
+  const tooltip =
+    peers.length > 0
+      ? `${peers
+          .slice(0, 6)
+          .map((p) => p.username)
+          .join(", ")}${totalCount > 6 ? ` +${totalCount - 6}` : ""}${
+          occupancy.activeMediaHint ? ` · ${occupancy.activeMediaHint}` : ""
+        }`
+      : `${totalCount} ${totalCount === 1 ? "person" : "people"} live`;
+
+  const canHoverRoster = showHoverRoster && peers.length > 0;
+
+  const openRoster = () => {
+    if (!canHoverRoster) return;
+    const rect = pillRef.current?.getBoundingClientRect();
+    if (rect) {
+      setAnchorRect({
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    }
+    setRosterOpen(true);
+  };
+
+  const closeRoster = () => {
+    setRosterOpen(false);
+  };
+
+  const openWaveTip = () => {
+    const rect = waveRef.current?.getBoundingClientRect();
+    if (rect) {
+      setWaveRect({
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    }
+    setWaveHover(true);
+  };
+
+  const closeWaveTip = () => {
+    setWaveHover(false);
+  };
+
+  const popoverWidth = peers.length > 5 ? 284 : 204;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+  const fitsRight = anchorRect ? vw - anchorRect.right >= popoverWidth + 24 : false;
+  const popoverStyle = anchorRect
+    ? fitsRight
+      ? {
+          position: "fixed" as const,
+          left: anchorRect.right + 10,
+          top: Math.max(12, Math.min(anchorRect.top - 10, vh - 230)),
+          width: popoverWidth,
+          zIndex: 70,
+        }
+      : {
+          position: "fixed" as const,
+          left: Math.max(12, Math.min(anchorRect.left, vw - popoverWidth - 12)),
+          ...(anchorRect.bottom + 210 < vh
+            ? { top: anchorRect.bottom + 8 }
+            : { bottom: vh - anchorRect.top + 8 }),
+          width: popoverWidth,
+          zIndex: 70,
+        }
+    : undefined;
+
+  const waveTipStyle = waveRect
+    ? {
+        position: "fixed" as const,
+        right: Math.max(12, vw - waveRect.right),
+        ...(vh - waveRect.bottom >= 44
+          ? { top: waveRect.bottom + 14 }
+          : { bottom: vh - waveRect.top + 14 }),
+        zIndex: 70,
+      }
+    : undefined;
+
+  const rosterPortal = rosterOpen && popoverStyle && typeof document !== "undefined"
+    ? createPortal(
+        <div
+          role="tooltip"
+          style={popoverStyle}
+          className="ep-live-roster-popover anim-pop-in rounded-2xl p-2.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted shrink-0">
+              In room · {totalCount}
+            </span>
+            {occupancy.activeMediaHint && (
+              <span className="text-[10px] text-accent-soft/85 truncate">
+                {occupancy.activeMediaHint}
+              </span>
+            )}
+          </div>
+          <div
+            className={
+              peers.length > 5
+                ? "grid grid-cols-2 gap-x-2.5 gap-y-1.5"
+                : "space-y-1.5"
+            }
+          >
+            {peers.map((peer) => {
+              const avId = resolvePeerAvatarId(
+                peer.username,
+                localUsername,
+                localAvatarId,
+                peerAvatars,
+                peer.avatarId,
+              );
+              return (
+                <div key={peer.username} className="flex items-center gap-2 min-w-0">
+                  <ProfileAvatar avatarId={avId} size={22} />
+                  <span dir="auto" className="text-[11.5px] font-medium text-white/95 truncate">
+                    {peer.username}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {totalCount > peers.length && (
+            <div className="pt-1 border-t border-white/[0.06] px-1 text-[10.5px] text-muted">
+              +{totalCount - peers.length} more watching
+            </div>
+          )}
+        </div>,
+        document.body,
+      )
+    : null;
+
+  const waveTipPortal = waveHover && waveTipStyle && typeof document !== "undefined"
+    ? createPortal(
+        <div
+          role="tooltip"
+          style={waveTipStyle}
+          className="ep-live-roster-popover rounded-full px-2.5 py-1 inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <RoomLiveWaveIcon size={12} />
+          <span className="text-[11px] font-semibold text-emerald-300 num">
+            {totalCount} live
+          </span>
+          <span className="text-[11px] text-white/80">in room</span>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  if (variant === "strip") {
+    const chipPeers = peers.slice(0, 2);
+    const stripOverflow = Math.max(0, totalCount - chipPeers.length);
+
+    return (
+      <span className="ep-presence-strip-in w-full flex items-center justify-between gap-2.5">
+        <span
+          ref={pillRef}
+          title={canHoverRoster ? undefined : tooltip}
+          aria-label={tooltip}
+          onMouseEnter={canHoverRoster ? openRoster : undefined}
+          onMouseLeave={canHoverRoster ? closeRoster : undefined}
+          className="flex items-center flex-wrap gap-1.5 min-w-0 cursor-default"
+        >
+          {chipPeers.length > 0 ? (
+            <>
+              {chipPeers.map((peer) => {
+                const avId = resolvePeerAvatarId(
+                  peer.username,
+                  localUsername,
+                  localAvatarId,
+                  peerAvatars,
+                  peer.avatarId,
+                );
+                const chipAccentRgb = resolveAvatarAccentRgb(avId);
+                return (
+                  <span
+                    key={peer.username}
+                    style={{ "--ep-chip-accent": chipAccentRgb } as CSSProperties}
+                    className="ep-presence-chip ep-presence-chip-in h-[22px] pl-[2px] pr-2 rounded-full inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <ProfileAvatar avatarId={avId} size={18} />
+                    <span
+                      dir="auto"
+                      className="text-[11px] font-medium text-white/92 max-w-[82px] truncate leading-none"
+                    >
+                      {peer.username}
+                    </span>
+                  </span>
+                );
+              })}
+              {stripOverflow > 0 && (
+                <span className="ep-presence-bubble ep-presence-chip-in h-[22px] min-w-[22px] px-1.5 rounded-full inline-flex items-center justify-center text-[10.5px] font-semibold text-white/85 num shrink-0">
+                  <span key={stripOverflow} className="ep-presence-count-pop">
+                    +{stripOverflow}
+                  </span>
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="ep-presence-chip ep-presence-chip-in h-[22px] px-2.5 rounded-full inline-flex items-center text-[11px] font-medium text-white/85 num">
+              <span key={totalCount} className="ep-presence-count-pop">
+                {totalCount} watching
+              </span>
+            </span>
+          )}
+        </span>
+        <span
+          ref={waveRef}
+          aria-label={`${totalCount} live in room`}
+          onMouseEnter={openWaveTip}
+          onMouseLeave={closeWaveTip}
+          onClick={(e) => e.stopPropagation()}
+          className="ep-live-wave-in h-6 w-6 rounded-full inline-flex items-center justify-center hover:bg-white/[0.06] transition-colors cursor-default shrink-0"
+        >
+          <RoomLiveWaveIcon size={16} />
+        </span>
+        {rosterPortal}
+        {waveTipPortal}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      ref={pillRef}
+      title={canHoverRoster ? undefined : tooltip}
+      aria-label={tooltip}
+      onMouseEnter={canHoverRoster ? openRoster : undefined}
+      onMouseLeave={canHoverRoster ? closeRoster : undefined}
+      className="inline-flex items-center gap-1.5 shrink-0 cursor-default"
+    >
+      {visibleAvatars.length > 0 ? (
+        <span className="flex items-center shrink-0">
+          <span className="flex items-center -space-x-1.5 shrink-0">
+            {visibleAvatars.map((peer) => {
+              const avId = resolvePeerAvatarId(
+                peer.username,
+                localUsername,
+                localAvatarId,
+                peerAvatars,
+                peer.avatarId,
+              );
+              return (
+                <span key={peer.username} className="ep-presence-avatar-in inline-flex shrink-0">
+                  <ProfileAvatar
+                    avatarId={avId}
+                    size={compact ? 18 : 20}
+                    className="ep-presence-stack-ring"
+                  />
+                </span>
+              );
+            })}
+          </span>
+          {overflowCount > 0 && (
+            <span
+              className={`ep-presence-bubble ep-presence-chip-in ep-presence-stack-ring -ml-1 rounded-full inline-flex items-center justify-center font-semibold text-white/85 num shrink-0 ${
+                compact ? "h-[18px] min-w-[18px] px-1 text-[9.5px]" : "h-5 min-w-5 px-1 text-[10px]"
+              }`}
+            >
+              <span key={overflowCount} className="ep-presence-count-pop">
+                +{overflowCount}
+              </span>
+            </span>
+          )}
+        </span>
+      ) : (
+        <span
+          className={`ep-presence-bubble ep-presence-chip-in rounded-full inline-flex items-center justify-center font-semibold text-white/85 num shrink-0 ${
+            compact ? "h-[18px] min-w-[18px] px-1 text-[9.5px]" : "h-5 min-w-5 px-1 text-[10px]"
+          }`}
+        >
+          <span key={totalCount} className="ep-presence-count-pop">
+            {totalCount}
+          </span>
+        </span>
+      )}
+      <span className="ep-live-wave-in inline-flex shrink-0">
+        <RoomLiveWaveIcon size={compact ? 14 : 15} />
+      </span>
+      {rosterPortal}
+    </span>
+  );
+}
+
+function PinnedPresenceRow({
+  hasPeople,
+  occupancy,
+  localUsername,
+  localAvatarId,
+  peerAvatars,
+}: {
+  hasPeople: boolean;
+  occupancy: RoomOccupancyDto | undefined;
+  localUsername: string;
+  localAvatarId: AvatarId;
+  peerAvatars: Record<string, AvatarId>;
+}) {
+  const lastLiveOccupancyRef = useRef<RoomOccupancyDto | undefined>(undefined);
+  if (hasPeople && occupancy) {
+    lastLiveOccupancyRef.current = occupancy;
+  }
+  const displayOccupancy = hasPeople ? occupancy : lastLiveOccupancyRef.current;
+
+  return (
+    <AnimatedCollapse
+      open={hasPeople}
+      variant="liquid"
+      durationMs={260}
+      innerClassName="pt-3"
+    >
+      <LivePresencePill
+        variant="strip"
+        occupancy={displayOccupancy}
+        localUsername={localUsername}
+        localAvatarId={localAvatarId}
+        peerAvatars={peerAvatars}
+        showHoverRoster={hasPeople}
+      />
+    </AnimatedCollapse>
+  );
+}
+
+function HomeCardNav({
+  value,
+  onChange,
+  homeLabel,
+  roomsLiveDot = false,
+}: {
+  value: "home" | "rooms";
+  onChange: (next: "home" | "rooms") => void;
+  homeLabel: string;
+  roomsLiveDot?: boolean;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Partial<Record<"home" | "rooms", HTMLButtonElement | null>>>({});
+  const [thumb, setThumb] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const track = trackRef.current;
+      const active = btnRefs.current[value];
+      if (!track || !active) return;
+      setThumb({
+        left: active.offsetLeft,
+        width: active.offsetWidth,
+        ready: true,
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    if (trackRef.current) ro.observe(trackRef.current);
+    if (btnRefs.current.home) ro.observe(btnRefs.current.home);
+    if (btnRefs.current.rooms) ro.observe(btnRefs.current.rooms);
+    return () => ro.disconnect();
+  }, [value, homeLabel]);
+
+  const tabs: Array<{ key: "home" | "rooms"; label: string }> = [
+    { key: "home", label: homeLabel },
+    { key: "rooms", label: "Rooms" },
+  ];
+
+  return (
+    <div
+      ref={trackRef}
+      role="tablist"
+      aria-label="Home card view"
+      className="ep-mini-nav relative inline-flex items-center h-[24px] p-[2px] rounded-full shrink-0"
+    >
+      <span
+        aria-hidden="true"
+        className="ep-mini-nav-thumb pointer-events-none absolute top-[2px] bottom-[2px] left-0 rounded-full"
+        style={{
+          width: thumb.width,
+          transform: `translate3d(${thumb.left}px, 0, 0)`,
+          opacity: thumb.ready ? 1 : 0,
+        }}
+      />
+      {tabs.map((tab) => {
+        const active = tab.key === value;
+        const showDot = tab.key === "rooms" && roomsLiveDot && value === "home";
+        return (
+          <button
+            key={tab.key}
+            ref={(el) => {
+              btnRefs.current[tab.key] = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(tab.key)}
+            className={`relative z-10 h-[18px] px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium tracking-[-0.005em] transition-colors duration-150 cursor-pointer select-none ${
+              active ? "text-white" : "text-white/45 hover:text-white/75"
+            }`}
+          >
+            <span>{tab.label}</span>
+            {showDot && <RoomLiveWaveIcon size={11} className="shrink-0" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function HomeScreen() {
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const serverPassword = useAppStore((s) => s.serverPassword);
   const pendingDeepLinkPasswordRoomId = useAppStore((s) => s.pendingDeepLinkPasswordRoomId);
@@ -185,7 +797,9 @@ export function HomeScreen() {
   const [showOptions, setShowOptions] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
-  const [recentRoomsMenuOpen, setRecentRoomsMenuOpen] = useState(false);
+  const [homeCardView, setHomeCardView] = useState<"home" | "rooms">("home");
+  const [cardBodyHeight, setCardBodyHeight] = useState<number | null>(null);
+  const [cardHeightReady, setCardHeightReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openingMedia, setOpeningMedia] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
@@ -199,17 +813,267 @@ export function HomeScreen() {
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [copiedGeneratedPassword, setCopiedGeneratedPassword] = useState(false);
   const [showRoomPassword, setShowRoomPassword] = useState(false);
-  const [occupancyById, setOccupancyById] = useState<Record<string, RoomOccupancyDto>>({});
+  const [occupancyById, setOccupancyById] = useState<Record<string, RoomOccupancyDto>>(() => {
+    if (import.meta.env.DEV && !isDesktop()) {
+      const devOcc = (
+        window as unknown as { __EPILOD_DEV_OCCUPANCY__?: Record<string, RoomOccupancyDto> }
+      ).__EPILOD_DEV_OCCUPANCY__;
+      if (devOcc && typeof devOcc === "object") {
+        return devOcc;
+      }
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || isDesktop()) return;
+    const syncDevOcc = () => {
+      const devOcc = (
+        window as unknown as { __EPILOD_DEV_OCCUPANCY__?: Record<string, RoomOccupancyDto> }
+      ).__EPILOD_DEV_OCCUPANCY__;
+      if (devOcc && typeof devOcc === "object") {
+        setOccupancyById({ ...devOcc });
+      }
+    };
+    window.addEventListener("epilod-dev-occupancy", syncDevOcc);
+    return () => window.removeEventListener("epilod-dev-occupancy", syncDevOcc);
+  }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || isDesktop()) return;
+    const preview = new URLSearchParams(window.location.search).get("devPreview");
+    if (preview !== "rooms" && preview !== "liveAnim") return;
+
+    const now = Date.now();
+    const sevKey = buildSeriesKey("D:\\Shows\\Severance") || "dev-sev";
+    const aotKey = buildSeriesKey("D:\\Anime\\Attack on Titan") || "dev-aot";
+    const bbKey = buildSeriesKey("D:\\Shows\\Breaking Bad") || "dev-bb";
+
+    useSeriesProgressStore.getState().hydrateSeriesMap({
+      [sevKey]: {
+        seriesKey: sevKey,
+        folderPath: "D:\\Shows\\Severance",
+        folderName: "Severance",
+        lastEpisodeKey: "S02E18",
+        watchedKeys: ["S02E16", "S02E17"],
+        totalEpisodes: 24,
+        updatedAt: now,
+      },
+      [aotKey]: {
+        seriesKey: aotKey,
+        folderPath: "D:\\Anime\\Attack on Titan",
+        folderName: "Attack on Titan",
+        lastEpisodeKey: "S04E22",
+        watchedKeys: [],
+        totalEpisodes: 28,
+        updatedAt: now - 1_000,
+      },
+      [bbKey]: {
+        seriesKey: bbKey,
+        folderPath: "D:\\Shows\\Breaking Bad",
+        folderName: "Breaking Bad",
+        lastEpisodeKey: "S03E07",
+        watchedKeys: [],
+        totalEpisodes: 13,
+        updatedAt: now - 3_000,
+      },
+    });
+
+    const sevId = `${DEFAULT_ENDPOINT}::445566::0`;
+    const aotId = `${DEFAULT_ENDPOINT}::778899::0`;
+    const incId = `${DEFAULT_ENDPOINT}::112233::0`;
+    const bbId = `${DEFAULT_ENDPOINT}::334556::0`;
+    const intId = `${DEFAULT_ENDPOINT}::901234::0`;
+
+    useRecentRoomsStore.setState({
+      rooms: [
+        {
+          id: sevId,
+          roomName: "445566",
+          serverHost: DEFAULT_ENDPOINT,
+          literalRoom: false,
+          hasPassword: false,
+          nickname: "سهرة الجمعة",
+          seriesKey: sevKey,
+          lastFilePath: "D:\\Shows\\Severance\\Severance.S02E18.mkv",
+          lastJoinedAt: now,
+          pinned: true,
+        },
+        {
+          id: aotId,
+          roomName: "778899",
+          serverHost: DEFAULT_ENDPOINT,
+          literalRoom: false,
+          hasPassword: false,
+          nickname: "Anime Squad",
+          seriesKey: aotKey,
+          lastFilePath: "D:\\Anime\\Attack on Titan\\Attack.on.Titan.S04E22.mkv",
+          lastJoinedAt: now - 1_000,
+          pinned: false,
+        },
+        {
+          id: incId,
+          roomName: "112233",
+          serverHost: DEFAULT_ENDPOINT,
+          literalRoom: false,
+          hasPassword: false,
+          nickname: "Friday Cinema",
+          lastFilePath: "D:\\Movies\\Inception (2010).mkv",
+          lastJoinedAt: now - 2_000,
+          pinned: false,
+        },
+        {
+          id: bbId,
+          roomName: "334556",
+          serverHost: DEFAULT_ENDPOINT,
+          literalRoom: false,
+          hasPassword: true,
+          nickname: "Weekend Binge",
+          seriesKey: bbKey,
+          lastFilePath: "D:\\Shows\\Breaking Bad\\Breaking.Bad.S03E07.mkv",
+          lastJoinedAt: now - 3_000,
+          pinned: false,
+        },
+        {
+          id: intId,
+          roomName: "901234",
+          serverHost: DEFAULT_ENDPOINT,
+          literalRoom: false,
+          hasPassword: false,
+          nickname: "Late Night",
+          lastFilePath: "D:\\Movies\\Interstellar (2014).mkv",
+          lastJoinedAt: now - 4_000,
+          pinned: false,
+        },
+      ],
+    });
+
+    const sevBase = {
+      id: sevId,
+      ok: true,
+      activeMediaHint: "Severance · S02E18",
+      checkedAt: now,
+    };
+
+    if (preview === "rooms") {
+      setOccupancyById({
+        [sevId]: {
+          ...sevBase,
+          onlineCount: 4,
+          usernamesPreview: ["Ahmed", "Sara", "Mona", "Ziad"],
+          peersPreview: [
+            { username: "Ahmed", avatarId: "omar" },
+            { username: "Sara", avatarId: "maya" },
+            { username: "Mona", avatarId: "luna" },
+            { username: "Ziad", avatarId: "leo" },
+          ],
+        },
+        [aotId]: {
+          id: aotId,
+          ok: true,
+          onlineCount: 2,
+          usernamesPreview: ["Tarek", "Nour"],
+          peersPreview: [
+            { username: "Tarek", avatarId: "zayd" },
+            { username: "Nour", avatarId: "nova" },
+          ],
+          activeMediaHint: "Attack on Titan · S04E22",
+          checkedAt: now,
+        },
+      });
+      return;
+    }
+
+    setOccupancyById({});
+    const timers: number[] = [];
+    timers.push(
+      window.setTimeout(() => {
+        setOccupancyById({
+          [sevId]: {
+            ...sevBase,
+            onlineCount: 1,
+            usernamesPreview: ["Ahmed"],
+            peersPreview: [{ username: "Ahmed", avatarId: "omar" }],
+            checkedAt: Date.now(),
+          },
+        });
+      }, 1_200),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        setOccupancyById({
+          [sevId]: {
+            ...sevBase,
+            onlineCount: 2,
+            usernamesPreview: ["Ahmed", "Sara"],
+            peersPreview: [
+              { username: "Ahmed", avatarId: "omar" },
+              { username: "Sara", avatarId: "maya" },
+            ],
+            checkedAt: Date.now(),
+          },
+        });
+      }, 2_800),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        setOccupancyById({
+          [sevId]: {
+            ...sevBase,
+            onlineCount: 4,
+            usernamesPreview: ["Ahmed", "Sara", "Mona", "Ziad"],
+            peersPreview: [
+              { username: "Ahmed", avatarId: "omar" },
+              { username: "Sara", avatarId: "maya" },
+              { username: "Mona", avatarId: "luna" },
+              { username: "Ziad", avatarId: "leo" },
+            ],
+            checkedAt: Date.now(),
+          },
+        });
+      }, 4_400),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        setOccupancyById((prev) => ({
+          ...prev,
+          [aotId]: {
+            id: aotId,
+            ok: true,
+            onlineCount: 2,
+            usernamesPreview: ["Tarek", "Nour"],
+            peersPreview: [
+              { username: "Tarek", avatarId: "zayd" },
+              { username: "Nour", avatarId: "nova" },
+            ],
+            activeMediaHint: "Attack on Titan · S04E22",
+            checkedAt: Date.now(),
+          },
+        }));
+      }, 6_000),
+    );
+
+    return () => {
+      for (const timer of timers) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, []);
   const [probingPinned, setProbingPinned] = useState(false);
   const [missingFilePaths, setMissingFilePaths] = useState<Record<string, boolean>>({});
   const lastProbeAtRef = useRef(0);
+  const liveWatchCountRef = useRef(0);
+  const probingPinnedRef = useRef(false);
+  const probeTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
+  const watchTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
   const verifyTimerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const roomCopyTimerRef = useRef<number | null>(null);
   const passwordCopyTimerRef = useRef<number | null>(null);
   const joiningMediaRef = useRef(false);
   const profileRef = useRef<HTMLDivElement | null>(null);
-  const recentRoomsMenuRef = useRef<HTMLDivElement | null>(null);
+  const homePaneRef = useRef<HTMLDivElement | null>(null);
+  const roomsPaneRef = useRef<HTMLDivElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const prewarmedEndpointRef = useRef<string | null>(null);
   const prewarmedJoinRef = useRef<string | null>(null);
@@ -227,11 +1091,45 @@ export function HomeScreen() {
   const removeResumePosition = useResumeStore((s) => s.removePosition);
 
   const pinnedRooms = recentRooms.filter((r) => r.pinned);
+  const featuredPinnedRoom = pinnedRooms[0] ?? null;
   const unpinnedRooms = recentRooms.filter((r) => !r.pinned);
-  const quickRecentRooms = sortRecentRooms(recentRooms).slice(0, 6);
+  const quickRecentRooms = sortRecentRooms(recentRooms).slice(0, 5);
   const continueItems = buildContinueWatchingItems(seriesMap, resumeEntries, recentRooms, 1);
+  const effectiveCardView: "home" | "rooms" =
+    homeCardView === "rooms" || (!featuredPinnedRoom && continueItems.length === 0)
+      ? "rooms"
+      : "home";
+  const hasOtherLiveRoom = quickRecentRooms.some(
+    (r) =>
+      r.id !== featuredPinnedRoom?.id &&
+      Boolean(occupancyById[r.id]?.ok && occupancyById[r.id].onlineCount > 0),
+  );
+  const probeTargetRooms = useMemo(() => {
+    const seen = new Set<string>();
+    const out: RecentRoomEntry[] = [];
+    const pushUnique = (room: RecentRoomEntry | undefined) => {
+      if (!room || seen.has(room.id) || out.length >= 8) return;
+      seen.add(room.id);
+      out.push(room);
+    };
+    for (const r of pinnedRooms) pushUnique(r);
+    for (const r of quickRecentRooms) pushUnique(r);
+    return out;
+  }, [pinnedRooms, quickRecentRooms]);
+  probeTargetRoomsRef.current = probeTargetRooms;
+  const probeTargetKey = probeTargetRooms.map((r) => r.id).join("|");
+  const watchTargetRooms = useMemo(
+    () =>
+      effectiveCardView === "rooms"
+        ? quickRecentRooms
+        : featuredPinnedRoom
+          ? [featuredPinnedRoom]
+          : [],
+    [effectiveCardView, quickRecentRooms, featuredPinnedRoom],
+  );
+  watchTargetRoomsRef.current = watchTargetRooms;
+  const watchTargetsKey = watchTargetRooms.map((r) => r.id).join("|");
   const profilePopover = useAnimatedPresence(editingName, 170);
-  const recentRoomsPopover = useAnimatedPresence(recentRoomsMenuOpen, 170);
   const dragBanner = useAnimatedPresence(isDragActive, 170);
 
   useEffect(() => {
@@ -261,14 +1159,15 @@ export function HomeScreen() {
     targetRooms: readonly RecentRoomEntry[],
     force = false,
   ) => {
-    if (!isDesktop() || targetRooms.length === 0 || probingPinned) return;
+    if (!isDesktop() || targetRooms.length === 0 || probingPinnedRef.current) return;
     const now = Date.now();
-    if (!force && now - lastProbeAtRef.current < 20_000) return;
+    if (!force && now - lastProbeAtRef.current < 2_500) return;
     lastProbeAtRef.current = now;
+    probingPinnedRef.current = true;
     setProbingPinned(true);
     try {
       const results = await probePinnedRooms(
-        targetRooms.slice(0, 6).map((r) => ({
+        targetRooms.slice(0, 8).map((r) => ({
           id: r.id,
           serverHost: r.serverHost,
           roomName: r.roomName,
@@ -285,25 +1184,271 @@ export function HomeScreen() {
     } catch {
       // Probe failures are non-fatal (rate limit or offline)
     } finally {
+      probingPinnedRef.current = false;
       setProbingPinned(false);
     }
   };
 
-  const refreshPinnedOccupancy = async (force = false) => {
-    await probeRoomListOccupancy(pinnedRooms, force);
+  const refreshAllOccupancy = async (force = false) => {
+    await probeRoomListOccupancy(probeTargetRoomsRef.current, force);
   };
 
   useEffect(() => {
-    if (!isDesktop() || pinnedRooms.length === 0) return;
-    void refreshPinnedOccupancy(false);
+    if (!isDesktop() || !probeTargetKey) return;
+    void refreshAllOccupancy(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pinnedRooms.length]);
+  }, [probeTargetKey]);
 
   useEffect(() => {
-    if (!isDesktop() || !recentRoomsMenuOpen || quickRecentRooms.length === 0) return;
-    void probeRoomListOccupancy(quickRecentRooms, false);
+    if (!isDesktop() || !probeTargetKey) return;
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (probeTargetRoomsRef.current.length === 0) return;
+      if (liveWatchCountRef.current > 0 && Date.now() - lastProbeAtRef.current < 25_000) {
+        return;
+      }
+      void refreshAllOccupancy(false);
+    }, 4_000);
+    const onWake = () => {
+      if (document.visibilityState === "visible" && probeTargetRoomsRef.current.length > 0) {
+        void refreshAllOccupancy(true);
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.clearInterval(pollId);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recentRoomsMenuOpen]);
+  }, [probeTargetKey]);
+
+  useEffect(() => {
+    if (!isDesktop() || lobbyView !== "entry" || !watchTargetsKey) {
+      liveWatchCountRef.current = 0;
+      return;
+    }
+
+    let disposed = false;
+    const sockets = new Map<string, WebSocket>();
+    const pingTimers = new Map<string, number>();
+    const retryTimers = new Map<string, number>();
+
+    const updateWatchCount = () => {
+      let openCount = 0;
+      for (const sock of sockets.values()) {
+        if (sock.readyState === WebSocket.OPEN) {
+          openCount += 1;
+        }
+      }
+      liveWatchCountRef.current = openCount;
+    };
+
+    const clearSocketResources = (id: string) => {
+      const pingTimer = pingTimers.get(id);
+      if (pingTimer !== undefined) {
+        window.clearInterval(pingTimer);
+        pingTimers.delete(id);
+      }
+      const sock = sockets.get(id);
+      if (sock) {
+        sockets.delete(id);
+        try {
+          sock.onopen = null;
+          sock.onmessage = null;
+          sock.onclose = null;
+          sock.onerror = null;
+          sock.close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+      updateWatchCount();
+    };
+
+    const closeAllSockets = () => {
+      for (const timer of retryTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      retryTimers.clear();
+      for (const id of Array.from(sockets.keys())) {
+        clearSocketResources(id);
+      }
+      liveWatchCountRef.current = 0;
+    };
+
+    const openTargetSocket = (id: string, wsUrl: string) => {
+      if (disposed || document.visibilityState !== "visible") return;
+      clearSocketResources(id);
+      try {
+        const ws = new WebSocket(wsUrl);
+        sockets.set(id, ws);
+
+        ws.onopen = () => {
+          if (disposed) return;
+          updateWatchCount();
+          const timer = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send("ping");
+              } catch {
+                // Ignore send errors
+              }
+            }
+          }, 25_000);
+          pingTimers.set(id, timer);
+        };
+
+        ws.onmessage = (ev) => {
+          if (disposed || typeof ev.data !== "string" || ev.data === "pong") return;
+          try {
+            const msg = JSON.parse(ev.data) as {
+              t?: string;
+              onlineCount?: number;
+              usernamesPreview?: unknown;
+              peersPreview?: unknown;
+              activeMediaHint?: unknown;
+            };
+            if (msg?.t !== "occupancy" || typeof msg.onlineCount !== "number") return;
+            const usernamesPreview = Array.isArray(msg.usernamesPreview)
+              ? msg.usernamesPreview.filter((u): u is string => typeof u === "string")
+              : [];
+            const peersPreview = Array.isArray(msg.peersPreview)
+              ? msg.peersPreview
+                  .filter(
+                    (p): p is { username: string; avatarId?: string | null } =>
+                      Boolean(p && typeof p === "object" && typeof (p as { username?: unknown }).username === "string"),
+                  )
+                  .map((p) => ({
+                    username: p.username,
+                    avatarId: typeof p.avatarId === "string" ? p.avatarId : null,
+                  }))
+              : [];
+            const nextOcc: RoomOccupancyDto = {
+              id,
+              ok: true,
+              onlineCount: msg.onlineCount,
+              usernamesPreview,
+              peersPreview,
+              activeMediaHint: typeof msg.activeMediaHint === "string" ? msg.activeMediaHint : null,
+              checkedAt: Date.now(),
+            };
+            setOccupancyById((prev) => ({ ...prev, [id]: nextOcc }));
+          } catch {
+            // Ignore malformed watcher payload
+          }
+        };
+
+        const scheduleReconnect = () => {
+          clearSocketResources(id);
+          if (disposed || document.visibilityState !== "visible") return;
+          if (retryTimers.has(id)) return;
+          const retryId = window.setTimeout(() => {
+            retryTimers.delete(id);
+            openTargetSocket(id, wsUrl);
+          }, 2_500);
+          retryTimers.set(id, retryId);
+        };
+
+        ws.onclose = scheduleReconnect;
+        ws.onerror = scheduleReconnect;
+      } catch {
+        updateWatchCount();
+      }
+    };
+
+    const connectAll = async () => {
+      if (disposed || document.visibilityState !== "visible") return;
+      try {
+        const targets = await getRoomWatchTargets(
+          watchTargetRoomsRef.current.map((r) => ({
+            id: r.id,
+            serverHost: r.serverHost,
+            roomName: r.roomName,
+            literalRoom: r.literalRoom,
+          })),
+        );
+        if (disposed || document.visibilityState !== "visible") return;
+        for (const t of targets) {
+          openTargetSocket(t.id, t.wsUrl);
+        }
+      } catch {
+        // Non-fatal fallback: 4s HTTP /peek interval keeps polling
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void connectAll();
+      } else {
+        closeAllSockets();
+      }
+    };
+
+    if (document.visibilityState === "visible") {
+      void connectAll();
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      closeAllSockets();
+    };
+  }, [lobbyView, effectiveCardView, watchTargetsKey]);
+
+  useEffect(() => {
+    if (!isDesktop() || homeCardView !== "rooms" || quickRecentRooms.length === 0) return;
+    void refreshAllOccupancy(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeCardView]);
+
+  useEffect(() => {
+    if (quickRecentRooms.length === 0 && homeCardView === "rooms") {
+      setHomeCardView("home");
+    }
+  }, [quickRecentRooms.length, homeCardView]);
+
+  useLayoutEffect(() => {
+    const el = effectiveCardView === "rooms" ? roomsPaneRef.current : homePaneRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const h = el.offsetHeight;
+      if (h > 0) setCardBodyHeight(h);
+    };
+    syncHeight();
+    let rafId: number | null = null;
+    if (!cardHeightReady) {
+      rafId = requestAnimationFrame(() => {
+        setCardHeightReady(true);
+      });
+    }
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+      };
+    }
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [
+    lobbyView,
+    effectiveCardView,
+    featuredPinnedRoom?.id,
+    continueItems.length,
+    quickRecentRooms.length,
+    cardHeightReady,
+  ]);
+
+  useEffect(() => {
+    if (!isDesktop() || lobbyView !== "party" || recentRooms.length === 0) return;
+    void refreshAllOccupancy(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lobbyView]);
 
   useEffect(() => {
     if (!isDesktop()) return;
@@ -349,35 +1494,29 @@ export function HomeScreen() {
     if (settingsOpen || shortcutsOpen) {
       setEditingName(false);
       setAvatarStudioOpen(false);
-      setRecentRoomsMenuOpen(false);
+      setHomeCardView("home");
     }
   }, [settingsOpen, shortcutsOpen]);
 
   useEffect(() => {
     if (lobbyView !== "entry") {
-      setRecentRoomsMenuOpen(false);
+      setHomeCardView("home");
+      setCardHeightReady(false);
     }
   }, [lobbyView]);
 
   useEffect(() => {
-    if (!recentRoomsMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (recentRoomsMenuRef.current && !recentRoomsMenuRef.current.contains(e.target as Node)) {
-        setRecentRoomsMenuOpen(false);
-      }
-    };
+    if (homeCardView !== "rooms") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setRecentRoomsMenuOpen(false);
+        setHomeCardView("home");
       }
     };
-    window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [recentRoomsMenuOpen]);
+  }, [homeCardView]);
 
   useEffect(() => {
     if (!editingName) return;
@@ -489,43 +1628,49 @@ export function HomeScreen() {
     return loadMediaForRecentRoomShared(room, seriesMap);
   };
 
-  const [resumeThumbs, setResumeThumbs] = useState<Record<string, string>>({});
-  const continueThumbKeysSig = continueItems
-    .map((it) => it.thumbKey)
-    .filter((k): k is string => Boolean(k))
+  const [posterByItemId, setPosterByItemId] = useState<Record<string, string | null>>({});
+  const [failedPosters, setFailedPosters] = useState<Record<string, boolean>>({});
+  const continuePosterSig = continueItems
+    .map((it) => `${it.id}::${it.kind}::${it.showTitle}`)
     .join("|");
 
   useEffect(() => {
     let active = true;
-    const keys = continueThumbKeysSig ? continueThumbKeysSig.split("|") : [];
-    if (keys.length === 0) return;
+    if (!continuePosterSig) return;
+    const seeded: Record<string, string | null> = {};
+    for (const item of continueItems) {
+      const cached = getCachedMediaPoster(item.showTitle, item.kind);
+      if (cached !== undefined) {
+        seeded[item.id] = cached;
+      }
+    }
+    if (Object.keys(seeded).length > 0) {
+      setPosterByItemId((prev) => ({ ...prev, ...seeded }));
+    }
+
     void Promise.all(
-      keys.map(async (key) => {
-        const url = await getResumeThumbnail(key);
-        return url ? ([key, url] as const) : null;
+      continueItems.map(async (item) => {
+        const url = await fetchMediaPoster(item.showTitle, item.kind);
+        return [item.id, url] as const;
       }),
     ).then((pairs) => {
       if (!active) return;
-      const next: Record<string, string> = {};
-      for (const pair of pairs) {
-        if (pair) next[pair[0]] = pair[1];
-      }
-      setResumeThumbs((prev) => {
-        const prevKeys = Object.keys(prev);
-        const nextKeys = Object.keys(next);
-        if (
-          prevKeys.length === nextKeys.length &&
-          nextKeys.every((k) => prev[k] === next[k])
-        ) {
-          return prev;
+      setPosterByItemId((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, url] of pairs) {
+          if (next[id] !== url) {
+            next[id] = url;
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : prev;
       });
     });
     return () => {
       active = false;
     };
-  }, [continueThumbKeysSig]);
+  }, [continuePosterSig]);
 
   const enterSeriesOrLinkedParty = async (
     linkedRoom: RecentRoomEntry | undefined,
@@ -1137,6 +2282,335 @@ export function HomeScreen() {
     },
   ];
 
+  const getRoomDisplayFields = (room: RecentRoomEntry) => {
+    const occ = occupancyById[room.id];
+    const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
+    const occTooltip = hasPeople
+      ? `${occ.usernamesPreview.join(", ")}${occ.activeMediaHint ? ` · ${occ.activeMediaHint}` : ""}`
+      : undefined;
+    const isCustomHost =
+      normalizeRecentServerHost(room.serverHost).toLowerCase() !==
+      normalizeRecentServerHost(DEFAULT_ENDPOINT).toLowerCase();
+    const codeLabel = room.literalRoom
+      ? room.roomName
+      : formatRoomCodeDisplay(room.roomName);
+    const mediaLabel = getRecentRoomMediaLabel(room, seriesMap, occ?.activeMediaHint);
+    const roomLabel = room.nickname || codeLabel;
+    const seriesProgress = getRoomSeriesProgress(
+      room,
+      seriesMap,
+      mediaLabel,
+      occ?.activeMediaHint,
+    );
+    const metaParts: string[] = [];
+    if (mediaLabel) metaParts.push(mediaLabel);
+    if (isCustomHost) metaParts.push(formatServerDisplayName(room.serverHost));
+    const subLabel = metaParts.join(" · ") || null;
+    const seriesHostLabel = isCustomHost ? formatServerDisplayName(room.serverHost) : null;
+    const clickTitle =
+      occTooltip ??
+      (room.lastFilePath
+        ? `Open ${getFileDisplayName(room.lastFilePath)}`
+        : `Join ${roomLabel}`);
+    return {
+      occ,
+      hasPeople,
+      codeLabel,
+      roomLabel,
+      seriesProgress,
+      subLabel,
+      seriesHostLabel,
+      clickTitle,
+    };
+  };
+
+  const renderPinnedRoomSpotlight = (room: RecentRoomEntry) => {
+    const {
+      occ,
+      hasPeople,
+      codeLabel,
+      roomLabel,
+      seriesProgress,
+      subLabel,
+      seriesHostLabel,
+      clickTitle,
+    } = getRoomDisplayFields(room);
+
+    const isCopied = copiedRoomId === room.id;
+
+    return (
+      <div key={room.id} className="px-4 py-3.5">
+        <div className="flex items-center justify-between gap-2.5">
+          <button
+            type="button"
+            title={clickTitle}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleJoinRecentRoom(room);
+            }}
+            className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+          >
+            <bdi
+              dir="auto"
+              className={`truncate text-[15px] font-semibold tracking-[-0.015em] text-white leading-snug ${
+                !room.nickname ? "font-mono num tracking-[0.04em]" : ""
+              }`}
+            >
+              {roomLabel}
+            </bdi>
+            {room.hasPassword && (
+              <AppLockIcon
+                size={10.5}
+                className="text-white/35 shrink-0"
+                aria-label={
+                  room.encryptedPassword
+                    ? "Password saved on this PC"
+                    : "Password protected"
+                }
+              />
+            )}
+          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
+              title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleCopyRoomInvite(room);
+              }}
+              className={`ep-press h-7 w-7 rounded-full inline-flex items-center justify-center transition-all cursor-pointer ${
+                isCopied
+                  ? "text-emerald-300 bg-emerald-400/12 opacity-100"
+                  : "text-white/40 hover:text-white hover:bg-white/[0.08]"
+              }`}
+            >
+              <RoomCodeCopyIcon size={14} copied={isCopied} />
+            </button>
+            <button
+              type="button"
+              aria-label="Unpin room"
+              title="Unpin"
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePinRecentRoom(room.id);
+              }}
+              className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-accent-soft/65 group-hover:text-accent-soft hover:text-white hover:bg-white/[0.08] transition-all cursor-pointer"
+            >
+              <RoomPinIcon size={14} pinned />
+            </button>
+            <AppArrowIcon
+              aria-hidden="true"
+              size={12}
+              className="ml-0.5 text-white/25 group-hover:text-white/75 group-hover:translate-x-0.5 transition-all"
+            />
+          </div>
+        </div>
+
+        {seriesProgress ? (
+          <div className="mt-1.5">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[12.5px] font-medium text-white/85 truncate">
+                  {seriesHostLabel
+                    ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
+                    : seriesProgress.showTitle}
+                </span>
+                {seriesProgress.season !== null && (
+                  <span className="px-1.5 py-[1px] rounded-full bg-white/[0.06] text-[10px] font-medium text-white/55 num shrink-0">
+                    {`S${seriesProgress.season}`}
+                  </span>
+                )}
+              </div>
+              {seriesProgress.counterText && (
+                <span className="text-[11px] font-medium num shrink-0">
+                  {seriesProgress.currentEp !== null ? (
+                    <>
+                      <span className="text-white/88 font-semibold">{`Ep ${seriesProgress.currentEp}`}</span>
+                      {seriesProgress.totalEpisodes !== null && (
+                        <>
+                          <span className="text-white/42">{` / ${seriesProgress.totalEpisodes}`}</span>
+                          {seriesProgress.totalEpisodes > seriesProgress.currentEp && (
+                            <span className="text-[10.5px] font-normal text-white/36">{` · ${seriesProgress.totalEpisodes - seriesProgress.currentEp} left`}</span>
+                          )}
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-white/75">{seriesProgress.counterText}</span>
+                  )}
+                </span>
+              )}
+            </div>
+            {seriesProgress.totalEpisodes !== null &&
+              seriesProgress.totalEpisodes >= 2 &&
+              (() => {
+                const total = seriesProgress.totalEpisodes;
+                const current = seriesProgress.currentEp ?? 1;
+                const segCount = total <= 26 ? total : 16;
+                const activeIdx =
+                  total <= 26
+                    ? Math.max(0, Math.min(total - 1, current - 1))
+                    : Math.max(
+                        0,
+                        Math.min(segCount - 1, Math.floor(((current - 1) / total) * segCount)),
+                      );
+                return (
+                  <div
+                    className={`mt-2 flex items-center w-full ${
+                      segCount > 16 ? "gap-[2.5px]" : "gap-[3.5px]"
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {Array.from({ length: segCount }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className="ep-ep-seg"
+                        data-state={
+                          idx === activeIdx ? "current" : idx < activeIdx ? "done" : "todo"
+                        }
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
+          </div>
+        ) : (
+          subLabel && (
+            <div className="mt-1 text-[12.5px] text-white/62 truncate">
+              {subLabel}
+            </div>
+          )
+        )}
+
+        <PinnedPresenceRow
+          hasPeople={hasPeople}
+          occupancy={occ}
+          localUsername={username}
+          localAvatarId={avatarId}
+          peerAvatars={peerAvatars}
+        />
+      </div>
+    );
+  };
+
+  const renderCompactRoomRow = (room: RecentRoomEntry) => {
+    const {
+      occ,
+      codeLabel,
+      roomLabel,
+      seriesProgress,
+      subLabel,
+      seriesHostLabel,
+      clickTitle,
+    } = getRoomDisplayFields(room);
+
+    const isCopied = copiedRoomId === room.id;
+
+    return (
+      <div
+        key={room.id}
+        className="ep-room-row group relative rounded-[14px] flex items-center justify-between gap-3 px-3 py-2.5"
+      >
+        <button
+          type="button"
+          title={clickTitle}
+          onClick={() => void handleJoinRecentRoom(room)}
+          className="flex-1 min-w-0 text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <bdi
+              dir="auto"
+              className={`truncate text-[13.5px] font-semibold text-white/95 group-hover:text-white transition-colors ${
+                !room.nickname ? "font-mono num tracking-[0.04em]" : ""
+              }`}
+            >
+              {roomLabel}
+            </bdi>
+            {room.hasPassword && (
+              <AppLockIcon
+                size={10}
+                className="text-white/32 shrink-0"
+                aria-label={
+                  room.encryptedPassword
+                    ? "Password saved on this PC"
+                    : "Password protected"
+                }
+              />
+            )}
+          </div>
+          {seriesProgress ? (
+            <div className="mt-0.5 flex items-center gap-2 min-w-0">
+              <span className="text-[12px] font-medium text-white/75 truncate">
+                {seriesHostLabel
+                  ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
+                  : seriesProgress.showTitle}
+              </span>
+              {seriesProgress.compactCounterText && (
+                <span className="text-[11px] font-medium text-white/62 num shrink-0">
+                  {seriesProgress.compactCounterText}
+                </span>
+              )}
+              {seriesProgress.ratio !== null &&
+                seriesProgress.totalEpisodes !== null &&
+                seriesProgress.totalEpisodes >= 2 && (
+                  <EpisodeProgressRing ratio={seriesProgress.ratio} />
+                )}
+            </div>
+          ) : (
+            subLabel && (
+              <div className="mt-0.5 text-[12px] text-white/58 truncate">
+                {subLabel}
+              </div>
+            )
+          )}
+        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <LivePresencePill
+            compact
+            occupancy={occ}
+            localUsername={username}
+            localAvatarId={avatarId}
+            peerAvatars={peerAvatars}
+            showHoverRoster
+          />
+          <button
+            type="button"
+            aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
+            title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleCopyRoomInvite(room);
+            }}
+            className={`ep-press h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+              isCopied
+                ? "text-emerald-300 bg-emerald-400/12 opacity-100"
+                : "text-white/38 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
+            }`}
+          >
+            <RoomCodeCopyIcon size={14} copied={isCopied} />
+          </button>
+          <button
+            type="button"
+            aria-label={room.pinned ? "Unpin room" : "Pin room"}
+            title={room.pinned ? "Unpin" : "Pin"}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePinRecentRoom(room.id);
+            }}
+            className={`ep-press h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+              room.pinned
+                ? "text-accent-soft/85 hover:text-white hover:bg-white/[0.08]"
+                : "text-white/32 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
+            }`}
+          >
+            <RoomPinIcon size={14} pinned={Boolean(room.pinned)} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       onContextMenu={(e) => {
@@ -1326,295 +2800,255 @@ export function HomeScreen() {
               </button>
             </div>
 
-            {continueItems.length > 0 && (
-              <div className="relative z-20 w-full max-w-[440px] ep-glass-well rounded-[20px] p-3.5 space-y-2">
-                <div ref={recentRoomsMenuRef} className="relative flex items-center justify-between gap-2 px-1">
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                    Continue watching
-                  </span>
-                  {quickRecentRooms.length > 0 && (
-                    <button
-                      type="button"
-                      title="Recent rooms"
-                      aria-label="Recent rooms"
-                      aria-expanded={recentRoomsMenuOpen}
-                      onClick={() => setRecentRoomsMenuOpen((v) => !v)}
-                      className={`ep-bar-pill ep-press h-6.5 w-6.5 rounded-full inline-flex items-center justify-center cursor-pointer ${
-                        recentRoomsMenuOpen
-                          ? "text-white bg-white/[0.16]"
-                          : "text-secondary hover:text-white"
-                      }`}
-                    >
-                      <AppRoomHistoryIcon size={13} />
-                    </button>
-                  )}
-
-                  {recentRoomsPopover.mounted && (
+            {(featuredPinnedRoom || continueItems.length > 0 || quickRecentRooms.length > 0) && (() => {
+              const showSwitcher =
+                quickRecentRooms.length > 0 &&
+                (Boolean(featuredPinnedRoom) || continueItems.length > 0);
+              const isPinnedCard = effectiveCardView === "home" && Boolean(featuredPinnedRoom);
+              const pinnedLive = Boolean(
+                isPinnedCard &&
+                  featuredPinnedRoom &&
+                  occupancyById[featuredPinnedRoom.id]?.ok &&
+                  occupancyById[featuredPinnedRoom.id].onlineCount > 0,
+              );
+              return (
+                <div className="relative z-20 w-full max-w-[420px] flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-3 px-0">
+                    {showSwitcher ? (
+                      <HomeCardNav
+                        value={effectiveCardView}
+                        onChange={setHomeCardView}
+                        homeLabel={featuredPinnedRoom ? "Pinned" : "Continue"}
+                        roomsLiveDot={hasOtherLiveRoom}
+                      />
+                    ) : effectiveCardView === "rooms" ? (
+                      <span
+                        key="rooms-only"
+                        className="anim-inline-label-in text-[11px] font-medium text-white/44"
+                      >
+                        Last 5 rooms
+                      </span>
+                    ) : featuredPinnedRoom ? (
+                      <span
+                        key="pinned-only"
+                        className="anim-inline-label-in inline-flex items-center gap-1.5 text-[11px] font-medium text-white/44"
+                      >
+                        <AppPinIcon size={10.5} pinned className="text-accent-soft/75 shrink-0" />
+                        <span>Pinned room</span>
+                      </span>
+                    ) : (
+                      <span
+                        key="continue-only"
+                        className="anim-inline-label-in text-[11px] font-medium text-white/44"
+                      >
+                        Continue watching
+                      </span>
+                    )}
+                    {showSwitcher && effectiveCardView === "rooms" ? (
+                      <span
+                        key="rooms-cap"
+                        className="anim-inline-label-in text-[11px] font-medium text-white/36"
+                      >
+                        Last 5 rooms
+                      </span>
+                    ) : effectiveCardView === "home" && !featuredPinnedRoom ? (
+                      <span
+                        key="offline-cap"
+                        className="anim-inline-label-in text-[11px] font-medium text-white/36"
+                      >
+                        Offline
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    data-live={pinnedLive ? "true" : undefined}
+                    onClick={
+                      isPinnedCard && featuredPinnedRoom
+                        ? () => void handleJoinRecentRoom(featuredPinnedRoom)
+                        : undefined
+                    }
+                    className={`relative w-full ep-liquid-card-soft rounded-[20px] overflow-hidden ${
+                      isPinnedCard ? "ep-pinned-card group cursor-pointer" : ""
+                    }`}
+                  >
                     <div
-                      role="dialog"
-                      aria-label="Recent rooms"
-                      className={`ep-glass-submenu ${
-                        recentRoomsPopover.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-                      } absolute right-0 top-full mt-2 z-30 w-[280px] rounded-2xl overflow-hidden p-2`}
+                      className="ep-card-height-morph"
+                      data-ready={cardHeightReady ? "true" : undefined}
+                      style={cardBodyHeight !== null ? { height: cardBodyHeight } : undefined}
                     >
-                      <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between">
-                        <span className="text-[10px] font-medium uppercase tracking-wider text-muted">
-                          Recent rooms
-                        </span>
-                        <button
-                          type="button"
-                          disabled={probingPinned}
-                          onClick={() => void probeRoomListOccupancy(quickRecentRooms, true)}
-                          title="Refresh live room status"
-                          aria-label="Refresh recent rooms status"
-                          className="ep-press p-1 rounded-lg text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                      {(featuredPinnedRoom || continueItems.length > 0) && (
+                        <div
+                          ref={homePaneRef}
+                          className="ep-card-pane"
+                          data-side="home"
+                          data-active={effectiveCardView === "home" ? "true" : "false"}
+                          aria-hidden={effectiveCardView !== "home"}
+                          inert={effectiveCardView !== "home" || undefined}
                         >
-                          <AppResetIcon
-                            clockwise
-                            size={11}
-                            className={probingPinned ? "animate-spin" : ""}
-                          />
-                        </button>
-                      </div>
-                      <div className="space-y-0.5">
-                        {quickRecentRooms.map((room) => {
-                          const occ = occupancyById[room.id];
-                          const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
-                          const occTooltip = hasPeople
-                            ? `${occ.usernamesPreview.join(", ")}${occ.activeMediaHint ? ` · ${occ.activeMediaHint}` : ""}`
-                            : undefined;
-                          const codeLabel = room.literalRoom
-                            ? room.roomName
-                            : formatRoomCodeDisplay(room.roomName);
-                          const mediaLabel = getRecentRoomMediaLabel(
-                            room,
-                            seriesMap,
-                            occ?.activeMediaHint,
-                          );
-                          const roomLabel = room.nickname || codeLabel;
-                          const subLabel = mediaLabel || (room.nickname ? codeLabel : null);
-                          return (
+                          {featuredPinnedRoom ? (
+                            renderPinnedRoomSpotlight(featuredPinnedRoom)
+                          ) : (
+                            <div className="p-2 space-y-1.5">
+                              {continueItems.map((item) => {
+                      const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
+                      const isMissing = isSeries && missingSeriesKey === item.seriesEntry?.seriesKey;
+                      const episodeOrKindLabel =
+                        item.kind === "series"
+                          ? item.badgeText?.replace(/^Resume\s+/i, "") || null
+                          : null;
+                      const seriesMetaLabel =
+                        item.kind === "series"
+                          ? item.seasonLabel && (!episodeOrKindLabel || !/^S\d+/i.test(episodeOrKindLabel))
+                            ? episodeOrKindLabel
+                              ? `${item.seasonLabel} · ${episodeOrKindLabel}`
+                              : item.seasonLabel
+                            : episodeOrKindLabel
+                          : !item.timeLeftLabel
+                            ? "Movie"
+                            : null;
+                      const posterUrl = !failedPosters[item.id] ? posterByItemId[item.id] : null;
+                      return (
+                        <div
+                          key={item.id}
+                          className="ep-menu-row relative rounded-xl px-3 py-2.5 flex flex-col gap-2 text-xs group"
+                        >
+                          <div className="flex items-center justify-between gap-2.5">
                             <button
-                              key={room.id}
                               type="button"
-                              title={occTooltip}
+                              title="Resume offline"
                               onClick={() => {
-                                setRecentRoomsMenuOpen(false);
-                                void handleJoinRecentRoom(room);
+                                if (item.kind === "series" && item.seriesEntry) {
+                                  void handleContinueSeries(item.seriesEntry, { solo: true });
+                                } else {
+                                  void handleContinueMovie(item, { solo: true });
+                                }
                               }}
-                              className="ep-menu-row w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left text-xs cursor-pointer group"
+                              className="flex-1 flex items-center gap-3 min-w-0 overflow-hidden text-left cursor-pointer"
                             >
-                              <div className="min-w-0 flex-1 space-y-0.5">
+                              {posterUrl ? (
+                                <img
+                                  src={posterUrl}
+                                  alt=""
+                                  onError={() => {
+                                    setFailedPosters((prev) =>
+                                      prev[item.id] ? prev : { ...prev, [item.id]: true },
+                                    );
+                                  }}
+                                  className="w-10 h-[56px] rounded-lg object-cover bg-white/[0.06] ring-1 ring-white/[0.08] shrink-0"
+                                />
+                              ) : (
+                                <div className="w-10 h-[56px] rounded-lg bg-white/[0.06] ring-1 ring-white/[0.08] flex items-center justify-center shrink-0">
+                                  <ContinuePosterPlaceholderIcon
+                                    size={18}
+                                    className="text-accent-soft/80"
+                                  />
+                                </div>
+                              )}
+                              <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  {room.pinned && (
-                                    <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
-                                  )}
-                                  <span className="truncate font-medium text-white">
-                                    {roomLabel}
+                                  <span
+                                    dir="auto"
+                                    className="truncate font-semibold text-[13px] leading-snug text-white min-w-0 flex-1"
+                                    title={item.title}
+                                  >
+                                    {item.title}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/[0.07] text-secondary ring-1 ring-white/[0.1] text-[10px] font-medium shrink-0">
+                                    <ContinueSoloBadgeIcon size={10} />
+                                    <span>Offline</span>
                                   </span>
                                 </div>
-                                {subLabel && (
-                                  <div className="text-[10.5px] text-secondary/75 truncate num">
-                                    {subLabel}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0 text-muted">
-                                {hasPeople && (
-                                  <span
-                                    title={occTooltip}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 text-[10px] font-medium text-ok num shrink-0"
-                                  >
-                                    <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                                    <span>{occ.onlineCount}</span>
-                                  </span>
-                                )}
-                                {room.hasPassword && (
-                                  <AppLockIcon size={11} aria-label="Password protected" />
-                                )}
-                                <AppArrowIcon
-                                  direction="right"
-                                  size={12}
-                                  className="opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
-                                />
+                                <div className="flex items-center gap-1.5 text-[11px] leading-tight text-muted min-w-0 overflow-hidden">
+                                  {seriesMetaLabel && (
+                                    <span className="text-secondary num shrink-0">
+                                      {seriesMetaLabel}
+                                    </span>
+                                  )}
+                                  {seriesMetaLabel && item.timeLeftLabel && (
+                                    <span aria-hidden="true" className="shrink-0">·</span>
+                                  )}
+                                  {item.timeLeftLabel && (
+                                    <span className="num shrink-0">{item.timeLeftLabel}</span>
+                                  )}
+                                </div>
                               </div>
                             </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div className="space-y-1.5">
-                  {continueItems.map((item) => {
-                    const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
-                    const isMissing = isSeries && missingSeriesKey === item.seriesEntry?.seriesKey;
-                    const episodeOrKindLabel = item.badgeText?.replace(/^Resume\s+/i, "") || null;
-                    const linkedRoomLabel = item.linkedRoom
-                      ? item.linkedRoom.nickname ||
-                        (item.linkedRoom.literalRoom
-                          ? item.linkedRoom.roomName
-                          : formatRoomCodeDisplay(item.linkedRoom.roomName))
-                      : null;
-                    const thumbUrl = item.thumbKey ? resumeThumbs[item.thumbKey] : undefined;
-                    return (
-                      <div
-                        key={item.id}
-                        className="ep-menu-row relative rounded-xl px-3 py-2.5 flex flex-col gap-2 text-xs group"
-                      >
-                        <div className="flex items-center justify-between gap-2.5">
-                          <button
-                            type="button"
-                            title={
-                              linkedRoomLabel
-                                ? `Resume in Watch Party (${linkedRoomLabel})`
-                                : "Resume Solo"
-                            }
-                            onClick={() => {
-                              if (item.kind === "series" && item.seriesEntry) {
-                                void handleContinueSeries(item.seriesEntry, {
-                                  linkedRoom: item.linkedRoom,
-                                });
-                              } else {
-                                void handleContinueMovie(item);
-                              }
-                            }}
-                            className="flex-1 flex items-center gap-2.5 min-w-0 overflow-hidden text-left cursor-pointer"
-                          >
-                            {thumbUrl ? (
-                              <img
-                                src={thumbUrl}
-                                alt=""
-                                className="w-11 h-[26px] rounded-md object-cover bg-white/[0.06] shrink-0"
-                              />
-                            ) : item.kind === "series" ? (
-                              <PlayerEpisodesIcon size={16} className="text-accent-soft shrink-0" />
-                            ) : (
-                              <MenuMediaDiscIcon size={16} className="text-accent-soft shrink-0" />
-                            )}
-                            <div className="flex-1 min-w-0 space-y-0.5">
-                              <div className="truncate font-medium text-[13px] leading-snug text-white">
-                                {item.title}
-                              </div>
-                              <div className="flex items-center gap-1.5 text-[11px] leading-tight text-muted min-w-0">
-                                {episodeOrKindLabel && (
-                                  <span className="text-secondary num truncate min-w-0">
-                                    {episodeOrKindLabel}
-                                  </span>
-                                )}
-                                {episodeOrKindLabel && item.timeLeftLabel && (
-                                  <span aria-hidden="true" className="shrink-0">·</span>
-                                )}
-                                {item.timeLeftLabel && (
-                                  <span className="num shrink-0">{item.timeLeftLabel}</span>
-                                )}
-                                {(episodeOrKindLabel || item.timeLeftLabel) && (
-                                  <span aria-hidden="true" className="shrink-0">·</span>
-                                )}
-                                {linkedRoomLabel ? (
-                                  <span className="text-accent-soft truncate">
-                                    {linkedRoomLabel}
-                                  </span>
-                                ) : (
-                                  <span className="text-secondary/80 shrink-0">Solo</span>
-                                )}
-                              </div>
-                            </div>
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {!isMissing && item.linkedRoom && (
-                              <button
-                                type="button"
-                                title="Watch alone instead"
-                                aria-label={`Watch ${item.title} alone instead`}
-                                onClick={() => {
-                                  if (item.kind === "series" && item.seriesEntry) {
-                                    void handleContinueSeries(item.seriesEntry, { solo: true });
-                                  } else {
-                                    void handleContinueMovie(item, { solo: true });
-                                  }
-                                }}
-                                className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
-                              >
-                                Solo
-                              </button>
-                            )}
-                            {!isMissing && !item.linkedRoom && (
-                              <button
-                                type="button"
-                                title="Start a Watch Party with this"
-                                aria-label={`Start Watch Party for ${item.title}`}
-                                onClick={() => {
-                                  if (item.kind === "series" && item.seriesEntry) {
-                                    void handleContinueSeries(item.seriesEntry, {
-                                      startNewParty: true,
-                                    });
-                                  } else {
-                                    void handleContinueMovie(item, { startNewParty: true });
-                                  }
-                                }}
-                                className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10.5px] font-medium text-accent-soft hover:text-white shrink-0 cursor-pointer"
-                              >
-                                + Party
-                              </button>
-                            )}
-                            {isMissing && item.seriesEntry && (
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="text-[11px] text-warn">Folder not found</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isMissing && item.seriesEntry && (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-[11px] text-warn">Folder not found</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
+                                    className="ep-press px-2 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer"
+                                  >
+                                    Locate folder
+                                  </button>
+                                </div>
+                              )}
+                              {!isMissing && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
-                                  className="ep-press px-2 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer"
-                                >
-                                  Locate folder
-                                </button>
-                              </div>
-                            )}
-                            {!isMissing && (
-                              <button
-                                type="button"
-                                aria-label={`Remove ${item.title} from continue watching`}
-                                title="Remove"
-                                onClick={() => {
-                                  if (item.kind === "series" && item.seriesEntry) {
-                                    const keys =
-                                      item.relatedSeriesKeys && item.relatedSeriesKeys.length > 0
-                                        ? item.relatedSeriesKeys
-                                        : [item.seriesEntry.seriesKey];
-                                    for (const key of keys) {
-                                      removeSeries(key);
+                                  aria-label={`Remove ${item.title} from continue watching`}
+                                  title="Remove"
+                                  onClick={() => {
+                                    if (item.kind === "series" && item.seriesEntry) {
+                                      const keys =
+                                        item.relatedSeriesKeys && item.relatedSeriesKeys.length > 0
+                                          ? item.relatedSeriesKeys
+                                          : [item.seriesEntry.seriesKey];
+                                      for (const key of keys) {
+                                        removeSeries(key);
+                                      }
+                                    } else if (item.resumeKey) {
+                                      removeResumePosition(item.resumeKey);
                                     }
-                                  } else if (item.resumeKey) {
-                                    removeResumePosition(item.resumeKey);
-                                  }
-                                  if (item.thumbKey) {
-                                    void deleteResumeThumbnail(item.thumbKey);
-                                  }
-                                }}
-                                className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer"
-                              >
-                                <AppCloseIcon size={12} />
-                              </button>
-                            )}
+                                    if (item.thumbKey) {
+                                      void deleteResumeThumbnail(item.thumbKey);
+                                    }
+                                  }}
+                                  className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                                >
+                                  <AppCloseIcon size={12} />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        {item.progressRatio !== null && (
-                          <div
-                            aria-hidden="true"
-                            className="ep-episode-progress-track pointer-events-none w-full"
-                          >
+                          {item.progressRatio !== null && (
                             <div
-                              className="ep-episode-progress-fill block"
-                              style={{ width: `${Math.round(item.progressRatio * 100)}%` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                              aria-hidden="true"
+                              className="ep-episode-progress-track pointer-events-none w-full"
+                            >
+                              <div
+                                className="ep-episode-progress-fill block"
+                                style={{ width: `${Math.round(item.progressRatio * 100)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {quickRecentRooms.length > 0 && (
+                        <div
+                          ref={roomsPaneRef}
+                          className="ep-card-pane p-1.5 space-y-0.5"
+                          data-side="rooms"
+                          data-active={effectiveCardView === "rooms" ? "true" : "false"}
+                          aria-hidden={effectiveCardView !== "rooms"}
+                          inert={effectiveCardView !== "rooms" || undefined}
+                        >
+                          {quickRecentRooms.map((room) => renderCompactRoomRow(room))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         ) : (
           <div key="party" className="anim-fade-slide-up w-full max-w-[440px] flex flex-col gap-4">
@@ -1877,22 +3311,20 @@ export function HomeScreen() {
                           : "Recent rooms"}
                     </span>
                     <div className="flex items-center gap-2">
-                      {pinnedRooms.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={probingPinned}
-                          onClick={() => void refreshPinnedOccupancy(true)}
-                          title="Check who is inside pinned rooms"
-                          className="ep-press inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
-                        >
-                          <AppResetIcon
-                            clockwise
-                            size={10}
-                            className={probingPinned ? "animate-spin" : ""}
-                          />
-                          <span>{probingPinned ? "Checking" : "Check"}</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={probingPinned}
+                        onClick={() => void refreshAllOccupancy(true)}
+                        title="Check who is inside recent & pinned rooms"
+                        className="ep-press inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                      >
+                        <AppResetIcon
+                          clockwise
+                          size={10}
+                          className={probingPinned ? "animate-spin" : ""}
+                        />
+                        <span>{probingPinned ? "Checking" : "Check"}</span>
+                      </button>
                       {recentRoomsStorageError && (
                         <span className="text-[10px] text-warn">
                           Could not save changes to disk
@@ -1911,7 +3343,7 @@ export function HomeScreen() {
                         : undefined;
                       const episodeBadge =
                         lastEpKey && isEpisodeCodeKey(lastEpKey) ? lastEpKey : null;
-                      const occ = room.pinned ? occupancyById[room.id] : undefined;
+                      const occ = occupancyById[room.id];
                       const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
                       const fileMissing = Boolean(room.lastFilePath && missingFilePaths[room.lastFilePath]);
                       const mediaTooltip = room.lastFilePath
@@ -1930,7 +3362,6 @@ export function HomeScreen() {
                       const roomLabel = room.nickname || codeLabel;
                       const metaParts: string[] = [];
                       if (mediaLabel) metaParts.push(mediaLabel);
-                      if (room.nickname) metaParts.push(codeLabel);
                       if (isCustomHost) metaParts.push(formatServerDisplayName(room.serverHost));
                       const subLabel = metaParts.join(" · ") || null;
                       const showRecentDivider =
@@ -1958,6 +3389,7 @@ export function HomeScreen() {
                                   id={`edit-room-nickname-${room.id}`}
                                   name="recentRoomNickname"
                                   type="text"
+                                  dir="auto"
                                   autoFocus
                                   value={editingRoomNickname}
                                   placeholder="Room nickname…"
@@ -1990,15 +3422,21 @@ export function HomeScreen() {
                                   {room.pinned && (
                                     <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
                                   )}
-                                  <span className="truncate font-medium text-primary group-hover:text-white">
+                                  <span dir="auto" className="truncate font-medium text-primary group-hover:text-white">
                                     {roomLabel}
                                   </span>
-                                  {hasPeople && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-ok/15 border border-ok/30 text-[10px] text-ok num shrink-0">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                                      <span>{occ?.onlineCount}</span>
+                                  {room.nickname && (
+                                    <span className="px-1.5 py-[1px] rounded-md bg-white/[0.05] text-[10.5px] font-medium text-white/45 num shrink-0 leading-tight">
+                                      {codeLabel}
                                     </span>
                                   )}
+                                  <LivePresencePill
+                                    occupancy={occ}
+                                    localUsername={username}
+                                    localAvatarId={avatarId}
+                                    peerAvatars={peerAvatars}
+                                    compact
+                                  />
                                   {episodeBadge && (
                                     <span
                                       title={`Last watched: ${episodeBadge}`}

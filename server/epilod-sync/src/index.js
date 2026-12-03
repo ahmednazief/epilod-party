@@ -126,6 +126,7 @@ export default {
               {
                 onlineCount: 0,
                 usernamesPreview: [],
+                peersPreview: [],
                 activeMediaHint: null,
                 locked: false,
               },
@@ -137,7 +138,7 @@ export default {
       return jsonResponse({ ok: true, rooms: Object.fromEntries(entries) });
     }
 
-    if (url.pathname === "/ws") {
+    if (url.pathname === "/ws" || url.pathname === "/watch") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return jsonResponse({ ok: false, error: "WebSocket upgrade required" }, 426);
       }

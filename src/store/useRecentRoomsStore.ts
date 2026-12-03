@@ -8,6 +8,8 @@ import {
   parseEpisodeCode,
 } from "../lib/playlist";
 import {
+  extractParentFolderPath,
+  isGenericMediaBucketFolder,
   isValidSeriesProgressEntry,
   type SeriesProgressEntry,
 } from "../lib/seriesProgress";
@@ -50,7 +52,23 @@ export function getRecentRoomMediaLabel(
 ): string | null {
   const seriesEntry = room.seriesKey ? seriesMap[room.seriesKey] : undefined;
   if (seriesEntry?.folderName && isValidSeriesProgressEntry(seriesEntry)) {
-    return formatSeasonFolderTitle(seriesEntry.folderName);
+    const formatted = formatSeasonFolderTitle(seriesEntry.folderName);
+    if (/^Season\s+\d+$/i.test(formatted) || formatted === "Season Queue") {
+      const parentPath = extractParentFolderPath(seriesEntry.folderPath);
+      const parentName = parentPath ? getFileDisplayName(parentPath) : "";
+      const parentFormatted =
+        parentName && !isGenericMediaBucketFolder(parentName)
+          ? formatSeasonFolderTitle(parentName)
+          : "";
+      if (
+        parentFormatted &&
+        parentFormatted !== "Season Queue" &&
+        !/^Season\s+\d+$/i.test(parentFormatted)
+      ) {
+        return formatted === "Season Queue" ? parentFormatted : `${parentFormatted} · ${formatted}`;
+      }
+    }
+    return formatted;
   }
 
   const rawSource = room.lastFilePath || activeMediaHint || "";
@@ -58,9 +76,32 @@ export function getRecentRoomMediaLabel(
 
   const fileName = getFileDisplayName(rawSource);
   const display = formatDisplayMediaTitle(fileName);
+  const epCode = parseEpisodeCode(fileName);
   if (display.subtitle) {
-    const epCode = parseEpisodeCode(fileName);
     return epCode ? `${display.subtitle} · ${formatEpisodeBadge(epCode)}` : display.subtitle;
+  }
+
+  if (epCode) {
+    const parentPath = extractParentFolderPath(rawSource);
+    const parentName = parentPath ? getFileDisplayName(parentPath) : "";
+    const parentFormatted =
+      parentName && !isGenericMediaBucketFolder(parentName)
+        ? formatSeasonFolderTitle(parentName)
+        : "";
+    let folderShow = parentFormatted;
+    if (/^Season\s+\d+$/i.test(parentFormatted) || parentFormatted === "Season Queue") {
+      const grandPath = extractParentFolderPath(parentPath);
+      const grandName = grandPath ? getFileDisplayName(grandPath) : "";
+      folderShow =
+        grandName && !isGenericMediaBucketFolder(grandName)
+          ? formatSeasonFolderTitle(grandName)
+          : "";
+    }
+    if (folderShow && folderShow !== "Season Queue" && !/^Season\s+\d+$/i.test(folderShow)) {
+      const showOnly = folderShow.replace(/\s*·\s*Season\s+\d+$/i, "").trim() || folderShow;
+      return `${showOnly} · ${formatEpisodeBadge(epCode)}`;
+    }
+    return epCode ? `${display.title || fileName} · ${formatEpisodeBadge(epCode)}` : display.title || fileName;
   }
 
   return display.title || fileName || null;

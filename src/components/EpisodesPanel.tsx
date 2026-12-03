@@ -650,6 +650,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         upsertSeries({
                           folderPath: seriesFolderPath,
                           folderName: cleanFolderTitle,
+                          totalEpisodes: items.length,
                         });
                         markWatched(seriesKey, epKey, !isWatched);
                       }}
@@ -820,6 +821,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         const key = upsertSeries({
                           folderPath: seriesFolderPath,
                           folderName: cleanFolderTitle,
+                          totalEpisodes: items.length,
                         });
                         if (key) markWatched(key, targetKey, !targetWatched);
                       },
@@ -834,6 +836,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                               const key = upsertSeries({
                                 folderPath: seriesFolderPath,
                                 folderName: cleanFolderTitle,
+                                totalEpisodes: items.length,
                               });
                               if (key) {
                                 const aboveKeys = items

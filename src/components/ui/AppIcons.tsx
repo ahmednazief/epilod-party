@@ -1834,6 +1834,167 @@ export function AppPinIcon({
 }
 
 /**
+ * Custom crystal dual-layer room code copy icon paired with RoomPinIcon.
+ */
+export function RoomCodeCopyIcon({
+  size = 14,
+  copied = false,
+  className = "",
+}: AppIconProps & { copied?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-room-copy-${uid}`;
+
+  if (copied) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+        <defs>
+          <linearGradient id={gradId} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#A7F3D0" />
+            <stop offset="100%" stopColor="#34D399" />
+          </linearGradient>
+        </defs>
+        <rect
+          x="4"
+          y="4"
+          width="16"
+          height="16"
+          rx="5"
+          fill={`url(#${gradId})`}
+          fillOpacity="0.24"
+          stroke={`url(#${gradId})`}
+          strokeWidth="1.65"
+        />
+        <path
+          d="M8.5 12.4L10.9 14.8L15.7 9.6"
+          stroke="#A7F3D0"
+          strokeWidth="1.85"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="8" y1="8" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#DDD6FE" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M7.5 14.5H6.2C4.98 14.5 4 13.52 4 12.3V6.2C4 4.98 4.98 4 6.2 4H12.3C13.52 4 14.5 4.98 14.5 6.2V7.5"
+        stroke="currentColor"
+        strokeOpacity="0.48"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <rect
+        x="8.5"
+        y="8.5"
+        width="11.5"
+        height="11.5"
+        rx="3.2"
+        fill={`url(#${gradId})`}
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.65"
+      />
+      <path
+        d="M11.6 12.8H16.9M11.6 15.8H14.9"
+        stroke="currentColor"
+        strokeOpacity="0.82"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom sculpted crystal push-pin icon optically paired with RoomCodeCopyIcon.
+ */
+export function RoomPinIcon({
+  size = 14,
+  pinned = false,
+  className = "",
+}: AppIconProps & { pinned?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const fillGradId = `ep-rpin-fill-${uid}`;
+  const strokeGradId = `ep-rpin-stroke-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={fillGradId} x1="6" y1="4" x2="19" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#EDE9FE" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+        <linearGradient id={strokeGradId} x1="6" y1="4" x2="19" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#DDD6FE" />
+          <stop offset="100%" stopColor="#A78BFA" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M8.9 15.1L4.6 19.4"
+        stroke={pinned ? `url(#${strokeGradId})` : "currentColor"}
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M14.1 4.5C15.2 3.4 16.3 3.7 17.9 5.3L18.7 6.1C20.3 7.7 20.6 8.8 19.5 9.9L18.0 11.4C17.5 11.9 16.8 11.4 16.3 10.7L13.3 13.7C14.3 15.2 14.2 16.6 13.1 17.7L12.2 18.4L5.6 11.8L6.3 10.9C7.4 9.8 8.8 9.7 10.3 10.7L13.3 7.7C12.6 7.2 12.1 6.5 12.6 6.0Z"
+        fill={pinned ? `url(#${fillGradId})` : "currentColor"}
+        fillOpacity={pinned ? "0.42" : "0.08"}
+        stroke={pinned ? `url(#${strokeGradId})` : "currentColor"}
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Bespoke emerald-mint live resonance wave emblem indicating active viewers in a room.
+ */
+export function RoomLiveWaveIcon({
+  size = 15,
+  className = "",
+}: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const orbGradId = `ep-live-orb-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <radialGradient id={orbGradId} cx="42%" cy="38%" r="65%">
+          <stop offset="0%" stopColor="#D1FAE5" />
+          <stop offset="55%" stopColor="#34D399" />
+          <stop offset="100%" stopColor="#059669" />
+        </radialGradient>
+      </defs>
+      <circle cx="12" cy="12" r="2.7" fill={`url(#${orbGradId})`} />
+      <circle cx="11.25" cy="11.25" r="0.8" fill="#ECFDF5" fillOpacity="0.85" />
+      <path
+        d="M8.36 8.72A4.9 4.9 0 0 0 8.36 15.28M15.64 8.72A4.9 4.9 0 0 1 15.64 15.28"
+        stroke="#34D399"
+        strokeOpacity="0.92"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <path
+        className="ep-live-wave-outer"
+        d="M5.57 6A8.8 8.8 0 0 0 5.57 18M18.43 6A8.8 8.8 0 0 1 18.43 18"
+        stroke="#6EE7B7"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * Custom Picture-in-Picture / Mini Mode icon matching Epilod's glass player aesthetic.
  */
 export function AppMiniPlayerIcon({
@@ -1976,6 +2137,122 @@ export function AppCopiedBadgeIcon({ size = 14, className = "" }: AppIconProps) 
         strokeWidth="2.2"
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom dual-person crystal Watch Party badge glyph for Continue Watching.
+ */
+export function ContinuePartyBadgeIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="9.2" cy="8.2" r="3.1" fill="currentColor" />
+      <path
+        d="M3.6 18.6C3.9 15.1 6.2 13.4 9.2 13.4C12.2 13.4 14.5 15.1 14.8 18.6"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <circle cx="16.4" cy="9.2" r="2.5" fill="#DDD6FE" fillOpacity="0.9" />
+      <path
+        d="M15.2 14.2C17.8 14.5 19.8 16.0 20.3 18.6"
+        stroke="#DDD6FE"
+        strokeOpacity="0.85"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom single-viewer crystal Solo badge glyph for Continue Watching.
+ */
+export function ContinueSoloBadgeIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="8.2" r="3.3" fill="currentColor" fillOpacity="0.9" />
+      <path
+        d="M5.8 18.8C6.3 15.2 8.8 13.4 12 13.4C15.2 13.4 17.7 15.2 18.2 18.8"
+        stroke="currentColor"
+        strokeWidth="1.95"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom stylized 2:3 cinema poster frame fallback icon when offline or poster unavailable.
+ */
+export function ContinuePosterPlaceholderIcon({ size = 18, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const frameId = `ep-poster-frame-${uid}`;
+  const starId = `ep-poster-star-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={frameId} x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#DDD6FE" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#7C3AED" stopOpacity="0.14" />
+        </linearGradient>
+        <linearGradient id={starId} x1="8" y1="6" x2="16" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" />
+          <stop offset="100%" stopColor="#A78BFA" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="4.5"
+        y="2.5"
+        width="15"
+        height="19"
+        rx="3.2"
+        fill={`url(#${frameId})`}
+        stroke="currentColor"
+        strokeOpacity="0.55"
+        strokeWidth="1.4"
+      />
+      <path
+        d="M12 7.1L13.15 10.15L16.2 11.3L13.15 12.45L12 15.5L10.85 12.45L7.8 11.3L10.85 10.15L12 7.1Z"
+        fill={`url(#${starId})`}
+      />
+      <path d="M8.2 18.2H15.8" stroke="#DDD6FE" strokeOpacity="0.6" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom overlapping room cards glyph for the Continue Watching Rooms header button.
+ */
+export function ContinueRoomsPillIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect
+        x="3.5"
+        y="6.2"
+        width="12.5"
+        height="13.5"
+        rx="3.2"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.7"
+      />
+      <path
+        d="M8.2 6.2V5.4C8.2 3.96 9.36 2.8 10.8 2.8H17.6C19.04 2.8 20.2 3.96 20.2 5.4V14.2C20.2 15.64 19.04 16.8 17.6 16.8H16"
+        stroke="#C4B5FD"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      <circle cx="9.75" cy="11.6" r="1.45" fill="#DDD6FE" />
+      <path
+        d="M7.1 16.1C7.5 14.5 8.45 13.8 9.75 13.8C11.05 13.8 12 14.5 12.4 16.1"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
       />
     </svg>
   );

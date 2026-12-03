@@ -4069,6 +4069,9 @@ fn run_mix_rx_thread(
         } else {
             shared.avg_loss_x10.store(0, Ordering::Relaxed);
             shared.avg_jitter_ms.store(0, Ordering::Relaxed);
+            if let Some(ref tr) = *shared.transport.read().unwrap_or_else(|e| e.into_inner()) {
+                tr.local_loss_pct_x10.store(0, Ordering::Relaxed);
+            }
         }
         shared
             .rx_jitter_underruns

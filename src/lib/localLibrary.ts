@@ -7,11 +7,22 @@ export interface ProbeRoomRequest {
   literalRoom: boolean;
 }
 
+export interface RoomWatchTargetDto {
+  id: string;
+  wsUrl: string;
+}
+
+export interface RoomPeerPreviewDto {
+  username: string;
+  avatarId?: string | null;
+}
+
 export interface RoomOccupancyDto {
   id: string;
   ok: boolean;
   onlineCount: number;
   usernamesPreview: string[];
+  peersPreview?: RoomPeerPreviewDto[];
   activeMediaHint: string | null;
   checkedAt: number;
 }
@@ -44,6 +55,15 @@ export async function probePinnedRooms(
 ): Promise<RoomOccupancyDto[]> {
   if (!isDesktop() || rooms.length === 0) return [];
   return safeInvoke<RoomOccupancyDto[]>("probe_pinned_rooms", {
+    rooms: rooms.slice(0, 8),
+  });
+}
+
+export async function getRoomWatchTargets(
+  rooms: readonly ProbeRoomRequest[],
+): Promise<RoomWatchTargetDto[]> {
+  if (!isDesktop() || rooms.length === 0) return [];
+  return safeInvoke<RoomWatchTargetDto[]>("get_room_watch_targets", {
     rooms: rooms.slice(0, 6),
   });
 }

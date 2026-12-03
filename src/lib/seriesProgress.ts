@@ -9,6 +9,7 @@ export interface SeriesProgressEntry {
   folderName: string;
   lastEpisodeKey: string | null;
   watchedKeys: string[];
+  totalEpisodes?: number;
   updatedAt: number;
 }
 

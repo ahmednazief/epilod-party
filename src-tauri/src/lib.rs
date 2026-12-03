@@ -240,7 +240,9 @@ mod windows_app {
         FindLocalMatchesRequest, MediaLibraryState,
     };
     use crate::syncplay::{
+        build_room_watch_targets as build_room_watch_targets_impl,
         probe_pinned_rooms as probe_pinned_rooms_impl, ProbeRoomRequest, RoomOccupancyDto,
+        RoomWatchTargetDto,
     };
     use crate::voice::{
         list_voice_devices, VoiceConfigDto, VoiceController, VoiceDeviceListDto,
@@ -1512,6 +1514,16 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn sync_send_room_name(
+        state: State<'_, AppState>,
+        room_name: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_room_name", 12, Duration::from_secs(5))?;
+        state.sync.send_room_name(room_name);
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn sync_send_reaction(
         state: State<'_, AppState>,
         emoji: String,
@@ -2162,8 +2174,17 @@ mod windows_app {
         state: State<'_, AppState>,
         rooms: Vec<ProbeRoomRequest>,
     ) -> Result<Vec<RoomOccupancyDto>, String> {
-        check_rate(&state, "probe_pinned_rooms", 4, Duration::from_secs(20))?;
+        check_rate(&state, "probe_pinned_rooms", 12, Duration::from_secs(20))?;
         Ok(probe_pinned_rooms_impl(rooms).await)
+    }
+
+    #[tauri::command]
+    fn get_room_watch_targets(
+        state: State<'_, AppState>,
+        rooms: Vec<ProbeRoomRequest>,
+    ) -> Result<Vec<RoomWatchTargetDto>, String> {
+        check_rate(&state, "get_room_watch_targets", 20, Duration::from_secs(20))?;
+        Ok(build_room_watch_targets_impl(rooms))
     }
 
     #[tauri::command]
@@ -3132,6 +3153,7 @@ mod windows_app {
                 sync_send_poll_create,
                 sync_send_poll_vote,
                 sync_send_avatar_presence,
+                sync_send_room_name,
                 sync_send_chat,
                 sync_send_chat_edit,
                 sync_send_chat_delete,
@@ -3172,6 +3194,7 @@ mod windows_app {
                 chat_history_clear_all,
                 chat_history_set_nickname,
                 probe_pinned_rooms,
+                get_room_watch_targets,
                 find_local_media_matches,
                 check_local_files_exist,
                 dpapi_protect_secret,

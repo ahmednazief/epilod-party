@@ -6,6 +6,49 @@ import type { MpvBackdropFrame } from "./mpv";
 export const CHAT_IMAGE_MAX_DIM = 1280;
 export const CHAT_IMAGE_MAX_BYTES = 185 * 1024;
 export const CHAT_IMAGE_TTL_MS = 30 * 60 * 1000;
+const MAX_CACHED_CHAT_IMAGES = 64;
+
+const chatImageBytesCache = new Map<string, { bytes: Uint8Array; mime: string }>();
+
+function registerChatImageBytes(objectUrl: string, bytes: Uint8Array, mime: string): void {
+  if (!objectUrl) return;
+  if (chatImageBytesCache.has(objectUrl)) {
+    chatImageBytesCache.delete(objectUrl);
+  }
+  chatImageBytesCache.set(objectUrl, { bytes, mime });
+  while (chatImageBytesCache.size > MAX_CACHED_CHAT_IMAGES) {
+    const oldest = chatImageBytesCache.keys().next().value;
+    if (!oldest) break;
+    chatImageBytesCache.delete(oldest);
+  }
+}
+
+export function unregisterChatImageObjectUrl(objectUrl: string | null | undefined): void {
+  if (!objectUrl) return;
+  chatImageBytesCache.delete(objectUrl);
+}
+
+export function getCachedChatImageBytes(
+  objectUrl: string,
+): { bytes: Uint8Array; mime: string } | undefined {
+  return chatImageBytesCache.get(objectUrl);
+}
+
+function decodeDataUrlBytes(dataUrl: string): { bytes: Uint8Array; mime: string } | null {
+  const match = dataUrl.match(/^data:([^;,]+)?;base64,(.+)$/i);
+  if (!match) return null;
+  const mime = (match[1] || "image/webp").trim();
+  try {
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return { bytes, mime };
+  } catch {
+    return null;
+  }
+}
 
 export interface CompressedChatImage {
   width: number;
@@ -40,7 +83,9 @@ export function base64ToObjectUrl(
     bytes[i] = binary.charCodeAt(i);
   }
   const blob = new Blob([bytes], { type: mime });
-  return { objectUrl: URL.createObjectURL(blob), byteLen: len };
+  const objectUrl = URL.createObjectURL(blob);
+  registerChatImageBytes(objectUrl, bytes, mime);
+  return { objectUrl, byteLen: len };
 }
 
 export function formatBytesCompact(bytes: number): string {
@@ -123,12 +168,14 @@ export async function compressImageToWebP(
         }
         const buf = await outBlob.arrayBuffer();
         const bytes = new Uint8Array(buf);
+        const objectUrl = URL.createObjectURL(outBlob);
+        registerChatImageBytes(objectUrl, bytes, outBlob.type || "image/webp");
         return {
           width: targetW,
           height: targetH,
           byteLen: bytes.length,
           dataB64: bytesToBase64(bytes),
-          objectUrl: URL.createObjectURL(outBlob),
+          objectUrl,
         };
       }
       // Step down dimensions slightly if still over budget
@@ -156,9 +203,31 @@ function resolveImageExtension(mime?: string): "png" | "jpg" | "webp" | "gif" {
  */
 export async function saveChatImageToDisk(objectUrl: string, mime?: string): Promise<boolean> {
   if (!objectUrl) return false;
-  const response = await fetch(objectUrl);
-  const blob = await response.blob();
-  const ext = resolveImageExtension(mime || blob.type);
+  let bytes: Uint8Array;
+  let detectedMime: string;
+
+  const cached = chatImageBytesCache.get(objectUrl);
+  if (cached) {
+    bytes = cached.bytes;
+    detectedMime = cached.mime;
+  } else if (objectUrl.startsWith("data:")) {
+    const decoded = decodeDataUrlBytes(objectUrl);
+    if (!decoded) {
+      throw new Error("Could not decode image data.");
+    }
+    bytes = decoded.bytes;
+    detectedMime = decoded.mime;
+  } else {
+    const response = await fetch(objectUrl);
+    if (!response.ok) {
+      throw new Error(`Could not read image (${response.status}).`);
+    }
+    const blob = await response.blob();
+    bytes = new Uint8Array(await blob.arrayBuffer());
+    detectedMime = blob.type || "image/webp";
+  }
+
+  const ext = resolveImageExtension(mime || detectedMime);
   const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const defaultName = `epilod-photo-${dateTag}.${ext}`;
 
@@ -170,7 +239,6 @@ export async function saveChatImageToDisk(objectUrl: string, mime?: string): Pro
       filters: [{ name: "Image", extensions: filterExts }],
     });
     if (!chosenPath) return false;
-    const bytes = new Uint8Array(await blob.arrayBuffer());
     await invoke("save_chat_image_file", {
       path: chosenPath,
       bytes: Array.from(bytes),

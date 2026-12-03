@@ -74,6 +74,59 @@ async function connect(room, headers = {}) {
   };
 }
 
+async function connectWatch(room, proof = null) {
+  const qs = `v=1&room=${encodeURIComponent(room)}${proof ? `&proof=${encodeURIComponent(proof)}` : ""}`;
+  const resp = await SELF.fetch(`https://epilod.test/watch?${qs}`, {
+    headers: { Upgrade: "websocket" },
+  });
+  if (resp.status !== 101 || !resp.webSocket) {
+    return { status: resp.status, ws: null };
+  }
+  const ws = resp.webSocket;
+  const queue = [];
+  const waiters = [];
+  ws.addEventListener("message", (ev) => {
+    const data = typeof ev.data === "string" ? ev.data : "";
+    if (data === "pong") return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (waiters.length > 0) {
+      const w = waiters.shift();
+      clearTimeout(w.timer);
+      w.resolve(parsed);
+      return;
+    }
+    queue.push(parsed);
+  });
+  ws.accept();
+  return {
+    status: 101,
+    ws,
+    nextMsg(timeoutMs = 2000) {
+      if (queue.length > 0) {
+        return Promise.resolve(queue.shift());
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = waiters.findIndex((w) => w.resolve === resolve);
+          if (idx !== -1) waiters.splice(idx, 1);
+          reject(new Error("Timed out waiting for watcher message"));
+        }, timeoutMs);
+        waiters.push({ resolve, reject, timer });
+      });
+    },
+    close(code = 1000, reason = "bye") {
+      try {
+        ws.close(code, reason);
+      } catch {}
+    },
+  };
+}
+
 async function hello(client, opts = {}) {
   client.send({
     type: "hello",
@@ -610,5 +663,167 @@ describe("RoomDO baseline & hardening", () => {
 
     host.close();
     newBob.close();
+  });
+
+  it("isolates avatar presence rate limits from p2pSignal and replays cached avatars to new joiners", async () => {
+    const room = `test-avatar-replay-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room);
+    await hello(alice, { username: "Alice", claimEmpty: true });
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+    await alice.nextMsg("participants");
+
+    // 15 rapid avatar customization updates must not hit the 12/min p2pSignal limit
+    for (let i = 0; i < 15; i += 1) {
+      const code = i.toString(36);
+      alice.send({
+        type: "p2pSignal",
+        payload: `~EP2:AV:c1-1234567890${code}0000`,
+      });
+    }
+
+    let lastAvatarPayload = "";
+    for (let i = 0; i < 15; i += 1) {
+      const sig = await bob.nextMsg("p2pSignal");
+      lastAvatarPayload = sig.payload;
+    }
+    expect(lastAvatarPayload).toBe(`~EP2:AV:c1-1234567890${(14).toString(36)}0000`);
+
+    // A non-avatar p2pSignal beacon still succeeds immediately afterwards
+    alice.send({ type: "p2pSignal", payload: "~EP2:BC:test-beacon" });
+    const beaconSig = await bob.nextMsg("p2pSignal");
+    expect(beaconSig.username).toBe("Alice");
+    expect(beaconSig.payload).toBe("~EP2:BC:test-beacon");
+
+    // A late joiner immediately receives Alice's latest cached avatar payload upon hello
+    const charlie = await connect(room);
+    const welcomeCharlie = await hello(charlie, { username: "Charlie" });
+    expect(welcomeCharlie.type).toBe("welcome");
+    const replayed = await charlie.nextMsg("p2pSignal");
+    expect(replayed.username).toBe("Alice");
+    expect(replayed.payload).toBe(`~EP2:AV:c1-1234567890${(14).toString(36)}0000`);
+
+    alice.close();
+    bob.close();
+    charlie.close();
+  });
+
+  it("caches room name updates, replays to late joiners, and clears on reset", async () => {
+    const room = `test-room-name-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room);
+    await hello(alice, { username: "Alice", claimEmpty: true });
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+    await alice.nextMsg("participants");
+
+    const encodedName = "~EPN:1:TW92aWUgTmlnaHQ";
+    alice.send({ type: "chat", id: "rn-1", text: encodedName, avatarId: "" });
+    const liveMsg = await bob.nextMsg("chat");
+    expect(liveMsg.id).toBe("rn-1");
+    expect(liveMsg.username).toBe("Alice");
+    expect(liveMsg.text).toBe(encodedName);
+
+    const charlie = await connect(room);
+    await hello(charlie, { username: "Charlie" });
+    const replayed = await charlie.nextMsg("chat");
+    expect(replayed.id).toBe("rn-sync");
+    expect(replayed.username).toBe("Alice");
+    expect(replayed.text).toBe(encodedName);
+
+    alice.send({ type: "chat", id: "rn-2", text: "~EPN:1:", avatarId: "" });
+    const resetMsg = await bob.nextMsg("chat");
+    expect(resetMsg.id).toBe("rn-2");
+    expect(resetMsg.text).toBe("~EPN:1:");
+
+    const dave = await connect(room);
+    await hello(dave, { username: "Dave" });
+    await expect(dave.nextMsg("chat", 200)).rejects.toThrow(/Timed out waiting for chat message/);
+
+    alice.close();
+    bob.close();
+    charlie.close();
+    dave.close();
+  });
+
+  it("returns up to 12 peersPreview entries with cached avatarIds when peek is authorized", async () => {
+    const room = `test-peek-avatars-${Math.random().toString(36).slice(2)}`;
+    const proof = "peek-secret-avatars";
+    const proofHash = await sha256Hex(proof);
+
+    const clients = [];
+    for (let i = 0; i < 13; i += 1) {
+      const c = await connect(room);
+      await hello(c, {
+        username: `Peer${i + 1}`,
+        claimEmpty: i === 0,
+        peekProofHash: i === 0 ? proofHash : undefined,
+      });
+      if (i >= 3 && i <= 5) {
+        c.send({ type: "p2pSignal", payload: `~EP2:AV:nova-${i}` });
+      }
+      clients.push(c);
+    }
+
+    // Ensure the last p2pSignal was processed by the DO before peeking
+    await clients[12].nextMsg("p2pSignal");
+
+    const unauthResp = await SELF.fetch(`https://epilod.test/peek?room=${encodeURIComponent(room)}`);
+    const unauthJson = await unauthResp.json();
+    expect(unauthJson.rooms[room].onlineCount).toBe(13);
+    expect(unauthJson.rooms[room].peersPreview).toEqual([]);
+
+    const authResp = await SELF.fetch(
+      `https://epilod.test/peek?room=${encodeURIComponent(room)}&proof=${encodeURIComponent(proof)}`
+    );
+    const authJson = await authResp.json();
+    const info = authJson.rooms[room];
+    expect(info.onlineCount).toBe(13);
+    expect(info.usernamesPreview).toHaveLength(12);
+    expect(info.peersPreview).toHaveLength(12);
+    const byName = new Map(info.peersPreview.map((p) => [p.username, p.avatarId]));
+    expect(byName.get("Peer4")).toBe("nova-3");
+    expect(byName.get("Peer5")).toBe("nova-4");
+    expect(byName.get("Peer6")).toBe("nova-5");
+    expect(byName.get("Peer7")).toBeNull();
+
+    for (const c of clients) c.close();
+  });
+
+  it("pushes instant occupancy updates to /watch sockets on join, avatar, file, and leave", async () => {
+    const room = `test-watch-${Math.random().toString(36).slice(2)}`;
+    const proof = "watch-secret-123";
+    const proofHash = await sha256Hex(proof);
+
+    const watcher = await connectWatch(room, proof);
+    expect(watcher.status).toBe(101);
+    const initial = await watcher.nextMsg();
+    expect(initial.t).toBe("occupancy");
+    expect(initial.onlineCount).toBe(0);
+
+    const alice = await connect(room);
+    await hello(alice, {
+      username: "Alice",
+      claimEmpty: true,
+      peekProofHash: proofHash,
+    });
+    const afterJoin = await watcher.nextMsg();
+    expect(afterJoin.t).toBe("occupancy");
+    expect(afterJoin.onlineCount).toBe(1);
+    expect(afterJoin.peersPreview).toEqual([{ username: "Alice", avatarId: null }]);
+
+    alice.send({ type: "p2pSignal", payload: "~EP2:AV:maya" });
+    const afterAvatar = await watcher.nextMsg();
+    expect(afterAvatar.peersPreview).toEqual([{ username: "Alice", avatarId: "maya" }]);
+
+    alice.send({ type: "file", file: { name: "Severance.S02E03.mkv", duration: 2400 } });
+    const afterFile = await watcher.nextMsg();
+    expect(afterFile.activeMediaHint).toBe("Severance.S02E03.mkv");
+
+    alice.close();
+    const afterLeave = await watcher.nextMsg();
+    expect(afterLeave.onlineCount).toBe(0);
+    expect(afterLeave.peersPreview).toEqual([]);
+
+    watcher.close();
   });
 });

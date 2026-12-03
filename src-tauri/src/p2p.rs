@@ -745,6 +745,7 @@ struct PeerSession {
     last_repunch_at: Instant,
     punch_attempts: u32,
     rtt_ms: Option<u32>,
+    rtt_samples: VecDeque<u32>,
     pending_pings: HashMap<u64, Instant>,
     offered_file_sig: Option<String>,
     cant_relay_to: HashSet<String>,
@@ -1292,6 +1293,28 @@ fn compute_relay_stream_cap(est_upload_kbps: u32, on_battery: bool) -> usize {
         2
     } else {
         1
+    }
+}
+
+fn update_smoothed_peer_rtt(
+    samples: &mut VecDeque<u32>,
+    current_rtt: Option<u32>,
+    sample_ms: u32,
+) -> u32 {
+    if samples.len() >= 5 {
+        samples.pop_front();
+    }
+    samples.push_back(sample_ms);
+    let mut sorted: Vec<u32> = samples.iter().copied().collect();
+    sorted.sort_unstable();
+    let median = if sorted.len() == 2 {
+        ((sorted[0] as u64 + sorted[1] as u64 + 1) / 2) as u32
+    } else {
+        sorted[sorted.len() / 2]
+    };
+    match current_rtt {
+        None => median,
+        Some(prev) => ((prev as u64 * 4 + median as u64 + 2) / 5) as u32,
     }
 }
 
@@ -2571,6 +2594,7 @@ async fn run_p2p_actor(
                             last_repunch_at: Instant::now(),
                             punch_attempts: 0,
                             rtt_ms: None,
+                            rtt_samples: VecDeque::with_capacity(5),
                             pending_pings: HashMap::new(),
                             offered_file_sig: None,
                             cant_relay_to: HashSet::new(),
@@ -3392,6 +3416,7 @@ async fn run_p2p_actor(
                             last_repunch_at: Instant::now(),
                             punch_attempts: 0,
                             rtt_ms: None,
+                            rtt_samples: VecDeque::with_capacity(5),
                             pending_pings: HashMap::new(),
                             offered_file_sig: None,
                             cant_relay_to: HashSet::new(),
@@ -3732,6 +3757,7 @@ async fn run_p2p_actor(
                                     // Connection stayed dead; fall back, refresh STUN/beacons, and reset active_addr
                                     peer.state = LinkTransportState::FallbackSyncplay;
                                     peer.active_addr = None;
+                                    peer.rtt_samples.clear();
                                     peer.last_repunch_at = Instant::now();
                                     trigger_stun_refresh = true;
                                     status_dirty = true;
@@ -4673,7 +4699,12 @@ async fn handle_udp_packet(
         P2pWireFrame::PunchPong { echo_ts_ms } | P2pWireFrame::KeepAlive { ts_ms: echo_ts_ms } => {
             peer.bidirectional_verified = true;
             if let Some(sent_at) = peer.pending_pings.remove(&echo_ts_ms) {
-                peer.rtt_ms = Some(sent_at.elapsed().as_millis().min(9999) as u32);
+                let sample = sent_at.elapsed().as_millis().min(9999) as u32;
+                peer.rtt_ms = Some(update_smoothed_peer_rtt(
+                    &mut peer.rtt_samples,
+                    peer.rtt_ms,
+                    sample,
+                ));
             }
             peer.state = if is_lan_ip(active.ip()) {
                 LinkTransportState::DirectLan
@@ -5171,18 +5202,30 @@ async fn handle_peer_app_msg(
             if !allowed {
                 return;
             }
-            emit_opt(
-                app,
-                "sync://chat",
-                serde_json::json!({
-                    "id": clean_id,
-                    "username": sender_display,
-                    "avatarId": clean_avatar,
-                    "text": clean_text,
-                    "replyToId": clean_reply,
-                    "via": if ttl == 0 { "p2pRelay" } else { "p2p" },
-                }),
-            );
+            if let Some(room_name) = epilod_core::p2p::decode_epn_room_name(clean_text.trim()) {
+                emit_opt(
+                    app,
+                    "sync://room-name",
+                    serde_json::json!({
+                        "username": sender_display,
+                        "roomName": room_name,
+                        "silent": false,
+                    }),
+                );
+            } else {
+                emit_opt(
+                    app,
+                    "sync://chat",
+                    serde_json::json!({
+                        "id": clean_id,
+                        "username": sender_display,
+                        "avatarId": clean_avatar,
+                        "text": clean_text,
+                        "replyToId": clean_reply,
+                        "via": if ttl == 0 { "p2pRelay" } else { "p2p" },
+                    }),
+                );
+            }
         }
 
         if ttl > 0 && !relay_targets.is_empty() {
@@ -6929,6 +6972,7 @@ mod tests {
                 last_repunch_at: Instant::now(),
                 punch_attempts: 0,
                 rtt_ms: Some(15),
+                rtt_samples: VecDeque::with_capacity(5),
                 pending_pings: HashMap::new(),
                 offered_file_sig: None,
                 cant_relay_to: HashSet::new(),
@@ -7006,6 +7050,7 @@ mod tests {
                 last_repunch_at: Instant::now(),
                 punch_attempts: 0,
                 rtt_ms: None,
+                rtt_samples: VecDeque::with_capacity(5),
                 pending_pings: HashMap::new(),
                 offered_file_sig: None,
                 cant_relay_to: HashSet::new(),
@@ -7047,6 +7092,7 @@ mod tests {
                 last_repunch_at: Instant::now(),
                 punch_attempts: 1,
                 rtt_ms: Some(25),
+                rtt_samples: VecDeque::with_capacity(5),
                 pending_pings: HashMap::new(),
                 offered_file_sig: None,
                 cant_relay_to: HashSet::new(),
@@ -7320,6 +7366,7 @@ mod tests {
             last_repunch_at: Instant::now(),
             punch_attempts: 0,
             rtt_ms: None,
+            rtt_samples: VecDeque::with_capacity(5),
             pending_pings: HashMap::new(),
             offered_file_sig: None,
             cant_relay_to: HashSet::new(),
@@ -7531,6 +7578,33 @@ mod tests {
                 .iter()
                 .any(|r| r.username == "Alice" && r.in_voice),
             "Healthy RefreshNetwork must not evict Alice from Bob's voice roster"
+        );
+    }
+
+    #[test]
+    fn smoothed_peer_rtt_filters_single_spike_and_tracks_sustained_shift() {
+        let mut samples = VecDeque::with_capacity(5);
+        let mut rtt = None;
+
+        rtt = Some(update_smoothed_peer_rtt(&mut samples, rtt, 40));
+        assert_eq!(rtt, Some(40));
+
+        // Stable baseline + single isolated 180ms spike -> median stays ~40ms
+        for sample in [41, 39, 180, 40] {
+            rtt = Some(update_smoothed_peer_rtt(&mut samples, rtt, sample));
+        }
+        assert!(
+            rtt.is_some_and(|v| (39..=42).contains(&v)),
+            "single spike must not inflate smoothed peer RTT: {rtt:?}"
+        );
+
+        // Sustained shift to 150ms converges smoothly upward
+        for _ in 0..16 {
+            rtt = Some(update_smoothed_peer_rtt(&mut samples, rtt, 150));
+        }
+        assert!(
+            rtt.is_some_and(|v| (145..=152).contains(&v)),
+            "sustained latency rise should converge smoothly near 150ms: {rtt:?}"
         );
     }
 }

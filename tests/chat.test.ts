@@ -35,6 +35,7 @@ function setupMockLocalStorage(): Map<string, string> {
 
 interface BundledChatModules {
   chat: typeof import("../src/lib/chat");
+  chatImages: typeof import("../src/lib/chatImages");
   chatStore: typeof import("../src/store/useChatStore");
   appStore: typeof import("../src/store/useAppStore");
 }
@@ -48,6 +49,7 @@ async function loadBundledChatModules(): Promise<BundledChatModules> {
       entryFile,
       [
         `export * as chat from ${JSON.stringify(path.join(REPO_ROOT, "src/lib/chat.ts"))};`,
+        `export * as chatImages from ${JSON.stringify(path.join(REPO_ROOT, "src/lib/chatImages.ts"))};`,
         `export * as chatStore from ${JSON.stringify(path.join(REPO_ROOT, "src/store/useChatStore.ts"))};`,
         `export * as appStore from ${JSON.stringify(path.join(REPO_ROOT, "src/store/useAppStore.ts"))};`,
       ].join("\n"),
@@ -756,4 +758,36 @@ test("useChatStore hydrates persisted history, sets session divider on first liv
     ["live1"],
   );
   assert.equal(store.getState().sessionDividerBeforeId, null);
+});
+
+test("chat image cache populates on base64ToObjectUrl, cleans up on unregister, CSP permits blob/posters, and lightbox has Save button", async () => {
+  setupMockLocalStorage();
+  const { chatImages } = await loadBundledChatModules();
+
+  const b64 = Buffer.from([82, 73, 70, 70, 0, 0, 0, 0]).toString("base64");
+  const { objectUrl, byteLen } = chatImages.base64ToObjectUrl(b64, "image/webp");
+  assert.equal(byteLen, 8);
+  const cached = chatImages.getCachedChatImageBytes(objectUrl);
+  assert.ok(cached);
+  assert.equal(cached.mime, "image/webp");
+  assert.equal(cached.bytes.length, 8);
+
+  chatImages.unregisterChatImageObjectUrl(objectUrl);
+  assert.equal(chatImages.getCachedChatImageBytes(objectUrl), undefined);
+  URL.revokeObjectURL(objectUrl);
+
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "src-tauri/tauri.conf.json"), "utf8"),
+  ) as { app?: { security?: { csp?: string } } };
+  const csp = tauriConf.app?.security?.csp ?? "";
+  assert.match(csp, /connect-src[^;]*\bblob:/);
+  assert.match(csp, /connect-src[^;]*\bdata:/);
+  assert.match(csp, /img-src[^;]*https:\/\/static\.tvmaze\.com/);
+
+  const chatSidebarSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"),
+    "utf8",
+  );
+  assert.match(chatSidebarSrc, /aria-label="Download image"/);
+  assert.match(chatSidebarSrc, /handleSaveChatImage\(lightboxImage\.objectUrl\)/);
 });

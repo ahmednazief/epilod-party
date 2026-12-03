@@ -17,12 +17,14 @@ pub const EP_CHAT_REACT_PREFIX: &str = "~EPCR:";
 pub const EP_CHAT_SEEN_PREFIX: &str = "~EPCS:";
 pub const EP_POLL_CREATE_PREFIX: &str = "~EPP:";
 pub const EP_POLL_VOTE_PREFIX: &str = "~EPQ:";
+pub const EP_ROOM_NAME_PREFIX: &str = "~EPN:";
 pub const MAX_CHAT_IMAGE_BYTES: usize = 200 * 1024;
 pub const MAX_CHAT_IMAGE_CAPTION_CHARS: usize = 220;
 pub const MAX_CHAT_BEACON_CHARS: usize = 144;
 pub const MAX_CHAT_REACTION_CHARS: usize = 144;
 pub const MAX_CHAT_FALLBACK_LINE_CHARS: usize = 144;
 pub const MAX_CHAT_MESSAGE_CHARS: usize = 500;
+pub const MAX_ROOM_NAME_CHARS: usize = 40;
 pub const MAX_CHAT_ID_LEN: usize = 24;
 pub const MAX_EPT_CHUNKS: usize = 24;
 pub const MAX_P2P_DATAGRAM_BYTES: usize = 1024;
@@ -930,6 +932,37 @@ pub fn decode_epcs_chat_seen(message: &str) -> Option<ChatSeenFallbackPacket> {
         return None;
     }
     Some(ChatSeenFallbackPacket { last_msg_id })
+}
+
+pub fn sanitize_room_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out.trim().chars().take(MAX_ROOM_NAME_CHARS).collect()
+}
+
+pub fn encode_epn_room_name(raw_name: &str) -> String {
+    let clean = sanitize_room_name(raw_name);
+    let b64 = encode_base64_url(clean.as_bytes());
+    format!("{EP_ROOM_NAME_PREFIX}1:{b64}")
+}
+
+pub fn decode_epn_room_name(message: &str) -> Option<String> {
+    let body = message.trim().strip_prefix("~EPN:1:")?;
+    if body.len() > 256 {
+        return None;
+    }
+    if body.is_empty() {
+        return Some(String::new());
+    }
+    let bytes = decode_base64_url(body)?;
+    let decoded = std::str::from_utf8(&bytes).ok()?;
+    Some(sanitize_room_name(decoded))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3015,5 +3048,33 @@ mod tests {
             }
         }
         assert_eq!(assembled.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn epn_room_name_roundtrips_utf8_resets_and_rejects_invalid_packets() {
+        let english = encode_epn_room_name("Movie Night");
+        assert_eq!(decode_epn_room_name(&english), Some("Movie Night".to_string()));
+
+        let arabic_emoji = encode_epn_room_name("سهرة الجمعة 🍿");
+        assert_eq!(
+            decode_epn_room_name(&arabic_emoji),
+            Some("سهرة الجمعة 🍿".to_string())
+        );
+
+        let cleared = encode_epn_room_name("   \r\n ");
+        assert_eq!(cleared, "~EPN:1:");
+        assert_eq!(decode_epn_room_name(&cleared), Some(String::new()));
+
+        let truncated = encode_epn_room_name(&format!("A\n{}", "x".repeat(55)));
+        let decoded_trunc = decode_epn_room_name(&truncated).expect("decode truncated");
+        assert_eq!(decoded_trunc.chars().count(), MAX_ROOM_NAME_CHARS);
+        assert!(!decoded_trunc.contains('\n'));
+
+        assert_eq!(decode_epn_room_name("~EPX:1:YWJj"), None);
+        assert_eq!(decode_epn_room_name("~EPN:1:!!!"), None);
+        assert_eq!(
+            decode_epn_room_name(&format!("~EPN:1:{}", "A".repeat(257))),
+            None
+        );
     }
 }

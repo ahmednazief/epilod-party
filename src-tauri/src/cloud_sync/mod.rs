@@ -4,7 +4,8 @@ use crate::mpv::MpvController;
 use crate::p2p::{P2pAutoAlignment, P2pControlCmd, P2pLocalMedia, P2pSessionHandle};
 use crate::syncplay::{
     build_local_file_identity, build_peer_file_identity, is_peer_file_compatible_for_sync,
-    reroll_distinct_six_digit_code, LocalFileMeta, ParticipantDto, RoomOccupancyDto, SyncCommand,
+    reroll_distinct_six_digit_code, LocalFileMeta, ParticipantDto, RoomOccupancyDto,
+    RoomPeerPreviewDto, SyncCommand,
 };
 use crate::voice::VoiceController;
 use epilod_core::cloud_sync::{
@@ -115,6 +116,7 @@ impl CloudOutbox {
             | SyncCommand::SendChatSeen { .. }
             | SyncCommand::SendReaction { .. }
             | SyncCommand::SendRatingVote { .. }
+            | SyncCommand::SendRoomName { .. }
             | SyncCommand::SendSubtitleShare { .. }) => {
                 if self.chats.len() >= 20 {
                     self.chats.pop_front();
@@ -265,6 +267,7 @@ fn is_internal_wire_chat_payload(text: &str) -> bool {
         || t.starts_with("~EPQ:")
         || t.starts_with("~EPCR:")
         || t.starts_with("~EPCS:")
+        || t.starts_with("~EPN:")
         || t.starts_with("~EPC:")
 }
 
@@ -880,7 +883,6 @@ async fn run_single_cloud_session(
     let mut extra_pings_left: u8 = 2;
     let mut awaiting_pong_since: Option<Instant> = None;
     let mut sent_ping_retry = false;
-    let mut last_ping_sent_at: Option<Instant> = None;
     let mut last_buffering_sent = mpv.is_buffering();
     let mut unparseable_count: u32 = 0;
     let mut unparseable_window_start = Instant::now();
@@ -1004,7 +1006,6 @@ async fn run_single_cloud_session(
                     }
                     if elapsed >= PING_RETRY_AFTER && !sent_ping_retry {
                         sent_ping_retry = true;
-                        last_ping_sent_at = Some(Instant::now());
                         if let Err(message) =
                             send_ws_bounded(&mut ws_tx, Message::Text("ping".to_string())).await
                         {
@@ -1210,10 +1211,8 @@ async fn run_single_cloud_session(
 
             _ = keepalive_tick.tick() => {
                 // Zero-compute edge auto-response ("ping" -> "pong") keeps NAT/TLS alive & detects dead sockets.
-                let now_inst = Instant::now();
-                last_ping_sent_at = Some(now_inst);
                 if awaiting_pong_since.is_none() {
-                    awaiting_pong_since = Some(now_inst);
+                    awaiting_pong_since = Some(Instant::now());
                     sent_ping_retry = false;
                 }
                 if let Err(message) =
@@ -1248,7 +1247,7 @@ async fn run_single_cloud_session(
                     let _ = app.emit(
                         "sync://health",
                         serde_json::json!({
-                            "rttMs": clock.last_rtt_ms().or_else(|| clock.best_rtt_ms()),
+                            "rttMs": clock.smoothed_rtt_ms().or_else(|| clock.best_rtt_ms()),
                             "jitterMs": clock.jitter_ms(),
                             "offsetMs": clock.offset_ms(),
                             "driftSecs": last_drift_secs,
@@ -1459,9 +1458,8 @@ async fn run_single_cloud_session(
                             }
                         }
                         if text == "pong" {
-                            if let Some(sent_at) = last_ping_sent_at.take() {
-                                clock.record_rtt_only(sent_at.elapsed().as_secs_f64() * 1000.0);
-                            }
+                            // Edge auto-response keeps the socket alive (watchdog already cleared above);
+                            // do not feed local Cloudflare Edge PoP latency into Durable Object clock RTT.
                             continue;
                         }
                         let Ok(parsed) = serde_json::from_str::<CloudServerMsg>(&text) else {
@@ -1659,6 +1657,18 @@ async fn run_single_cloud_session(
                                                     }) {
                                                         let _ = ws_tx.send(frame).await;
                                                     }
+                                                }
+                                            }
+                                            SyncCommand::SendRoomName { room_name } => {
+                                                let encoded = epilod_core::p2p::encode_epn_room_name(&room_name);
+                                                let msg_id = format!("rn-{}", now_epoch_ms());
+                                                if let Some(frame) = send_msg(&CloudClientMsg::Chat {
+                                                    id: msg_id,
+                                                    text: encoded,
+                                                    avatar_id: String::new(),
+                                                    reply_to_id: None,
+                                                }) {
+                                                    let _ = ws_tx.send(frame).await;
                                                 }
                                             }
                                             SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
@@ -2011,6 +2021,17 @@ async fn run_single_cloud_session(
                                             "username": sender,
                                         }),
                                     );
+                                } else if let Some(room_name) =
+                                    epilod_core::p2p::decode_epn_room_name(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://room-name",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "roomName": room_name,
+                                            "silent": id == "rn-sync",
+                                        }),
+                                    );
                                 } else if let Some(pkt) =
                                     epilod_core::p2p::decode_epr_reaction(text.trim())
                                 {
@@ -2202,6 +2223,7 @@ async fn run_single_cloud_session(
                         | SyncCommand::SendChatSeen { .. }
                         | SyncCommand::SendReaction { .. }
                         | SyncCommand::SendRatingVote { .. }
+                        | SyncCommand::SendRoomName { .. }
                         | SyncCommand::SendSubtitleShare { .. } => {
                             outbox.push(cmd);
                             continue;
@@ -2784,6 +2806,18 @@ async fn run_single_cloud_session(
                             }
                         }
                     }
+                    SyncCommand::SendRoomName { room_name } => {
+                        let encoded = epilod_core::p2p::encode_epn_room_name(&room_name);
+                        let msg_id = format!("rn-{}", now_epoch_ms());
+                        if let Some(frame) = send_msg(&CloudClientMsg::Chat {
+                            id: msg_id,
+                            text: encoded,
+                            avatar_id: String::new(),
+                            reply_to_id: None,
+                        }) {
+                            let _ = ws_tx.send(frame).await;
+                        }
+                    }
                     SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
                         p2p.try_send(P2pControlCmd::SendChat {
                             id,
@@ -2987,6 +3021,22 @@ fn apply_welcome_playback_state(
 }
 
 /// Fast batched HTTPS `/peek` for Cloudflare endpoints (replaces `__ep_peek_` ghost TCP joins).
+pub fn build_cloud_watch_url(
+    endpoint: &str,
+    wire_room: &str,
+    peek_secret: &str,
+) -> Option<String> {
+    let base = endpoint.trim().trim_end_matches('/');
+    if !base.starts_with("ws://") && !base.starts_with("wss://") {
+        return None;
+    }
+    let ws_url = build_cloud_ws_url(base, wire_room);
+    let prefix = format!("{base}/ws");
+    let rest = ws_url.strip_prefix(&prefix)?;
+    let proof = peek_proof_for_room(wire_room, peek_secret);
+    Some(format!("{base}/watch{rest}&proof={proof}"))
+}
+
 pub async fn probe_cloud_rooms(
     endpoint: &str,
     targets: &[(String, String, String)],
@@ -3000,6 +3050,7 @@ pub async fn probe_cloud_rooms(
                 ok: false,
                 online_count: 0,
                 usernames_preview: Vec::new(),
+                peers_preview: Vec::new(),
                 active_media_hint: None,
                 checked_at,
             })
@@ -3067,11 +3118,38 @@ pub async fn probe_cloud_rooms(
         .iter()
         .map(|(id, wire_room, _)| {
             if let Some(info) = map.get(wire_room) {
+                let peers_preview = if !info.peers_preview.is_empty() {
+                    info.peers_preview
+                        .iter()
+                        .take(12)
+                        .map(|p| {
+                            let clean_av = p
+                                .avatar_id
+                                .as_deref()
+                                .map(epilod_core::p2p::sanitize_avatar_id)
+                                .filter(|s| !s.is_empty());
+                            RoomPeerPreviewDto {
+                                username: p.username.clone(),
+                                avatar_id: clean_av,
+                            }
+                        })
+                        .collect()
+                } else {
+                    info.usernames_preview
+                        .iter()
+                        .take(12)
+                        .map(|u| RoomPeerPreviewDto {
+                            username: u.clone(),
+                            avatar_id: None,
+                        })
+                        .collect()
+                };
                 RoomOccupancyDto {
                     id: id.clone(),
                     ok: true,
                     online_count: info.online_count,
                     usernames_preview: info.usernames_preview.clone(),
+                    peers_preview,
                     active_media_hint: info.active_media_hint.clone(),
                     checked_at,
                 }
@@ -3081,6 +3159,7 @@ pub async fn probe_cloud_rooms(
                     ok: true,
                     online_count: 0,
                     usernames_preview: Vec::new(),
+                    peers_preview: Vec::new(),
                     active_media_hint: None,
                     checked_at,
                 }

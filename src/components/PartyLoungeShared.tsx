@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { formatParticipantMatchBadge } from "../lib/fileMismatch";
-import type { Participant } from "../lib/syncplay";
+import type { P2pStatusPayload, Participant, SyncHealthPayload } from "../lib/syncplay";
 import { computeParticipantDrift } from "../lib/syncHealth";
 import type { ControllerLockState } from "../lib/syncController";
 import { formatSignedOffset, isIdentityTransform } from "../lib/sourceAlignment";
@@ -97,6 +97,35 @@ export function resolvePeerPingInfo(
   }
 
   return { rttMs, lossPct, tier, isPoor, label, detail };
+}
+
+export function resolveSelfRttMs(
+  syncHealth: SyncHealthPayload | null,
+  voiceRoster: readonly VoicePeerRosterDto[],
+  p2pStatus: P2pStatusPayload | null,
+): number | null {
+  if (
+    typeof syncHealth?.rttMs === "number" &&
+    Number.isFinite(syncHealth.rttMs) &&
+    syncHealth.rttMs >= 0
+  ) {
+    return Math.round(syncHealth.rttMs);
+  }
+  const samples: number[] = [];
+  for (const v of voiceRoster) {
+    if (typeof v.rttMs === "number" && Number.isFinite(v.rttMs) && v.rttMs >= 0) {
+      samples.push(v.rttMs);
+    }
+  }
+  for (const p of p2pStatus?.peers ?? []) {
+    if (typeof p.rttMs === "number" && Number.isFinite(p.rttMs) && p.rttMs >= 0) {
+      samples.push(p.rttMs);
+    }
+  }
+  if (samples.length > 0) {
+    return Math.round(Math.min(...samples));
+  }
+  return null;
 }
 
 export const ParticipantDriftBadge = memo(function ParticipantDriftBadge({
@@ -432,12 +461,14 @@ export function MemberActionMenuPortal({
   onCloseMenu: () => void;
 }) {
   const setVoicePeerVolume = useVoiceStore((s) => s.setPeerVolume);
+  const voiceRoster = useVoiceStore((s) => s.roster);
   const participantJoinedAt = useSyncStore((s) => s.participantJoinedAt);
   const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
   const p2pStatus = useSyncStore((s) => s.p2pStatus);
+  const syncHealth = useSyncStore((s) => s.syncHealth);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -530,7 +561,10 @@ export function MemberActionMenuPortal({
   const p2pPeer = !menuMeta.isSelf
     ? p2pStatus?.peers.find((pp) => pp.username.trim().toLowerCase() === menuMeta.peerKey) ?? null
     : null;
-  const pingInfo = resolvePeerPingInfo(menuMeta.voiceEntry, p2pPeer);
+  const selfRttMs = menuMeta.isSelf ? resolveSelfRttMs(syncHealth, voiceRoster, p2pStatus) : null;
+  const pingInfo = menuMeta.isSelf
+    ? resolvePeerPingInfo(null, selfRttMs !== null ? { rttMs: selfRttMs } : null)
+    : resolvePeerPingInfo(menuMeta.voiceEntry, p2pPeer);
 
   if (typeof document === "undefined") return null;
 
@@ -631,7 +665,7 @@ export function MemberActionMenuPortal({
           </span>
         </div>
 
-        {!menuMeta.isSelf && pingInfo.rttMs !== null && (
+        {pingInfo.rttMs !== null && (
           <div className="w-full h-[30px] px-3 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium leading-none min-w-0">
             <span className="inline-flex items-center gap-2.5 min-w-0">
               <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
