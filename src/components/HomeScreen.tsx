@@ -2654,13 +2654,7 @@ export function HomeScreen() {
               alt=""
               className="w-full h-full object-cover scale-125 blur-2xl opacity-[0.16] saturate-150"
             />
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(115deg, rgba(14, 13, 22, 0.42) 0%, rgba(12, 12, 20, 0.72) 55%, rgba(10, 10, 16, 0.86) 100%)",
-              }}
-            />
+            <div className="ep-pinned-poster-scrim absolute inset-0" />
           </div>
         )}
 
@@ -2716,7 +2710,7 @@ export function HomeScreen() {
                     e.stopPropagation();
                     void handleCopyRoomInvite(room);
                   }}
-                  className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                  className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
                     isCopied
                       ? "text-emerald-300 bg-emerald-400/12 opacity-100"
                       : "text-white/42 opacity-60 group-hover:opacity-100 hover:text-white hover:bg-white/[0.08]"
@@ -2734,7 +2728,7 @@ export function HomeScreen() {
                   e.stopPropagation();
                   togglePinRecentRoom(room.id);
                 }}
-                className="ep-press ep-pinned-pill h-6 w-6 rounded-full inline-flex items-center justify-center text-white/85 hover:text-white transition-all cursor-pointer shrink-0"
+                className="ep-press ep-pinned-pill h-6 w-6 rounded-full inline-flex items-center justify-center text-white/85 hover:text-white cursor-pointer shrink-0"
               >
                 <RoomPinIcon size={12.5} />
               </button>
@@ -2882,7 +2876,7 @@ export function HomeScreen() {
                   e.stopPropagation();
                   void handleCopyRoomInvite(room);
                 }}
-                className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
                   isCopied
                     ? "text-emerald-300 bg-emerald-400/12 opacity-100"
                     : "text-white/40 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
@@ -2912,7 +2906,7 @@ export function HomeScreen() {
                   e.stopPropagation();
                   removeRecentRoom(room.id);
                 }}
-                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/34 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-300 hover:bg-rose-500/12 cursor-pointer transition-all shrink-0"
+                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/34 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-300 hover:bg-rose-500/12 cursor-pointer shrink-0"
               >
                 <RoomDeleteIcon size={12.5} />
               </button>
@@ -2924,7 +2918,7 @@ export function HomeScreen() {
                   e.stopPropagation();
                   togglePinRecentRoom(room.id);
                 }}
-                className={`ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                className={`ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
                   room.pinned
                     ? "ep-pinned-pill text-white/85 hover:text-white"
                     : "text-white/32 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"

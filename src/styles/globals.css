@@ -2857,6 +2857,15 @@ button:hover > .ep-avatar-more-orb {
   border-bottom-color: rgba(255, 255, 255, 0.085);
 }
 
+.ep-pinned-poster-scrim {
+  background: linear-gradient(
+    115deg,
+    rgba(14, 13, 22, 0.42) 0%,
+    rgba(12, 12, 20, 0.72) 55%,
+    rgba(10, 10, 16, 0.86) 100%
+  );
+}
+
 .ep-pinned-pill {
   background: linear-gradient(
     180deg,
