@@ -1,4 +1,5 @@
 import { useAppStore } from "../store/useAppStore";
+import { getExportableWatcherIdentityJson } from "./presence";
 import { useRatingStore, type PersonalEpisodeRating } from "../store/useRatingStore";
 import type { PartyEpisodeRatingSummary } from "./ratings";
 import { useRecentRoomsStore, type RecentRoomEntry } from "../store/useRecentRoomsStore";
@@ -31,6 +32,11 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.username",
   "ep.avatarId",
   "ep.customAvatars",
+  "ep.watcherIdentity.v1",
+  "ep.recentWatchers.v1",
+  "ep.mutePartyInvites",
+  "ep.friendsCache.v1",
+  "ep.muteDmNotifications",
   "ep.server",
   "ep.hideViewers",
   "ep.hashFilenames",
@@ -187,6 +193,11 @@ export function collectBackupData(stripPaths = true): BackupDataPayload {
   const settings: Record<string, string> = {};
   if (typeof localStorage !== "undefined") {
     for (const key of SETTINGS_STORAGE_KEYS) {
+      if (key === "ep.watcherIdentity.v1") {
+        const portable = getExportableWatcherIdentityJson();
+        if (portable !== null) settings[key] = portable;
+        continue;
+      }
       const val = localStorage.getItem(key);
       if (val !== null) settings[key] = val;
     }

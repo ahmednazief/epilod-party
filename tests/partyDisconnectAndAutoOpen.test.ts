@@ -406,3 +406,138 @@ test("resolveAutoOpenPartyMedia opens matched video automatically in auto mode a
   });
   assert.equal(followNewPeerMovie.action, "openLocalMatch");
 });
+
+test("resolveAutoOpenPartyMedia does not reopen after explicit local close until peer opens a newer video", async () => {
+  const fm = await loadModules<typeof import("../src/lib/fileMismatch")>(
+    "src/lib/fileMismatch.ts",
+  );
+
+  const oldSeriesParticipants = [
+    {
+      username: "Ahmed",
+      isReady: true,
+      isController: true,
+      isHost: true,
+      isAdmin: false,
+      fileName: "Severance.S01E04.1080p.mkv",
+      fileDuration: 2800,
+      fileSize: 1_500_000_000,
+      fileMatch: "noLocalFile" as const,
+      sourceRelation: null,
+      durationDeltaSecs: null,
+      suggestedFpsScale: null,
+      suggestedFpsLabel: null,
+    },
+    {
+      username: "Omar",
+      isReady: false,
+      isController: false,
+      isHost: false,
+      isAdmin: false,
+      fileName: null,
+      fileDuration: null,
+      fileSize: null,
+      fileMatch: "noLocalFile" as const,
+      sourceRelation: null,
+      durationDeltaSecs: null,
+      suggestedFpsScale: null,
+      suggestedFpsLabel: null,
+    },
+  ];
+
+  const seriesCandidate = {
+    path: "D:\\Series\\Severance\\Severance.S01E04.1080p.mkv",
+    fileName: "Severance.S01E04.1080p.mkv",
+    folderLabel: "Severance",
+    score: 96,
+    titleSimilarity: 1.0,
+    confidence: "high" as const,
+    reason: "Exact filename match",
+    isCloudPlaceholder: false,
+    sizeBytes: 1_500_000_000,
+    durationSecs: 2800,
+    durationDeltaSecs: 0,
+  };
+
+  let obs = fm.updatePeerFileObservations(new Map(), oldSeriesParticipants, "Omar", 1_000);
+
+  const mismatchAfterClose = fm.analyzePartyFileMismatch({
+    syncConnected: true,
+    participants: oldSeriesParticipants,
+    localUsername: "Omar",
+    localLoaded: false,
+    localFileName: null,
+  });
+  assert.ok(mismatchAfterClose);
+  assert.equal(mismatchAfterClose!.kind, "notOpenOnPc");
+
+  // Omar explicitly closed at t=5000 while Ahmed still had S01E04 open since t=1000 -> MUST NOT reopen!
+  const blockedReopen = fm.resolveAutoOpenPartyMedia({
+    mode: "auto",
+    syncConnected: true,
+    loadInFlight: false,
+    mismatch: mismatchAfterClose,
+    localMatches: [seriesCandidate],
+    searchingLocalMatches: false,
+    participants: oldSeriesParticipants,
+    localUsername: "Omar",
+    hostControlActive: false,
+    localIsController: false,
+    controllers: [],
+    peerFileObservations: obs,
+    handledAutoOpenKeys: new Set(),
+    lastLocalManualOpenAtMs: null,
+    lastLocalCloseAtMs: 5_000,
+  });
+  assert.equal(blockedReopen.action, "none");
+  assert.equal(blockedReopen.suppressBanner, false);
+
+  // Ahmed subsequently opens a brand-new movie at t=9000 (> 5000) -> Omar auto-opens the movie!
+  const movieParticipants = [
+    {
+      ...oldSeriesParticipants[0],
+      fileName: "Inception.2010.1080p.mkv",
+      fileDuration: 8880,
+    },
+    oldSeriesParticipants[1],
+  ];
+  obs = fm.updatePeerFileObservations(obs, movieParticipants, "Omar", 9_000);
+  const mismatchNewMovie = fm.analyzePartyFileMismatch({
+    syncConnected: true,
+    participants: movieParticipants,
+    localUsername: "Omar",
+    localLoaded: false,
+    localFileName: null,
+  });
+  assert.ok(mismatchNewMovie);
+  assert.equal(mismatchNewMovie!.kind, "notOpenOnPc");
+
+  const movieCandidate = {
+    ...seriesCandidate,
+    path: "D:\\Movies\\Inception.2010.1080p.mkv",
+    fileName: "Inception.2010.1080p.mkv",
+    folderLabel: "Movies",
+    durationSecs: 8880,
+  };
+  const autoOpenMovie = fm.resolveAutoOpenPartyMedia({
+    mode: "auto",
+    syncConnected: true,
+    loadInFlight: false,
+    mismatch: mismatchNewMovie,
+    localMatches: [movieCandidate],
+    searchingLocalMatches: false,
+    participants: movieParticipants,
+    localUsername: "Omar",
+    hostControlActive: false,
+    localIsController: false,
+    controllers: [],
+    peerFileObservations: obs,
+    handledAutoOpenKeys: new Set(),
+    lastLocalManualOpenAtMs: null,
+    lastLocalCloseAtMs: 5_000,
+  });
+  assert.equal(autoOpenMovie.action, "openLocalMatch");
+  if (autoOpenMovie.action === "openLocalMatch") {
+    assert.equal(autoOpenMovie.candidate.path, movieCandidate.path);
+  }
+});

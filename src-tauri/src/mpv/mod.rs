@@ -463,8 +463,10 @@ impl MpvController {
         let volume_reassert_clone = Arc::clone(&self.volume_reassert_cb);
         let runtime_for_file_loaded = Arc::clone(&self.runtime);
         let has_media_for_file_loaded = Arc::clone(&self.has_media);
+        let loading_media_for_file_loaded = Arc::clone(&self.loading_media);
         let ui_visible_for_file_loaded = Arc::clone(&self.ui_visible);
         let pending_resize_for_file_loaded = Arc::clone(&self.pending_resize);
+        let vo_nudge_pending_for_file_loaded = Arc::clone(&self.vo_nudge_pending);
         let app_for_file_loaded = app.clone();
         let file_loaded_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let ui_vis = ui_visible_for_file_loaded.load(Ordering::SeqCst);
@@ -500,6 +502,64 @@ impl MpvController {
                     surface_visible: running && has_media && ui_vis,
                 },
             );
+
+            // Fallback reveal if PlaybackRestart fires before FileLoaded or is suppressed on a paused load.
+            let app_fb = app_for_file_loaded.clone();
+            let runtime_fb = Arc::clone(&runtime_for_file_loaded);
+            let has_media_fb = Arc::clone(&has_media_for_file_loaded);
+            let loading_fb = Arc::clone(&loading_media_for_file_loaded);
+            let ui_visible_fb = Arc::clone(&ui_visible_for_file_loaded);
+            let vo_nudge_fb = Arc::clone(&vo_nudge_pending_for_file_loaded);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                if loading_fb.load(Ordering::SeqCst) || has_media_fb.load(Ordering::SeqCst) {
+                    return;
+                }
+                let ui_vis_now = ui_visible_fb.load(Ordering::SeqCst);
+                let mut running_now = false;
+                let mut nudge_target: Option<(AppHandle, isize, PhysicalRect)> = None;
+                if let Ok(mut guard) = runtime_fb.lock() {
+                    if let Some(ref mut rt) = *guard {
+                        if rt.session_id == session_id {
+                            running_now = !matches!(rt.child.try_wait(), Ok(Some(_)))
+                                && is_child_window_alive(rt.hwnd);
+                            if running_now && !loading_fb.load(Ordering::SeqCst) {
+                                has_media_fb.store(true, Ordering::SeqCst);
+                                set_child_visible(&rt.app, rt.hwnd, ui_vis_now);
+                                if vo_nudge_fb.swap(false, Ordering::AcqRel) {
+                                    nudge_target = rt
+                                        .last_rect
+                                        .filter(|r| r.width > 1 && r.height > 1)
+                                        .map(|r| (rt.app.clone(), rt.hwnd, r));
+                                }
+                            }
+                        }
+                    }
+                }
+                let has_media_now = running_now && has_media_fb.load(Ordering::SeqCst);
+                let _ = app_fb.emit(
+                    "mpv://surface-state",
+                    MpvSurfaceState {
+                        running: running_now,
+                        has_media: has_media_now,
+                        ui_visible: ui_vis_now,
+                        surface_visible: running_now && has_media_now && ui_vis_now,
+                    },
+                );
+                if let Some((app_handle, hwnd, r)) = nudge_target {
+                    nudge_child_hwnd_redraw(&app_handle, hwnd, r);
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    if let Ok(guard) = runtime_fb.lock() {
+                        if let Some(ref rt2) = *guard {
+                            if rt2.session_id == session_id {
+                                if let Some(latest_r) = rt2.last_rect {
+                                    apply_child_hwnd_size(&rt2.app, rt2.hwnd, latest_r);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
         });
         let app_for_vo_ready = app.clone();
         let runtime_for_vo_ready = Arc::clone(&self.runtime);

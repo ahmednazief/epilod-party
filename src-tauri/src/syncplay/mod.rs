@@ -151,6 +151,11 @@ pub enum SyncCommand {
     SendAvatarPresence {
         avatar_id: String,
     },
+    SendWatcherCard {
+        watcher_id: String,
+        invite_cap: String,
+        avatar_id: String,
+    },
     SetChatImageMode {
         mode: u8,
     },
@@ -890,6 +895,14 @@ impl SyncController {
 
     pub fn send_avatar_presence(&self, avatar_id: String) {
         self.try_send(SyncCommand::SendAvatarPresence { avatar_id });
+    }
+
+    pub fn send_watcher_card(&self, watcher_id: String, invite_cap: String, avatar_id: String) {
+        self.try_send(SyncCommand::SendWatcherCard {
+            watcher_id,
+            invite_cap,
+            avatar_id,
+        });
     }
 
     pub fn set_chat_image_mode(&self, mode: u8) {
@@ -3277,6 +3290,9 @@ where
                                 }
                             }
                         }
+                    }
+                    SyncCommand::SendWatcherCard { .. } => {
+                        // Cloud watcher identity cards are only used over Epilod Cloud rooms.
                     }
                     SyncCommand::SetChatImageMode { mode } => {
                         p2p.try_send(P2pControlCmd::SetChatImageMode { mode });

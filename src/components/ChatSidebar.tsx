@@ -79,6 +79,7 @@ import {
 } from "../store/useRecentRoomsStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePollStore } from "../store/usePollStore";
+import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { ChatVoiceStrip } from "./ChatVoiceStrip";
@@ -96,16 +97,21 @@ import {
   AppChevronIcon,
   AppCloseIcon,
   AppDownloadIcon,
+  AppInviteFriendsIcon,
   AppPinIcon,
   AppPlusIcon,
   AppResetIcon,
   AppSearchIcon,
+  AppFriendsHubIcon,
   AppSlidersIcon,
   AppVoiceIcon,
 } from "./ui/AppIcons";
+import { FriendsLoungePanel } from "./FriendsDrawer";
+import { useFriendsStore } from "../store/useFriendsStore";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
+import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
 import { WatchPartyIcon } from "./ui/LobbyIcons";
 import {
   MenuChatPhotosIcon,
@@ -146,6 +152,7 @@ interface ChatSidebarProps {
   width?: number;
   topChromeOffset: boolean;
   suppressVoiceLounge?: boolean;
+  soloFriendsOnly?: boolean;
   onClose: () => void;
   onLeaveRoom?: () => void;
   onSeekToTimestamp: (secs: number) => void;
@@ -250,12 +257,24 @@ export const ChatSidebar = memo(function ChatSidebar({
   width,
   topChromeOffset,
   suppressVoiceLounge = false,
+  soloFriendsOnly = false,
   onClose,
   onLeaveRoom,
   onSeekToTimestamp,
   onResizingChange,
   onDockTransitionEnd,
 }: ChatSidebarProps) {
+  const sidebarMode = useFriendsStore((s) => s.sidebarMode);
+  const setSidebarMode = useFriendsStore((s) => s.setSidebarMode);
+  const friendsList = useFriendsStore((s) => s.friends);
+  const incomingRequestsCount = useFriendsStore((s) => s.incomingRequests.length);
+  const friendsBadgeCount = useMemo(
+    () =>
+      incomingRequestsCount +
+      friendsList.reduce((acc, f) => acc + f.unreadCount, 0),
+    [friendsList, incomingRequestsCount],
+  );
+  const showingFriends = soloFriendsOnly || sidebarMode === "friends";
   const messages = useChatStore((s) => s.messages);
   const unreadSinceId = useChatStore((s) => s.unreadSinceId);
   const replyToId = useChatStore((s) => s.replyToId);
@@ -355,6 +374,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [editingQuickSlot, setEditingQuickSlot] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [timingMenuOpen, setTimingMenuOpen] = useState(false);
   const [leaveRoomConfirm, setLeaveRoomConfirm] = useState(false);
   const [voiceExpanded, setVoiceExpanded] = useState(false);
@@ -362,6 +382,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [roomLinkCopied, setRoomLinkCopied] = useState(false);
   const [editingRoomName, setEditingRoomName] = useState(false);
   const [roomNameDraft, setRoomNameDraft] = useState("");
+  const inviteBtnRef = useRef<HTMLButtonElement | null>(null);
   const roomNameInputRef = useRef<HTMLInputElement | null>(null);
   const roomCopyTimerRef = useRef<number | null>(null);
   const roomLinkCopyTimerRef = useRef<number | null>(null);
@@ -369,6 +390,16 @@ export const ChatSidebar = memo(function ChatSidebar({
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const setRecentRoomNickname = useRecentRoomsStore((s) => s.setNickname);
   const togglePinRecentRoom = useRecentRoomsStore((s) => s.togglePin);
+  const recentWatchers = useRecentWatchersStore((s) => s.watchers);
+  const watcherOnlineMap = useRecentWatchersStore((s) => s.onlineMap);
+  const hasOnlineInviteTarget = useMemo(() => {
+    const activeNames = new Set(participants.map((p) => p.username.trim().toLowerCase()));
+    return recentWatchers.some(
+      (w) =>
+        watcherOnlineMap[w.watcherId]?.online &&
+        !activeNames.has(w.username.trim().toLowerCase()),
+    );
+  }, [participants, recentWatchers, watcherOnlineMap]);
   const currentRoomId = useMemo(() => {
     const clean = roomCode.trim();
     if (!clean) return null;
@@ -1659,11 +1690,21 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Minimal, Clean Header (zero tech jargon, zero separating strokes) */}
       <div
-        className={`ep-chat-header-zone relative z-30 px-5 pb-2 flex items-center justify-between gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
+        className={`ep-chat-header-zone relative z-30 px-5 pb-2 flex flex-col gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
+        <div className="flex items-center justify-between gap-2">
         <div className="flex-1 min-w-0 flex items-center gap-2">
+          {soloFriendsOnly ? (
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <AppFriendsHubIcon size={15} className="text-accent-bright shrink-0" />
+              <h2 className="text-[14px] font-semibold tracking-tight text-white leading-none whitespace-nowrap">
+                Friends
+              </h2>
+            </div>
+          ) : (
+            <>
           <div
             className={
               editingRoomName
@@ -1788,6 +1829,8 @@ export const ChatSidebar = memo(function ChatSidebar({
               </GlassHoverTip>
             </div>
           )}
+            </>
+          )}
         </div>
 
         <div ref={optionsMenuRef} className="relative flex items-center gap-1.5 shrink-0">
@@ -1850,10 +1893,34 @@ export const ChatSidebar = memo(function ChatSidebar({
             </span>
           )}
 
+          {roomCode.trim() && (
+            <button
+              ref={inviteBtnRef}
+              type="button"
+              onClick={() => {
+                setLeaveRoomConfirm(false);
+                setOptionsOpen(false);
+                setInviteOpen((v) => !v);
+              }}
+              aria-label="Invite recent watchers"
+              aria-expanded={inviteOpen}
+              title="Invite people you watched with before"
+              className={`ep-bar-icon-btn ep-press relative h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
+                inviteOpen ? "text-white bg-white/[0.12]" : "text-muted hover:text-white"
+              }`}
+            >
+              <AppInviteFriendsIcon size={15} />
+              {hasOnlineInviteTarget && (
+                <span className="ep-presence-pulse absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-good ring-1 ring-[#13111c]" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setLeaveRoomConfirm(false);
+              setInviteOpen(false);
               setOptionsOpen((v) => !v);
             }}
             aria-label="Party Lounge options"
@@ -1876,6 +1943,15 @@ export const ChatSidebar = memo(function ChatSidebar({
             >
               <AppCloseIcon size={13} />
             </button>
+          )}
+
+          {roomCode.trim() && (
+            <InviteFriendsPopover
+              open={inviteOpen}
+              anchorRef={inviteBtnRef}
+              placement="bottom-end"
+              onClose={() => setInviteOpen(false)}
+            />
           )}
 
           {optionsPresence.mounted && (
@@ -2285,8 +2361,49 @@ export const ChatSidebar = memo(function ChatSidebar({
             </div>
           )}
         </div>
+        </div>
+
+        {/* Unified Party ↔ Friends Switcher (in-room only, sliding liquid droplet) */}
+        {!soloFriendsOnly && (
+          <div className="relative p-0.5 rounded-full bg-white/[0.045] grid grid-cols-2 items-center">
+            <span
+              aria-hidden="true"
+              style={{
+                transform: sidebarMode === "friends" ? "translateX(100%)" : "translateX(0%)",
+                transition: "transform 280ms var(--spring-fluid)",
+              }}
+              className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-white/[0.11] shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.16),0_2px_8px_rgba(0,0,0,0.35)]"
+            />
+            <button
+              type="button"
+              onClick={() => setSidebarMode("party")}
+              className={`relative z-10 h-7 rounded-full text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors duration-200 ${
+                sidebarMode === "party" ? "text-white" : "text-secondary hover:text-white"
+              }`}
+            >
+              <WatchPartyIcon bare size={12} />
+              <span>Party</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarMode("friends")}
+              className={`relative z-10 h-7 rounded-full text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors duration-200 ${
+                sidebarMode === "friends" ? "text-white" : "text-secondary hover:text-white"
+              }`}
+            >
+              <AppFriendsHubIcon size={12} active={friendsBadgeCount > 0} />
+              <span>Friends</span>
+              {friendsBadgeCount > 0 && sidebarMode !== "friends" && (
+                <span className="min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-bold text-white inline-flex items-center justify-center num leading-none">
+                  {friendsBadgeCount > 9 ? "9+" : friendsBadgeCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
+      <div className={showingFriends ? "hidden" : "flex-1 min-h-0 flex flex-col"}>
       {/* Expandable Voice Lounge Strip + Watching-Only Viewers Row below (hidden when Voice Stage is active) */}
       <AnimatedCollapse open={!suppressVoiceLounge} variant="liquid">
         <div>
@@ -3398,6 +3515,8 @@ export const ChatSidebar = memo(function ChatSidebar({
           </button>
         </div>
       </div>
+      </div>
+      {showingFriends && <FriendsLoungePanel />}
     </aside>
   );
 

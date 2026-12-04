@@ -13,6 +13,7 @@ export interface ContextMenuItemEntry {
   checked?: boolean;
   disabled?: boolean;
   accent?: boolean;
+  danger?: boolean;
   closeOnSelect?: boolean;
   onSelect: () => void;
 }
@@ -416,6 +417,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         type="button"
         role="menuitem"
         data-active={entry.checked ? true : undefined}
+        data-danger={entry.danger ? "true" : undefined}
         disabled={entry.disabled}
         onPointerEnter={isRoot ? scheduleCloseSubmenu : undefined}
         onClick={() => {
@@ -427,13 +429,19 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
           entry.checked
             ? "text-white font-medium"
-            : entry.accent
-              ? "text-accent-soft font-medium"
-              : "text-primary/95 hover:text-white"
+            : entry.danger
+              ? "text-rose-300/90 hover:text-rose-200 hover:bg-rose-500/14"
+              : entry.accent
+                ? "text-accent-soft font-medium"
+                : "text-primary/95 hover:text-white"
         }`}
       >
         <span className="flex items-center gap-2.5 min-w-0">
-          <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
+          <span
+            className={`w-4 h-4 flex items-center justify-center shrink-0 ${
+              entry.danger ? "text-rose-300/85" : "text-secondary"
+            }`}
+          >
             {entry.checked ? (
               <AppCheckIcon size={14} className="text-ok" />
             ) : (

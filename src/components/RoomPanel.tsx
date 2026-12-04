@@ -25,6 +25,7 @@ import {
   formatReadableMediaName,
 } from "../lib/fileMismatch";
 import { formatDisplayMediaTitle } from "../lib/playlist";
+import { verifyRoomExistsBeforeJoin } from "../lib/roomJoinHelper";
 import {
   findMatchingFpsPreset,
   formatSignedOffset,
@@ -745,10 +746,21 @@ export const RoomPanel = memo(function RoomPanel({
     }
     verifyTimerRef.current = window.setTimeout(() => {
       verifyTimerRef.current = null;
-      setVerifyingJoin(false);
-      useAppStore.getState().setCreatingRoom(false);
-      setHostOnlyRoom(false);
-      setRoomCode(cleaned);
+      void (async () => {
+        const check = await verifyRoomExistsBeforeJoin(
+          cleaned,
+          serverEndpoint || DEFAULT_ENDPOINT,
+          false,
+        );
+        setVerifyingJoin(false);
+        if (!check.exists) {
+          pushNote("warn", check.errorMessage ?? "Room not found.");
+          return;
+        }
+        useAppStore.getState().setCreatingRoom(false);
+        setHostOnlyRoom(false);
+        setRoomCode(cleaned);
+      })();
     }, 220);
   };
 
@@ -793,12 +805,29 @@ export const RoomPanel = memo(function RoomPanel({
     );
   };
 
-  const handleJoinPartyMidMovie = (e: FormEvent) => {
+  const handleJoinPartyMidMovie = async (e: FormEvent) => {
     e.preventDefault();
+    if (verifyingJoin) return;
     const cleaned = sanitizeRoomCodeInput(joinCode, literalRoom);
     if (cleaned.length < (literalRoom ? 1 : 6)) {
       pushNote("info", "Enter a valid room code to join.");
       return;
+    }
+    if (!literalRoom) {
+      setVerifyingJoin(true);
+      try {
+        const check = await verifyRoomExistsBeforeJoin(
+          cleaned,
+          serverEndpoint || DEFAULT_ENDPOINT,
+          false,
+        );
+        if (!check.exists) {
+          pushNote("warn", check.errorMessage ?? "Room not found.");
+          return;
+        }
+      } finally {
+        setVerifyingJoin(false);
+      }
     }
     useAppStore.getState().setCreatingRoom(false);
     setHostOnlyRoom(false);

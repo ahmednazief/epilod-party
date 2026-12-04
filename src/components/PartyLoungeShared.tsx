@@ -9,11 +9,13 @@ import { captureSceneAnchor, captureSecondDriftAnchor, setSceneAlignMode } from 
 import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import type { VoicePeerRosterDto } from "../lib/voice";
 import { useAppStore } from "../store/useAppStore";
+import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 import { formatClock } from "./TransportBar";
-import { AppMicIcon, AppSpeakerVolumeIcon } from "./ui/AppIcons";
+import { AppMicIcon, AppSpeakerVolumeIcon, AppUserAddIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { MenuScreenIcon } from "./ui/MenuIcons";
 import {
@@ -473,6 +475,34 @@ export function MemberActionMenuPortal({
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
 
+  const friendsList = useFriendsStore((s) => s.friends);
+  const blockedUsers = useFriendsStore((s) => s.blockedUsers);
+  const outgoingPendingIds = useFriendsStore((s) => s.outgoingPendingIds);
+  const sendFriendRequest = useFriendsStore((s) => s.sendFriendRequest);
+  const recentWatchers = useRecentWatchersStore((s) => s.watchers);
+  const [friendReqSent, setFriendReqSent] = useState(false);
+
+  const matchedWatcher = !menuMeta.isSelf
+    ? recentWatchers.find(
+        (w) =>
+          w.username.trim().toLowerCase() === menuMeta.peerKey &&
+          Boolean(w.watcherId) &&
+          Boolean(w.inviteCap),
+      ) ?? null
+    : null;
+  const isAlreadyFriend = Boolean(
+    matchedWatcher
+      ? friendsList.some((f) => f.watcherId === matchedWatcher.watcherId)
+      : friendsList.some((f) => f.username.trim().toLowerCase() === menuMeta.peerKey),
+  );
+  const isBlockedPeer = Boolean(
+    matchedWatcher && blockedUsers.some((b) => b.watcherId === matchedWatcher.watcherId),
+  );
+  const isFriendReqPending = Boolean(
+    friendReqSent ||
+      (matchedWatcher && outgoingPendingIds[matchedWatcher.watcherId]),
+  );
+
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -819,6 +849,27 @@ export function MemberActionMenuPortal({
               <PartyAlignSceneIcon size={13.5} />
             </span>
             <span>Align Scene</span>
+          </button>
+        )}
+
+        {!menuMeta.isSelf && matchedWatcher && !isAlreadyFriend && !isBlockedPeer && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isFriendReqPending}
+            onClick={() => {
+              setFriendReqSent(true);
+              void sendFriendRequest({
+                watcherId: matchedWatcher.watcherId,
+                inviteCap: matchedWatcher.inviteCap,
+              });
+            }}
+            className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
+          >
+            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+              <AppUserAddIcon size={13.5} />
+            </span>
+            <span>{isFriendReqPending ? "Friend Request Sent" : "Add Friend"}</span>
           </button>
         )}
       </div>

@@ -13,6 +13,8 @@ pub mod mpv;
 #[cfg(windows)]
 pub mod p2p;
 #[cfg(windows)]
+pub mod presence;
+#[cfg(windows)]
 pub mod sparse_align;
 pub mod storage;
 #[cfg(windows)]
@@ -24,6 +26,8 @@ pub mod thumbnails;
 pub mod updater;
 #[cfg(windows)]
 pub mod voice;
+#[cfg(windows)]
+pub mod win_toast;
 
 use epilod_core::rate_limit::CommandRateGuard;
 use epilod_core::validation::LocalPathOptions;
@@ -259,6 +263,7 @@ mod windows_app {
         pub mpv: Arc<MpvController>,
         pub sync: Arc<SyncController>,
         pub voice: Arc<VoiceController>,
+        pub presence: Arc<crate::presence::PresenceHandle>,
         pub autosync: Arc<AutoSyncController>,
         pub intro_detect: Arc<IntroDetectController>,
         pub media_library: Arc<MediaLibraryState>,
@@ -1511,6 +1516,125 @@ mod windows_app {
         }
         state.sync.send_avatar_presence(clean_avatar);
         Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_watcher_card(
+        state: State<'_, AppState>,
+        watcher_id: String,
+        invite_cap: String,
+        avatar_id: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_watcher_card", 12, Duration::from_secs(5))?;
+        let wid = watcher_id.trim().to_ascii_lowercase();
+        let cap = invite_cap.trim().to_ascii_lowercase();
+        let valid_wid = wid.len() == 26
+            && wid.starts_with("w_")
+            && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+        let valid_cap = cap.len() == 32 && cap.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid_wid || !valid_cap {
+            return Err("Invalid watcher identity.".to_string());
+        }
+        let clean_av = epilod_core::p2p::sanitize_avatar_id(&avatar_id);
+        state.sync.send_watcher_card(wid, cap, clean_av);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn presence_configure(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        endpoint: String,
+        watcher_id: String,
+        secret: String,
+        cap: String,
+        friend_tag: Option<String>,
+        username: Option<String>,
+        avatar_id: Option<String>,
+        in_room: bool,
+        invisible: Option<bool>,
+        media_label: Option<String>,
+        muted: bool,
+        dm_muted: Option<bool>,
+    ) -> Result<(), String> {
+        let clean_av = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));
+        state.presence.configure(
+            &app,
+            endpoint,
+            watcher_id,
+            secret,
+            cap,
+            friend_tag.unwrap_or_default(),
+            username.unwrap_or_default(),
+            clean_av,
+            in_room,
+            invisible.unwrap_or(false),
+            media_label.unwrap_or_default(),
+            muted,
+            dm_muted.unwrap_or(false),
+        );
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn presence_set_state(
+        state: State<'_, AppState>,
+        in_room: bool,
+        invisible: Option<bool>,
+        media_label: Option<String>,
+        username: Option<String>,
+        avatar_id: Option<String>,
+        muted: bool,
+        dm_muted: Option<bool>,
+    ) -> Result<(), String> {
+        let clean_av = avatar_id.map(|a| epilod_core::p2p::sanitize_avatar_id(&a));
+        state.presence.set_state(
+            in_room,
+            invisible,
+            media_label,
+            username,
+            clean_av,
+            muted,
+            dm_muted.unwrap_or(false),
+        );
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn presence_peek(
+        state: State<'_, AppState>,
+        endpoint: String,
+        peers: Vec<(String, String)>,
+    ) -> Result<std::collections::HashMap<String, crate::presence::PresencePeekEntry>, String> {
+        check_rate(&state, "presence_peek", 20, Duration::from_secs(10))?;
+        Ok(crate::presence::peek_presence_peers(&endpoint, peers).await)
+    }
+
+    #[tauri::command]
+    async fn presence_send_invite(
+        state: State<'_, AppState>,
+        args: crate::presence::SendPresenceInviteArgs,
+    ) -> Result<crate::presence::PresenceInviteResult, String> {
+        check_rate(&state, "presence_send_invite", 12, Duration::from_secs(60))?;
+        state.presence.send_invite(args).await
+    }
+
+    #[tauri::command]
+    async fn presence_rpc(
+        state: State<'_, AppState>,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        check_rate(&state, "presence_rpc", 40, Duration::from_secs(10))?;
+        state.presence.rpc(payload).await
+    }
+
+    #[tauri::command]
+    async fn presence_send_ephemeral(
+        state: State<'_, AppState>,
+        payload: serde_json::Value,
+    ) -> Result<(), String> {
+        check_rate(&state, "presence_ephemeral", 60, Duration::from_secs(10))?;
+        state.presence.send_ephemeral(payload)
     }
 
     #[tauri::command]
@@ -2911,6 +3035,7 @@ mod windows_app {
             mpv,
             sync,
             voice,
+            presence: Arc::new(crate::presence::PresenceHandle::new()),
             autosync: Arc::new(AutoSyncController::new()),
             intro_detect: Arc::new(IntroDetectController::new()),
             media_library,
@@ -3153,6 +3278,13 @@ mod windows_app {
                 sync_send_poll_create,
                 sync_send_poll_vote,
                 sync_send_avatar_presence,
+                sync_send_watcher_card,
+                presence_configure,
+                presence_set_state,
+                presence_peek,
+                presence_send_invite,
+                presence_rpc,
+                presence_send_ephemeral,
                 sync_send_room_name,
                 sync_send_chat,
                 sync_send_chat_edit,

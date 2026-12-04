@@ -23,9 +23,9 @@ const RATE_LIMITS = {
   chat: { max: 8, windowMs: 2_000 },
   typing: { max: 2, windowMs: 2_000 },
   p2pSignal: { max: 12, windowMs: 60_000 },
-  avatar: { max: 30, windowMs: 60_000 },
+  avatar: { max: 45, windowMs: 60_000 },
   ping: { max: 6, windowMs: 10_000 },
-  control: { max: 6, windowMs: 5_000 },
+  control: { max: 16, windowMs: 5_000 },
   status: { max: 4, windowMs: 4_000 },
 };
 
@@ -853,8 +853,31 @@ export class RoomDO extends DurableObject {
 
       case "file": {
         if (!this.checkRateLimit(ws, "control")) return;
+        const hadFileBefore = Boolean(att.file);
         att.file = sanitizeFile(msg.file);
         this.saveAttachment(ws, att);
+        if (
+          hadFileBefore &&
+          !att.file &&
+          this.getActiveSockets().every(({ att: a }) => !a.file) &&
+          (state.position > 0 || !state.paused)
+        ) {
+          state.position = 0;
+          state.paused = true;
+          state.seq += 1;
+          state.serverTimeMs = nowMs;
+          state.setBy = null;
+          this.saveState(state);
+          this.broadcastJson({
+            type: "state",
+            position: 0,
+            paused: true,
+            seq: state.seq,
+            serverTimeMs: nowMs,
+            setBy: null,
+            doSeek: true,
+          });
+        }
         this.broadcastParticipants(att.room, state);
         await this.notifyWatchers();
         return;
@@ -952,9 +975,13 @@ export class RoomDO extends DurableObject {
         const payload = clampString(msg.payload, 1024);
         if (!payload) return;
         const isAvatar = payload.startsWith("~EP2:AV:");
-        if (!this.checkRateLimit(ws, isAvatar ? "avatar" : "p2pSignal")) return;
+        const isWatcher = payload.startsWith("~EP2:WT:");
+        if (!this.checkRateLimit(ws, isAvatar || isWatcher ? "avatar" : "p2pSignal")) return;
         if (isAvatar) {
           att.avatarPayload = payload.slice(0, 48);
+          this.saveAttachment(ws, att);
+        } else if (isWatcher) {
+          att.watcherPayload = payload.slice(0, 160);
           this.saveAttachment(ws, att);
         }
         this.broadcastJson(
@@ -1369,12 +1396,21 @@ export class RoomDO extends DurableObject {
     });
 
     for (const { ws: otherWs, att: otherAtt } of this.getActiveSockets()) {
-      if (otherWs === ws || !otherAtt.avatarPayload) continue;
-      this.sendJson(ws, {
-        type: "p2pSignal",
-        username: otherAtt.username,
-        payload: otherAtt.avatarPayload,
-      });
+      if (otherWs === ws) continue;
+      if (otherAtt.avatarPayload) {
+        this.sendJson(ws, {
+          type: "p2pSignal",
+          username: otherAtt.username,
+          payload: otherAtt.avatarPayload,
+        });
+      }
+      if (otherAtt.watcherPayload) {
+        this.sendJson(ws, {
+          type: "p2pSignal",
+          username: otherAtt.username,
+          payload: otherAtt.watcherPayload,
+        });
+      }
     }
 
     if (state.roomNamePayload) {

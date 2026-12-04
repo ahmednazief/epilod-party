@@ -6,6 +6,7 @@ import {
   AppCloseIcon,
   AppDownloadIcon,
   AppFolderIcon,
+  AppFriendsHubIcon,
   AppKeyboardIcon,
   AppMicIcon,
   AppPlusIcon,
@@ -273,6 +274,11 @@ import {
   setSceneAlignMode,
 } from "../lib/timelineActions";
 import { measurePhysicalRect, useViewportRect } from "../lib/useViewportRect";
+import {
+  getOrCreateWatcherIdentity,
+  onSyncPeerWatcher,
+  syncSendWatcherCard,
+} from "../lib/presence";
 import { ViewportSyncTracker } from "../lib/viewportSync";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
@@ -321,6 +327,8 @@ import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
 import { usePollStore } from "../store/usePollStore";
+import { useFriendsStore } from "../store/useFriendsStore";
+import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import {
   buildIntroSegmentKey,
   getEffectiveIntroSegments,
@@ -583,6 +591,10 @@ export function WatchRoom() {
     const delayMs = avatarChanged ? 1500 : 500;
     const timer = window.setTimeout(() => {
       void syncSendAvatarPresence(avatarId).catch(() => undefined);
+      const identity = getOrCreateWatcherIdentity();
+      void syncSendWatcherCard(identity.watcherId, identity.inviteCap, avatarId).catch(
+        () => undefined,
+      );
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [roomCode, syncPhase, participantKey, avatarId]);
@@ -635,6 +647,22 @@ export function WatchRoom() {
     void voiceSetMoviePlaying(loaded && !paused).catch(() => undefined);
   }, [loaded, paused]);
 
+  const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
+  const soloLoungeOpen = useFriendsStore((s) => s.soloLoungeOpen);
+  const setSoloLoungeOpen = useFriendsStore((s) => s.setSoloLoungeOpen);
+  const friendsList = useFriendsStore((s) => s.friends);
+  const incomingFriendRequests = useFriendsStore((s) => s.incomingRequests.length);
+  const onlineFriendsCount = useMemo(
+    () => friendsList.filter((f) => f.online).length,
+    [friendsList],
+  );
+  const friendsBadgeCount = useMemo(
+    () =>
+      incomingFriendRequests +
+      friendsList.reduce((acc, f) => acc + f.unreadCount, 0),
+    [friendsList, incomingFriendRequests],
+  );
+
   useEffect(() => {
     voicePeerMapRef.current = null;
     voiceLeftAtRef.current.clear();
@@ -665,7 +693,7 @@ export function WatchRoom() {
       cancelled = true;
     };
   }, [roomCode, serverEndpoint, literalRoom]);
-  const effectiveChatSidebarOpen = Boolean(roomCode) && chatSidebarOpen && !miniMode;
+  const effectiveChatSidebarOpen = (Boolean(roomCode) ? chatSidebarOpen : soloLoungeOpen) && !miniMode;
   const chatSidebarPresence = useAnimatedPresence(effectiveChatSidebarOpen, 280);
   const {
     chatDocked,
@@ -763,6 +791,8 @@ export function WatchRoom() {
   const justAdvancedFromPathRef = useRef<string | null>(null);
   const recentLocalSwitchesRef = useRef<RecentEpisodeSwitch[]>([]);
   const lastManualMediaOpenAtRef = useRef<number | null>(null);
+  const lastLocalCloseAtRef = useRef<number | null>(null);
+  const hadLoadedFileInRoomRef = useRef<boolean>(false);
   const peerFileObservationsRef = useRef<Map<string, PeerFileObservation>>(new Map());
   const handledAutoOpenKeysRef = useRef<Set<string>>(new Set());
   const recentFollowTimestampsRef = useRef<number[]>([]);
@@ -1302,8 +1332,10 @@ export function WatchRoom() {
       const gen = ++loadGenRef.current;
       loadInFlightRef.current = true;
       setLoadingMedia(true);
+      lastLocalCloseAtRef.current = null;
       const displayName = getFileDisplayName(path);
       const prevSelectedPath = useAppStore.getState().selectedFilePath;
+      const hadLoadedInRoomBefore = hadLoadedFileInRoomRef.current;
       saveCurrentResumePosition();
       resumeAppliedKeyRef.current = null;
       subPrefAppliedKeyRef.current = null;
@@ -1324,6 +1356,7 @@ export function WatchRoom() {
       autoLoadedPathRef.current = path;
       void subtitleCancelAutoSync().catch(() => undefined);
       setSelectedFile(path, displayName);
+      hadLoadedFileInRoomRef.current = true;
       const playerNow = usePlayerStore.getState();
       playerNow.setPositionSecs(0);
       playerNow.setDurationSecs(0);
@@ -1457,7 +1490,7 @@ export function WatchRoom() {
               targetFileName: displayName,
               targetPath: path,
               targetDurationSecs: usePlayerStore.getState().durationSecs,
-              hadPreviousFile: Boolean(prevSelectedPath),
+              hadPreviousFile: Boolean(prevSelectedPath) || hadLoadedInRoomBefore,
               playlistItems: pQueue.items,
               trigger,
               wasPlayingBeforeLoad,
@@ -1582,6 +1615,7 @@ export function WatchRoom() {
     async (paths: string[], options?: { append?: boolean; autoOpened?: boolean }) => {
       const clean = paths.map((p) => p.trim()).filter(Boolean);
       if (clean.length === 0) return;
+      const loadTrigger: EpisodeLoadTrigger = options?.autoOpened ? "follow" : "manual";
       if (!options?.autoOpened) {
         lastManualMediaOpenAtRef.current = Date.now();
       }
@@ -1589,7 +1623,7 @@ export function WatchRoom() {
       try {
         scan = await scanMediaPaths(clean);
       } catch {
-        await loadVideoPath(clean[0]);
+        await loadVideoPath(clean[0], undefined, { trigger: loadTrigger });
         return;
       }
 
@@ -1623,7 +1657,9 @@ export function WatchRoom() {
             pushNote("success", `Added ${addedCount} episode${addedCount === 1 ? "" : "s"} to queue.`);
           }
           if (!usePlayerStore.getState().loaded && merged.length > 0) {
-            await loadVideoPath(merged[nextIdx].path, merged[nextIdx].subtitlePath);
+            await loadVideoPath(merged[nextIdx].path, merged[nextIdx].subtitlePath, {
+              trigger: loadTrigger,
+            });
           }
           return;
         }
@@ -1668,7 +1704,7 @@ export function WatchRoom() {
             `Queued ${scan.items.length} episodes${scan.folderName ? ` from ${scan.folderName}` : ""}`,
           );
         }
-        await loadVideoPath(target.path, target.subtitlePath);
+        await loadVideoPath(target.path, target.subtitlePath, { trigger: loadTrigger });
         if (scan.looseSubtitlePath && !target.subtitlePath) {
           pendingPairedSubRef.current = { videoPath: target.path, subPath: scan.looseSubtitlePath };
         }
@@ -1694,6 +1730,11 @@ export function WatchRoom() {
     loadGenRef.current += 1;
     loadInFlightRef.current = false;
     autoLoadedPathRef.current = null;
+    lastLocalCloseAtRef.current = Date.now();
+    handledAutoOpenKeysRef.current.clear();
+    lastManualMediaOpenAtRef.current = null;
+    recentLocalSwitchesRef.current = [];
+    lastPeerFileRef.current = null;
     usePlayerStore.getState().setEngineSurfaceVisible(false);
     mpvLifecycleActiveRef.current = false;
     mpvStartedRef.current = false;
@@ -1717,8 +1758,8 @@ export function WatchRoom() {
     useSyncStore.getState().setLocalReady(false);
     useSyncStore.getState().resetTimelineAlignment();
 
-    if (useSyncStore.getState().status.state === "connected") {
-      void syncSetReady(false).catch(() => undefined);
+    if (useAppStore.getState().roomCode) {
+      void syncSetReady(false, false).catch(() => undefined);
       void syncSetFile({ name: "", durationSecs: 0 }).catch(() => undefined);
     }
   }, [enqueueMpvLifecycle]);
@@ -3048,6 +3089,19 @@ export function WatchRoom() {
             if (!active) return;
             useAppStore.getState().setPeerAvatar(peerAv.username, peerAv.avatarId);
           }),
+          onSyncPeerWatcher((peerWatcher) => {
+            if (!active) return;
+            if (peerWatcher.avatarId) {
+              useAppStore.getState().setPeerAvatar(peerWatcher.username, peerWatcher.avatarId);
+            }
+            useRecentWatchersStore.getState().upsertWatcher({
+              watcherId: peerWatcher.watcherId,
+              inviteCap: peerWatcher.inviteCap,
+              username: peerWatcher.username,
+              avatarId: peerWatcher.avatarId,
+              roomCode: useAppStore.getState().roomCode,
+            });
+          }),
           onSyncRoomName((payload) => {
             if (!active) return;
             const appNow = useAppStore.getState();
@@ -3774,6 +3828,8 @@ export function WatchRoom() {
     syncDisconnectTrackerRef.current.reset();
     peerFileObservationsRef.current.clear();
     handledAutoOpenKeysRef.current.clear();
+    lastLocalCloseAtRef.current = null;
+    hadLoadedFileInRoomRef.current = false;
     knownPresencePeersRef.current = null;
     recentPresenceLeftAtRef.current.clear();
     for (const timerId of presencePopupTimersRef.current.values()) {
@@ -3786,6 +3842,8 @@ export function WatchRoom() {
       syncDisconnectTrackerRef.current.reset();
       peerFileObservationsRef.current.clear();
       handledAutoOpenKeysRef.current.clear();
+      lastLocalCloseAtRef.current = null;
+      hadLoadedFileInRoomRef.current = false;
       knownPresencePeersRef.current = null;
       recentPresenceLeftAtRef.current.clear();
       for (const timerId of presencePopupTimersRef.current.values()) {
@@ -4120,9 +4178,12 @@ export function WatchRoom() {
       effUserForAuto,
       roomControl,
     );
+    const manualSwitches = recentLocalSwitchesRef.current.filter(
+      (sw) => sw.trigger !== "follow",
+    );
     const lastSwitchAt =
-      recentLocalSwitchesRef.current.length > 0
-        ? recentLocalSwitchesRef.current[recentLocalSwitchesRef.current.length - 1].atMs
+      manualSwitches.length > 0
+        ? manualSwitches[manualSwitches.length - 1].atMs
         : null;
     const latestManualAt = Math.max(
       lastManualMediaOpenAtRef.current ?? 0,
@@ -4145,6 +4206,7 @@ export function WatchRoom() {
       peerFileObservations: peerFileObservationsRef.current,
       handledAutoOpenKeys: handledAutoOpenKeysRef.current,
       lastLocalManualOpenAtMs,
+      lastLocalCloseAtMs: lastLocalCloseAtRef.current,
     });
   }, [
     fileMismatch.localMatches,
@@ -4213,9 +4275,12 @@ export function WatchRoom() {
     if (selectedFilePath) {
       useRecentRoomsStore.getState().setLastFilePath(roomId, selectedFilePath);
     }
-    if (!appNow.trackWatchedEpisodes) return;
     const plNow = usePlaylistStore.getState();
-    if (!plNow.folderName || !isLikelySeriesPlaylist(plNow.items, plNow.folderName)) return;
+    if (!plNow.folderName || !isLikelySeriesPlaylist(plNow.items, plNow.folderName)) {
+      useRecentRoomsStore.getState().setSeriesKey(roomId, "");
+      return;
+    }
+    if (!appNow.trackWatchedEpisodes) return;
     const folderPath = extractParentFolderPath(plNow.items[0].path);
     if (!folderPath) return;
     const epItem = plNow.items[plNow.currentIndex] ?? selectedFileName;
@@ -4554,6 +4619,9 @@ export function WatchRoom() {
     justAdvancedFromPathRef.current = null;
     recentLocalSwitchesRef.current = [];
     recentFollowTimestampsRef.current = [];
+    lastManualMediaOpenAtRef.current = null;
+    lastLocalCloseAtRef.current = null;
+    hadLoadedFileInRoomRef.current = false;
     autoLoadedPathRef.current = null;
     soundTrackerRef.current.reset();
     pendingPairedSubRef.current = null;
@@ -5306,6 +5374,33 @@ export function WatchRoom() {
               )}
             </div>
           }
+          rightActions={
+            <button
+              type="button"
+              data-active={soloLoungeOpen ? "true" : "false"}
+              data-unread={friendsBadgeCount > 0 ? "true" : "false"}
+              onClick={() => toggleFriendsDrawer()}
+              aria-label="Friends & Direct Messages"
+              title="Friends (Alt+F)"
+              className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-[26px] rounded-full inline-flex items-center justify-center cursor-pointer ${
+                friendsBadgeCount > 0
+                  ? "px-2.5 gap-1.5 text-white"
+                  : "w-[26px] text-white/80 hover:text-white"
+              }`}
+            >
+              <AppFriendsHubIcon size={14} active={friendsBadgeCount > 0 || soloLoungeOpen} />
+              {friendsBadgeCount > 0 ? (
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                  <span className="text-[11px] font-semibold text-white num leading-none">
+                    {friendsBadgeCount > 9 ? "9+" : friendsBadgeCount}
+                  </span>
+                </span>
+              ) : onlineFriendsCount > 0 ? (
+                <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-ok" />
+              ) : null}
+            </button>
+          }
           glassControls={showVideoBackdrop}
         />
       </div>
@@ -5816,14 +5911,21 @@ export function WatchRoom() {
       )}
       </div>
 
-      {roomCode && chatSidebarPresence.mounted && (
+      {chatSidebarPresence.mounted && (
         <ChatSidebar
           docked={chatDocked}
           exiting={chatSidebarPresence.exiting}
           width={effectiveChatWidth}
           topChromeOffset={!isFullscreen}
           suppressVoiceLounge={lobbyStageActive}
-          onClose={() => setChatSidebarOpenSmooth(false)}
+          soloFriendsOnly={!roomCode}
+          onClose={() => {
+            if (roomCode) {
+              setChatSidebarOpenSmooth(false);
+            } else {
+              setSoloLoungeOpen(false);
+            }
+          }}
           onLeaveRoom={handleLeavePartyFromLounge}
           onSeekToTimestamp={handleSeekToChatTimestamp}
           onResizingChange={setChatResizing}

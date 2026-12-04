@@ -1,7 +1,11 @@
 export { RoomDO } from "./room.js";
+export { PresenceDO } from "./presence.js";
 
 const MAX_PEEK_ROOMS = 8;
+const MAX_PRESENCE_PEEK = 16;
 const TEXT_ENCODER = new TextEncoder();
+const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
+const HEX32_RE = /^[0-9a-f]{32}$/i;
 
 const CONTINENT_TO_HINT = {
   EU: "weur",
@@ -26,6 +30,14 @@ function getRoomStub(env, room, request) {
     return env.ROOMS.get(env.ROOMS.idFromName(room), { locationHint: hint });
   }
   return env.ROOMS.getByName(room);
+}
+
+function getPresenceStub(env, id, request) {
+  const hint = pickLocationHint(request);
+  if (hint) {
+    return env.PRESENCE.get(env.PRESENCE.idFromName(id), { locationHint: hint });
+  }
+  return env.PRESENCE.getByName(id);
 }
 
 async function hashClientIp(ip) {
@@ -77,7 +89,7 @@ export default {
     }
 
     const url = new URL(request.url);
-    if (url.href.length > 1024) {
+    if (url.href.length > 2048) {
       return jsonResponse({ ok: false, error: "URL too long" }, 414);
     }
 
@@ -136,6 +148,64 @@ export default {
       );
 
       return jsonResponse({ ok: true, rooms: Object.fromEntries(entries) });
+    }
+
+    if (url.pathname === "/presence-peek") {
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
+      const rawPairs = (url.searchParams.get("peers") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const validPairs = [];
+      const seenIds = new Set();
+      for (const pair of rawPairs) {
+        const colonIdx = pair.indexOf(":");
+        if (colonIdx <= 0) continue;
+        const id = pair.slice(0, colonIdx).toLowerCase();
+        const cap = pair.slice(colonIdx + 1).toLowerCase();
+        if (!WATCHER_ID_RE.test(id) || !HEX32_RE.test(cap) || seenIds.has(id)) continue;
+        seenIds.add(id);
+        validPairs.push([id, cap]);
+        if (validPairs.length >= MAX_PRESENCE_PEEK) break;
+      }
+
+      if (validPairs.length === 0) {
+        return jsonResponse({ ok: true, peers: {} });
+      }
+
+      const entries = await Promise.all(
+        validPairs.map(async ([id, cap]) => {
+          try {
+            const stub = getPresenceStub(env, id, request);
+            const info = await stub.peekPresence(cap);
+            return [id, { online: Boolean(info?.online), inRoom: Boolean(info?.inRoom) }];
+          } catch {
+            return [id, { online: false, inRoom: false }];
+          }
+        })
+      );
+
+      return jsonResponse({ ok: true, peers: Object.fromEntries(entries) });
+    }
+
+    if (url.pathname === "/presence") {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return jsonResponse({ ok: false, error: "WebSocket upgrade required" }, 426);
+      }
+      if (url.searchParams.get("v") !== "1") {
+        return jsonResponse({ ok: false, error: "Unsupported protocol version" }, 400);
+      }
+      const id = (url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!WATCHER_ID_RE.test(id)) {
+        return jsonResponse({ ok: false, error: "Invalid watcher identifier" }, 400);
+      }
+      if (await isRateLimited(request, env, "ws")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
+      const stub = getPresenceStub(env, id, request);
+      return stub.fetch(request);
     }
 
     if (url.pathname === "/ws" || url.pathname === "/watch") {

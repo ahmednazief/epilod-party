@@ -504,6 +504,7 @@ export interface AutoOpenPartyMediaInput {
   peerFileObservations: ReadonlyMap<string, PeerFileObservation>;
   handledAutoOpenKeys: ReadonlySet<string>;
   lastLocalManualOpenAtMs: number | null;
+  lastLocalCloseAtMs?: number | null;
 }
 
 export type AutoOpenPartyMediaDecision =
@@ -559,6 +560,16 @@ export function updatePeerFileObservations(
   return next;
 }
 
+function getLatestPeerObservationAtMs(
+  peers: readonly Participant[],
+  observations: ReadonlyMap<string, PeerFileObservation>,
+): number {
+  return peers.reduce((maxTs, p) => {
+    const obs = observations.get(normalizePeerBaseKey(p.username));
+    return obs ? Math.max(maxTs, obs.seenAtMs) : maxTs;
+  }, 0);
+}
+
 /**
  * Decides whether to automatically open a matching local video or playlist episode
  * when a peer/host in the Watch Party opens a movie (`partyAutoOpenMedia === "auto"`),
@@ -612,6 +623,16 @@ export function resolveAutoOpenPartyMedia(
     }
   }
 
+  if (input.mismatch.kind === "notOpenOnPc" && input.lastLocalCloseAtMs != null) {
+    const latestPeerOpenAt = getLatestPeerObservationAtMs(
+      remotePeersMatchingTarget,
+      input.peerFileObservations,
+    );
+    if (latestPeerOpenAt <= input.lastLocalCloseAtMs) {
+      return { action: "none", suppressBanner: false };
+    }
+  }
+
   if (input.mismatch.kind === "differentFile") {
     if (input.hostControlActive && input.localIsController) {
       const otherControllerHasTarget = remotePeersMatchingTarget.some((p) =>
@@ -622,10 +643,10 @@ export function resolveAutoOpenPartyMedia(
       }
     }
     if (input.lastLocalManualOpenAtMs !== null) {
-      const latestPeerOpenAt = remotePeersMatchingTarget.reduce((maxTs, p) => {
-        const obs = input.peerFileObservations.get(normalizePeerBaseKey(p.username));
-        return obs ? Math.max(maxTs, obs.seenAtMs) : maxTs;
-      }, 0);
+      const latestPeerOpenAt = getLatestPeerObservationAtMs(
+        remotePeersMatchingTarget,
+        input.peerFileObservations,
+      );
       if (latestPeerOpenAt <= input.lastLocalManualOpenAtMs) {
         return { action: "none", suppressBanner: false };
       }

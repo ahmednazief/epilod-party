@@ -47,12 +47,14 @@ import {
   AppChevronIcon,
   AppCloseIcon,
   AppHeadphonesIcon,
+  AppInviteFriendsIcon,
   AppMicIcon,
   AppSeasonFolderIcon,
   AppVoiceTuneIcon,
 } from "./ui/AppIcons";
 import { Button } from "./ui/Button";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
+import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { LogoMark } from "./ui/LogoMark";
 import {
@@ -174,9 +176,12 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [mediaMenuOpen, setMediaMenuOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaMenuRef = useRef<HTMLDivElement | null>(null);
+  const modeAInviteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modeBInviteBtnRef = useRef<HTMLButtonElement | null>(null);
   const cardNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const lastVoiceEntriesRef = useRef<StageMemberEntry[]>([]);
@@ -209,6 +214,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     } else {
       setVoiceSetupOpen(false);
     }
+    setInviteOpen(false);
   }, [voiceJoined]);
 
   const syncConnected = status.state === "connected";
@@ -878,14 +884,36 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     disabled={!voiceEnabled || voiceJoining}
                     onClick={() => {
                       setMediaMenuOpen(false);
+                      setInviteOpen(false);
                       void handleJoinOrLeaveVoice(false, false);
                     }}
-                    className="ep-glass-btn-media ep-press h-10 px-5 rounded-full inline-flex items-center gap-2 text-[13px] font-medium text-primary hover:text-white disabled:opacity-45 cursor-pointer"
+                    className="ep-glass-btn-white ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-white disabled:opacity-45 cursor-pointer"
                   >
-                    <AppMicIcon size={15} />
-                    <span>{voiceJoining ? "Joining…" : "Join Voice"}</span>
+                    <AppMicIcon size={14} />
+                    <span>{voiceJoining ? "Joining…" : "Voice"}</span>
                   </button>
                 </GlassHoverTip>
+
+                {roomCode.trim() && (
+                  <GlassHoverTip label="Invite people you watched with before" placement="top">
+                    <button
+                      ref={modeAInviteBtnRef}
+                      type="button"
+                      onClick={() => {
+                        setMediaMenuOpen(false);
+                        setInviteOpen((cur) => !cur);
+                      }}
+                      aria-label="Invite recent watchers"
+                      aria-expanded={inviteOpen}
+                      className={`ep-glass-btn-media ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer ${
+                        inviteOpen ? "bg-white/15 text-white" : "text-primary hover:text-white"
+                      }`}
+                    >
+                      <AppInviteFriendsIcon size={14} />
+                      <span>Invite</span>
+                    </button>
+                  </GlassHoverTip>
+                )}
               </div>
             </div>
           </div>
@@ -1327,6 +1355,25 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
             {/* Unread Chat Toggle & Settings */}
             <div className="flex items-center gap-1.5">
+              {roomCode.trim() && (
+                <GlassHoverTip label="Invite Friends" placement="top">
+                  <button
+                    ref={modeBInviteBtnRef}
+                    type="button"
+                    onClick={() => {
+                      setVoiceSetupOpen(false);
+                      setInviteOpen((cur) => !cur);
+                    }}
+                    aria-label="Invite recent watchers"
+                    aria-expanded={inviteOpen}
+                    className={`ep-bar-icon-btn ep-press h-8 w-8 rounded-full flex items-center justify-center cursor-pointer ${
+                      inviteOpen ? "bg-white/[0.12] text-white" : "text-white/85 hover:text-white"
+                    }`}
+                  >
+                    <AppInviteFriendsIcon size={15} />
+                  </button>
+                </GlassHoverTip>
+              )}
               <GlassHoverTip
                 label={
                   chatOpen
@@ -1383,6 +1430,15 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             </div>
           </div>
         </div>
+      )}
+
+      {roomCode.trim() && (
+        <InviteFriendsPopover
+          open={inviteOpen && !exiting}
+          anchorRef={inVoiceStage ? modeBInviteBtnRef : modeAInviteBtnRef}
+          placement="top-end"
+          onClose={() => setInviteOpen(false)}
+        />
       )}
 
       {/* Member Action Profile Card Portal */}

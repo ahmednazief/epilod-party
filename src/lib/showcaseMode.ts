@@ -1,9 +1,11 @@
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore } from "../store/useChatStore";
+import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { enqueueReactionBurst } from "../store/useReactionStore";
 import { useRatingStore } from "../store/useRatingStore";
+import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { seedOfficialRatingsCache } from "./officialRatings";
 import { buildRatingKey } from "./ratings";
 import { useSubtitleStore } from "../store/useSubtitleStore";
@@ -526,7 +528,11 @@ export function initShowcaseMode(): void {
   if (scene === "voice") {
     const mixParam = new URLSearchParams(window.location.search).get("mix");
     const isMixed = mixParam === "1";
-    const isVoiceEmpty = mixParam === "0";
+    const isIdleStage = mixParam === "idle";
+    const isVoiceEmpty = mixParam === "0" || isIdleStage;
+    if (isIdleStage) {
+      usePlayerStore.setState({ loaded: false });
+    }
     useChatStore.getState().setChatOpen(true);
     useVoiceStore.setState({
       voiceEnabled: true,
@@ -629,4 +635,202 @@ export function initShowcaseMode(): void {
     if (reactionIntervalId !== null) window.clearInterval(reactionIntervalId);
     reactionIntervalId = window.setInterval(fire, 1800);
   }
+}
+
+export function applyFriendsShowcaseIfRequested(): boolean {
+  if (!import.meta.env.DEV || typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get("showcase");
+  if (
+    mode !== "friends" &&
+    mode !== "friends-chat" &&
+    mode !== "friends-peek" &&
+    mode !== "friends-invite"
+  ) {
+    return false;
+  }
+
+  const now = Date.now();
+  const minaId = "w_a1b2c3d4e5f6a7b8c9d0e1f2";
+  const omarId = "w_b2c3d4e5f6a7b8c9d0e1f2a3";
+  const noorId = "w_c3d4e5f6a7b8c9d0e1f2a3b4";
+  const salmaId = "w_d4e5f6a7b8c9d0e1f2a3b4c5";
+  const tariqId = "w_e5f6a7b8c9d0e1f2a3b4c5d6";
+
+  useAppStore.setState({
+    username: "Ahmed",
+    avatarId: "leo",
+  });
+
+  useFriendsStore.setState({
+    myHandle: "Ahmed#4821",
+    drawerOpen: mode !== "friends-peek" && mode !== "friends-invite",
+    activeChatPeerId: mode === "friends-chat" ? minaId : null,
+    firstUnreadMsgIdByPeer: mode === "friends-chat" ? { [minaId]: "demo-dm-3" } : {},
+    activeDmPeek:
+      mode === "friends-peek"
+        ? {
+            id: "demo-peek-1",
+            kind: "dm",
+            fromWatcherId: minaId,
+            fromUsername: "Mina",
+            fromAvatarId: "maya",
+            preview: "Starting Severance S02E01 in 2 mins! Ready?",
+            createdAt: now,
+          }
+        : null,
+    friends: [
+      {
+        watcherId: minaId,
+        username: "Mina",
+        avatarId: "maya",
+        online: true,
+        inRoom: true,
+        mediaLabel: "Severance · S02E01",
+        lastSeenAt: now - 10_000,
+        unreadCount: 2,
+        lastMessagePreview: "Watch Party · Severance · S02E01",
+        lastMessageAt: now - 40_000,
+        peerReadUpToTs: now - 15_000,
+        typingAt: null,
+      },
+      {
+        watcherId: omarId,
+        username: "Omar",
+        avatarId: "omar",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: now - 30_000,
+        unreadCount: 1,
+        lastMessagePreview: "Are we watching Dune tonight?",
+        lastMessageAt: now - 180_000,
+        peerReadUpToTs: now - 200_000,
+        typingAt: null,
+      },
+      {
+        watcherId: noorId,
+        username: "Noor",
+        avatarId: "luna",
+        online: false,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: now - 3_500_000,
+        unreadCount: 0,
+        lastMessagePreview: "See you tomorrow!",
+        lastMessageAt: now - 3_600_000,
+        peerReadUpToTs: now - 3_500_000,
+        typingAt: null,
+      },
+    ],
+    incomingRequests: [
+      {
+        fromWatcherId: salmaId,
+        fromUsername: "Salma",
+        fromAvatarId: "nova",
+        sentAt: now - 120_000,
+      },
+    ],
+    threadsByPeer: {
+      [minaId]: {
+        loaded: true,
+        hasMore: false,
+        loadingMore: false,
+        messages: [
+          {
+            id: "demo-dm-1",
+            sender: "Mina",
+            avatarId: "maya",
+            text: "Hey Ahmed! Ready for episode 1?",
+            isSelf: false,
+            timestampMs: now - 360_000,
+            reactions: {},
+            kind: "text",
+          },
+          {
+            id: "demo-dm-1b",
+            sender: "Mina",
+            avatarId: "maya",
+            text: "Starting in a minute if you are free",
+            isSelf: false,
+            timestampMs: now - 330_000,
+            reactions: {},
+            kind: "text",
+          },
+          {
+            id: "demo-dm-2",
+            sender: "Ahmed",
+            avatarId: "leo",
+            text: "Give me 2 mins, grabbing popcorn",
+            isSelf: true,
+            timestampMs: now - 210_000,
+            editedAtMs: now - 190_000,
+            reactions: { "❤️": ["Mina"] },
+            kind: "text",
+            delivery: "read",
+          },
+          {
+            id: "demo-dm-3",
+            sender: "Mina",
+            avatarId: "maya",
+            text: "Join me in Watch Party Room 482915 — Severance · S02E01",
+            isSelf: false,
+            timestampMs: now - 90_000,
+            reactions: {},
+            kind: "partyInvite",
+            invite: {
+              roomName: "482915",
+              roomNickname: "Severance Night",
+              literalRoom: false,
+              mediaTitle: "Severance · S02E01",
+            },
+          },
+          {
+            id: "demo-dm-4",
+            sender: "Ahmed",
+            avatarId: "leo",
+            text: "Joining right now!",
+            isSelf: true,
+            timestampMs: now - 40_000,
+            reactions: {},
+            kind: "text",
+            delivery: "read",
+          },
+        ],
+      },
+    },
+  });
+
+  useRecentWatchersStore.setState({
+    incomingInvites:
+      mode === "friends-invite"
+        ? [
+            {
+              inviteId: "demo-invite-1",
+              fromWatcherId: minaId,
+              fromUsername: "Mina",
+              fromAvatarId: "maya",
+              roomName: "482915",
+              roomNickname: "Severance Night",
+              literalRoom: false,
+              mediaTitle: "Severance · S02E01",
+              sentAt: now,
+              receivedAt: now,
+              expiresAt: now + 30_000,
+            },
+          ]
+        : [],
+    watchers: [
+      {
+        watcherId: tariqId,
+        inviteCap: "11223344556677889900aabbccddeeff",
+        username: "Tariq",
+        avatarId: "kai",
+        lastSeenAt: now - 600_000,
+        lastRoomCode: "482915",
+      },
+    ],
+  });
+
+  return true;
 }

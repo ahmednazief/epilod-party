@@ -1,5 +1,5 @@
 import { consumePendingDeepLink, onDeepLinkInvite, type DeepLinkInvite } from "./inviteLinks";
-import { dpapiUnprotectSecret } from "./localLibrary";
+import { dpapiUnprotectSecret, probePinnedRooms } from "./localLibrary";
 import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
 import {
@@ -70,6 +70,40 @@ export async function resolveSavedRoomPassword(room: RecentRoomEntry): Promise<s
   } catch {
     return null;
   }
+}
+
+export async function verifyRoomExistsBeforeJoin(
+  roomName: string,
+  serverHost: string,
+  literalRoom: boolean,
+): Promise<{ exists: boolean; errorMessage?: string }> {
+  const cleanRoom = roomName.trim();
+  if (literalRoom || !/^\d{6}$/.test(cleanRoom)) {
+    return { exists: true };
+  }
+  const cleanHost = normalizeRecentServerHost(serverHost || CLOUD_ENDPOINT);
+  const id = buildRecentRoomId(cleanRoom, cleanHost, false);
+  try {
+    const results = await probePinnedRooms([
+      {
+        id,
+        serverHost: cleanHost,
+        roomName: cleanRoom,
+        literalRoom: false,
+      },
+    ]);
+    const hit = results.find((r) => r.id === id) ?? results[0];
+    if (hit && hit.ok && hit.onlineCount === 0) {
+      const formatted = `${cleanRoom.slice(0, 3)} ${cleanRoom.slice(3, 6)}`;
+      return {
+        exists: false,
+        errorMessage: `No active room found for ${formatted}. Ask your friend to create it first, or create a new room.`,
+      };
+    }
+  } catch {
+    // If probe fails (offline/rate limit), let normal connection surface network errors
+  }
+  return { exists: true };
 }
 
 export async function applyDeepLinkInvite(

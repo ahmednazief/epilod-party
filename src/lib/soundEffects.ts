@@ -24,6 +24,16 @@ export type SoundCue =
   | "resyncSnap"
   | "ratingSubmitted"
   | "episodeChanged"
+  | "inviteReceived"
+  | "inviteSent"
+  | "inviteAccepted"
+  | "dmReceived"
+  | "dmSent"
+  | "knockReceived"
+  | "friendAccepted"
+  | "friendRequest"
+  | "friendRequestSent"
+  | "friendDeclined"
   | "errorTone";
 
 export interface PlaySoundOptions {
@@ -551,6 +561,252 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
         delayMs: 30,
         durationMs: 100,
         gain: 0.034,
+      },
+    ],
+  },
+  // Warm crystalline invitation doorbell (F#4 -> A4 -> D5)
+  inviteReceived: {
+    cutoffHz: 1580,
+    ambienceWet: 0.24,
+    notes: [
+      {
+        startFreqHz: 349.23,
+        freqHz: 369.99,
+        harmonicFreqHz: 739.99,
+        harmonicRatio: 0.14,
+        pan: -0.14,
+        delayMs: 0,
+        durationMs: 115,
+        gain: 0.044,
+      },
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        detuneCents: 5,
+        pan: 0.08,
+        delayMs: 65,
+        durationMs: 135,
+        gain: 0.046,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 1174.66,
+        harmonicRatio: 0.16,
+        detuneCents: 6,
+        pan: 0.16,
+        delayMs: 130,
+        durationMs: 250,
+        gain: 0.048,
+      },
+    ],
+  },
+  // Breezy upward confirmation chirp when an invite lands (E4 -> B4)
+  inviteSent: {
+    cutoffHz: 1460,
+    ambienceWet: 0.16,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        transientHz: 1200,
+        transientGain: 0.014,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 65,
+        gain: 0.034,
+      },
+      {
+        startFreqHz: 466.16,
+        freqHz: 493.88,
+        harmonicFreqHz: 987.77,
+        harmonicRatio: 0.12,
+        pan: 0.12,
+        delayMs: 36,
+        durationMs: 135,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Warm ascending glass confirmation when accepting a party invite (D4 -> A4 -> D5)
+  inviteAccepted: {
+    cutoffHz: 1440,
+    ambienceWet: 0.2,
+    notes: [
+      { freqHz: 293.66, pan: -0.1, delayMs: 0, durationMs: 75, gain: 0.026 },
+      { freqHz: 440.0, pan: 0.04, delayMs: 42, durationMs: 95, gain: 0.03 },
+      {
+        freqHz: 587.33,
+        harmonicFreqHz: 1174.66,
+        harmonicRatio: 0.1,
+        pan: 0.12,
+        delayMs: 88,
+        durationMs: 155,
+        gain: 0.032,
+      },
+    ],
+  },
+  // Gentle glass marimba double-tap for incoming Direct Messages (G4 -> D5)
+  dmReceived: {
+    cutoffHz: 1420,
+    ambienceWet: 0.18,
+    notes: [
+      {
+        startFreqHz: 370.0,
+        freqHz: 392.0,
+        transientHz: 1120,
+        transientGain: 0.012,
+        pan: -0.1,
+        delayMs: 0,
+        durationMs: 90,
+        gain: 0.036,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 1174.66,
+        harmonicRatio: 0.12,
+        pan: 0.1,
+        delayMs: 55,
+        durationMs: 155,
+        gain: 0.04,
+      },
+    ],
+  },
+  // Tactile airy glass click for outgoing DMs & Quick-Reply (C5)
+  dmSent: {
+    cutoffHz: 1180,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 523.25,
+        pan: 0.06,
+        delayMs: 0,
+        durationMs: 48,
+        gain: 0.022,
+      },
+    ],
+  },
+  // Warm double wooden-crystal knock for Ask to Join (D4 -> A4)
+  knockReceived: {
+    cutoffHz: 980,
+    ambienceWet: 0.16,
+    notes: [
+      {
+        freqHz: 293.66,
+        transientHz: 880,
+        transientGain: 0.016,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 65,
+        gain: 0.036,
+      },
+      {
+        freqHz: 440.0,
+        transientHz: 960,
+        transientGain: 0.018,
+        pan: 0.08,
+        delayMs: 82,
+        durationMs: 85,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Bright ascending crystal chord when a friend request is accepted (C4 -> E4 -> G4 -> B4)
+  friendAccepted: {
+    cutoffHz: 1520,
+    ambienceWet: 0.2,
+    notes: [
+      { freqHz: 261.63, pan: -0.14, delayMs: 0, durationMs: 80, gain: 0.032 },
+      { freqHz: 329.63, pan: -0.05, delayMs: 45, durationMs: 95, gain: 0.034 },
+      { freqHz: 392.0, pan: 0.06, delayMs: 90, durationMs: 110, gain: 0.036 },
+      {
+        freqHz: 493.88,
+        harmonicFreqHz: 987.77,
+        harmonicRatio: 0.12,
+        pan: 0.14,
+        delayMs: 135,
+        durationMs: 175,
+        gain: 0.036,
+      },
+    ],
+  },
+  // Warm triple harmonic bell for new Friend Requests (E4 -> G#4 -> B4)
+  friendRequest: {
+    cutoffHz: 1520,
+    ambienceWet: 0.22,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        pan: -0.14,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.038,
+      },
+      {
+        startFreqHz: 392.0,
+        freqHz: 415.3,
+        pan: 0.05,
+        delayMs: 55,
+        durationMs: 120,
+        gain: 0.04,
+      },
+      {
+        startFreqHz: 466.16,
+        freqHz: 493.88,
+        harmonicFreqHz: 987.77,
+        harmonicRatio: 0.14,
+        pan: 0.14,
+        delayMs: 110,
+        durationMs: 195,
+        gain: 0.042,
+      },
+    ],
+  },
+  // Gentle airy shimmer when sending a Friend Request (E4 -> B4)
+  friendRequestSent: {
+    cutoffHz: 1320,
+    ambienceWet: 0.16,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 70,
+        gain: 0.026,
+      },
+      {
+        startFreqHz: 466.16,
+        freqHz: 493.88,
+        harmonicFreqHz: 987.77,
+        harmonicRatio: 0.1,
+        pan: 0.1,
+        delayMs: 42,
+        durationMs: 135,
+        gain: 0.03,
+      },
+    ],
+  },
+  // Soft muted downward glass tap when declining or dismissing a request (G4 -> D4)
+  friendDeclined: {
+    cutoffHz: 920,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        freqHz: 392.0,
+        pan: 0.06,
+        delayMs: 0,
+        durationMs: 48,
+        gain: 0.02,
+      },
+      {
+        freqHz: 293.66,
+        pan: -0.06,
+        delayMs: 34,
+        durationMs: 72,
+        gain: 0.018,
       },
     ],
   },

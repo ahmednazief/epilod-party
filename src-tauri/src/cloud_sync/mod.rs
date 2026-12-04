@@ -60,7 +60,7 @@ const SEEK_SCRUB_DEBOUNCE: Duration = Duration::from_millis(180);
 static SHARED_TLS_CONNECTOR: LazyLock<Option<TlsConnector>> =
     LazyLock::new(|| NativeTlsConnector::new().ok().map(TlsConnector::from));
 
-fn shared_tls_connector() -> Option<TlsConnector> {
+pub(crate) fn shared_tls_connector() -> Option<TlsConnector> {
     SHARED_TLS_CONNECTOR.clone()
 }
 
@@ -136,7 +136,7 @@ impl CloudOutbox {
     }
 }
 
-fn parse_endpoint_host_port(endpoint: &str) -> Option<(bool, String, u16)> {
+pub(crate) fn parse_endpoint_host_port(endpoint: &str) -> Option<(bool, String, u16)> {
     let trimmed = endpoint.trim();
     let lower = trimmed.to_ascii_lowercase();
     let (is_tls, rest) = if lower.starts_with("wss://") {
@@ -271,7 +271,7 @@ fn is_internal_wire_chat_payload(text: &str) -> bool {
         || t.starts_with("~EPC:")
 }
 
-async fn connect_ws_nodelay(
+pub(crate) async fn connect_ws_nodelay(
     ws_url: &str,
     ws_config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, CloudSessionExit> {
@@ -420,7 +420,7 @@ fn emit_cloud_participants(
     let _ = app.emit("sync://participants", list);
 }
 
-enum CloudSessionExit {
+pub(crate) enum CloudSessionExit {
     Clean,
     RoomFull,
     RoomOccupiedCollision,
@@ -811,6 +811,7 @@ async fn run_single_cloud_session(
         .lock()
         .ok()
         .and_then(|g| g.as_ref().map(to_wire_file));
+    let initial_file_is_none = initial_file.is_none();
     let initial_ready = local_ready.lock().ok().map(|g| *g).unwrap_or(false);
     let trimmed_pw = password.map(str::trim).filter(|p| !p.is_empty());
     let password_hash = trimmed_pw.map(|p| hash_room_password(wire_room, p));
@@ -844,6 +845,8 @@ async fn run_single_cloud_session(
             };
         }
     }
+    let mut last_sent_file_none = initial_file_is_none;
+    let mut last_sent_ready: Option<(bool, bool)> = Some((initial_ready, false));
     // Always send an initial clock-sync Ping right after Hello so ClockSyncEstimator
     // calibrates rapidly even against workers that do not echo clientMs/recvMs in Welcome.
     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
@@ -956,8 +959,12 @@ async fn run_single_cloud_session(
             _ = remote_seek_sleep => {
                 pending_remote_deadline = None;
                 if let Some(st) = pending_remote_state.take() {
+                    let has_local_file = local_file.lock().ok().is_some_and(|g| g.is_some());
                     let in_align_mode = align_mode.lock().ok().map(|g| *g).unwrap_or(false);
-                    if !is_scrubbing && !in_align_mode && !mpv.is_loading_media()
+                    if has_local_file
+                        && !is_scrubbing
+                        && !in_align_mode
+                        && !mpv.is_loading_media()
                         && apply_remote_playback_state(
                             app,
                             mpv,
@@ -1024,6 +1031,9 @@ async fn run_single_cloud_session(
                     scrubbing_started_at = None;
                 }
                 if is_scrubbing || mpv.is_loading_media() || mpv.is_seeking() {
+                    continue;
+                }
+                if local_file.lock().ok().is_none_or(|g| g.is_none()) {
                     continue;
                 }
                 if align_mode.lock().ok().map(|g| *g).unwrap_or(false) {
@@ -1624,14 +1634,20 @@ async fn run_single_cloud_session(
                                 // T2.1: Drain any queued offline commands in order: file -> ready -> chats -> playback.
                                 if !outbox.is_empty() {
                                     if let Some(meta_opt) = outbox.file.take() {
-                                        let wire = meta_opt.as_ref().map(to_wire_file);
-                                        if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
-                                            let _ = ws_tx.send(frame).await;
+                                        if !(meta_opt.is_none() && last_sent_file_none) {
+                                            let wire = meta_opt.as_ref().map(to_wire_file);
+                                            if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
+                                                let _ = ws_tx.send(frame).await;
+                                            }
+                                            last_sent_file_none = meta_opt.is_none();
                                         }
                                     }
                                     if let Some((is_ready, manual)) = outbox.ready.take() {
-                                        if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
-                                            let _ = ws_tx.send(frame).await;
+                                        if last_sent_ready != Some((is_ready, manual)) {
+                                            if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
+                                                let _ = ws_tx.send(frame).await;
+                                            }
+                                            last_sent_ready = Some((is_ready, manual));
                                         }
                                     }
                                     // Route queued chats/reactions through P2P (ordered after UpdateParticipants
@@ -1841,8 +1857,10 @@ async fn run_single_cloud_session(
                                             );
                                         }
                                     }
-                                    if (!is_scrubbing && !in_align_mode && !mpv.is_loading_media())
-                                        || forced_snap
+                                    let has_local_file = local_file.lock().ok().is_some_and(|g| g.is_some());
+                                    if has_local_file
+                                        && ((!is_scrubbing && !in_align_mode && !mpv.is_loading_media())
+                                            || forced_snap)
                                     {
                                         let coalesce_remote_seek = do_seek
                                             && !is_self
@@ -1970,6 +1988,30 @@ async fn run_single_cloud_session(
                                                 "avatarId": av,
                                             }),
                                         );
+                                    }
+                                } else if let Some(rest) = payload.strip_prefix("~EP2:WT:") {
+                                    if !sender.eq_ignore_ascii_case(&active_username) {
+                                        let mut parts = rest.splitn(3, ':');
+                                        let wid = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+                                        let cap = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+                                        let raw_av = parts.next().unwrap_or("").trim();
+                                        let valid_wid = wid.len() == 26
+                                            && wid.starts_with("w_")
+                                            && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+                                        let valid_cap = cap.len() == 32
+                                            && cap.bytes().all(|b| b.is_ascii_hexdigit());
+                                        if valid_wid && valid_cap {
+                                            let clean_av = epilod_core::p2p::sanitize_avatar_id(raw_av);
+                                            let _ = app.emit(
+                                                "sync://peer-watcher",
+                                                serde_json::json!({
+                                                    "username": sender,
+                                                    "watcherId": wid,
+                                                    "inviteCap": cap,
+                                                    "avatarId": clean_av,
+                                                }),
+                                            );
+                                        }
                                     }
                                 } else {
                                     p2p.try_send(P2pControlCmd::RemoteBeacon {
@@ -2233,14 +2275,17 @@ async fn run_single_cloud_session(
                 }
                 match cmd {
                     SyncCommand::SetFile(meta) => {
-                        let wire = meta.as_ref().map(to_wire_file);
-                        if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
-                            if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
-                                break CloudSessionExit::Error {
-                                    message,
-                                    was_connected,
-                                };
+                        if !(meta.is_none() && last_sent_file_none) {
+                            let wire = meta.as_ref().map(to_wire_file);
+                            if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
+                                if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
+                                    break CloudSessionExit::Error {
+                                        message,
+                                        was_connected,
+                                    };
+                                }
                             }
+                            last_sent_file_none = meta.is_none();
                         }
                         emit_cloud_participants(app, &last_participants, local_file);
                         p2p.try_send(P2pControlCmd::UpdateLocalMedia(build_p2p_local_media(
@@ -2294,13 +2339,16 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::SetReady { is_ready, manual } => {
-                        if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
-                            if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
-                                break CloudSessionExit::Error {
-                                    message,
-                                    was_connected,
-                                };
+                        if last_sent_ready != Some((is_ready, manual)) {
+                            if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
+                                if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
+                                    break CloudSessionExit::Error {
+                                        message,
+                                        was_connected,
+                                    };
+                                }
                             }
+                            last_sent_ready = Some((is_ready, manual));
                         }
                     }
                     SyncCommand::UserPlay(local_pos) => {
@@ -2393,6 +2441,7 @@ async fn run_single_cloud_session(
                                     was_connected,
                                 };
                             }
+                            last_sent_ready = Some((true, true));
                         }
                     }
                     SyncCommand::UserPause(local_pos) => {
@@ -2536,14 +2585,20 @@ async fn run_single_cloud_session(
                             outbox.push(SyncCommand::ResetForNewFile);
                             continue;
                         }
-                        if let Some(frame) = send_msg(&CloudClientMsg::File { file: None }) {
-                            let _ = ws_tx.send(frame).await;
+                        if !last_sent_file_none {
+                            if let Some(frame) = send_msg(&CloudClientMsg::File { file: None }) {
+                                let _ = ws_tx.send(frame).await;
+                            }
+                            last_sent_file_none = true;
                         }
-                        if let Some(frame) = send_msg(&CloudClientMsg::Ready {
-                            is_ready: false,
-                            manual: false,
-                        }) {
-                            let _ = ws_tx.send(frame).await;
+                        if last_sent_ready != Some((false, false)) {
+                            if let Some(frame) = send_msg(&CloudClientMsg::Ready {
+                                is_ready: false,
+                                manual: false,
+                            }) {
+                                let _ = ws_tx.send(frame).await;
+                            }
+                            last_sent_ready = Some((false, false));
                         }
                     }
                     SyncCommand::ForceResync => {
@@ -2867,6 +2922,16 @@ async fn run_single_cloud_session(
                             if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
                                 let _ = ws_tx.send(frame).await;
                             }
+                        }
+                    }
+                    SyncCommand::SendWatcherCard {
+                        watcher_id,
+                        invite_cap,
+                        avatar_id,
+                    } => {
+                        let payload = format!("~EP2:WT:{watcher_id}:{invite_cap}:{avatar_id}");
+                        if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
+                            let _ = ws_tx.send(frame).await;
                         }
                     }
                     SyncCommand::SetChatImageMode { mode } => {

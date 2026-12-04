@@ -458,3 +458,34 @@ test("resolveEpisodeLoadSyncPlan never resets room to 0:00 when joining with 720
   assert.equal(firstJoinBeforeDuration.shouldResetRoomToZero, false);
   assert.equal(firstJoinBeforeDuration.shouldSendPauseToRoom, false);
 });
+
+test("resolveEpisodeLoadSyncPlan resets room to 0:00 when switching from a series episode to a movie", async () => {
+  const { autoNext } = await loadBundle();
+
+  for (const hadPreviousFile of [false, true]) {
+    const plan = autoNext.resolveEpisodeLoadSyncPlan({
+      roomCode: "123456",
+      syncConnected: true,
+      syncReconnectingOrError: false,
+      lockedForLocalUser: false,
+      participants: [
+        peer({
+          username: "Peer",
+          fileName: "Show.S01E01.mkv",
+          fileDuration: 2600,
+          position: 2540,
+          isReady: true,
+        }),
+      ],
+      localUsername: "Host",
+      targetFileName: "Inception.2010.mkv",
+      targetDurationSecs: 8880,
+      hadPreviousFile,
+      trigger: "manual",
+      wasPlayingBeforeLoad: false,
+    });
+    assert.equal(plan.compatiblePeerCount, 0);
+    assert.equal(plan.shouldResetRoomToZero, true);
+    assert.equal(plan.shouldSendPauseToRoom, true);
+  }
+});

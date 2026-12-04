@@ -1,7 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { HomeScreen } from "./components/HomeScreen";
+import { FriendsHomeDock } from "./components/FriendsDrawer";
+import { DirectMessagePeekToast } from "./components/ui/DirectMessagePeekToast";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
+import { PartyInviteToast } from "./components/ui/PartyInviteToast";
 import { AppLiquidGlassDefs } from "./components/ui/AppIcons";
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -32,11 +35,24 @@ import { bootstrapUserdataStorage, scheduleUserdataSync } from "./lib/dataBackup
 import { enqueueMpvLifecycle, mpvStop, setAllowNetworkShares } from "./lib/mpv";
 import { subscribeOpenFile } from "./lib/openFile";
 import { subscribeAppDeepLinks } from "./lib/roomJoinHelper";
+import {
+  initWatcherIdentity,
+  onPresenceEvent,
+  onPresenceInvite,
+  onPresenceReady,
+  onPresenceStatus,
+  onPresenceToastClicked,
+  presenceConfigure,
+  resolvePresenceEndpoint,
+} from "./lib/presence";
 import { isTextEntryElement } from "./lib/shortcuts";
+import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { useAppStore } from "./store/useAppStore";
+import { useFriendsStore } from "./store/useFriendsStore";
 import { usePlayerStore } from "./store/usePlayerStore";
 import { useRatingStore } from "./store/useRatingStore";
 import { useRecentRoomsStore } from "./store/useRecentRoomsStore";
+import { useRecentWatchersStore } from "./store/useRecentWatchersStore";
 import { useResumeStore } from "./store/useResumeStore";
 import { useSeriesProgressStore } from "./store/useSeriesProgressStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
@@ -45,6 +61,13 @@ const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
 
 export function App() {
   const screen = useAppStore((s) => s.screen);
+  const roomCode = useAppStore((s) => s.roomCode);
+  const serverEndpoint = useAppStore((s) => s.serverEndpoint);
+  const username = useAppStore((s) => s.username);
+  const avatarId = useAppStore((s) => s.avatarId);
+  const selectedFileName = useAppStore((s) => s.selectedFileName);
+  const invitesMuted = useRecentWatchersStore((s) => s.invitesMuted);
+  const dmMuted = useFriendsStore((s) => s.dmMuted);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const closeSettings = useAppStore((s) => s.closeSettings);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
@@ -129,6 +152,12 @@ export function App() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startUpdateDownload = useUpdaterStore((s) => s.startDownload);
   const markAutoDownloadAttempted = useUpdaterStore((s) => s.markAutoDownloadAttempted);
+
+  useEffect(() => {
+    if (import.meta.env.DEV) {
+      applyFriendsShowcaseIfRequested();
+    }
+  }, []);
 
   useEffect(() => {
     void bootstrapUserdataStorage(useUpdaterStore.getState().status?.currentVersion ?? "0.1.5");
@@ -243,6 +272,143 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const [presenceListenersReady, setPresenceListenersReady] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    let unsubInvite: (() => void) | null = null;
+    let unsubToastClick: (() => void) | null = null;
+    let unsubReady: (() => void) | null = null;
+    let unsubEvent: (() => void) | null = null;
+    let unsubStatus: (() => void) | null = null;
+    void Promise.all([
+      onPresenceInvite((inv) => {
+        if (active) {
+          useRecentWatchersStore.getState().enqueueIncomingInvite(inv);
+        }
+      }),
+      onPresenceToastClicked((toastId) => {
+        if (!active) return;
+        if (toastId.startsWith("dm:")) {
+          useFriendsStore.getState().openDrawer(toastId.slice(3));
+        } else if (toastId.startsWith("freq:")) {
+          useFriendsStore.getState().openDrawer(null);
+        } else {
+          void useRecentWatchersStore.getState().acceptInvite(toastId);
+        }
+      }),
+      onPresenceReady((payload) => {
+        if (active) {
+          useFriendsStore.getState().handlePresenceReady(payload);
+        }
+      }),
+      onPresenceEvent((evt) => {
+        if (active) {
+          useFriendsStore.getState().handlePresenceEvent(evt);
+        }
+      }),
+      onPresenceStatus((st) => {
+        if (active) {
+          useFriendsStore.getState().setPresenceConnectionState(st);
+        }
+      }),
+    ]).then(([u1, u2, u3, u4, u5]) => {
+      if (!active) {
+        u1();
+        u2();
+        u3();
+        u4();
+        u5();
+        return;
+      }
+      unsubInvite = u1;
+      unsubToastClick = u2;
+      unsubReady = u3;
+      unsubEvent = u4;
+      unsubStatus = u5;
+      setPresenceListenersReady(true);
+    });
+    return () => {
+      active = false;
+      setPresenceListenersReady(false);
+      unsubInvite?.();
+      unsubToastClick?.();
+      unsubReady?.();
+      unsubEvent?.();
+      unsubStatus?.();
+    };
+  }, []);
+
+  const mediaLabel =
+    screen === "room" && selectedFileName
+      ? selectedFileName.replace(/\.[^.]+$/, "").trim().slice(0, 80)
+      : "";
+  const presenceEndpoint = resolvePresenceEndpoint(serverEndpoint);
+
+  const [debouncedProfile, setDebouncedProfile] = useState(() => ({
+    username,
+    avatarId,
+    mediaLabel,
+  }));
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedProfile({ username, avatarId, mediaLabel });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [username, avatarId, mediaLabel]);
+
+  const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
+  const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF") {
+        e.preventDefault();
+        toggleFriendsDrawer();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleFriendsDrawer]);
+
+  useEffect(() => {
+    if (!isDesktop() || !presenceListenersReady) return;
+    let active = true;
+    void initWatcherIdentity()
+      .then((identity) => {
+        if (!active || !identity.secret) return;
+        return presenceConfigure({
+          endpoint: presenceEndpoint,
+          watcherId: identity.watcherId,
+          secret: identity.secret,
+          cap: identity.inviteCap,
+          friendTag: identity.friendTag,
+          username: debouncedProfile.username,
+          avatarId: debouncedProfile.avatarId,
+          inRoom: presencePrivacy === "public" && screen === "room" && Boolean(roomCode),
+          invisible: presencePrivacy === "invisible",
+          mediaLabel: presencePrivacy === "public" ? debouncedProfile.mediaLabel : "",
+          muted: invitesMuted,
+          dmMuted,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [
+    presenceListenersReady,
+    presenceEndpoint,
+    screen,
+    roomCode,
+    debouncedProfile,
+    invitesMuted,
+    dmMuted,
+    presencePrivacy,
+  ]);
+
   if (screen === "room") {
     return (
       <div
@@ -255,20 +421,27 @@ export function App() {
         <Suspense fallback={<div className="h-full w-full bg-canvas" />}>
           <WatchRoom />
         </Suspense>
+        <PartyInviteToast />
+        <DirectMessagePeekToast />
       </div>
     );
   }
 
   return (
     <div
-      className="h-full w-full"
+      className="h-full w-full flex overflow-hidden"
       onContextMenu={(e) => {
         if (!isTextEntryElement(e.target)) e.preventDefault();
       }}
     >
       <AppLiquidGlassDefs />
-      <HomeScreen />
-      <NotificationStrip belowTitleBar />
+      <div className="flex-1 min-w-0 h-full relative">
+        <HomeScreen />
+        <NotificationStrip belowTitleBar />
+      </div>
+      <FriendsHomeDock />
+      <PartyInviteToast />
+      <DirectMessagePeekToast />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal open={settingsOpen} onClose={closeSettings} />

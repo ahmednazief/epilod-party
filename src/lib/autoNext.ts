@@ -22,6 +22,7 @@ const RECENT_EPISODE_GUARD_MS = 6000;
 const LOCAL_SWITCH_GRACE_MS = 2500;
 const FOLLOW_BURST_WINDOW_MS = 6000;
 const FOLLOW_BURST_LIMIT = 3;
+const HASHED_FILENAME_RE = /^[a-f0-9]{12}$/i;
 
 export interface AutoNextEofCheckInput {
   autoPlayNext: boolean;
@@ -103,7 +104,7 @@ export function peerMatchesTargetEpisode(
     return true;
   }
 
-  if (/^[a-f0-9]{12}$/i.test(peerBase) && hashFilenameForMatch(baseTarget) === peerBase) {
+  if (HASHED_FILENAME_RE.test(peerBase) && hashFilenameForMatch(baseTarget) === peerBase) {
     return true;
   }
 
@@ -130,8 +131,15 @@ function hasExplicitEpisodeConflict(
   const rawPeer = peerFileName?.trim();
   const baseTarget = getFileDisplayName(targetFileName).trim();
   if (!rawPeer || !baseTarget) return false;
-  const peerEp = parseEpisodeCode(getFileDisplayName(rawPeer));
+  const peerBase = getFileDisplayName(rawPeer).trim();
+  if (HASHED_FILENAME_RE.test(peerBase) || HASHED_FILENAME_RE.test(baseTarget)) {
+    return false;
+  }
+  const peerEp = parseEpisodeCode(peerBase);
   const targetEp = parseEpisodeCode(baseTarget);
+  if ((peerEp !== null) !== (targetEp !== null)) {
+    return true;
+  }
   if (!peerEp || !targetEp) return false;
   const seasonConflict =
     peerEp.season !== null && targetEp.season !== null && peerEp.season !== targetEp.season;

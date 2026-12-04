@@ -1854,20 +1854,20 @@ export function RoomCodeCopyIcon({
           </linearGradient>
         </defs>
         <rect
-          x="4"
-          y="4"
-          width="16"
-          height="16"
+          x="4.25"
+          y="4.25"
+          width="15.5"
+          height="15.5"
           rx="5"
           fill={`url(#${gradId})`}
-          fillOpacity="0.24"
+          fillOpacity="0.22"
           stroke={`url(#${gradId})`}
-          strokeWidth="1.65"
+          strokeWidth="1.6"
         />
         <path
-          d="M8.5 12.4L10.9 14.8L15.7 9.6"
+          d="M8.6 12.3L11 14.7L15.6 9.5"
           stroke="#A7F3D0"
-          strokeWidth="1.85"
+          strokeWidth="1.8"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -1879,33 +1879,32 @@ export function RoomCodeCopyIcon({
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
         <linearGradient id={gradId} x1="8" y1="8" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#DDD6FE" />
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.32" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.06" />
         </linearGradient>
       </defs>
       <path
-        d="M7.5 14.5H6.2C4.98 14.5 4 13.52 4 12.3V6.2C4 4.98 4.98 4 6.2 4H12.3C13.52 4 14.5 4.98 14.5 6.2V7.5"
+        d="M8.2 14.8H6.5C5.12 14.8 4 13.68 4 12.3V6.5C4 5.12 5.12 4 6.5 4H12.3C13.68 4 14.8 5.12 14.8 6.5V8.2"
         stroke="currentColor"
-        strokeOpacity="0.48"
-        strokeWidth="1.65"
+        strokeOpacity="0.45"
+        strokeWidth="1.55"
         strokeLinecap="round"
       />
       <rect
-        x="8.5"
-        y="8.5"
-        width="11.5"
-        height="11.5"
-        rx="3.2"
+        x="8.2"
+        y="8.2"
+        width="11.8"
+        height="11.8"
+        rx="3.6"
         fill={`url(#${gradId})`}
-        fillOpacity="0.16"
         stroke="currentColor"
-        strokeWidth="1.65"
+        strokeWidth="1.55"
       />
       <path
-        d="M11.6 12.8H16.9M11.6 15.8H14.9"
+        d="M11.6 12.4H16.6M11.6 15.8H14.5"
         stroke="currentColor"
-        strokeOpacity="0.82"
-        strokeWidth="1.5"
+        strokeOpacity="0.78"
+        strokeWidth="1.45"
         strokeLinecap="round"
       />
     </svg>
@@ -1913,7 +1912,7 @@ export function RoomCodeCopyIcon({
 }
 
 /**
- * Custom sculpted crystal push-pin icon optically paired with RoomCodeCopyIcon.
+ * Minimalist architectural push-pin icon optically centered for circular glass pills.
  */
 export function RoomPinIcon({
   size = 14,
@@ -1922,35 +1921,31 @@ export function RoomPinIcon({
 }: AppIconProps & { pinned?: boolean }) {
   const uid = useId().replace(/:/g, "");
   const fillGradId = `ep-rpin-fill-${uid}`;
-  const strokeGradId = `ep-rpin-stroke-${uid}`;
 
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={fillGradId} x1="6" y1="4" x2="19" y2="18" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#EDE9FE" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-        <linearGradient id={strokeGradId} x1="6" y1="4" x2="19" y2="18" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#DDD6FE" />
-          <stop offset="100%" stopColor="#A78BFA" />
+        <linearGradient id={fillGradId} x1="12" y1="3.5" x2="12" y2="14.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.48" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.16" />
         </linearGradient>
       </defs>
-      <path
-        d="M8.9 15.1L4.6 19.4"
-        stroke={pinned ? `url(#${strokeGradId})` : "currentColor"}
-        strokeWidth="1.65"
-        strokeLinecap="round"
-      />
-      <path
-        d="M14.1 4.5C15.2 3.4 16.3 3.7 17.9 5.3L18.7 6.1C20.3 7.7 20.6 8.8 19.5 9.9L18.0 11.4C17.5 11.9 16.8 11.4 16.3 10.7L13.3 13.7C14.3 15.2 14.2 16.6 13.1 17.7L12.2 18.4L5.6 11.8L6.3 10.9C7.4 9.8 8.8 9.7 10.3 10.7L13.3 7.7C12.6 7.2 12.1 6.5 12.6 6.0Z"
-        fill={pinned ? `url(#${fillGradId})` : "currentColor"}
-        fillOpacity={pinned ? "0.42" : "0.08"}
-        stroke={pinned ? `url(#${strokeGradId})` : "currentColor"}
-        strokeWidth="1.65"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <g transform="rotate(38 12 12)">
+        <path
+          d="M12 14.2V20.2"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+        <path
+          d="M9.1 4.8C9.1 4.05 9.7 3.5 10.45 3.5H13.55C14.3 3.5 14.9 4.05 14.9 4.8C14.9 5.48 14.42 6.08 14.12 6.72C13.8 7.45 13.82 9.15 14.32 10.25C14.82 11.3 15.95 12.1 16.45 12.68C16.92 13.22 16.56 14.2 15.82 14.2H8.18C7.44 14.2 7.08 13.22 7.55 12.68C8.05 12.1 9.18 11.3 9.68 10.25C10.18 9.15 10.2 7.45 9.88 6.72C9.58 6.08 9.1 5.48 9.1 4.8Z"
+          fill={pinned ? `url(#${fillGradId})` : "currentColor"}
+          fillOpacity={pinned ? "1" : "0.14"}
+          stroke="currentColor"
+          strokeWidth="1.55"
+          strokeLinejoin="round"
+        />
+      </g>
     </svg>
   );
 }
@@ -1968,26 +1963,69 @@ export function RoomLiveWaveIcon({
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <radialGradient id={orbGradId} cx="42%" cy="38%" r="65%">
-          <stop offset="0%" stopColor="#D1FAE5" />
-          <stop offset="55%" stopColor="#34D399" />
+        <radialGradient id={orbGradId} cx="38%" cy="34%" r="68%">
+          <stop offset="0%" stopColor="#ECFDF5" />
+          <stop offset="42%" stopColor="#34D399" />
           <stop offset="100%" stopColor="#059669" />
         </radialGradient>
       </defs>
-      <circle cx="12" cy="12" r="2.7" fill={`url(#${orbGradId})`} />
-      <circle cx="11.25" cy="11.25" r="0.8" fill="#ECFDF5" fillOpacity="0.85" />
+      <circle
+        className="ep-live-wave-outer"
+        cx="12"
+        cy="12"
+        r="9"
+        fill="#34D399"
+        fillOpacity="0.12"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r="6.2"
+        fill="#34D399"
+        fillOpacity="0.16"
+      />
+      <circle cx="12" cy="12" r="3.9" fill={`url(#${orbGradId})`} />
+      <circle cx="10.7" cy="10.4" r="1.1" fill="#FFFFFF" fillOpacity="0.82" />
+    </svg>
+  );
+}
+
+/**
+ * Custom minimalist rounded bin icon optically paired with RoomCodeCopyIcon and RoomPinIcon.
+ */
+export function RoomDeleteIcon({
+  size = 14,
+  className = "",
+}: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <path
-        d="M8.36 8.72A4.9 4.9 0 0 0 8.36 15.28M15.64 8.72A4.9 4.9 0 0 1 15.64 15.28"
-        stroke="#34D399"
-        strokeOpacity="0.92"
-        strokeWidth="1.75"
+        d="M4.8 7.2H19.2"
+        stroke="currentColor"
+        strokeWidth="1.65"
         strokeLinecap="round"
       />
       <path
-        className="ep-live-wave-outer"
-        d="M5.57 6A8.8 8.8 0 0 0 5.57 18M18.43 6A8.8 8.8 0 0 1 18.43 18"
-        stroke="#6EE7B7"
-        strokeWidth="1.6"
+        d="M9.5 7.2V5.6C9.5 4.85 10.1 4.25 10.85 4.25H13.15C13.9 4.25 14.5 4.85 14.5 5.6V7.2"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.7 7.2L7.55 18.1C7.65 19.25 8.6 20.1 9.75 20.1H14.25C15.4 20.1 16.35 19.25 16.45 18.1L17.3 7.2"
+        fill="currentColor"
+        fillOpacity="0.08"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10.2 11.1V16.1M13.8 11.1V16.1"
+        stroke="currentColor"
+        strokeOpacity="0.72"
+        strokeWidth="1.5"
         strokeLinecap="round"
       />
     </svg>
@@ -2252,6 +2290,468 @@ export function ContinueRoomsPillIcon({ size = 12, className = "" }: AppIconProp
         d="M7.1 16.1C7.5 14.5 8.45 13.8 9.75 13.8C11.05 13.8 12 14.5 12.4 16.1"
         stroke="currentColor"
         strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Smoked-Amethyst Watchers Invite icon (person silhouette + crisp invite plus prism).
+ */
+export function AppInviteFriendsIcon({ size = 14, active = false, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bodyId = `ep-inv-body-${uid}`;
+  const accentId = `ep-inv-acc-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bodyId} x1="4" y1="5" x2="15" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor={active ? "#DDD6FE" : "#CBD5E1"} />
+        </linearGradient>
+        <linearGradient id={accentId} x1="15" y1="7" x2="21" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#DDD6FE" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <circle
+        cx="9.5"
+        cy="8.2"
+        r="3.2"
+        fill="currentColor"
+        fillOpacity={active ? "0.24" : "0.14"}
+        stroke={`url(#${bodyId})`}
+        strokeWidth="1.65"
+      />
+      <path
+        d="M3.8 18.8C4.45 15.65 6.65 14.1 9.5 14.1C12.35 14.1 14.55 15.65 15.2 18.8"
+        fill="currentColor"
+        fillOpacity={active ? "0.18" : "0.10"}
+        stroke={`url(#${bodyId})`}
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M18.4 7.8V13.4M15.6 10.6H21.2"
+        stroke={`url(#${accentId})`}
+        strokeWidth="1.95"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted amethyst paper-plane glyph for sending an instant room invite.
+ */
+export function AppPaperPlaneInviteIcon({ size = 13, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const wingId = `ep-plane-wing-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={wingId} x1="4" y1="4" x2="20" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" />
+          <stop offset="55%" stopColor="#C4B5FD" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M20.6 3.7L10.3 13.9L3.4 10.6C2.95 10.38 2.98 9.72 3.45 9.54L19.85 3.3C20.38 3.1 20.88 3.55 20.6 3.7Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+      />
+      <path
+        d="M20.4 3.6L3.7 9.9C3.2 10.09 3.22 10.8 3.73 10.97L10.35 13.15L13.15 19.75C13.34 20.2 13.98 20.19 14.16 19.73L20.68 4.18C20.84 3.78 20.78 3.45 20.4 3.6Z"
+        fill={`url(#${wingId})`}
+        fillOpacity="0.22"
+        stroke={`url(#${wingId})`}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10.4 13.1L19.8 4.2"
+        stroke="#EDE9FE"
+        strokeOpacity="0.85"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Liquid-Glass ringing bell with chime arcs for incoming Watch Party invites.
+ */
+export function AppPartyBellInviteIcon({ size = 16, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bellId = `ep-bell-body-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bellId} x1="6" y1="4" x2="18" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" />
+          <stop offset="55%" stopColor="#C4B5FD" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M7.6 10.2C7.6 7.45 9.55 5.4 12 5.4C14.45 5.4 16.4 7.45 16.4 10.2V13.6L18 16.2H6L7.6 13.6V10.2Z"
+        fill={`url(#${bellId})`}
+        fillOpacity="0.24"
+        stroke={`url(#${bellId})`}
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10.1 17.4C10.45 18.45 11.15 19.1 12 19.1C12.85 19.1 13.55 18.45 13.9 17.4"
+        stroke="#DDD6FE"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M4.2 8.2C3.65 9.35 3.65 10.75 4.2 11.9M19.8 8.2C20.35 9.35 20.35 10.75 19.8 11.9"
+        stroke="#A78BFA"
+        strokeOpacity="0.88"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom dual-silhouette Smoked-Amethyst Friends Hub icon for TitleBar & Drawer.
+ */
+export function AppFriendsHubIcon({ size = 15, active = false, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      {/* Secondary peer silhouette (soft depth layer behind) */}
+      <circle
+        cx="16.5"
+        cy="8.6"
+        r="2.6"
+        fill="currentColor"
+        fillOpacity={active ? "0.52" : "0.4"}
+      />
+      <path
+        d="M14.7 13.6C14.7 13.6 15.6 13.1 16.7 13.1C19.3 13.1 21.2 14.8 21.4 17.5C21.45 18.05 21.0 18.5 20.45 18.5H16.2"
+        fill="currentColor"
+        fillOpacity={active ? "0.44" : "0.32"}
+      />
+      {/* Primary foreground silhouette (crisp filled crystal) */}
+      <circle
+        cx="9.3"
+        cy="7.8"
+        r="3.45"
+        fill="currentColor"
+        fillOpacity={active ? "0.96" : "0.86"}
+      />
+      <path
+        d="M3.2 18.1C3.55 14.8 6.05 12.8 9.3 12.8C12.55 12.8 15.05 14.8 15.4 18.1C15.47 18.72 14.98 19.25 14.35 19.25H4.25C3.62 19.25 3.13 18.72 3.2 18.1Z"
+        fill="currentColor"
+        fillOpacity={active ? "0.92" : "0.8"}
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted Add Friend prism badge glyph.
+ */
+export function AppUserAddIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="9.6" cy="8.2" r="3.1" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.65" />
+      <path
+        d="M3.9 18.8C4.55 15.7 6.75 14.15 9.6 14.15C12.45 14.15 14.65 15.7 15.3 18.8"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M18.6 8.1V13.3M16 10.7H21.2"
+        stroke="#C4B5FD"
+        strokeWidth="1.95"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom rounded Liquid-Glass Direct Message chat bubble glyph.
+ */
+export function AppChatBubbleDmIcon({ size = 14, active = false, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-dm-bub-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" />
+          <stop offset="100%" stopColor="#8B5CF6" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M5 6.2C5 4.76 6.16 3.6 7.6 3.6H16.4C17.84 3.6 19 4.76 19 6.2V13.8C19 15.24 17.84 16.4 16.4 16.4H10.1L6.2 19.6V16.4H7.6C6.16 16.4 5 15.24 5 13.8V6.2Z"
+        fill={active ? `url(#${gradId})` : "currentColor"}
+        fillOpacity={active ? "0.28" : "0.14"}
+        stroke={active ? `url(#${gradId})` : "currentColor"}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="9.2" cy="10" r="1.05" fill="#DDD6FE" />
+      <circle cx="12" cy="10" r="1.05" fill="#DDD6FE" />
+      <circle cx="14.8" cy="10" r="1.05" fill="#DDD6FE" />
+    </svg>
+  );
+}
+
+/**
+ * Custom crystal shield glyph for blocking / security controls.
+ */
+export function AppShieldBlockIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 3.2L19 6.1V11.6C19 16 15.95 19.65 12 20.8C8.05 19.65 5 16 5 11.6V6.1L12 3.2Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.1 9.4L14.9 15.2M14.9 9.4L9.1 15.2"
+        stroke="#FDA4AF"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Watch Party ticket / cinema frame icon for DM invites and room entry pills.
+ */
+export function AppWatchInviteTicketIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-watch-tkt-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="3" y1="5" x2="21" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" />
+          <stop offset="100%" stopColor="#A78BFA" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="3.2"
+        y="5.2"
+        width="17.6"
+        height="13.6"
+        rx="3.8"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke={`url(#${gradId})`}
+        strokeWidth="1.65"
+      />
+      <path
+        d="M10.4 9.5L15.2 12L10.4 14.5V9.5Z"
+        fill="#DDD6FE"
+        stroke="#F5F3FF"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Liquid-Glass notification bell glyph with optional muted strike.
+ */
+export function AppBellStatusIcon({
+  muted = false,
+  size = 14,
+  className = "",
+}: AppIconProps & { muted?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 4.2C8.9 4.2 6.8 6.4 6.8 9.6V13.2L5.1 15.6C4.7 16.2 5.1 17 5.8 17H18.2C18.9 17 19.3 16.2 18.9 15.6L17.2 13.2V9.6C17.2 6.4 15.1 4.2 12 4.2Z"
+        fill="currentColor"
+        fillOpacity={muted ? "0.08" : "0.18"}
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.8 19.2C10.35 20.15 11.15 20.6 12 20.6C12.85 20.6 13.65 20.15 14.2 19.2"
+        stroke="#C4B5FD"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      {muted && (
+        <path
+          d="M4.6 4.6L19.4 19.4"
+          stroke="#FDA4AF"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}
+
+/**
+ * Custom balanced 3-dot horizontal action trigger for quiet headers.
+ */
+export function AppMoreHorizontalIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="6.2" cy="12" r="1.6" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" />
+      <circle cx="17.8" cy="12" r="1.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * Custom minimalist crystal trash glyph for message deletion.
+ */
+export function AppTrashIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M5.5 7.2H18.5M9.5 7.2V5.4C9.5 4.74 10.04 4.2 10.7 4.2H13.3C13.96 4.2 14.5 4.74 14.5 5.4V7.2"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M7.3 7.2L8.1 17.8C8.2 18.92 9.13 19.8 10.25 19.8H13.75C14.87 19.8 15.8 18.92 15.9 17.8L16.7 7.2"
+        fill="currentColor"
+        fillOpacity="0.12"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom crystal hand-wave / door-knock glyph for "Ask to join".
+ */
+export function AppHandWaveKnockIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M7.5 13V7.2C7.5 6.37 8.17 5.7 9 5.7C9.83 5.7 10.5 6.37 10.5 7.2V11.2M10.5 10.5V5C10.5 4.17 11.17 3.5 12 3.5C12.83 3.5 13.5 4.17 13.5 5V10.5M13.5 10.5V6.2C13.5 5.37 14.17 4.7 15 4.7C15.83 4.7 16.5 5.37 16.5 6.2V13.8C16.5 17.22 13.72 20 10.3 20H10C7.5 20 5.45 18.2 5.06 15.8L4.6 13.1C4.47 12.3 5.05 11.55 5.86 11.48C6.69 11.4 7.5 12.06 7.5 13Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M19.5 6.2C20.25 7.2 20.6 8.35 20.6 9.5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom crystal eye glyph reflecting Presence Privacy mode:
+ * - public: open eye with bright iris
+ * - private: half-shielded eye (hides room & media)
+ * - invisible: veiled/crossed eye (appears offline)
+ */
+export function AppEyePrivacyIcon({
+  size = 14,
+  className = "",
+  mode = "public",
+}: AppIconProps & { mode?: "public" | "private" | "invisible" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      {mode === "invisible" ? (
+        <>
+          <path
+            d="M3.8 12.2C5.6 8.9 8.6 7.1 12 7.1C15.4 7.1 18.4 8.9 20.2 12.2C18.4 15.5 15.4 17.3 12 17.3C8.6 17.3 5.6 15.5 3.8 12.2Z"
+            fill="currentColor"
+            fillOpacity="0.08"
+            stroke="currentColor"
+            strokeWidth="1.55"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M4.5 19.2L19.5 4.8"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+        </>
+      ) : (
+        <>
+          <path
+            d="M3.4 12C5.35 8.45 8.45 6.6 12 6.6C15.55 6.6 18.65 8.45 20.6 12C18.65 15.55 15.55 17.4 12 17.4C8.45 17.4 5.35 15.55 3.4 12Z"
+            fill="currentColor"
+            fillOpacity="0.12"
+            stroke="currentColor"
+            strokeWidth="1.55"
+            strokeLinejoin="round"
+          />
+          <circle
+            cx="12"
+            cy="12"
+            r="2.65"
+            fill={mode === "private" ? "none" : "currentColor"}
+            fillOpacity={mode === "private" ? 0 : 0.88}
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          {mode === "private" && (
+            <path
+              d="M9.6 14.4L14.4 9.6"
+              stroke="currentColor"
+              strokeWidth="1.55"
+              strokeLinecap="round"
+            />
+          )}
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * Custom crystal quick-reply glyph for toast inline reply & message replies.
+ */
+export function AppQuickReplyIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M9.5 7.2L4.6 11.8L9.5 16.4"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5.2 11.8H14.1C17.25 11.8 19.6 14.05 19.6 17.1V18.2"
+        stroke="currentColor"
+        strokeWidth="1.7"
         strokeLinecap="round"
       />
     </svg>

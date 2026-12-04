@@ -1,0 +1,479 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { buildSync } from "esbuild";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function installLocalStorageMock() {
+  const store = new Map<string, string>();
+  const mock = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+  Object.defineProperty(globalThis, "localStorage", {
+    value: mock,
+    configurable: true,
+    writable: true,
+  });
+  return mock;
+}
+
+async function loadBundle() {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-friends-dm-"));
+  const outFile = path.join(outDir, "bundle.mjs");
+  try {
+    buildSync({
+      stdin: {
+        contents: `
+          export * from "./src/lib/presence.ts";
+          export * from "./src/store/useFriendsStore.ts";
+        `,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+      logLevel: "silent",
+    });
+    return (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}-${Math.random()}`)) as {
+      encodeFriendCode: typeof import("../src/lib/presence").encodeFriendCode;
+      decodeFriendCode: typeof import("../src/lib/presence").decodeFriendCode;
+      normalizeFriendHandle: typeof import("../src/lib/presence").normalizeFriendHandle;
+      getOrCreateWatcherIdentity: typeof import("../src/lib/presence").getOrCreateWatcherIdentity;
+      rotateFriendTag: typeof import("../src/lib/presence").rotateFriendTag;
+      isValidFriendTag: typeof import("../src/lib/presence").isValidFriendTag;
+      resolvePresenceEndpoint: typeof import("../src/lib/presence").resolvePresenceEndpoint;
+      useFriendsStore: typeof import("../src/store/useFriendsStore").useFriendsStore;
+    };
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+test("Friend Code Crockford Base32 encoding, typo tolerance, deep-link parsing, and rotation", async () => {
+  installLocalStorageMock();
+  const mod = await loadBundle();
+
+  const wid = "w_0123456789abcdef01234567";
+  const tag = "a9b8c7";
+  const code = mod.encodeFriendCode(wid, tag);
+  assert.match(code, /^EP-[0-9A-Z]{4}(?:-[0-9A-Z]{4}){5}$/);
+  assert.equal(
+    mod.resolvePresenceEndpoint("syncplay.pl:8999"),
+    "wss://epilod-sync.ahmednazief.workers.dev",
+  );
+  assert.equal(
+    mod.resolvePresenceEndpoint("wss://custom.example.com"),
+    "wss://custom.example.com",
+  );
+
+  assert.deepEqual(mod.decodeFriendCode(code), { watcherId: wid, friendTag: tag });
+
+  // Case-insensitive + O/I/L Crockford normalization + deep-link wrapper + spaces
+  const mangled = `  epilod://friend/${code.toLowerCase().replace(/0/g, "o").replace(/1/g, "l")}  `;
+  assert.deepEqual(mod.decodeFriendCode(mangled), { watcherId: wid, friendTag: tag });
+
+  assert.equal(mod.decodeFriendCode("EP-1234"), null);
+  assert.equal(mod.decodeFriendCode("EP-UUUU-UUUU-UUUU-UUUU-UUUU-UUUU"), null);
+  assert.equal(mod.decodeFriendCode(""), null);
+
+  // Rotating friend tag changes only the tag while keeping watcherId & inviteCap intact
+  const initial = mod.getOrCreateWatcherIdentity();
+  assert.equal(mod.isValidFriendTag(initial.friendTag), true);
+  const oldCode = mod.encodeFriendCode(initial.watcherId, initial.friendTag);
+  const rotated = await mod.rotateFriendTag();
+  assert.equal(rotated.watcherId, initial.watcherId);
+  assert.equal(rotated.inviteCap, initial.inviteCap);
+  assert.notEqual(rotated.friendTag, initial.friendTag);
+  assert.notEqual(mod.encodeFriendCode(rotated.watcherId, rotated.friendTag), oldCode);
+
+  // Human-friendly Name#1234 handle normalization
+  assert.equal(mod.normalizeFriendHandle("Ahmed#4821"), "ahmed#4821");
+  assert.equal(mod.normalizeFriendHandle("  epilod://add/Ahmed Ali # 4821 "), "ahmed ali#4821");
+  assert.equal(mod.normalizeFriendHandle("Ahmed#12"), null);
+  assert.equal(mod.normalizeFriendHandle("#4821"), null);
+  assert.equal(mod.normalizeFriendHandle(""), null);
+});
+
+test("useFriendsStore reconciles ready payload, tracks unread/requests/live presence, and clears cleanly on removal", async () => {
+  const storage = installLocalStorageMock();
+  const mod = await loadBundle();
+  const store = mod.useFriendsStore;
+
+  const friendA = "w_111122223333444455556666";
+  const strangerReq = "w_999988887777666655554444";
+
+  // Hydrate initial server ready state with 1 friend, 1 request, and 1 queued offline DM
+  store.getState().handlePresenceReady({
+    serverTimeMs: Date.now(),
+    friends: [
+      {
+        watcherId: friendA,
+        username: "Mina",
+        avatarId: "maya",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+      },
+    ],
+    requests: [
+      {
+        fromWatcherId: strangerReq,
+        fromUsername: "Omar",
+        fromAvatarId: "omar",
+        sentAt: 2000,
+      },
+    ],
+    blocked: [
+      {
+        watcherId: "w_777777777777777777777777",
+        username: "BlockedSpam",
+        blockedAt: 2500,
+      },
+    ],
+    inbox: [
+      {
+        seq: 7,
+        msgId: "off-1",
+        fromWatcherId: friendA,
+        fromUsername: "Mina",
+        fromAvatarId: "maya",
+        text: "You around to watch?",
+        kind: "text",
+        sentAt: 3000,
+      },
+    ],
+  });
+
+  assert.equal(store.getState().friends.length, 1);
+  assert.equal(store.getState().blockedUsers.length, 1);
+  assert.equal(store.getState().blockedUsers[0]?.username, "BlockedSpam");
+  assert.equal(store.getState().friends[0]?.unreadCount, 1);
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "You around to watch?");
+  assert.equal(store.getState().incomingRequests.length, 1);
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.length, 1);
+
+  // Cache persisted to ep.friendsCache.v1 without storing message contents
+  const cachedJson = storage.getItem("ep.friendsCache.v1");
+  assert.ok(cachedJson && cachedJson.includes("Mina"));
+
+  // Push presence update + live DM
+  store.getState().handlePresenceEvent({
+    type: "friendPresence",
+    watcherId: friendA,
+    username: "Mina",
+    avatarId: "maya",
+    online: true,
+    inRoom: true,
+    mediaLabel: "Severance S02E01",
+    lastSeenAt: 4000,
+  });
+  assert.equal(store.getState().friends[0]?.inRoom, true);
+  assert.equal(store.getState().friends[0]?.mediaLabel, "Severance S02E01");
+
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    msgId: "live-1",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "maya",
+    text: "Starting now!",
+    kind: "text",
+    sentAt: 4100,
+  });
+  assert.equal(store.getState().friends[0]?.unreadCount, 2);
+  assert.ok(store.getState().activeDmPeek?.fromWatcherId === friendA);
+
+  // Opening drawer to that friend resets unread & clears peek
+  store.getState().openDrawer(friendA);
+  assert.equal(store.getState().friends[0]?.unreadCount, 0);
+  assert.equal(store.getState().activeDmPeek, null);
+  assert.equal(store.getState().activeChatPeerId, friendA);
+
+  // Deduplication rejects repeated msgId
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    msgId: "live-1",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "maya",
+    text: "Starting now!",
+    kind: "text",
+    sentAt: 4100,
+  });
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.length, 2);
+
+  // Incoming dmEdit & dmDelete mutate peer's messages cleanly and sync preview
+  store.getState().handlePresenceEvent({
+    type: "dmEdit",
+    fromWatcherId: friendA,
+    msgId: "live-1",
+    text: "Starting right now!",
+    editedAtMs: 4200,
+  });
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages[1]?.text, "Starting right now!");
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "Starting right now!");
+
+  store.getState().handlePresenceEvent({
+    type: "dmDelete",
+    fromWatcherId: friendA,
+    msgId: "live-1",
+  });
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.length, 1);
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "You around to watch?");
+
+  // Outgoing editDirectMessage & deleteDirectMessage mutate own message cleanly
+  store.setState((s) => ({
+    threadsByPeer: {
+      ...s.threadsByPeer,
+      [friendA]: {
+        loaded: true,
+        hasMore: false,
+        loadingMore: false,
+        messages: [
+          ...s.threadsByPeer[friendA].messages,
+          {
+            id: "self-1",
+            sender: "Ahmed",
+            avatarId: "leo",
+            text: "Wait 1 min",
+            isSelf: true,
+            timestampMs: 4500,
+            reactions: {},
+            kind: "text",
+            delivery: "delivered",
+          },
+        ],
+      },
+    },
+  }));
+  assert.equal(store.getState().editDirectMessage(friendA, "self-1", "Wait 2 mins"), true);
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages[1]?.text, "Wait 2 mins");
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "Wait 2 mins");
+  assert.equal(store.getState().deleteDirectMessage(friendA, "self-1"), true);
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.length, 1);
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "You around to watch?");
+
+  // Incoming friend request event pushes request & peek
+  store.getState().closeDrawer();
+  store.getState().handlePresenceEvent({
+    type: "friendRequest",
+    fromWatcherId: "w_abcdef0123456789abcdef01",
+    fromUsername: "Salma",
+    fromAvatarId: "luna",
+    sentAt: 5000,
+  });
+  assert.equal(store.getState().incomingRequests.length, 2);
+  assert.equal(store.getState().activeDmPeek?.kind, "friendRequest");
+
+  // friendRemoved removes friend & exits active chat
+  store.getState().openDrawer(friendA);
+  store.getState().handlePresenceEvent({
+    type: "friendRemoved",
+    watcherId: friendA,
+  });
+  assert.equal(store.getState().friends.length, 0);
+  assert.equal(store.getState().activeChatPeerId, null);
+
+  // myHandle syncs from ready & handleUpdated and rejects self-add
+  store.getState().handlePresenceReady({
+    serverTimeMs: 6000,
+    myHandle: "Ahmed#4821",
+    friends: [],
+    requests: [],
+    inbox: [],
+  });
+  assert.equal(store.getState().myHandle, "Ahmed#4821");
+  store.getState().handlePresenceEvent({ type: "handleUpdated", handle: "Ahmed#9012" });
+  assert.equal(store.getState().myHandle, "Ahmed#9012");
+  const selfRes = await store.getState().sendFriendRequest({ code: "ahmed # 9012" });
+  assert.equal(selfRes.ok, false);
+  assert.equal(selfRes.reason, "cannotAddSelf");
+
+  // Incoming dmKnock triggers knock peek and firstUnreadMsgId tracks earliest unread
+  store.getState().handlePresenceEvent({
+    type: "friendAccepted",
+    friend: {
+      watcherId: friendA,
+      username: "Mina",
+      avatarId: "maya",
+      online: true,
+      inRoom: true,
+      mediaLabel: "Severance",
+      lastSeenAt: 6100,
+    },
+  });
+  store.getState().closeDrawer();
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    msgId: "burst-1",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "maya",
+    text: "First burst message",
+    kind: "text",
+    sentAt: 6200,
+  });
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    msgId: "burst-2",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "maya",
+    text: "Second burst message",
+    kind: "text",
+    sentAt: 6250,
+  });
+  assert.equal(store.getState().firstUnreadMsgIdByPeer[friendA], "burst-1");
+  assert.equal(store.getState().activeDmPeek?.id, `dm-peer-${friendA}`);
+  assert.equal(store.getState().activeDmPeek?.preview, "Second burst message");
+
+  store.getState().handlePresenceEvent({
+    type: "dmKnock",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "maya",
+    sentAt: 6300,
+  });
+  assert.equal(store.getState().activeDmPeek?.kind, "knock");
+
+  store.getState().setPresencePrivacy("invisible");
+  assert.equal(store.getState().presencePrivacy, "invisible");
+  assert.equal(storage.getItem("ep.presencePrivacy.v1"), "invisible");
+  store.getState().setQuietWhilePlaying(true);
+  assert.equal(store.getState().quietWhilePlaying, true);
+});
+
+test("useFriendsStore handles offline status reset, respondFriendRequest retry retention, and failed DM invite marking", async () => {
+  installLocalStorageMock();
+  const mod = await loadBundle();
+  const store = mod.useFriendsStore;
+
+  const friendA = "w_111122223333444455556666";
+  const requesterB = "w_222233334444555566667777";
+
+  store.getState().handlePresenceReady({
+    serverTimeMs: 10_000,
+    friends: [
+      {
+        watcherId: friendA,
+        username: "Mina",
+        avatarId: "maya",
+        online: true,
+        inRoom: true,
+        mediaLabel: "Inception",
+        lastSeenAt: 9_500,
+      },
+    ],
+    requests: [
+      {
+        fromWatcherId: requesterB,
+        fromUsername: "Omar",
+        fromAvatarId: "omar",
+        sentAt: 9_800,
+      },
+    ],
+    inbox: [],
+  });
+  assert.equal(store.getState().presenceConnectionState, "connected");
+  assert.equal(store.getState().friends[0]?.online, true);
+
+  // Presence drops offline -> stale online/inRoom cleared while friend and lastSeenAt remain cached
+  store.getState().setPresenceConnectionState("offline");
+  assert.equal(store.getState().presenceConnectionState, "offline");
+  assert.equal(store.getState().friends.length, 1);
+  assert.equal(store.getState().friends[0]?.online, false);
+  assert.equal(store.getState().friends[0]?.inRoom, false);
+  assert.equal(store.getState().friends[0]?.typingAt, null);
+  assert.equal(store.getState().friends[0]?.lastSeenAt, 9_500);
+
+  // Mock desktop Tauri invoke to simulate friendsFull / error vs success in respondFriendRequest
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  let mockRpcOutcome: Record<string, unknown> = { ok: false, reason: "friendsFull" };
+  (globalThis as Record<string, unknown>).window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd: string) => {
+        if (cmd === "presence_rpc") {
+          return mockRpcOutcome;
+        }
+        return null;
+      },
+    },
+  };
+
+  try {
+    // friendsFull or transient error must NOT discard the incoming request
+    const fullOk = await store.getState().respondFriendRequest(requesterB, "accept");
+    assert.equal(fullOk, false);
+    assert.equal(store.getState().incomingRequests.length, 1);
+
+    mockRpcOutcome = { ok: false, reason: "error" };
+    const errOk = await store.getState().respondFriendRequest(requesterB, "accept");
+    assert.equal(errOk, false);
+    assert.equal(store.getState().incomingRequests.length, 1);
+
+    // Succeeding removes the incoming request and adds the friend
+    mockRpcOutcome = {
+      ok: true,
+      action: "accept",
+      friend: {
+        watcherId: requesterB,
+        username: "Omar",
+        avatarId: "omar",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 10_500,
+      },
+    };
+    const acceptOk = await store.getState().respondFriendRequest(requesterB, "accept");
+    assert.equal(acceptOk, true);
+    assert.equal(store.getState().incomingRequests.length, 0);
+    assert.equal(store.getState().friends.some((f) => f.watcherId === requesterB), true);
+
+    // Failing sendPartyInviteInDm marks the optimistic invite message as delivery: "failed"
+    (
+      (globalThis as Record<string, unknown>).window as {
+        __TAURI_INTERNALS__: { invoke: () => Promise<never> };
+      }
+    ).__TAURI_INTERNALS__.invoke = async () => {
+      throw new Error("Presence channel disconnected");
+    };
+    const sentOk = await store.getState().sendPartyInviteInDm(friendA);
+    assert.equal(sentOk, false);
+    const threadMsgs = store.getState().threadsByPeer[friendA]?.messages ?? [];
+    const lastMsg = threadMsgs[threadMsgs.length - 1];
+    assert.equal(lastMsg?.kind, "partyInvite");
+    assert.equal(lastMsg?.delivery, "failed");
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});

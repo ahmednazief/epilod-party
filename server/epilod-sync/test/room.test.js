@@ -826,4 +826,887 @@ describe("RoomDO baseline & hardening", () => {
 
     watcher.close();
   });
+
+  it("replays watcher identity cards (~EP2:WT:) to newly joined peers", async () => {
+    const room = `test-wt-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room);
+    await hello(alice, { username: "Alice", claimEmpty: true });
+
+    const aliceWatcherCard = "~EP2:WT:w_00112233445566778899aabb:0123456789abcdef0123456789abcdef:maya";
+    alice.send({ type: "p2pSignal", payload: aliceWatcherCard });
+
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+    const replayed = await bob.nextMsg("p2pSignal");
+    expect(replayed.username).toBe("Alice");
+    expect(replayed.payload).toBe(aliceWatcherCard);
+
+    alice.close();
+    bob.close();
+  });
+
+  it("supports PresenceDO auth, capability peek, and cross-watcher invites", async () => {
+    async function connectPresence(id) {
+      const resp = await SELF.fetch(`https://epilod.test/presence?v=1&id=${encodeURIComponent(id)}`, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(resp.status).toBe(101);
+      const ws = resp.webSocket;
+      const queue = [];
+      const waiters = [];
+      ws.addEventListener("message", (ev) => {
+        if (ev.data === "pong") return;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (waiters.length > 0) {
+          const idx = waiters.findIndex((w) => !w.type || w.type === parsed.type);
+          if (idx !== -1) {
+            const [w] = waiters.splice(idx, 1);
+            clearTimeout(w.timer);
+            w.resolve(parsed);
+            return;
+          }
+        }
+        queue.push(parsed);
+      });
+      ws.accept();
+      return {
+        ws,
+        send(obj) {
+          ws.send(JSON.stringify(obj));
+        },
+        nextMsg(type = null, timeoutMs = 2000) {
+          const idx = queue.findIndex((m) => !type || m.type === type);
+          if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+              if (wIdx !== -1) waiters.splice(wIdx, 1);
+              reject(new Error(`Timed out waiting for presence ${type || "any"}`));
+            }, timeoutMs);
+            waiters.push({ type, resolve, reject, timer });
+          });
+        },
+        close() {
+          try {
+            ws.close();
+          } catch {}
+        },
+      };
+    }
+
+    const aliceId = "w_111111111111111111111111";
+    const aliceSecret = "a".repeat(64);
+    const aliceCap = "b".repeat(32);
+
+    const bobId = "w_222222222222222222222222";
+    const bobSecret = "c".repeat(64);
+    const bobCap = "d".repeat(32);
+    const offlineId = "w_333333333333333333333333";
+
+    const alice = await connectPresence(aliceId);
+    alice.send({ type: "hello", secret: aliceSecret, cap: aliceCap, inRoom: true });
+    const aliceReady = await alice.nextMsg("ready");
+    expect(aliceReady.type).toBe("ready");
+
+    const bob = await connectPresence(bobId);
+    bob.send({ type: "hello", secret: bobSecret, cap: bobCap, inRoom: false });
+    const bobReady = await bob.nextMsg("ready");
+    expect(bobReady.type).toBe("ready");
+
+    // Peek with valid vs wrong capability token
+    const peekResp = await SELF.fetch(
+      `https://epilod.test/presence-peek?peers=${aliceId}:${aliceCap},${bobId}:ffffffffffffffffffffffffffffffff`
+    );
+    const peekJson = await peekResp.json();
+    expect(peekJson.ok).toBe(true);
+    expect(peekJson.peers[aliceId]).toEqual({ online: true, inRoom: true });
+    expect(peekJson.peers[bobId]).toEqual({ online: false, inRoom: false });
+
+    // Alice invites Bob
+    alice.send({
+      type: "sendInvite",
+      reqId: "req-1",
+      targetId: bobId,
+      targetCap: bobCap,
+      fromWatcherId: aliceId,
+      fromUsername: "Alice",
+      fromAvatarId: "maya",
+      roomName: "482917",
+      roomNickname: "Movie Night",
+      literalRoom: false,
+      mediaTitle: "Breaking Bad S05E05",
+      roomPassword: "secret",
+    });
+
+    const resDelivered = await alice.nextMsg("inviteResult");
+    expect(resDelivered.reqId).toBe("req-1");
+    expect(resDelivered.delivered).toBe(true);
+
+    const received = await bob.nextMsg("invite");
+    expect(received.fromWatcherId).toBe(aliceId);
+    expect(received.fromUsername).toBe("Alice");
+    expect(received.roomName).toBe("482917");
+    expect(received.roomNickname).toBe("Movie Night");
+    expect(received.mediaTitle).toBe("Breaking Bad S05E05");
+    expect(received.roomPassword).toBe("secret");
+
+    // Unauthorized capability rejected
+    alice.send({
+      type: "sendInvite",
+      reqId: "req-bad-cap",
+      targetId: bobId,
+      targetCap: "0".repeat(32),
+      fromWatcherId: aliceId,
+      fromUsername: "Alice",
+      roomName: "482917",
+    });
+    const resUnauth = await alice.nextMsg("inviteResult");
+    expect(resUnauth.delivered).toBe(false);
+    expect(resUnauth.reason).toBe("unauthorized");
+
+    // Offline target returns delivered: false
+    alice.send({
+      type: "sendInvite",
+      reqId: "req-offline",
+      targetId: offlineId,
+      targetCap: "e".repeat(32),
+      fromWatcherId: aliceId,
+      fromUsername: "Alice",
+      roomName: "482917",
+    });
+    const resOffline = await alice.nextMsg("inviteResult");
+    expect(resOffline.delivered).toBe(false);
+    expect(resOffline.reason).toBe("offline");
+
+    alice.close();
+    bob.close();
+  });
+
+  it("supports mutual friend requests, push presence, live/offline DMs, ackInbox, and removal security", async () => {
+    async function connectPresence(id) {
+      const resp = await SELF.fetch(`https://epilod.test/presence?v=1&id=${encodeURIComponent(id)}`, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(resp.status).toBe(101);
+      const ws = resp.webSocket;
+      const queue = [];
+      const waiters = [];
+      ws.addEventListener("message", (ev) => {
+        if (ev.data === "pong") return;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (waiters.length > 0) {
+          const idx = waiters.findIndex((w) => !w.type || w.type === parsed.type);
+          if (idx !== -1) {
+            const [w] = waiters.splice(idx, 1);
+            clearTimeout(w.timer);
+            w.resolve(parsed);
+            return;
+          }
+        }
+        queue.push(parsed);
+      });
+      ws.accept();
+      return {
+        ws,
+        send(obj) {
+          ws.send(JSON.stringify(obj));
+        },
+        nextMsg(type = null, timeoutMs = 2000) {
+          const idx = queue.findIndex((m) => !type || m.type === type);
+          if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+              if (wIdx !== -1) waiters.splice(wIdx, 1);
+              reject(new Error(`Timed out waiting for presence ${type || "any"}`));
+            }, timeoutMs);
+            waiters.push({ type, resolve, reject, timer });
+          });
+        },
+        close() {
+          try {
+            ws.close();
+          } catch {}
+        },
+      };
+    }
+
+    const aliceId = "w_aaaa1111aaaa1111aaaa1111";
+    const bobId = "w_bbbb2222bbbb2222bbbb2222";
+    const carolId = "w_cccc3333cccc3333cccc3333";
+
+    const aliceTag = "1a2b3c";
+    const bobTag = "4d5e6f";
+    const carolTag = "abcdef";
+
+    let alice = await connectPresence(aliceId);
+    alice.send({
+      type: "hello",
+      secret: "a".repeat(64),
+      cap: "1".repeat(32),
+      friendTag: aliceTag,
+      username: "Alice",
+      avatarId: "nova",
+      inRoom: false,
+    });
+    const aliceReady = await alice.nextMsg("ready");
+    expect(aliceReady.friends).toEqual([]);
+
+    let bob = await connectPresence(bobId);
+    bob.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "2".repeat(32),
+      friendTag: bobTag,
+      username: "Bob",
+      avatarId: "leo",
+      inRoom: false,
+    });
+    await bob.nextMsg("ready");
+
+    const carol = await connectPresence(carolId);
+    carol.send({
+      type: "hello",
+      secret: "c".repeat(64),
+      cap: "3".repeat(32),
+      friendTag: carolTag,
+      username: "Carol",
+      avatarId: "maya",
+      inRoom: false,
+    });
+    await carol.nextMsg("ready");
+
+    // 1. Stranger DM before friendship MUST fail
+    carol.send({
+      type: "sendDirectMessage",
+      reqId: "dm-stranger",
+      targetId: bobId,
+      msgId: "m-0",
+      text: "Hey stranger",
+    });
+    const strangerRes = await carol.nextMsg("dmSendResult");
+    expect(strangerRes.delivered).toBe(false);
+    expect(strangerRes.reason).toBe("notFriends");
+
+    // 2. Wrong friendTag rejected
+    alice.send({
+      type: "sendFriendRequest",
+      reqId: "fr-bad",
+      targetId: bobId,
+      friendTag: "000000",
+    });
+    const frBadRes = await alice.nextMsg("friendRequestResult");
+    expect(frBadRes.ok).toBe(false);
+    expect(frBadRes.reason).toBe("invalidCode");
+
+    // 3. Valid friend request & mutual accept
+    alice.send({
+      type: "sendFriendRequest",
+      reqId: "fr-good",
+      targetId: bobId,
+      friendTag: bobTag,
+    });
+    const frGoodRes = await alice.nextMsg("friendRequestResult");
+    expect(frGoodRes.ok).toBe(true);
+    expect(frGoodRes.status).toBe("sent");
+
+    const bobReqEvent = await bob.nextMsg("friendRequest");
+    expect(bobReqEvent.fromWatcherId).toBe(aliceId);
+    expect(bobReqEvent.fromUsername).toBe("Alice");
+
+    bob.send({
+      type: "respondFriendRequest",
+      reqId: "resp-accept",
+      fromWatcherId: aliceId,
+      action: "accept",
+    });
+    const respAccept = await bob.nextMsg("respondFriendResult");
+    expect(respAccept.ok).toBe(true);
+    expect(respAccept.friend.watcherId).toBe(aliceId);
+    expect(respAccept.friend.online).toBe(true);
+
+    const aliceAccepted = await alice.nextMsg("friendAccepted");
+    expect(aliceAccepted.friend.watcherId).toBe(bobId);
+    expect(aliceAccepted.friend.online).toBe(true);
+
+    // 4. Push presence state updates (inRoom + mediaLabel) with zero polling
+    alice.send({ type: "state", inRoom: true, mediaLabel: "Interstellar" });
+    const bobPushInRoom = await bob.nextMsg("friendPresence");
+    expect(bobPushInRoom.watcherId).toBe(aliceId);
+    expect(bobPushInRoom.online).toBe(true);
+    expect(bobPushInRoom.inRoom).toBe(true);
+    expect(bobPushInRoom.mediaLabel).toBe("Interstellar");
+
+    // 4b. Invisible mode hides online/room status while allowing DMs and dmKnock with 20s cooldown
+    alice.send({ type: "state", inRoom: true, mediaLabel: "Interstellar", invisible: true });
+    const bobSeesInvisible = await bob.nextMsg("friendPresence");
+    expect(bobSeesInvisible.watcherId).toBe(aliceId);
+    expect(bobSeesInvisible.online).toBe(false);
+    expect(bobSeesInvisible.inRoom).toBe(false);
+
+    alice.send({ type: "dmKnock", targetId: bobId });
+    alice.send({ type: "dmKnock", targetId: bobId }); // Coalesced by 20s cooldown
+    const bobKnock = await bob.nextMsg("dmKnock");
+    expect(bobKnock.fromWatcherId).toBe(aliceId);
+
+    alice.send({ type: "state", inRoom: true, mediaLabel: "Interstellar", invisible: false });
+    const bobSeesVisibleAgain = await bob.nextMsg("friendPresence");
+    expect(bobSeesVisibleAgain.online).toBe(true);
+
+    // 5. Live DM delivery (0 offline rows written)
+    alice.send({
+      type: "sendDirectMessage",
+      reqId: "dm-live",
+      targetId: bobId,
+      msgId: "m-live-1",
+      text: "Join for Interstellar!",
+    });
+    const dmLiveRes = await alice.nextMsg("dmSendResult");
+    expect(dmLiveRes.delivered).toBe(true);
+    expect(dmLiveRes.online).toBe(true);
+    expect(dmLiveRes.queued).toBe(false);
+
+    const bobLiveDm = await bob.nextMsg("directMessage");
+    expect(bobLiveDm.fromWatcherId).toBe(aliceId);
+    expect(bobLiveDm.text).toBe("Join for Interstellar!");
+
+    // 5b. Live DM edit and delete propagate cleanly
+    alice.send({
+      type: "dmEdit",
+      targetId: bobId,
+      msgId: "m-live-1",
+      text: "Join for Interstellar in 4K!",
+    });
+    const bobEditedDm = await bob.nextMsg("dmEdit");
+    expect(bobEditedDm.msgId).toBe("m-live-1");
+    expect(bobEditedDm.text).toBe("Join for Interstellar in 4K!");
+
+    alice.send({
+      type: "dmDelete",
+      targetId: bobId,
+      msgId: "m-live-1",
+    });
+    const bobDeletedDm = await bob.nextMsg("dmDelete");
+    expect(bobDeletedDm.msgId).toBe("m-live-1");
+
+    // 6. Offline DM store-and-forward + ackInbox deletion + offline edit/delete
+    bob.close();
+    const aliceSeesOffline = await alice.nextMsg("friendPresence");
+    expect(aliceSeesOffline.watcherId).toBe(bobId);
+    expect(aliceSeesOffline.online).toBe(false);
+
+    alice.send({
+      type: "sendDirectMessage",
+      reqId: "dm-off",
+      targetId: bobId,
+      msgId: "m-off-1",
+      text: "Ping when you wake up",
+      kind: "partyInvite",
+      invite: { roomName: "777888", mediaTitle: "Inception", roomPassword: "secret-should-strip" },
+    });
+    const dmOffRes = await alice.nextMsg("dmSendResult");
+    expect(dmOffRes.delivered).toBe(true);
+    expect(dmOffRes.queued).toBe(true);
+
+    alice.send({
+      type: "sendDirectMessage",
+      reqId: "dm-off-2",
+      targetId: bobId,
+      msgId: "m-off-2",
+      text: "Before typo",
+    });
+    await alice.nextMsg("dmSendResult");
+
+    alice.send({
+      type: "dmEdit",
+      targetId: bobId,
+      msgId: "m-off-2",
+      text: "Fixed offline message",
+    });
+
+    // Give offline edit RPC a beat to flush before Bob connects
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Bob reconnects -> gets offline inbox in ready, acknowledges it, and second reconnect sees empty inbox
+    bob = await connectPresence(bobId);
+    bob.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "2".repeat(32),
+      friendTag: bobTag,
+      username: "Bob",
+      avatarId: "leo",
+      inRoom: false,
+    });
+    const bobReady2 = await bob.nextMsg("ready");
+    expect(bobReady2.friends.length).toBe(1);
+    expect(bobReady2.friends[0].online).toBe(true);
+    expect(bobReady2.inbox.length).toBe(2);
+    expect(bobReady2.inbox[0].msgId).toBe("m-off-1");
+    expect(bobReady2.inbox[0].invite.roomName).toBe("777888");
+    expect(bobReady2.inbox[0].invite.roomPassword).toBeUndefined();
+    expect(bobReady2.inbox[1].msgId).toBe("m-off-2");
+    expect(bobReady2.inbox[1].text).toBe("Fixed offline message");
+
+    bob.send({ type: "ackInbox", upToSeq: bobReady2.inbox[1].seq });
+    bob.close();
+
+    bob = await connectPresence(bobId);
+    bob.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "2".repeat(32),
+      friendTag: bobTag,
+      username: "Bob",
+      avatarId: "leo",
+      inRoom: false,
+    });
+    const bobReady3 = await bob.nextMsg("ready");
+    expect(bobReady3.inbox).toEqual([]);
+
+    // 7. Remove friend revokes future DMs immediately
+    alice.send({ type: "removeFriend", reqId: "rm-1", targetId: bobId, block: false });
+    const rmRes = await alice.nextMsg("removeFriendResult");
+    expect(rmRes.ok).toBe(true);
+
+    const bobRemovedEvt = await bob.nextMsg("friendRemoved");
+    expect(bobRemovedEvt.watcherId).toBe(aliceId);
+
+    bob.send({
+      type: "sendDirectMessage",
+      reqId: "dm-after-rm",
+      targetId: aliceId,
+      msgId: "m-blocked",
+      text: "Should fail",
+    });
+    const dmAfterRm = await bob.nextMsg("dmSendResult");
+    expect(dmAfterRm.delivered).toBe(false);
+    expect(dmAfterRm.reason).toBe("notFriends");
+
+    // 8. Blocking Carol blocks requests, surfaces in ready.blocked, and unblockUser restores ability to connect
+    alice.send({ type: "removeFriend", reqId: "blk-carol", targetId: carolId, block: true });
+    const blkRes = await alice.nextMsg("removeFriendResult");
+    expect(blkRes.ok).toBe(true);
+    expect(blkRes.blocked).toBe(true);
+
+    carol.send({
+      type: "sendFriendRequest",
+      reqId: "fr-blocked-carol",
+      targetId: aliceId,
+      friendTag: aliceTag,
+    });
+    const frBlocked = await carol.nextMsg("friendRequestResult");
+    expect(frBlocked.ok).toBe(false);
+    expect(frBlocked.reason).toBe("unavailable");
+
+    alice.close();
+    alice = await connectPresence(aliceId);
+    alice.send({
+      type: "hello",
+      secret: "a".repeat(64),
+      cap: "1".repeat(32),
+      friendTag: aliceTag,
+      username: "Alice",
+      avatarId: "nova",
+      inRoom: false,
+    });
+    const aliceReady2 = await alice.nextMsg("ready");
+    expect(aliceReady2.blocked.length).toBe(1);
+    expect(aliceReady2.blocked[0].watcherId).toBe(carolId);
+
+    alice.send({ type: "unblockUser", reqId: "unblk-carol", targetId: carolId });
+    const unblkRes = await alice.nextMsg("unblockResult");
+    expect(unblkRes.ok).toBe(true);
+
+    carol.send({
+      type: "sendFriendRequest",
+      reqId: "fr-unblocked-carol",
+      targetId: aliceId,
+      friendTag: aliceTag,
+    });
+    const frUnblocked = await carol.nextMsg("friendRequestResult");
+    expect(frUnblocked.ok).toBe(true);
+    expect(frUnblocked.status).toBe("sent");
+
+    // 9. State and ephemeral burst floods are rate-limited without breaking socket health
+    for (let i = 0; i < 15; i++) {
+      alice.send({ type: "state", inRoom: i % 2 === 0, mediaLabel: `Show ${i}` });
+    }
+    for (let i = 0; i < 35; i++) {
+      alice.send({
+        type: "dmReaction",
+        targetId: bobId,
+        msgId: "m-live-1",
+        emoji: "👍",
+        added: true,
+      });
+    }
+    alice.send({ type: "unblockUser", reqId: "post-flood-ok", targetId: bobId });
+    const postFlood = await alice.nextMsg("unblockResult");
+    expect(postFlood.ok).toBe(true);
+
+    alice.close();
+    bob.close();
+    carol.close();
+  });
+
+  it("resets room timeline to 0:00 paused only when all participants close their media", async () => {
+    const room = `test-close-reset-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room);
+    await hello(alice, {
+      username: "Alice",
+      claimEmpty: true,
+      file: { name: "Show.S01E01.mkv", duration: 2400 },
+    });
+    const bob = await connect(room);
+    await hello(bob, {
+      username: "Bob",
+      file: { name: "Show.S01E01.mkv", duration: 2400 },
+    });
+
+    alice.send({ type: "seek", position: 1842, clientServerMs: Date.now() });
+    await alice.nextMsg("state");
+    await bob.nextMsg("state");
+    alice.send({ type: "play", position: 1842, clientServerMs: Date.now() });
+    await alice.nextMsg("state");
+    await bob.nextMsg("state");
+
+    // Only Alice closes her file while Bob still has it open -> room playhead MUST be preserved
+    alice.send({ type: "file", file: null });
+    const afterAliceClose = await bob.nextMsg("participants");
+    expect(afterAliceClose.participants.find((p) => p.username === "Alice")?.file).toBeNull();
+    expect(afterAliceClose.participants.find((p) => p.username === "Bob")?.file?.name).toBe(
+      "Show.S01E01.mkv"
+    );
+
+    alice.send({ type: "resync" });
+    const preservedState = await alice.nextMsg("state");
+    expect(preservedState.position).toBeGreaterThanOrEqual(1840);
+    expect(preservedState.paused).toBe(false);
+
+    // Bob also closes his file -> everyone now has no media, so room resets cleanly to 0:00 paused
+    bob.send({ type: "file", file: null });
+    const resetAlice = await alice.nextMsg("state");
+    const resetBob = await bob.nextMsg("state");
+    expect(resetAlice.position).toBe(0);
+    expect(resetAlice.paused).toBe(true);
+    expect(resetAlice.doSeek).toBe(true);
+    expect(resetBob.position).toBe(0);
+    expect(resetBob.paused).toBe(true);
+
+    alice.close();
+    bob.close();
+  });
+
+  it("assigns Name#1234 friend handles on hello, resolves friend requests by handle, rotates handles, and updates on rename", async () => {
+    async function connectPresence(id) {
+      const resp = await SELF.fetch(`https://epilod.test/presence?v=1&id=${encodeURIComponent(id)}`, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(resp.status).toBe(101);
+      const ws = resp.webSocket;
+      const queue = [];
+      const waiters = [];
+      ws.addEventListener("message", (ev) => {
+        if (ev.data === "pong") return;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (waiters.length > 0) {
+          const idx = waiters.findIndex((w) => !w.type || w.type === parsed.type);
+          if (idx !== -1) {
+            const [w] = waiters.splice(idx, 1);
+            clearTimeout(w.timer);
+            w.resolve(parsed);
+            return;
+          }
+        }
+        queue.push(parsed);
+      });
+      ws.accept();
+      return {
+        ws,
+        send(obj) {
+          ws.send(JSON.stringify(obj));
+        },
+        nextMsg(type = null, timeoutMs = 2000) {
+          const idx = queue.findIndex((m) => !type || m.type === type);
+          if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+              if (wIdx !== -1) waiters.splice(wIdx, 1);
+              reject(new Error(`Timed out waiting for presence ${type || "any"}`));
+            }, timeoutMs);
+            waiters.push({ type, resolve, reject, timer });
+          });
+        },
+        close() {
+          try {
+            ws.close();
+          } catch {}
+        },
+      };
+    }
+
+    const u1 = "w_deadbeef0000111122223331";
+    const u2 = "w_deadbeef0000111122223332";
+
+    const c1 = await connectPresence(u1);
+    c1.send({
+      type: "hello",
+      secret: "a".repeat(64),
+      cap: "1".repeat(32),
+      friendTag: "112233",
+      username: "Ahmed",
+      avatarId: "leo",
+    });
+    const r1 = await c1.nextMsg("ready");
+    expect(r1.myHandle).toMatch(/^Ahmed#\d{4}$/);
+
+    const c2 = await connectPresence(u2);
+    c2.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "2".repeat(32),
+      friendTag: "445566",
+      username: "Ahmed",
+      avatarId: "omar",
+    });
+    const r2 = await c2.nextMsg("ready");
+    expect(r2.myHandle).toMatch(/^Ahmed#\d{4}$/);
+    expect(r2.myHandle).not.toBe(r1.myHandle);
+
+    // Invalid handle format & unknown handle & self-handle
+    c2.send({ type: "sendFriendRequest", reqId: "bad-1", handle: "not-a-tag" });
+    expect((await c2.nextMsg("friendRequestResult")).reason).toBe("invalidCode");
+
+    c2.send({ type: "sendFriendRequest", reqId: "miss-1", handle: "Ghost#9999" });
+    expect((await c2.nextMsg("friendRequestResult")).reason).toBe("notFound");
+
+    c2.send({ type: "sendFriendRequest", reqId: "self-1", handle: r2.myHandle });
+    expect((await c2.nextMsg("friendRequestResult")).reason).toBe("cannotAddSelf");
+
+    // Rotate handle invalidates old handle and assigns a new 4-digit tag
+    const oldHandle = r1.myHandle;
+    c1.send({ type: "rotateHandle", reqId: "rot-1", friendTag: "abcdef" });
+    const rotEvt = await c1.nextMsg("handleUpdated");
+    const rotRes = await c1.nextMsg("rotateHandleResult");
+    expect(rotRes.ok).toBe(true);
+    expect(rotRes.handle).toMatch(/^Ahmed#\d{4}$/);
+    expect(rotEvt.handle).toBe(rotRes.handle);
+    expect(rotRes.handle).not.toBe(oldHandle);
+
+    c2.send({ type: "sendFriendRequest", reqId: "stale-1", handle: oldHandle });
+    expect((await c2.nextMsg("friendRequestResult")).reason).toBe("notFound");
+
+    // Case-insensitive + extra whitespace + epilod://add/ works against the rotated handle
+    const mangledHandle = `  epilod://add/${rotRes.handle.toLowerCase().replace("#", " # ")}  `;
+    c2.send({ type: "sendFriendRequest", reqId: "ok-1", handle: mangledHandle });
+    const okRes = await c2.nextMsg("friendRequestResult");
+    expect(okRes.ok).toBe(true);
+    expect(okRes.status).toBe("sent");
+    expect(okRes.targetId).toBe(u1);
+
+    const incoming = await c1.nextMsg("friendRequest");
+    expect(incoming.fromWatcherId).toBe(u2);
+
+    // Renaming username updates handle cleanly and releases old claim
+    c1.send({ type: "state", username: "Kareem", inRoom: false });
+    const renamedEvt = await c1.nextMsg("handleUpdated");
+    expect(renamedEvt.handle).toMatch(/^Kareem#\d{4}$/);
+
+    const u3 = "w_deadbeef0000111122223333";
+    const c3 = await connectPresence(u3);
+    c3.send({
+      type: "hello",
+      secret: "c".repeat(64),
+      cap: "3".repeat(32),
+      friendTag: "778899",
+      username: "Noor",
+      avatarId: "luna",
+    });
+    await c3.nextMsg("ready");
+
+    c3.send({ type: "sendFriendRequest", reqId: "old-name", handle: rotRes.handle });
+    expect((await c3.nextMsg("friendRequestResult")).reason).toBe("notFound");
+
+    c1.close();
+    c2.close();
+    c3.close();
+  });
+
+  it("rejects self-invites, keeps rotated handle/tag consistent, and queues DMs offline", async () => {
+    async function connectPresence(id) {
+      const resp = await SELF.fetch(`https://epilod.test/presence?v=1&id=${encodeURIComponent(id)}`, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(resp.status).toBe(101);
+      const ws = resp.webSocket;
+      const queue = [];
+      const waiters = [];
+      ws.addEventListener("message", (ev) => {
+        if (ev.data === "pong") return;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (waiters.length > 0) {
+          const idx = waiters.findIndex((w) => !w.type || w.type === parsed.type);
+          if (idx !== -1) {
+            const [w] = waiters.splice(idx, 1);
+            clearTimeout(w.timer);
+            w.resolve(parsed);
+            return;
+          }
+        }
+        queue.push(parsed);
+      });
+      ws.accept();
+      return {
+        ws,
+        send(obj) {
+          ws.send(JSON.stringify(obj));
+        },
+        nextMsg(type = null, timeoutMs = 2000) {
+          const idx = queue.findIndex((m) => !type || m.type === type);
+          if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+              if (wIdx !== -1) waiters.splice(wIdx, 1);
+              reject(new Error(`Timed out waiting for presence ${type || "any"}`));
+            }, timeoutMs);
+            waiters.push({ type, resolve, reject, timer });
+          });
+        },
+        close() {
+          try {
+            ws.close();
+          } catch {}
+        },
+      };
+    }
+
+    const aliceId = "w_eeee1111eeee1111eeee1111";
+    const bobId = "w_ffff2222ffff2222ffff2222";
+    const aliceCap = "a".repeat(32);
+
+    const alice = await connectPresence(aliceId);
+    alice.send({
+      type: "hello",
+      secret: "a".repeat(64),
+      cap: aliceCap,
+      friendTag: "102030",
+      username: "Alice",
+      avatarId: "nova",
+    });
+    await alice.nextMsg("ready");
+
+    // Self-invite rejected immediately
+    alice.send({
+      type: "sendInvite",
+      reqId: "self-inv-1",
+      targetId: aliceId,
+      targetCap: aliceCap,
+      fromWatcherId: aliceId,
+      fromUsername: "Alice",
+      roomName: "123456",
+    });
+    const selfInvRes = await alice.nextMsg("inviteResult");
+    expect(selfInvRes.delivered).toBe(false);
+    expect(selfInvRes.reason).toBe("invalid");
+
+    // Rotate handle with new friendTag and verify new tag authorizes friend request & old tag fails
+    alice.send({ type: "rotateHandle", reqId: "rot-tag-1", friendTag: "fedcba" });
+    await alice.nextMsg("handleUpdated");
+    const rotTagRes = await alice.nextMsg("rotateHandleResult");
+    expect(rotTagRes.ok).toBe(true);
+    expect(rotTagRes.friendTag).toBe("fedcba");
+
+    let bob = await connectPresence(bobId);
+    bob.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "b".repeat(32),
+      friendTag: "405060",
+      username: "Bob",
+      avatarId: "leo",
+    });
+    await bob.nextMsg("ready");
+
+    bob.send({
+      type: "sendFriendRequest",
+      reqId: "old-tag-req",
+      targetId: aliceId,
+      friendTag: "102030",
+    });
+    const oldTagRes = await bob.nextMsg("friendRequestResult");
+    expect(oldTagRes.ok).toBe(false);
+    expect(oldTagRes.reason).toBe("invalidCode");
+
+    bob.send({
+      type: "sendFriendRequest",
+      reqId: "new-tag-req",
+      targetId: aliceId,
+      friendTag: "fedcba",
+    });
+    const newTagRes = await bob.nextMsg("friendRequestResult");
+    expect(newTagRes.ok).toBe(true);
+    await alice.nextMsg("friendRequest");
+
+    alice.send({ type: "respondFriendRequest", reqId: "acc-1", fromWatcherId: bobId, action: "accept" });
+    const accRes = await alice.nextMsg("respondFriendResult");
+    expect(accRes.ok).toBe(true);
+    await bob.nextMsg("friendAccepted");
+
+    // Bob goes offline; Alice sends DM -> queued in offline_inbox and delivered on Bob's reconnect
+    bob.close();
+    await alice.nextMsg("friendPresence");
+
+    alice.send({
+      type: "sendDirectMessage",
+      reqId: "dm-off-1",
+      targetId: bobId,
+      msgId: "off-msg-1",
+      text: "See you tonight!",
+      kind: "text",
+    });
+    const dmRes = await alice.nextMsg("dmSendResult");
+    expect(dmRes.delivered).toBe(true);
+    expect(dmRes.queued).toBe(true);
+    expect(dmRes.online).toBe(false);
+
+    bob = await connectPresence(bobId);
+    bob.send({
+      type: "hello",
+      secret: "b".repeat(64),
+      cap: "b".repeat(32),
+      friendTag: "405060",
+      username: "Bob",
+      avatarId: "leo",
+    });
+    const bobReady = await bob.nextMsg("ready");
+    expect(bobReady.inbox).toHaveLength(1);
+    expect(bobReady.inbox[0].msgId).toBe("off-msg-1");
+    expect(bobReady.inbox[0].text).toBe("See you tonight!");
+
+    alice.close();
+    bob.close();
+  });
 });

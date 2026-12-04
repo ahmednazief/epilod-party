@@ -1,0 +1,628 @@
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isDesktop, safeInvoke } from "./bridge";
+import { dpapiProtectSecret, dpapiUnprotectSecret } from "./localLibrary";
+import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
+
+export type PresenceConnectionState = "connecting" | "connected" | "offline";
+
+export function resolvePresenceEndpoint(endpoint?: string | null): string {
+  const clean = (endpoint ?? "").trim();
+  const low = clean.toLowerCase();
+  if (
+    low.startsWith("wss://") ||
+    low.startsWith("https://") ||
+    low.startsWith("ws://") ||
+    low.startsWith("http://")
+  ) {
+    return clean;
+  }
+  return CLOUD_ENDPOINT;
+}
+
+export interface WatcherIdentity {
+  watcherId: string;
+  secret: string;
+  inviteCap: string;
+  friendTag: string;
+}
+
+export interface PresencePeekEntry {
+  online: boolean;
+  inRoom: boolean;
+}
+
+export interface PresenceInviteResult {
+  delivered: boolean;
+  reason?: string | null;
+}
+
+export interface IncomingPresenceInvite {
+  inviteId: string;
+  fromWatcherId: string;
+  fromUsername: string;
+  fromAvatarId?: string;
+  roomName: string;
+  roomNickname?: string;
+  literalRoom: boolean;
+  serverHost?: string;
+  mediaTitle?: string;
+  roomPassword?: string;
+  sentAt: number;
+}
+
+export interface PeerWatcherCardEvent {
+  username: string;
+  watcherId: string;
+  inviteCap: string;
+  avatarId: string;
+}
+
+export interface FriendPresenceRecord {
+  watcherId: string;
+  username: string;
+  avatarId: string;
+  online: boolean;
+  inRoom: boolean;
+  mediaLabel: string;
+  lastSeenAt: number;
+}
+
+export interface FriendRequestRecord {
+  fromWatcherId: string;
+  fromUsername: string;
+  fromAvatarId: string;
+  sentAt: number;
+}
+
+export interface DmPartyInviteTicket {
+  roomName: string;
+  roomNickname?: string;
+  literalRoom: boolean;
+  serverHost?: string;
+  mediaTitle?: string;
+  roomPassword?: string;
+}
+
+export interface IncomingDirectMessagePayload {
+  seq?: number;
+  msgId: string;
+  fromWatcherId: string;
+  fromUsername: string;
+  fromAvatarId?: string;
+  text: string;
+  replyToId?: string | null;
+  kind?: "text" | "partyInvite";
+  invite?: DmPartyInviteTicket | null;
+  sentAt: number;
+}
+
+export interface BlockedUserRecord {
+  watcherId: string;
+  username: string;
+  blockedAt: number;
+}
+
+export interface PresenceReadyPayload {
+  serverTimeMs: number;
+  myHandle?: string;
+  friends: FriendPresenceRecord[];
+  requests: FriendRequestRecord[];
+  blocked?: BlockedUserRecord[];
+  inbox: IncomingDirectMessagePayload[];
+}
+
+export type PresenceEventPayload =
+  | ({ type: "friendPresence" } & FriendPresenceRecord)
+  | ({ type: "friendRequest" } & FriendRequestRecord)
+  | { type: "friendAccepted"; friend: FriendPresenceRecord }
+  | { type: "friendRemoved"; watcherId: string }
+  | { type: "handleUpdated"; handle: string }
+  | ({ type: "directMessage" } & IncomingDirectMessagePayload)
+  | { type: "dmTyping"; fromWatcherId: string; isTyping: boolean; sentAt: number }
+  | { type: "dmRead"; fromWatcherId: string; upToTs: number; sentAt: number }
+  | {
+      type: "dmReaction";
+      fromWatcherId: string;
+      msgId: string;
+      emoji: string;
+      added: boolean;
+      sentAt: number;
+    }
+  | {
+      type: "dmEdit";
+      fromWatcherId: string;
+      msgId: string;
+      text: string;
+      editedAtMs: number;
+    }
+  | {
+      type: "dmDelete";
+      fromWatcherId: string;
+      msgId: string;
+    }
+  | {
+      type: "dmKnock";
+      fromWatcherId: string;
+      fromUsername?: string;
+      fromAvatarId?: string;
+      sentAt: number;
+    };
+
+const IDENTITY_STORAGE_KEY = "ep.watcherIdentity.v1";
+const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
+const HEX32_RE = /^[0-9a-f]{32}$/i;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+const HEX6_RE = /^[0-9a-f]{6}$/i;
+
+const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CROCKFORD_LOOKUP: Record<string, number> = (() => {
+  const map: Record<string, number> = {};
+  for (let i = 0; i < CROCKFORD_ALPHABET.length; i++) {
+    map[CROCKFORD_ALPHABET[i]] = i;
+  }
+  map.O = 0;
+  map.I = 1;
+  map.L = 1;
+  return map;
+})();
+
+export function isValidWatcherId(raw: string | null | undefined): boolean {
+  return typeof raw === "string" && WATCHER_ID_RE.test(raw.trim());
+}
+
+export function isValidInviteCap(raw: string | null | undefined): boolean {
+  return typeof raw === "string" && HEX32_RE.test(raw.trim());
+}
+
+export function isValidFriendTag(raw: string | null | undefined): boolean {
+  return typeof raw === "string" && HEX6_RE.test(raw.trim());
+}
+
+function randomHexBytes(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteCount; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const HANDLE_TAG_RE = /^\d{4}$/;
+
+/**
+ * Normalizes a human-friendly Friend Tag (`Ahmed#4821` or `epilod://add/Ahmed#4821`)
+ * into lowercase `name#1234` form, or returns null when invalid.
+ */
+export function normalizeFriendHandle(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  let text = raw
+    .replace(
+      /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,
+      "",
+    )
+    .trim();
+  if (!text) return null;
+  const prefix = "epilod://add/";
+  const lowIdx = text.toLowerCase().indexOf(prefix);
+  if (lowIdx >= 0) {
+    text = text.slice(lowIdx + prefix.length).trim();
+  }
+  const hashIdx = text.lastIndexOf("#");
+  if (hashIdx <= 0) return null;
+  const name = text.slice(0, hashIdx).replace(/#/g, "").replace(/\s+/g, " ").trim();
+  const tag = text.slice(hashIdx + 1).trim();
+  if (!name || name.length > 24 || !HANDLE_TAG_RE.test(tag)) {
+    return null;
+  }
+  return `${name.toLowerCase()}#${tag}`;
+}
+
+export function encodeFriendCode(watcherId: string, friendTag: string): string {
+  const cleanId = watcherId.trim().toLowerCase();
+  const cleanTag = friendTag.trim().toLowerCase();
+  if (!WATCHER_ID_RE.test(cleanId) || !HEX6_RE.test(cleanTag)) return "";
+  const hex = `${cleanId.slice(2)}${cleanTag}`;
+  const bytes = new Uint8Array(15);
+  for (let i = 0; i < 15; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  let bits = 0;
+  let value = 0;
+  let encoded = "";
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      encoded += CROCKFORD_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  return `EP-${encoded.slice(0, 4)}-${encoded.slice(4, 8)}-${encoded.slice(8, 12)}-${encoded.slice(12, 16)}-${encoded.slice(16, 20)}-${encoded.slice(20, 24)}`;
+}
+
+export function decodeFriendCode(
+  raw: string | null | undefined,
+): { watcherId: string; friendTag: string } | null {
+  if (typeof raw !== "string") return null;
+  let text = raw.trim();
+  const deepPrefix = "epilod://friend/";
+  const lowIdx = text.toLowerCase().indexOf(deepPrefix);
+  if (lowIdx >= 0) {
+    text = text.slice(lowIdx + deepPrefix.length);
+  }
+  text = text.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (text.startsWith("EP") && text.length === 26) {
+    text = text.slice(2);
+  }
+  if (text.length !== 24) return null;
+
+  const bytes = new Uint8Array(15);
+  let bits = 0;
+  let value = 0;
+  let outIdx = 0;
+  for (let i = 0; i < text.length; i++) {
+    const n = CROCKFORD_LOOKUP[text[i]];
+    if (n === undefined) return null;
+    value = (value << 5) | n;
+    bits += 5;
+    if (bits >= 8) {
+      bytes[outIdx++] = (value >>> (bits - 8)) & 0xff;
+      bits -= 8;
+    }
+  }
+  if (outIdx !== 15) return null;
+
+  let hex = "";
+  for (let i = 0; i < 15; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  const watcherId = `w_${hex.slice(0, 24)}`;
+  const friendTag = hex.slice(24, 30);
+  if (!WATCHER_ID_RE.test(watcherId) || !HEX6_RE.test(friendTag)) return null;
+  return { watcherId, friendTag };
+}
+
+interface StoredWatcherIdentity {
+  watcherId?: string;
+  secret?: string;
+  encryptedSecret?: string;
+  inviteCap?: string;
+  friendTag?: string;
+}
+
+let cachedIdentity: WatcherIdentity | null = null;
+let pendingInitPromise: Promise<WatcherIdentity> | null = null;
+
+function persistIdentityToStorage(
+  identity: WatcherIdentity,
+  encryptedSecret?: string,
+): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const payload: StoredWatcherIdentity = encryptedSecret
+      ? {
+          watcherId: identity.watcherId,
+          encryptedSecret,
+          inviteCap: identity.inviteCap,
+          friendTag: identity.friendTag,
+        }
+      : {
+          watcherId: identity.watcherId,
+          secret: identity.secret,
+          inviteCap: identity.inviteCap,
+          friendTag: identity.friendTag,
+        };
+    localStorage.setItem(IDENTITY_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getOrCreateWatcherIdentity(): WatcherIdentity {
+  if (cachedIdentity && cachedIdentity.secret) return cachedIdentity;
+
+  let existingEncryptedSecret = "";
+  if (typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(IDENTITY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as StoredWatcherIdentity | null;
+        const watcherId = parsed?.watcherId?.trim().toLowerCase() ?? "";
+        const secret = parsed?.secret?.trim().toLowerCase() ?? "";
+        const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
+        const inviteCap = parsed?.inviteCap?.trim().toLowerCase() ?? "";
+        let friendTag = parsed?.friendTag?.trim().toLowerCase() ?? "";
+        const tagWasMissing = !HEX6_RE.test(friendTag);
+        if (tagWasMissing) {
+          friendTag = randomHexBytes(3);
+        }
+
+        if (WATCHER_ID_RE.test(watcherId) && HEX32_RE.test(inviteCap)) {
+          if (HEX64_RE.test(secret)) {
+            const loaded: WatcherIdentity = { watcherId, secret, inviteCap, friendTag };
+            cachedIdentity = loaded;
+            if (tagWasMissing) {
+              persistIdentityToStorage(loaded);
+            }
+            return loaded;
+          }
+          if (enc) {
+            // Preserve existing watcherId & friendTag until async DPAPI unlock completes.
+            existingEncryptedSecret = enc;
+            return { watcherId, secret: "", inviteCap, friendTag };
+          }
+        }
+      }
+    } catch {
+      // Fall through to regenerate
+    }
+  }
+
+  if (existingEncryptedSecret) {
+    return cachedIdentity ?? {
+      watcherId: "",
+      secret: "",
+      inviteCap: "",
+      friendTag: "",
+    };
+  }
+
+  const created: WatcherIdentity = {
+    watcherId: `w_${randomHexBytes(12)}`,
+    secret: randomHexBytes(32),
+    inviteCap: randomHexBytes(16),
+    friendTag: randomHexBytes(3),
+  };
+  cachedIdentity = created;
+  persistIdentityToStorage(created);
+  return created;
+}
+
+export function getExportableWatcherIdentityJson(): string | null {
+  if (cachedIdentity && HEX64_RE.test(cachedIdentity.secret)) {
+    return JSON.stringify(cachedIdentity);
+  }
+  if (typeof localStorage === "undefined") return null;
+  return localStorage.getItem(IDENTITY_STORAGE_KEY);
+}
+
+export async function initWatcherIdentity(): Promise<WatcherIdentity> {
+  if (cachedIdentity && HEX64_RE.test(cachedIdentity.secret)) {
+    return cachedIdentity;
+  }
+  if (pendingInitPromise) return pendingInitPromise;
+
+  pendingInitPromise = (async () => {
+    try {
+      if (isDesktop() && typeof localStorage !== "undefined") {
+        try {
+          const raw = localStorage.getItem(IDENTITY_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as StoredWatcherIdentity | null;
+            const watcherId = parsed?.watcherId?.trim().toLowerCase() ?? "";
+            const inviteCap = parsed?.inviteCap?.trim().toLowerCase() ?? "";
+            const rawTag = parsed?.friendTag?.trim().toLowerCase() ?? "";
+            const friendTag = HEX6_RE.test(rawTag) ? rawTag : randomHexBytes(3);
+            const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
+
+            if (WATCHER_ID_RE.test(watcherId) && HEX32_RE.test(inviteCap) && enc) {
+              const plain = (await dpapiUnprotectSecret(enc).catch(() => "")).trim().toLowerCase();
+              if (HEX64_RE.test(plain)) {
+                const unlocked: WatcherIdentity = {
+                  watcherId,
+                  secret: plain,
+                  inviteCap,
+                  friendTag,
+                };
+                cachedIdentity = unlocked;
+                if (!HEX6_RE.test(rawTag)) {
+                  persistIdentityToStorage(unlocked, enc);
+                }
+                return unlocked;
+              }
+            }
+          }
+        } catch {
+          // Fall through to synchronous load/create
+        }
+      }
+
+      let id = getOrCreateWatcherIdentity();
+      if (!HEX64_RE.test(id.secret)) {
+        // Regenerate cleanly if encryptedSecret came from an incompatible Windows profile
+        cachedIdentity = null;
+        if (typeof localStorage !== "undefined") {
+          localStorage.removeItem(IDENTITY_STORAGE_KEY);
+        }
+        id = getOrCreateWatcherIdentity();
+      }
+      if (isDesktop() && HEX64_RE.test(id.secret)) {
+        const encrypted = await dpapiProtectSecret(id.secret).catch(() => "");
+        if (encrypted) {
+          persistIdentityToStorage(id, encrypted);
+        }
+      }
+      return id;
+    } finally {
+      pendingInitPromise = null;
+    }
+  })();
+
+  return pendingInitPromise;
+}
+
+export async function updateStoredFriendTag(friendTag: string): Promise<WatcherIdentity> {
+  const clean = friendTag.trim().toLowerCase();
+  const base = await initWatcherIdentity();
+  if (!HEX6_RE.test(clean)) return base;
+  const next: WatcherIdentity = {
+    ...base,
+    friendTag: clean,
+  };
+  cachedIdentity = next;
+  if (isDesktop()) {
+    const encrypted = await dpapiProtectSecret(next.secret).catch(() => "");
+    persistIdentityToStorage(next, encrypted || undefined);
+  } else {
+    persistIdentityToStorage(next);
+  }
+  return next;
+}
+
+export async function rotateFriendTag(): Promise<WatcherIdentity> {
+  return updateStoredFriendTag(randomHexBytes(3));
+}
+
+export async function syncSendWatcherCard(
+  watcherId: string,
+  inviteCap: string,
+  avatarId: string,
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke("sync_send_watcher_card", {
+    watcherId,
+    inviteCap,
+    avatarId,
+  });
+}
+
+export async function presenceConfigure(params: {
+  endpoint: string;
+  watcherId: string;
+  secret: string;
+  cap: string;
+  friendTag?: string;
+  username?: string;
+  avatarId?: string;
+  inRoom: boolean;
+  invisible?: boolean;
+  mediaLabel?: string;
+  muted: boolean;
+  dmMuted?: boolean;
+}): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke("presence_configure", params);
+}
+
+export async function presenceSetState(
+  inRoom: boolean,
+  muted: boolean,
+  opts?: {
+    invisible?: boolean;
+    mediaLabel?: string;
+    username?: string;
+    avatarId?: string;
+    dmMuted?: boolean;
+  },
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke("presence_set_state", {
+    inRoom,
+    invisible: opts?.invisible,
+    muted,
+    mediaLabel: opts?.mediaLabel,
+    username: opts?.username,
+    avatarId: opts?.avatarId,
+    dmMuted: opts?.dmMuted,
+  });
+}
+
+export async function presencePeek(
+  endpoint: string,
+  peers: Array<[string, string]>,
+): Promise<Record<string, PresencePeekEntry>> {
+  if (!isDesktop() || peers.length === 0) return {};
+  return safeInvoke<Record<string, PresencePeekEntry>>("presence_peek", {
+    endpoint,
+    peers,
+  });
+}
+
+export async function presenceSendInvite(args: {
+  targetId: string;
+  targetCap: string;
+  fromWatcherId: string;
+  fromUsername: string;
+  fromAvatarId: string;
+  roomName: string;
+  roomNickname: string;
+  literalRoom: boolean;
+  serverHost: string;
+  mediaTitle: string;
+  roomPassword: string;
+}): Promise<PresenceInviteResult> {
+  if (!isDesktop()) {
+    return { delivered: false, reason: "offline" };
+  }
+  return safeInvoke<PresenceInviteResult>("presence_send_invite", { args });
+}
+
+export async function presenceRpc<T = Record<string, unknown>>(
+  payload: Record<string, unknown>,
+): Promise<T> {
+  if (!isDesktop()) {
+    throw new Error("Presence channel is only available on the desktop app.");
+  }
+  return safeInvoke<T>("presence_rpc", { payload });
+}
+
+export async function presenceSendEphemeral(
+  payload: Record<string, unknown>,
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke("presence_send_ephemeral", { payload });
+}
+
+function noopUnlisten(): UnlistenFn {
+  return () => undefined;
+}
+
+export async function onSyncPeerWatcher(
+  cb: (card: PeerWatcherCardEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PeerWatcherCardEvent>("sync://peer-watcher", (e) => cb(e.payload));
+}
+
+export async function onPresenceInvite(
+  cb: (invite: IncomingPresenceInvite) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<IncomingPresenceInvite>("presence://invite", (e) => cb(e.payload));
+}
+
+export async function onPresenceToastClicked(
+  cb: (inviteId: string) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<string>("presence://toast-clicked", (e) => cb(e.payload));
+}
+
+export async function onPresenceReady(
+  cb: (payload: PresenceReadyPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PresenceReadyPayload>("presence://ready", (e) => cb(e.payload));
+}
+
+export async function onPresenceEvent(
+  cb: (payload: PresenceEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PresenceEventPayload>("presence://event", (e) => cb(e.payload));
+}
+
+export async function onPresenceStatus(
+  cb: (state: PresenceConnectionState) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ state?: string }>("presence://status", (e) => {
+    const st = e.payload?.state;
+    if (st === "connecting" || st === "connected" || st === "offline") {
+      cb(st);
+    }
+  });
+}
