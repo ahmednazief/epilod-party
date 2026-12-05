@@ -84,8 +84,7 @@ import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { ChatVoiceStrip } from "./ChatVoiceStrip";
 import {
-  resolvePeerPingInfo,
-  resolveSelfRttMs,
+  resolveSelfPingInfo,
   RoomAlignReadout,
   SecondAnchorButton,
 } from "./PartyLoungeShared";
@@ -335,8 +334,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceRoster = useVoiceStore((s) => s.roster);
-  const selfRttMs = resolveSelfRttMs(syncHealth, voiceRoster, p2pStatus);
-  const selfPing = resolvePeerPingInfo(null, selfRttMs !== null ? { rttMs: selfRttMs } : null);
+  const selfPing = resolveSelfPingInfo(syncHealth, voiceRoster, p2pStatus);
 
   const mediaLoaded = usePlayerStore((s) => s.loaded);
   const durationSecs = usePlayerStore((s) => s.durationSecs);

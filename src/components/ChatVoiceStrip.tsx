@@ -73,7 +73,6 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
-  const p2pStatus = useSyncStore((s) => s.p2pStatus);
 
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -936,11 +935,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                 {p.username}
                               </span>
                               {!meta.isSelf && (() => {
-                                const p2pPeer =
-                                  p2pStatus?.peers.find(
-                                    (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
-                                  ) ?? null;
-                                const ping = resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
+                                const ping = resolvePeerPingInfo(p, meta.voiceEntry);
                                 if (!ping.isPoor) return null;
                                 return (
                                   <GlassHoverTip
@@ -1071,11 +1066,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
 
                           <div className="flex items-center gap-1 shrink-0">
                             {!meta.isSelf && (() => {
-                              const p2pPeer =
-                                p2pStatus?.peers.find(
-                                  (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
-                                ) ?? null;
-                              const ping = resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
+                              const ping = resolvePeerPingInfo(p, meta.voiceEntry);
                               if (!ping.isPoor) return null;
                               return (
                                 <GlassHoverTip

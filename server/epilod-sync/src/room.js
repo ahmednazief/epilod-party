@@ -11,7 +11,7 @@ const STRIKE_DECAY_MS = 60_000;
 const HOST_RECONNECT_GRACE_MS = 60_000;
 const EMPTY_CLEANUP_ALARM_MS = 65_000;
 const LIVENESS_ALARM_MS = 15_000;
-const GHOST_IDLE_TIMEOUT_MS = 30_000;
+const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
 const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof"];
@@ -22,7 +22,7 @@ const RATE_LIMITS = {
   playback: { max: 12, windowMs: 2_000 },
   chat: { max: 8, windowMs: 2_000 },
   typing: { max: 2, windowMs: 2_000 },
-  p2pSignal: { max: 12, windowMs: 60_000 },
+  p2pSignal: { max: 30, windowMs: 60_000 },
   avatar: { max: 45, windowMs: 60_000 },
   ping: { max: 6, windowMs: 10_000 },
   control: { max: 16, windowMs: 5_000 },
@@ -270,6 +270,10 @@ export class RoomDO extends DurableObject {
         reportedPosition,
         buffering: Boolean(att.buffering),
         lagSecs,
+        rttMs:
+          typeof att.rttMs === "number" && Number.isFinite(att.rttMs) && att.rttMs >= 0
+            ? Math.round(att.rttMs)
+            : null,
       };
     });
   }
@@ -614,6 +618,7 @@ export class RoomDO extends DurableObject {
       clientVersion: null,
       reportedPosition: null,
       buffering: false,
+      rttMs: null,
     });
 
     await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
@@ -690,6 +695,15 @@ export class RoomDO extends DurableObject {
     switch (msg.type) {
       case "ping": {
         if (!this.checkRateLimit(ws, "ping")) return;
+        if (typeof msg.rttMs === "number" && Number.isFinite(msg.rttMs) && msg.rttMs >= 0) {
+          const nextRtt = Math.min(9999, Math.round(msg.rttMs));
+          const prevRtt = typeof att.rttMs === "number" ? att.rttMs : null;
+          if (prevRtt === null || Math.abs(prevRtt - nextRtt) >= 8) {
+            att.rttMs = nextRtt;
+            this.saveAttachment(ws, att);
+            this.broadcastParticipants(att.room, state);
+          }
+        }
         this.sendJson(ws, {
           type: "pong",
           clientMs: typeof msg.clientMs === "number" ? msg.clientMs : 0,
@@ -838,14 +852,24 @@ export class RoomDO extends DurableObject {
         const nextLag =
           typeof nextPos === "number" ? Math.round((proj - nextPos) * 100) / 100 : null;
         const lagDelta = Math.abs((nextLag ?? 0) - prevLag);
+        const prevRtt = typeof att.rttMs === "number" ? att.rttMs : null;
+        const nextRtt =
+          typeof msg.rttMs === "number" && Number.isFinite(msg.rttMs) && msg.rttMs >= 0
+            ? Math.min(9999, Math.round(msg.rttMs))
+            : prevRtt;
+        const rttChanged =
+          nextRtt !== null && (prevRtt === null || Math.abs(prevRtt - nextRtt) >= 8);
         att.reportedPosition = nextPos;
         att.reportedLagSecs = nextLag;
         att.buffering = nextBuf;
-        if (prevBuf !== nextBuf || posChanged || lagDelta >= 0.25) {
+        if (rttChanged) {
+          att.rttMs = nextRtt;
+        }
+        if (prevBuf !== nextBuf || posChanged || lagDelta >= 0.25 || rttChanged) {
           this.saveAttachment(ws, att);
         }
 
-        if (prevBuf !== nextBuf || lagDelta >= 1.0) {
+        if (prevBuf !== nextBuf || lagDelta >= 1.0 || rttChanged) {
           this.broadcastParticipants(att.room, state);
         }
         return;
@@ -1273,8 +1297,10 @@ export class RoomDO extends DurableObject {
         const matchesClientId = Boolean(
           incomingClientId && otherAtt.clientId && otherAtt.clientId === incomingClientId
         );
+        const bothHaveClientIds = Boolean(incomingClientId && otherAtt.clientId);
         const matchesIpAndName = Boolean(
-          clientKeyNow !== "anon" &&
+          !bothHaveClientIds &&
+            clientKeyNow !== "anon" &&
             otherAtt.clientKey === clientKeyNow &&
             stripDedupe(otherAtt.username) === rawNameLower
         );

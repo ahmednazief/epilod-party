@@ -1114,6 +1114,8 @@ button.ep-glass-pill:active:not(:disabled) {
     rgba(255, 255, 255, 0.02) 100%
   );
   border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  backdrop-filter: blur(14px) saturate(135%);
   box-shadow:
     inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.20),
     inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.04),
@@ -2779,82 +2781,86 @@ button:hover > .ep-avatar-more-orb {
 
 .ep-pinned-card {
   background:
-    radial-gradient(circle at 14% 0%, rgba(167, 139, 250, 0.085), transparent 60%),
+    radial-gradient(circle at 14% 0%, rgba(167, 139, 250, 0.045), transparent 60%),
     linear-gradient(
       175deg,
-      rgba(255, 255, 255, 0.068) 0%,
-      rgba(22, 18, 34, 0.34) 48%,
-      rgba(10, 10, 18, 0.42) 100%
+      rgba(255, 255, 255, 0.048) 0%,
+      rgba(20, 17, 30, 0.32) 48%,
+      rgba(10, 10, 18, 0.40) 100%
     );
   box-shadow:
-    inset 0 1.5px 0.5px 0 rgba(255, 255, 255, 0.28),
-    inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.08),
-    inset 0 14px 26px -18px rgba(167, 139, 250, 0.10),
-    0 14px 34px -12px rgba(0, 0, 0, 0.62);
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.15),
+    inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.04),
+    inset 0 12px 24px -18px rgba(167, 139, 250, 0.06),
+    0 12px 30px -12px rgba(0, 0, 0, 0.58);
   transition:
+    transform 180ms var(--ease-glass),
     background 200ms var(--ease-glass),
+    border-color 180ms var(--ease-glass),
     box-shadow 220ms var(--ease-glass);
 }
 
 .ep-pinned-card::before {
-  transition: background 180ms var(--ease-glass);
+  transition: background 180ms var(--ease-glass), opacity 180ms var(--ease-glass);
 }
 
 .ep-pinned-card:hover {
+  transform: translateY(-1.5px);
   background:
-    radial-gradient(circle at 14% 0%, rgba(167, 139, 250, 0.13), transparent 62%),
+    radial-gradient(circle at 14% 0%, rgba(167, 139, 250, 0.10), transparent 62%),
     linear-gradient(
       175deg,
-      rgba(255, 255, 255, 0.10) 0%,
+      rgba(255, 255, 255, 0.095) 0%,
       rgba(28, 24, 44, 0.38) 48%,
       rgba(14, 13, 22, 0.46) 100%
     );
   box-shadow:
-    inset 0 1.5px 0.5px 0 rgba(255, 255, 255, 0.38),
-    inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.12),
-    inset 0 16px 28px -18px rgba(167, 139, 250, 0.16),
-    0 20px 44px -12px rgba(0, 0, 0, 0.72);
+    inset 0 1.5px 0.5px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.09),
+    inset 0 16px 28px -18px rgba(167, 139, 250, 0.13),
+    0 18px 40px -12px rgba(0, 0, 0, 0.72);
 }
 
 .ep-pinned-card:hover::before {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.44) 0%,
-    rgba(255, 255, 255, 0.18) 28%,
-    rgba(255, 255, 255, 0.075) 64%,
-    rgba(255, 255, 255, 0.16) 100%
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.12) 28%,
+    rgba(255, 255, 255, 0.05) 64%,
+    rgba(255, 255, 255, 0.11) 100%
   );
 }
 
 .ep-pinned-card[data-live="true"] {
   background:
-    radial-gradient(circle at 10% 0%, rgba(52, 211, 153, 0.085), transparent 56%),
+    radial-gradient(circle at 10% 0%, rgba(52, 211, 153, 0.05), transparent 56%),
     linear-gradient(
       175deg,
-      rgba(255, 255, 255, 0.068) 0%,
-      rgba(20, 19, 30, 0.34) 48%,
-      rgba(10, 10, 16, 0.42) 100%
+      rgba(255, 255, 255, 0.048) 0%,
+      rgba(18, 18, 28, 0.32) 48%,
+      rgba(10, 10, 16, 0.40) 100%
     );
-  border-color: rgba(167, 243, 208, 0.16);
-  border-bottom-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(167, 243, 208, 0.11);
+  border-bottom-color: rgba(255, 255, 255, 0.04);
   box-shadow:
-    inset 0 1px 0 0 rgba(209, 250, 229, 0.18),
+    inset 0 1px 0 0 rgba(209, 250, 229, 0.12),
     inset 0 -1px 0 0 rgba(255, 255, 255, 0.02),
-    inset 0 14px 26px -18px rgba(52, 211, 153, 0.08),
-    0 14px 36px -12px rgba(0, 0, 0, 0.64);
+    inset 0 12px 24px -18px rgba(52, 211, 153, 0.05),
+    0 12px 32px -12px rgba(0, 0, 0, 0.60);
 }
 
 .ep-pinned-card[data-live="true"]:hover {
+  transform: translateY(-1.5px);
   background:
-    radial-gradient(circle at 10% 0%, rgba(52, 211, 153, 0.115), transparent 58%),
+    radial-gradient(circle at 10% 0%, rgba(52, 211, 153, 0.095), transparent 58%),
     linear-gradient(
       175deg,
-      rgba(255, 255, 255, 0.095) 0%,
+      rgba(255, 255, 255, 0.09) 0%,
       rgba(26, 25, 40, 0.38) 48%,
       rgba(14, 13, 22, 0.46) 100%
     );
-  border-color: rgba(167, 243, 208, 0.24);
-  border-bottom-color: rgba(255, 255, 255, 0.085);
+  border-color: rgba(167, 243, 208, 0.20);
+  border-bottom-color: rgba(255, 255, 255, 0.075);
 }
 
 .ep-pinned-poster-scrim {
@@ -2869,36 +2875,56 @@ button:hover > .ep-avatar-more-orb {
 .ep-pinned-pill {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.13) 0%,
-    rgba(255, 255, 255, 0.05) 100%
+    rgba(251, 191, 36, 0.18) 0%,
+    rgba(245, 158, 11, 0.08) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.34);
   -webkit-backdrop-filter: blur(12px) saturate(140%);
   backdrop-filter: blur(12px) saturate(140%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
-    0 2px 8px -2px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(254, 243, 199, 0.32),
+    inset 0 -1px 0 rgba(245, 158, 11, 0.10),
+    0 2px 10px -2px rgba(245, 158, 11, 0.22);
 }
 
 .ep-pinned-pill:hover {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.20) 0%,
-    rgba(255, 255, 255, 0.09) 100%
+    rgba(251, 191, 36, 0.26) 0%,
+    rgba(245, 158, 11, 0.13) 100%
   );
-  border-color: rgba(255, 255, 255, 0.30);
+  border-color: rgba(252, 211, 77, 0.48);
 }
 
 .ep-room-row {
   transition:
+    transform 160ms var(--ease-glass),
     background-color 150ms var(--ease-glass),
-    box-shadow 150ms var(--ease-glass);
+    box-shadow 160ms var(--ease-glass);
 }
 
 .ep-room-row:hover {
-  background-color: rgba(255, 255, 255, 0.055);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transform: translateY(-1px);
+  background-color: rgba(255, 255, 255, 0.085);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+    0 8px 20px -10px rgba(0, 0, 0, 0.55);
+}
+
+@keyframes ep-pin-pop {
+  0% {
+    transform: scale(0.74) rotate(-18deg);
+  }
+  55% {
+    transform: scale(1.18) rotate(8deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.ep-pin-pop {
+  animation: ep-pin-pop 320ms var(--spring-fluid) both;
 }
 
 .ep-live-presence-pill {

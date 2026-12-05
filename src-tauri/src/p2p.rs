@@ -2040,6 +2040,45 @@ fn spawn_network_discovery(
     });
 }
 
+/// Disables Windows `SIO_UDP_CONNRESET` so ICMP port-unreachable responses from peers
+/// whose NAT mapping closed do not surface as `WSAECONNRESET` errors on `recv_from`.
+#[cfg(windows)]
+fn disable_udp_connreset(sock: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+    unsafe extern "system" {
+        fn WSAIoctl(
+            s: usize,
+            dwIoControlCode: u32,
+            lpvInBuffer: *const u8,
+            cbInBuffer: u32,
+            lpvOutBuffer: *mut u8,
+            cbOutBuffer: u32,
+            lpcbBytesReturned: *mut u32,
+            lpOverlapped: *mut std::ffi::c_void,
+            lpCompletionRoutine: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let enable: u32 = 0;
+    let mut bytes_returned: u32 = 0;
+    unsafe {
+        let _ = WSAIoctl(
+            sock.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            (&raw const enable).cast(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &raw mut bytes_returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_udp_connreset(_sock: &UdpSocket) {}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_p2p_actor(
     app: Option<AppHandle>,
@@ -2063,10 +2102,15 @@ async fn run_p2p_actor(
     let Ok(sock_v4) = UdpSocket::bind(bind_v4).await.map(Arc::new) else {
         return;
     };
+    disable_udp_connreset(&sock_v4);
     let sock_v6 = if test_loopback {
         None
     } else {
-        UdpSocket::bind("[::]:0").await.ok().map(Arc::new)
+        UdpSocket::bind("[::]:0").await.ok().map(|s| {
+            let s = Arc::new(s);
+            disable_udp_connreset(&s);
+            s
+        })
     };
     {
         *voice_handle
@@ -2135,6 +2179,7 @@ async fn run_p2p_actor(
     let mut local_media: Option<P2pLocalMedia> = None;
     let mut participants: HashMap<String, RoomParticipantUpdate> = HashMap::new();
     let mut peers: HashMap<String, PeerSession> = HashMap::new();
+    let mut absent_peers: HashMap<String, Instant> = HashMap::new();
     let mut voice_rx_peers: HashMap<[u8; 4], VoiceRxPeerState> = HashMap::new();
     let mut voice_relay_routes: HashMap<String, Vec<VoiceRelayForward>> = HashMap::new();
     let mut last_voice_broadcast_at = Instant::now();
@@ -2328,6 +2373,16 @@ async fn run_p2p_actor(
                                 }
                             }
                         }
+                        if (!peers.is_empty() || participants.len() > 1)
+                            && last_beacon_sent_at.is_none_or(|t| t.elapsed() >= BEACON_COOLDOWN)
+                        {
+                            if let Some(ref msg) = local_beacon_str {
+                                let _ = beacon_tx.try_send(msg.clone());
+                                last_beacon_sent_at = Some(Instant::now());
+                                sent_beacon_to_room = true;
+                                beacon_echo_pending = false;
+                            }
+                        }
                         if !test_loopback
                             && stun_in_flight
                                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -2385,12 +2440,34 @@ async fn run_p2p_actor(
                         participants.clear();
                         let mut active_keys = HashSet::new();
                         for item in items {
-                            active_keys.insert(item.username.to_ascii_lowercase());
+                            let key = item.username.to_ascii_lowercase();
+                            absent_peers.remove(&key);
+                            active_keys.insert(key);
                             participants.insert(item.username.clone(), item);
                         }
-                        peers.retain(|k, _| active_keys.contains(k));
-                        voice_rx_peers.retain(|_, v| active_keys.contains(&v.peer_key));
-                        voice_relay_routes.retain(|k, _| active_keys.contains(k));
+                        for k in peers.keys() {
+                            if !active_keys.contains(k) {
+                                absent_peers.entry(k.clone()).or_insert_with(Instant::now);
+                            }
+                        }
+                        let grace = Duration::from_secs(22);
+                        let mut keep_keys = active_keys.clone();
+                        for (k, peer) in &peers {
+                            if active_keys.contains(k) {
+                                continue;
+                            }
+                            let within_grace = absent_peers.get(k).is_some_and(|t| t.elapsed() < grace);
+                            let recently_alive = peer
+                                .last_rx_at
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+                            if within_grace || recently_alive {
+                                keep_keys.insert(k.clone());
+                            }
+                        }
+                        peers.retain(|k, _| keep_keys.contains(k));
+                        voice_rx_peers.retain(|_, v| keep_keys.contains(&v.peer_key));
+                        voice_relay_routes.retain(|k, _| keep_keys.contains(k));
+                        absent_peers.retain(|k, _| keep_keys.contains(k) && !active_keys.contains(k));
                         if peers.is_empty() {
                             sent_beacon_to_room = false;
                             beacon_echo_pending = false;
@@ -2472,6 +2549,7 @@ async fn run_p2p_actor(
                             continue;
                         }
                         let key = username.to_ascii_lowercase();
+                        absent_peers.remove(&key);
                         const MAX_P2P_PEERS: usize = 32;
                         if !peers.contains_key(&key) && peers.len() >= MAX_P2P_PEERS {
                             continue;
@@ -3795,16 +3873,44 @@ async fn run_p2p_actor(
                             }
                         }
                     }
-                    // Evict ghost voice peers whose state hasn't refreshed within 35 s TTL
+                    // Evict ghost voice peers whose state hasn't refreshed within 60 s TTL
                     // (unless authenticated voice packets arrived recently).
                     if peer.voice_in_call
                         && !recent_voice_pkt
                         && peer
                             .last_voice_state_rx
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(35))
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
                     {
                         peer.voice_in_call = false;
                         peer.voice_blocked_peers.clear();
+                        status_dirty = true;
+                    }
+                }
+                if !absent_peers.is_empty() {
+                    let grace = Duration::from_secs(22);
+                    let mut expired_keys = Vec::new();
+                    for (k, since) in &absent_peers {
+                        if since.elapsed() >= grace {
+                            let still_alive = peers
+                                .get(k)
+                                .and_then(|p| p.last_rx_at)
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+                            if !still_alive {
+                                expired_keys.push(k.clone());
+                            }
+                        }
+                    }
+                    if !expired_keys.is_empty() {
+                        for k in &expired_keys {
+                            absent_peers.remove(k);
+                            peers.remove(k);
+                            voice_relay_routes.remove(k);
+                        }
+                        voice_rx_peers.retain(|_, v| peers.contains_key(&v.peer_key));
+                        if peers.is_empty() {
+                            sent_beacon_to_room = false;
+                            beacon_echo_pending = false;
+                        }
                         status_dirty = true;
                     }
                 }

@@ -813,8 +813,8 @@ export function toggleReadyStatus(): void {
   }
 }
 
-export const PEER_RECONNECT_GRACE_MS = 4000;
-export const PEER_RECONNECT_LIVE_MEDIA_GRACE_MS = 6500;
+export const PEER_RECONNECT_GRACE_MS = 15000;
+export const PEER_RECONNECT_LIVE_MEDIA_GRACE_MS = 20000;
 
 /**
  * Returns true if the peer still has an active direct/relayed UDP voice or P2P media session,

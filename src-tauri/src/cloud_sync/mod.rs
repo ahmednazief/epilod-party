@@ -43,14 +43,14 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 const MAX_CLAIM_REROLLS: u8 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(12);
-const PING_RETRY_AFTER: Duration = Duration::from_secs(4);
-const PONG_DEADLINE: Duration = Duration::from_secs(10);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(8);
+const PING_RETRY_AFTER: Duration = Duration::from_secs(3);
+const PONG_DEADLINE: Duration = Duration::from_secs(6);
 const STALL_RECOVERY_THRESHOLD: Duration = Duration::from_secs(4);
 const FAST_CLOCK_CALIBRATION_INTERVAL: Duration = Duration::from_secs(15);
-const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(30);
+const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(20);
 const HEALTH_EMIT_INTERVAL: Duration = Duration::from_secs(5);
-const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const SEEK_COOLDOWN: Duration = Duration::from_secs(4);
 const POST_SEEK_SETTLE: Duration = Duration::from_millis(1500);
 const REMOTE_SEEK_COALESCE: Duration = Duration::from_millis(150);
@@ -382,6 +382,14 @@ fn build_p2p_local_media(
     })
 }
 
+fn reported_rtt_ms(clock: &ClockSyncEstimator) -> Option<u32> {
+    clock
+        .smoothed_rtt_ms()
+        .or_else(|| clock.best_rtt_ms())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round().clamp(0.0, 9999.0) as u32)
+}
+
 fn emit_cloud_participants(
     app: &AppHandle,
     participants: &[CloudParticipant],
@@ -413,6 +421,7 @@ fn emit_cloud_participants(
                 suggested_fps_label: cmp.suggested_fps_label,
                 buffering: p.buffering,
                 lag_secs: p.lag_secs,
+                rtt_ms: p.rtt_ms,
             }
         })
         .collect();
@@ -625,13 +634,26 @@ pub async fn run_cloud_sync_loop(
                     }),
                 );
                 let mut retry = false;
-                while let Some(cmd) = rx.recv().await {
-                    if matches!(cmd, SyncCommand::ManualRetry | SyncCommand::ForceResync) {
-                        policy.manual_retry();
-                        retry = true;
-                        break;
+                let auto_retry_sleep = tokio::time::sleep(Duration::from_secs(10));
+                tokio::pin!(auto_retry_sleep);
+                loop {
+                    tokio::select! {
+                        _ = &mut auto_retry_sleep => {
+                            retry = true;
+                            break;
+                        }
+                        cmd = rx.recv() => {
+                            match cmd {
+                                None => break,
+                                Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                                    policy.manual_retry();
+                                    retry = true;
+                                    break;
+                                }
+                                Some(other) => outbox.push(other),
+                            }
+                        }
                     }
-                    outbox.push(cmd);
                 }
                 if !retry {
                     break;
@@ -851,6 +873,7 @@ async fn run_single_cloud_session(
     // calibrates rapidly even against workers that do not echo clientMs/recvMs in Welcome.
     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
         client_ms: now_epoch_ms(),
+        rtt_ms: None,
     }) {
         let _ = send_ws_bounded(&mut ws_tx, frame).await;
     }
@@ -1207,6 +1230,7 @@ async fn run_single_cloud_session(
                         if let Some(frame) = send_msg(&CloudClientMsg::Status {
                             position: mapped_pos,
                             buffering: cur_buf,
+                            rtt_ms: reported_rtt_ms(&clock),
                         }) {
                             if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                 break CloudSessionExit::Error {
@@ -1236,6 +1260,7 @@ async fn run_single_cloud_session(
                 if was_connected && clock.needs_fast_calibration() {
                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                         client_ms: now_epoch_ms(),
+                        rtt_ms: reported_rtt_ms(&clock),
                     }) {
                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                     }
@@ -1246,6 +1271,7 @@ async fn run_single_cloud_session(
                 if was_connected {
                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                         client_ms: now_epoch_ms(),
+                        rtt_ms: reported_rtt_ms(&clock),
                     }) {
                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                     }
@@ -1290,6 +1316,7 @@ async fn run_single_cloud_session(
                             if let Some(frame) = send_msg(&CloudClientMsg::Status {
                                 position: mapped_pos,
                                 buffering: cur_buf,
+                                rtt_ms: reported_rtt_ms(&clock),
                             }) {
                                 if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                     break CloudSessionExit::Error {
@@ -1637,7 +1664,7 @@ async fn run_single_cloud_session(
                                         if !(meta_opt.is_none() && last_sent_file_none) {
                                             let wire = meta_opt.as_ref().map(to_wire_file);
                                             if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
-                                                let _ = ws_tx.send(frame).await;
+                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                             }
                                             last_sent_file_none = meta_opt.is_none();
                                         }
@@ -1645,7 +1672,7 @@ async fn run_single_cloud_session(
                                     if let Some((is_ready, manual)) = outbox.ready.take() {
                                         if last_sent_ready != Some((is_ready, manual)) {
                                             if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
-                                                let _ = ws_tx.send(frame).await;
+                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                             }
                                             last_sent_ready = Some((is_ready, manual));
                                         }
@@ -1671,7 +1698,7 @@ async fn run_single_cloud_session(
                                                         avatar_id,
                                                         reply_to_id: None,
                                                     }) {
-                                                        let _ = ws_tx.send(frame).await;
+                                                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                                     }
                                                 }
                                             }
@@ -1684,7 +1711,7 @@ async fn run_single_cloud_session(
                                                     avatar_id: String::new(),
                                                     reply_to_id: None,
                                                 }) {
-                                                    let _ = ws_tx.send(frame).await;
+                                                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                                 }
                                             }
                                             SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
@@ -1738,7 +1765,7 @@ async fn run_single_cloud_session(
                                                     position: room_pos,
                                                     client_server_ms: srv_now,
                                                 }) {
-                                                    let _ = ws_tx.send(frame).await;
+                                                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                                 }
                                             }
                                         }
@@ -1758,7 +1785,7 @@ async fn run_single_cloud_session(
                                                 },
                                             };
                                             if let Some(frame) = send_msg(&msg) {
-                                                let _ = ws_tx.send(frame).await;
+                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                             }
                                         }
                                     }
@@ -1770,6 +1797,7 @@ async fn run_single_cloud_session(
                                     extra_pings_left -= 1;
                                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                                         client_ms: now_epoch_ms(),
+                                        rtt_ms: reported_rtt_ms(&clock),
                                     }) {
                                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                     }
@@ -2587,7 +2615,7 @@ async fn run_single_cloud_session(
                         }
                         if !last_sent_file_none {
                             if let Some(frame) = send_msg(&CloudClientMsg::File { file: None }) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                             last_sent_file_none = true;
                         }
@@ -2596,7 +2624,7 @@ async fn run_single_cloud_session(
                                 is_ready: false,
                                 manual: false,
                             }) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                             last_sent_ready = Some((false, false));
                         }
@@ -2610,6 +2638,7 @@ async fn run_single_cloud_session(
                         force_snap_next_state = true;
                         if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                             client_ms: now_epoch_ms(),
+                            rtt_ms: reported_rtt_ms(&clock),
                         }) {
                             if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                 break CloudSessionExit::Error {
@@ -2827,7 +2856,7 @@ async fn run_single_cloud_session(
                                 username: target,
                                 grant,
                             }) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                             let _ = reply.send(Ok(()));
                         }
@@ -2835,7 +2864,7 @@ async fn run_single_cloud_session(
                     SyncCommand::ReleaseHostControlOnLeave { reply } => {
                         if current_control.local_is_host {
                             if let Some(frame) = send_msg(&CloudClientMsg::ReleaseHost) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                         }
                         let _ = reply.send(());
@@ -2857,7 +2886,7 @@ async fn run_single_cloud_session(
                                 avatar_id,
                                 reply_to_id: None,
                             }) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                         }
                     }
@@ -2870,7 +2899,7 @@ async fn run_single_cloud_session(
                             avatar_id: String::new(),
                             reply_to_id: None,
                         }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
@@ -2889,7 +2918,7 @@ async fn run_single_cloud_session(
                             target_msg_id: target_msg_id.clone(),
                         });
                         if let Some(frame) = send_msg(&CloudClientMsg::ChatDelete { target_msg_id }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendChatReact { target_msg_id, emoji } => {
@@ -2898,7 +2927,7 @@ async fn run_single_cloud_session(
                     SyncCommand::SendTyping { is_typing } => {
                         p2p.try_send(P2pControlCmd::SendTyping { is_typing });
                         if let Some(frame) = send_msg(&CloudClientMsg::Typing { is_typing }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendChatSeen { last_msg_id } => {
@@ -2906,7 +2935,7 @@ async fn run_single_cloud_session(
                             last_msg_id: last_msg_id.clone(),
                         });
                         if let Some(frame) = send_msg(&CloudClientMsg::ChatSeen { last_msg_id }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendIntroSkipVote { seg_key } => {
@@ -2914,13 +2943,13 @@ async fn run_single_cloud_session(
                             seg_key: seg_key.clone(),
                         });
                         if let Some(frame) = send_msg(&CloudClientMsg::IntroSkipVote { seg_key }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendAvatarPresence { avatar_id } => {
                         if let Some(payload) = epilod_core::p2p::encode_ep2_avatar(&avatar_id) {
                             if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
-                                let _ = ws_tx.send(frame).await;
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
                         }
                     }
@@ -2931,7 +2960,7 @@ async fn run_single_cloud_session(
                     } => {
                         let payload = format!("~EP2:WT:{watcher_id}:{invite_cap}:{avatar_id}");
                         if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
-                            let _ = ws_tx.send(frame).await;
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SetChatImageMode { mode } => {

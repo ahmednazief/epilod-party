@@ -536,6 +536,8 @@ pub struct CloudParticipant {
     pub buffering: bool,
     #[serde(default)]
     pub lag_secs: Option<f64>,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
 }
 
 impl CloudParticipant {
@@ -625,6 +627,8 @@ pub enum CloudClientMsg {
     Ping {
         #[serde(rename = "clientMs")]
         client_ms: f64,
+        #[serde(rename = "rttMs", default, skip_serializing_if = "Option::is_none")]
+        rtt_ms: Option<u32>,
     },
     Play {
         position: f64,
@@ -644,6 +648,8 @@ pub enum CloudClientMsg {
     Status {
         position: f64,
         buffering: bool,
+        #[serde(rename = "rttMs", default, skip_serializing_if = "Option::is_none")]
+        rtt_ms: Option<u32>,
     },
     Resync,
     File {
@@ -1049,7 +1055,13 @@ mod tests {
         assert!(hello.get("passwordHash").is_none());
         assert_eq!(hello["file"]["name"], "m.mkv");
 
-        assert_eq!(v(&CloudClientMsg::Ping { client_ms: 1.5 })["clientMs"], 1.5);
+        assert_eq!(
+            v(&CloudClientMsg::Ping {
+                client_ms: 1.5,
+                rtt_ms: Some(42)
+            })["clientMs"],
+            1.5
+        );
         assert_eq!(
             v(&CloudClientMsg::Play {
                 position: 2.0,
@@ -1074,7 +1086,8 @@ mod tests {
         assert_eq!(
             v(&CloudClientMsg::Status {
                 position: 5.0,
-                buffering: true
+                buffering: true,
+                rtt_ms: None
             })["type"],
             "status"
         );

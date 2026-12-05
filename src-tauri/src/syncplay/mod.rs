@@ -68,6 +68,8 @@ pub struct ParticipantDto {
     pub buffering: bool,
     #[serde(default)]
     pub lag_secs: Option<f64>,
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -3516,6 +3518,7 @@ fn emit_participants(
                 suggested_fps_label: cmp.suggested_fps_label,
                 buffering: false,
                 lag_secs: None,
+                rtt_ms: None,
             }
         })
         .collect();

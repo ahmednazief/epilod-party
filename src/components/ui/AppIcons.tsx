@@ -1926,14 +1926,14 @@ export function RoomPinIcon({
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
         <linearGradient id={fillGradId} x1="12" y1="3.5" x2="12" y2="14.2" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.48" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.16" />
+          <stop offset="0%" stopColor="#FEF3C7" stopOpacity="0.72" />
+          <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.34" />
         </linearGradient>
       </defs>
       <g transform="rotate(38 12 12)">
         <path
           d="M12 14.2V20.2"
-          stroke="currentColor"
+          stroke={pinned ? "#FBBF24" : "currentColor"}
           strokeWidth="1.7"
           strokeLinecap="round"
         />
@@ -1941,7 +1941,7 @@ export function RoomPinIcon({
           d="M9.1 4.8C9.1 4.05 9.7 3.5 10.45 3.5H13.55C14.3 3.5 14.9 4.05 14.9 4.8C14.9 5.48 14.42 6.08 14.12 6.72C13.8 7.45 13.82 9.15 14.32 10.25C14.82 11.3 15.95 12.1 16.45 12.68C16.92 13.22 16.56 14.2 15.82 14.2H8.18C7.44 14.2 7.08 13.22 7.55 12.68C8.05 12.1 9.18 11.3 9.68 10.25C10.18 9.15 10.2 7.45 9.88 6.72C9.58 6.08 9.1 5.48 9.1 4.8Z"
           fill={pinned ? `url(#${fillGradId})` : "currentColor"}
           fillOpacity={pinned ? "1" : "0.14"}
-          stroke="currentColor"
+          stroke={pinned ? "#FBBF24" : "currentColor"}
           strokeWidth="1.55"
           strokeLinejoin="round"
         />

@@ -125,7 +125,7 @@ test("useRecentRoomsStore survives corrupted non-array and malformed localStorag
   assert.equal(rooms[0].pinned, true);
 });
 
-test("useRecentRoomsStore normalizes default port :8999, keeps unpinned slots when 10+ pinned, preserves hostOnly, and tracks storageError", async () => {
+test("useRecentRoomsStore normalizes default port :8999, keeps strictly 1 pinned room, preserves hostOnly, and tracks storageError", async () => {
   const store = installMockLocalStorage();
   const mod = await loadRecentRoomsBundle();
   mod.useRecentRoomsStore.getState().clearAll();
@@ -135,8 +135,8 @@ test("useRecentRoomsStore normalizes default port :8999, keeps unpinned slots wh
     mod.buildRecentRoomId("movie-night", "syncplay.pl:8999", true),
   );
 
-  // Pin 10 rooms
-  for (let i = 0; i < 10; i++) {
+  // Pinning multiple rooms keeps strictly the most recently pinned room pinned
+  for (let i = 0; i < 4; i++) {
     mod.useRecentRoomsStore.getState().recordJoin({
       roomName: `pinned-${i}`,
       serverHost: "syncplay.pl",
@@ -149,7 +149,7 @@ test("useRecentRoomsStore normalizes default port :8999, keeps unpinned slots wh
     mod.useRecentRoomsStore.getState().togglePin(id);
   }
 
-  // Joining a new unpinned room should still be saved even with 10 pinned rooms
+  // Joining a new unpinned room preserves the single pinned room and saves the new room
   mod.useRecentRoomsStore.getState().recordJoin({
     roomName: "654321",
     serverHost: "syncplay.pl",
@@ -159,7 +159,9 @@ test("useRecentRoomsStore normalizes default port :8999, keeps unpinned slots wh
   });
 
   const rooms = mod.useRecentRoomsStore.getState().rooms;
-  assert.equal(rooms.filter((r: { pinned: boolean }) => r.pinned).length, 10);
+  const pinnedRooms = rooms.filter((r: { pinned: boolean }) => r.pinned);
+  assert.equal(pinnedRooms.length, 1);
+  assert.equal(pinnedRooms[0].roomName, "pinned-3");
   const newRoom = rooms.find((r: { roomName: string }) => r.roomName === "654321");
   assert.ok(newRoom);
   assert.equal(newRoom.hostOnly, true);

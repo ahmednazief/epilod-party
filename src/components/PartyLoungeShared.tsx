@@ -61,10 +61,10 @@ export interface PeerPingInfo {
 }
 
 export function resolvePeerPingInfo(
-  voiceEntry: VoicePeerRosterDto | null,
-  p2pPeer: { rttMs?: number | null; transport?: string } | null,
+  participant: { rttMs?: number | null } | null,
+  voiceEntry?: VoicePeerRosterDto | null,
 ): PeerPingInfo {
-  const rawRtt = voiceEntry?.rttMs ?? p2pPeer?.rttMs ?? null;
+  const rawRtt = participant?.rttMs ?? null;
   const rttMs =
     typeof rawRtt === "number" && Number.isFinite(rawRtt) && rawRtt >= 0
       ? Math.round(rawRtt)
@@ -99,6 +99,20 @@ export function resolvePeerPingInfo(
   }
 
   return { rttMs, lossPct, tier, isPoor, label, detail };
+}
+
+export function resolveSelfPingInfo(
+  syncHealth: SyncHealthPayload | null,
+  _voiceRoster?: readonly VoicePeerRosterDto[],
+  _p2pStatus?: P2pStatusPayload | null,
+): PeerPingInfo {
+  const rttMs =
+    typeof syncHealth?.rttMs === "number" &&
+    Number.isFinite(syncHealth.rttMs) &&
+    syncHealth.rttMs >= 0
+      ? Math.round(syncHealth.rttMs)
+      : null;
+  return resolvePeerPingInfo(rttMs !== null ? { rttMs } : null, null);
 }
 
 export function resolveSelfRttMs(
@@ -463,13 +477,11 @@ export function MemberActionMenuPortal({
   onCloseMenu: () => void;
 }) {
   const setVoicePeerVolume = useVoiceStore((s) => s.setPeerVolume);
-  const voiceRoster = useVoiceStore((s) => s.roster);
   const participantJoinedAt = useSyncStore((s) => s.participantJoinedAt);
   const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
-  const p2pStatus = useSyncStore((s) => s.p2pStatus);
   const syncHealth = useSyncStore((s) => s.syncHealth);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const localLoaded = usePlayerStore((s) => s.loaded);
@@ -588,13 +600,9 @@ export function MemberActionMenuPortal({
   const hasSelfReadyAction = Boolean(menuMeta.isSelf && onToggleReady);
   const hasPeerVoiceAction = Boolean(!menuMeta.isSelf && menuMeta.peerInVoice);
   const hasQuickFpsAction = Boolean(menuMeta.canQuickFixFps && menuPeer.suggestedFpsScale);
-  const p2pPeer = !menuMeta.isSelf
-    ? p2pStatus?.peers.find((pp) => pp.username.trim().toLowerCase() === menuMeta.peerKey) ?? null
-    : null;
-  const selfRttMs = menuMeta.isSelf ? resolveSelfRttMs(syncHealth, voiceRoster, p2pStatus) : null;
   const pingInfo = menuMeta.isSelf
-    ? resolvePeerPingInfo(null, selfRttMs !== null ? { rttMs: selfRttMs } : null)
-    : resolvePeerPingInfo(menuMeta.voiceEntry, p2pPeer);
+    ? resolveSelfPingInfo(syncHealth)
+    : resolvePeerPingInfo(menuPeer, menuMeta.voiceEntry);
 
   if (typeof document === "undefined") return null;
 

@@ -19,7 +19,7 @@ import {
 } from "../lib/webviewHardening";
 
 export const RECENT_ROOMS_MAX = 6;
-export const PINNED_ROOMS_MAX = 20;
+export const PINNED_ROOMS_MAX = 1;
 const STORAGE_KEY = "recentRooms";
 
 export interface RecentRoomEntry {
@@ -128,7 +128,11 @@ export function sortRecentRooms(rooms: readonly RecentRoomEntry[]): RecentRoomEn
 function trimRecentRooms(rooms: readonly RecentRoomEntry[]): RecentRoomEntry[] {
   const sorted = sortRecentRooms(rooms);
   const pinned = sorted.filter((r) => r.pinned).slice(0, PINNED_ROOMS_MAX);
-  const unpinned = sorted.filter((r) => !r.pinned).slice(0, RECENT_ROOMS_MAX);
+  const pinnedIds = new Set(pinned.map((r) => r.id));
+  const unpinned = sorted
+    .filter((r) => !pinnedIds.has(r.id))
+    .map((r) => (r.pinned ? { ...r, pinned: false } : r))
+    .slice(0, RECENT_ROOMS_MAX);
   return [...pinned, ...unpinned];
 }
 
@@ -270,9 +274,18 @@ export const useRecentRoomsStore = create<RecentRoomsState>((set, get) => {
     },
 
     togglePin: (id) => {
+      const target = get().rooms.find((r) => r.id === id);
+      if (!target) return;
+      const nextPinned = !target.pinned;
       commit(
-        sortRecentRooms(
-          get().rooms.map((r) => (r.id === id ? { ...r, pinned: !r.pinned } : r)),
+        trimRecentRooms(
+          get().rooms.map((r) =>
+            r.id === id
+              ? { ...r, pinned: nextPinned }
+              : nextPinned && r.pinned
+                ? { ...r, pinned: false }
+                : r,
+          ),
         ),
       );
     },

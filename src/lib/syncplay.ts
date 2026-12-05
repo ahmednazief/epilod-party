@@ -36,6 +36,7 @@ export interface Participant {
   suggestedFpsLabel?: string | null;
   buffering?: boolean;
   lagSecs?: number | null;
+  rttMs?: number | null;
 }
 
 export interface SyncHealthPayload {

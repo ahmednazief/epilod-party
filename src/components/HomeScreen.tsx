@@ -97,7 +97,14 @@ import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import { LogoMark } from "./ui/LogoMark";
 import { OtpCodeInput } from "./ui/OtpCodeInput";
-import { AvatarPicker, ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
+import {
+  AvatarPicker,
+  ProfileAvatar,
+  resolveAvatarAccentRgb,
+  resolvePeerAvatarId,
+  type AvatarId,
+} from "./ui/ProfileAvatar";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 
 export function generateRoomCode(): string {
   const digits: string[] = [];
@@ -298,12 +305,6 @@ function LivePresencePill({
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const waveRef = useRef<HTMLSpanElement | null>(null);
   const [rosterOpen, setRosterOpen] = useState(false);
-  const [hoveredPeer, setHoveredPeer] = useState<{
-    name: string;
-    isFriend: boolean;
-    left: number;
-    top: number;
-  } | null>(null);
   const [waveHover, setWaveHover] = useState(false);
   const rosterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [anchorRect, setAnchorRect] = useState<{
@@ -518,30 +519,6 @@ function LivePresencePill({
       )
     : null;
 
-  const hoveredPeerPortal = hoveredPeer && typeof document !== "undefined"
-    ? createPortal(
-        <div
-          role="tooltip"
-          style={{
-            position: "fixed",
-            left: hoveredPeer.left,
-            top: hoveredPeer.top - 8,
-            transform: "translate(-50%, -100%)",
-            zIndex: 75,
-          }}
-          className="ep-live-roster-popover rounded-full px-2.5 py-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-white/95 whitespace-nowrap"
-        >
-          <bdi dir="auto">{hoveredPeer.name}</bdi>
-          {hoveredPeer.isFriend && (
-            <span className="px-1.5 py-[0.5px] rounded-full bg-accent/22 text-[9.5px] font-medium text-accent-soft">
-              Friend
-            </span>
-          )}
-        </div>,
-        document.body,
-      )
-    : null;
-
   const waveTipPortal = waveHover && waveTipStyle && typeof document !== "undefined"
     ? createPortal(
         <div
@@ -572,7 +549,7 @@ function LivePresencePill({
         >
           {chipPeers.length > 0 ? (
             <>
-              <span className="flex items-center -space-x-1.5 shrink-0">
+              <span className="flex items-center gap-1.5 pl-0.5 py-0.5 shrink-0">
                 {chipPeers.map((peer) => {
                   const avId = resolvePeerAvatarId(
                     peer.username,
@@ -583,18 +560,20 @@ function LivePresencePill({
                   );
                   const isFriend = isFriendPeer(peer.username);
                   return (
-                    <span
+                    <GlassHoverTip
                       key={peer.username}
-                      onMouseEnter={(e) => {
-                        const r = e.currentTarget.getBoundingClientRect();
-                        setHoveredPeer({
-                          name: peer.username,
-                          isFriend,
-                          left: r.left + r.width / 2,
-                          top: r.top,
-                        });
-                      }}
-                      onMouseLeave={() => setHoveredPeer(null)}
+                      placement="top"
+                      label={peer.username}
+                      tintRgb={resolveAvatarAccentRgb(avId)}
+                      showDot={false}
+                      delayMs={65}
+                      badge={
+                        isFriend ? (
+                          <span className="px-1.5 py-[0.5px] rounded-full bg-white/[0.14] text-[9.5px] font-medium text-white/90">
+                            Friend
+                          </span>
+                        ) : undefined
+                      }
                       className="ep-presence-avatar-in relative inline-flex rounded-full transition-transform duration-150 hover:scale-110 hover:z-10 cursor-default shrink-0"
                     >
                       <ProfileAvatar
@@ -602,7 +581,7 @@ function LivePresencePill({
                         size={22}
                         className={isFriend ? "ep-presence-friend-ring" : "ep-presence-stack-ring"}
                       />
-                    </span>
+                    </GlassHoverTip>
                   );
                 })}
               </span>
@@ -613,7 +592,6 @@ function LivePresencePill({
                   aria-expanded={rosterOpen}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setHoveredPeer(null);
                     toggleRoster(e.currentTarget);
                   }}
                   className={`ep-press ep-presence-bubble ep-presence-chip-in w-[22px] h-[22px] p-0 rounded-full inline-flex items-center justify-center font-semibold text-white/88 num leading-none cursor-pointer shrink-0 ${
@@ -646,7 +624,6 @@ function LivePresencePill({
         >
           <RoomLiveWaveIcon size={16} />
         </span>
-        {hoveredPeerPortal}
         {rosterPortal}
         {waveTipPortal}
       </span>
@@ -663,8 +640,8 @@ function LivePresencePill({
       className="inline-flex items-center gap-1.5 shrink-0 cursor-default"
     >
       {visibleAvatars.length > 0 ? (
-        <span className="flex items-center shrink-0">
-          <span className="flex items-center -space-x-1.5 shrink-0">
+        <span className="flex items-center gap-1 pl-0.5 py-0.5 shrink-0">
+          <span className="flex items-center gap-1 shrink-0">
             {visibleAvatars.map((peer) => {
               const avId = resolvePeerAvatarId(
                 peer.username,
@@ -687,7 +664,7 @@ function LivePresencePill({
           </span>
           {overflowCount > 0 && (
             <span
-              className={`ep-presence-bubble ep-presence-chip-in ep-presence-stack-ring -ml-1 rounded-full inline-flex items-center justify-center font-semibold text-white/85 num shrink-0 ${
+              className={`ep-presence-bubble ep-presence-chip-in ep-presence-stack-ring rounded-full inline-flex items-center justify-center font-semibold text-white/85 num shrink-0 ${
                 compact ? "h-[18px] min-w-[18px] px-1 text-[9.5px]" : "h-5 min-w-5 px-1 text-[10px]"
               }`}
             >
@@ -2652,7 +2629,7 @@ export function HomeScreen() {
             <img
               src={activePosterUrl}
               alt=""
-              className="w-full h-full object-cover scale-125 blur-2xl opacity-[0.16] saturate-150"
+              className="w-full h-full object-cover scale-125 blur-2xl opacity-[0.11] saturate-140"
             />
             <div className="ep-pinned-poster-scrim absolute inset-0" />
           </div>
@@ -2728,9 +2705,11 @@ export function HomeScreen() {
                   e.stopPropagation();
                   togglePinRecentRoom(room.id);
                 }}
-                className="ep-press ep-pinned-pill h-6 w-6 rounded-full inline-flex items-center justify-center text-white/85 hover:text-white cursor-pointer shrink-0"
+                className="ep-press ep-pinned-pill h-6 w-6 rounded-full inline-flex items-center justify-center text-amber-300 hover:text-amber-200 cursor-pointer shrink-0"
               >
-                <RoomPinIcon size={12.5} />
+                <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
+                  <RoomPinIcon size={12.5} pinned />
+                </span>
               </button>
             </div>
 
@@ -2744,7 +2723,7 @@ export function HomeScreen() {
                         : seriesProgress.showTitle}
                     </span>
                     {seriesProgress.season !== null && (
-                      <span className="px-1.5 py-[1px] rounded-full bg-white/[0.08] ring-1 ring-white/[0.08] text-[10px] font-medium text-white/65 num shrink-0">
+                      <span className="inline-flex items-center h-[18px] px-1.5 rounded-[5px] bg-white/[0.07] ring-1 ring-white/[0.08] text-[10.5px] font-medium leading-none text-white/68 num shrink-0">
                         {`S${seriesProgress.season}`}
                       </span>
                     )}
@@ -2920,11 +2899,13 @@ export function HomeScreen() {
                 }}
                 className={`ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
                   room.pinned
-                    ? "ep-pinned-pill text-white/85 hover:text-white"
+                    ? "ep-pinned-pill text-amber-300 hover:text-amber-200"
                     : "text-white/32 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
                 }`}
               >
-                <RoomPinIcon size={12.5} />
+                <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
+                  <RoomPinIcon size={12.5} pinned={Boolean(room.pinned)} />
+                </span>
               </button>
             </div>
           </div>
@@ -3894,7 +3875,9 @@ export function HomeScreen() {
                                       : "text-muted hover:text-white hover:bg-white/[0.08]"
                                   }`}
                                 >
-                                  <AppPinIcon size={12} pinned={Boolean(room.pinned)} />
+                                  <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
+                                    <AppPinIcon size={12} pinned={Boolean(room.pinned)} />
+                                  </span>
                                 </button>
                                 <button
                                   type="button"

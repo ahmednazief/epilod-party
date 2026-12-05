@@ -38,7 +38,7 @@ import {
   type MemberMetaResult,
   resolveMemberAvatarStatus,
   resolvePeerPingInfo,
-  resolveSelfRttMs,
+  resolveSelfPingInfo,
   useAvatarHopRef,
 } from "./PartyLoungeShared";
 import {
@@ -218,7 +218,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   }, [voiceJoined]);
 
   const syncConnected = status.state === "connected";
-  const selfRttMs = resolveSelfRttMs(syncHealth, voiceRoster, p2pStatus);
+  const selfPing = resolveSelfPingInfo(syncHealth, voiceRoster, p2pStatus);
   const effectiveUsername = resolveEffectiveUsername(status, username);
   const ctrlLock = useMemo(
     () => getControllerLockState(syncConnected, participants, effectiveUsername, roomControl),
@@ -1042,14 +1042,9 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                       isReady: p.isReady,
                       showReadyCheck: false,
                     });
-                    const p2pPeer = !meta.isSelf
-                      ? p2pStatus?.peers.find(
-                          (pp) => pp.username.trim().toLowerCase() === meta.peerKey,
-                        ) ?? null
-                      : null;
                     const ping = meta.isSelf
-                      ? resolvePeerPingInfo(null, selfRttMs !== null ? { rttMs: selfRttMs } : null)
-                      : resolvePeerPingInfo(meta.voiceEntry, p2pPeer);
+                      ? selfPing
+                      : resolvePeerPingInfo(p, meta.voiceEntry);
 
                     return (
                       <div

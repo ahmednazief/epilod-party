@@ -839,7 +839,7 @@ interface ProfileAvatarProps {
 
 export function AvatarSvg({
   avatarId,
-  className = "w-full h-full block",
+  className = "w-full h-full block shrink-0",
 }: {
   avatarId: AvatarId;
   className?: string;
@@ -848,6 +848,7 @@ export function AvatarSvg({
     <svg
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 64 64"
+      preserveAspectRatio="xMidYMid meet"
       className={className}
       aria-hidden="true"
     >
@@ -865,10 +866,12 @@ export function ProfileAvatar({
   return (
     <span
       title={title}
-      className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-full shrink-0 ${className}`}
       style={{ width: size, height: size }}
     >
-      <AvatarSvg avatarId={avatarId} />
+      <span className="w-full h-full rounded-full overflow-hidden block">
+        <AvatarSvg avatarId={avatarId} />
+      </span>
     </span>
   );
 }
