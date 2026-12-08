@@ -17,9 +17,10 @@ export interface RatingWindowInput {
  * Priority:
  *  1. Detected outro start minus 3s.
  *  2. Explicit credits/outro chapter in the tail 25% of the video minus 3s.
- *  3. Proportional tail window (6% of duration, clamped 35s..480s) minus 3s,
- *     so feature-length movies without chapters prompt when credits typically start
- *     rather than waiting until the final 35 seconds.
+ *  3. Unnamed final chapter only if it starts in the final 10% (20s..360s before end).
+ *  4. Adaptive tail window (~1.8% of duration, clamped 18s..150s) minus 3s,
+ *     adapting cleanly from 20m episodes (~24s) to 45m episodes (~49s) and 2h+ movies (~2m10s)
+ *     without interrupting the climax minutes before credits begin.
  */
 export function resolveRatingWindowStart({
   detectedOutro,
@@ -46,17 +47,18 @@ export function resolveRatingWindowStart({
       }
     }
     const lastCh = chapters[chapters.length - 1];
+    const maxUnnamedTail = Math.min(360, durationSecs * 0.08);
     if (
       lastCh &&
       Number.isFinite(lastCh.time) &&
-      lastCh.time >= durationSecs * 0.82 &&
-      durationSecs - lastCh.time >= 45 &&
-      durationSecs - lastCh.time <= durationSecs * 0.14
+      lastCh.time >= durationSecs * 0.9 &&
+      durationSecs - lastCh.time >= 20 &&
+      durationSecs - lastCh.time <= maxUnnamedTail
     ) {
       return Math.max(0, lastCh.time - RATING_LEAD_SECS);
     }
   }
 
-  const proportionalTail = Math.min(480, Math.max(35, Math.round(durationSecs * 0.06)));
-  return Math.max(0, durationSecs - proportionalTail - RATING_LEAD_SECS);
+  const adaptiveTail = Math.min(150, Math.max(18, Math.round(durationSecs * 0.018)));
+  return Math.max(0, durationSecs - adaptiveTail - RATING_LEAD_SECS);
 }

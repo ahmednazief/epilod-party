@@ -187,14 +187,42 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     6597,
   );
 
-  // Movie with no outro or chapters uses proportional tail (~6% capped at 480s) minus 3s
+  // Adaptive tail (~1.8% clamped 18s..150s) minus 3s for episodes and movies without chapters
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 1320,
+    }),
+    1320 - 24 - 3,
+  );
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 2700,
+    }),
+    2700 - 49 - 3,
+  );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
       chapters: [],
       durationSecs: 7200,
     }),
-    7200 - 432 - 3,
+    7200 - 130 - 3,
+  );
+  // Unnamed final scene chapter at 85% does NOT trigger early; falls back to adaptive tail
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [
+        { title: "Chapter 1", time: 0 },
+        { title: "Chapter 12", time: 6120 },
+      ],
+      durationSecs: 7200,
+    }),
+    7200 - 130 - 3,
   );
 });
 
