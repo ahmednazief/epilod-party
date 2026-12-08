@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { MpvBackdropFrame } from "../lib/mpv";
+import { isFreezeFrameBitmapValid } from "../lib/freezeFrameLifecycle";
 
 interface FrozenVideoFrameProps {
   frame: MpvBackdropFrame | null;
@@ -11,7 +12,7 @@ export function FrozenVideoFrame({ frame }: FrozenVideoFrameProps) {
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !frame) return;
+    if (!canvas || !frame || !isFreezeFrameBitmapValid(frame)) return;
     if (canvas.width !== frame.width || canvas.height !== frame.height) {
       canvas.width = frame.width;
       canvas.height = frame.height;
@@ -19,7 +20,11 @@ export function FrozenVideoFrame({ frame }: FrozenVideoFrameProps) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     if (frame.bitmap) {
-      ctx.drawImage(frame.bitmap, 0, 0, frame.width, frame.height);
+      try {
+        ctx.drawImage(frame.bitmap, 0, 0, frame.width, frame.height);
+      } catch {
+        // Ignore if bitmap was invalidated concurrently
+      }
     } else if (frame.rgba) {
       const pixels = new Uint8ClampedArray(frame.rgba);
       const img = new ImageData(pixels, frame.width, frame.height);
@@ -27,7 +32,7 @@ export function FrozenVideoFrame({ frame }: FrozenVideoFrameProps) {
     }
   }, [frame]);
 
-  if (!frame) return null;
+  if (!frame || !isFreezeFrameBitmapValid(frame)) return null;
 
   return (
     <canvas

@@ -50,7 +50,8 @@ import {
   FPS_PRESETS,
   isIdentityTransform,
 } from "../lib/sourceAlignment";
-import { syncReconnect, syncSendPollCreate, syncSendPollVote, syncSendRoomName } from "../lib/syncplay";
+import { triggerActiveRoomRetry } from "../lib/networkRecovery";
+import { syncSendPollCreate, syncSendPollVote, syncSendRoomName } from "../lib/syncplay";
 import {
   applyTimelineTransform,
   nudgeTimelineOffset,
@@ -108,6 +109,7 @@ import {
 import { FriendsLoungePanel } from "./FriendsDrawer";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
+import { EmojiPickerTray } from "./ui/EmojiPickerTray";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
@@ -299,8 +301,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   const localAvatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
-  const recentEmojis = useAppStore((s) => s.recentEmojis);
-  const reactionPresets = useAppStore((s) => s.reactionPresets);
   const chatQuickReactions = useAppStore((s) => s.chatQuickReactions);
   const setChatQuickReactionAt = useAppStore((s) => s.setChatQuickReactionAt);
   const resetChatQuickReactions = useAppStore((s) => s.resetChatQuickReactions);
@@ -367,8 +367,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   const createOrReceivePoll = usePollStore((s) => s.createOrReceivePoll);
   const castOrReceiveVote = usePollStore((s) => s.castOrReceiveVote);
   const dismissPoll = usePollStore((s) => s.dismissPoll);
-  const [emojiQuery, setEmojiQuery] = useState("");
-  const [emojiCategory, setEmojiCategory] = useState<"all" | EmojiCategory>("all");
   const [editingQuickSlot, setEditingQuickSlot] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -1066,7 +1064,11 @@ export const ChatSidebar = memo(function ChatSidebar({
       safeMpvCall(mpvSetVisible(false), "chatLightbox:hideMpv");
     }
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setLightboxImage(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setLightboxImage(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -1231,7 +1233,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         if (!saved) return;
         setDraft("");
         setEmojiOpen(false);
-        setEmojiQuery("");
         notifyPartyChatTyping(false);
         requestAnimationFrame(() => {
           textareaRef.current?.focus({ preventScroll: true });
@@ -1244,7 +1245,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         clearPendingImage(false);
         setDraft("");
         setEmojiOpen(false);
-        setEmojiQuery("");
         void sendPartyChatImage({
           caption: draft,
           spoiler: staged.spoiler,
@@ -1286,7 +1286,6 @@ export const ChatSidebar = memo(function ChatSidebar({
         setSendRecoil(false);
       }, 240);
       setEmojiOpen(false);
-      setEmojiQuery("");
       notifyPartyChatTyping(false);
       requestAnimationFrame(() => {
         textareaRef.current?.focus({ preventScroll: true });
@@ -1515,41 +1514,6 @@ export const ChatSidebar = memo(function ChatSidebar({
     window.addEventListener("pointercancel", onUp);
   };
 
-  const filteredEmojiItems = useMemo(() => {
-    const q = emojiQuery.trim();
-    const catalogHits = filterEmojiCatalog(q, emojiCategory);
-    if (!q && emojiCategory === "all") {
-      const seen = new Set<string>();
-      const merged: Array<{ emoji: string; name: string }> = [];
-      for (const e of recentEmojis) {
-        if (!seen.has(e)) {
-          seen.add(e);
-          merged.push({ emoji: e, name: "Recent" });
-        }
-      }
-      for (const emoji of reactionPresets) {
-        if (!seen.has(emoji)) {
-          seen.add(emoji);
-          merged.push({ emoji, name: emoji });
-        }
-      }
-      for (const item of catalogHits) {
-        if (!seen.has(item.emoji)) {
-          seen.add(item.emoji);
-          merged.push({ emoji: item.emoji, name: item.name });
-        }
-      }
-      return merged;
-    }
-    return catalogHits.map((item) => ({ emoji: item.emoji, name: item.name }));
-  }, [emojiCategory, emojiQuery, recentEmojis, reactionPresets]);
-
-  const customChatEmoji = useMemo(() => {
-    const trimmed = emojiQuery.trim();
-    if (!isValidReactionEmoji(trimmed)) return null;
-    return filteredEmojiItems.some((item) => item.emoji === trimmed) ? null : trimmed;
-  }, [emojiQuery, filteredEmojiItems]);
-
   const trimmedDraftLen = Array.from(draft).length;
   const canSend =
     (draft.trim().length > 0 || Boolean(pendingImage)) &&
@@ -1688,12 +1652,12 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Minimal, Clean Header (zero tech jargon, zero separating strokes) */}
       <div
-        className={`ep-chat-header-zone relative z-30 px-5 pb-2 flex flex-col gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
+        className={`ep-chat-header-zone relative z-30 px-4 pb-2 flex flex-col gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
-        <div className="flex-1 min-w-0 flex items-center gap-2">
+        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex-1 min-w-0 flex items-center gap-1.5">
           {soloFriendsOnly ? (
             <div className="inline-flex items-center gap-1.5 min-w-0">
               <AppFriendsHubIcon size={15} className="text-accent-bright shrink-0" />
@@ -1707,7 +1671,9 @@ export const ChatSidebar = memo(function ChatSidebar({
             className={
               editingRoomName
                 ? "flex flex-1 items-center gap-1.5 min-w-0"
-                : "inline-flex items-center gap-1.5 min-w-0"
+                : roomNickname
+                  ? "inline-flex items-center gap-1.5 min-w-0"
+                  : "inline-flex items-center gap-1.5 shrink-0"
             }
           >
             <WatchPartyIcon bare size={15} className="shrink-0" />
@@ -1762,9 +1728,16 @@ export const ChatSidebar = memo(function ChatSidebar({
                 onClick={startEditingRoomName}
                 title="Click to rename room"
                 aria-label="Rename room"
-                className="group/rname anim-inline-label-in -ml-1 px-1.5 py-0.5 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 min-w-0 max-w-full cursor-pointer text-left"
+                className={`group/rname anim-inline-label-in -ml-1 px-1.5 py-0.5 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-left ${
+                  roomNickname ? "min-w-0 max-w-full" : "shrink-0"
+                }`}
               >
-                <h2 dir="auto" className="text-[14px] font-semibold tracking-tight text-white leading-none truncate">
+                <h2
+                  dir="auto"
+                  className={`text-[14px] font-semibold tracking-tight text-white leading-none ${
+                    roomNickname ? "truncate" : "whitespace-nowrap"
+                  }`}
+                >
                   {roomNickname || "Party"}
                 </h2>
                 <PlayerEditIcon
@@ -1785,6 +1758,8 @@ export const ChatSidebar = memo(function ChatSidebar({
               }`}
             >
               <GlassHoverTip
+                placement="top"
+                allowFlip={false}
                 label={
                   roomCodeCopied
                     ? "Room code copied!"
@@ -1792,7 +1767,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                       ? "Invite link copied!"
                       : "Copy room code"
                 }
-                detail="Right-click to copy invite link"
+                detail={
+                  roomCodeCopied || roomLinkCopied
+                    ? undefined
+                    : "Right-click: invite link"
+                }
                 accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
               >
                 <button
@@ -1837,7 +1816,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               type="button"
               onClick={() => {
                 if (syncStatus.state === "error") {
-                  void syncReconnect().catch(() => undefined);
+                  void triggerActiveRoomRetry(roomCode).catch(() => undefined);
                 }
               }}
               title={syncStatus.state === "error" ? "Click to retry connection" : "Connecting…"}
@@ -2984,70 +2963,13 @@ export const ChatSidebar = memo(function ChatSidebar({
         inert={!emojiOpen}
       >
         <div className="ep-collapse-inner">
-          <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-white/[0.05] space-y-2">
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
-              <AppSearchIcon size={12} className="text-muted shrink-0" />
-              <input
-                id="chat-emoji-search"
-                name="chatEmojiSearch"
-                type="text"
-                dir="auto"
-                value={emojiQuery}
-                onChange={(e) => setEmojiQuery(e.target.value)}
-                placeholder="Search emoji (e.g. gun, مسدس, fire)…"
-                className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
-              />
-              {emojiQuery && (
-                <button
-                  type="button"
-                  onClick={() => setEmojiQuery("")}
-                  aria-label="Clear emoji search"
-                  className="text-muted hover:text-white cursor-pointer"
-                >
-                  <AppCloseIcon size={11} />
-                </button>
-              )}
-            </div>
-            <SegmentedTabs
-              ariaLabel="Chat emoji category"
-              size="xs"
-              fullWidth
-              value={emojiCategory}
-              items={EMOJI_CATEGORY_TABS}
-              onChange={setEmojiCategory}
+          <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-white/[0.05]">
+            <EmojiPickerTray
+              onSelectEmoji={handleInsertEmoji}
+              categoryAriaLabel="Chat emoji category"
+              searchInputId="chat-emoji-search"
+              searchInputName="chatEmojiSearch"
             />
-            {customChatEmoji && (
-              <button
-                type="button"
-                onClick={() => handleInsertEmoji(customChatEmoji)}
-                className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
-              >
-                <span>Insert custom emoji</span>
-                <span className="text-base leading-none">{customChatEmoji}</span>
-              </button>
-            )}
-            <div className="ep-menu-scroll ep-chat-feed-mask max-h-48 overflow-y-auto overflow-x-hidden pr-0.5 py-0.5">
-              {filteredEmojiItems.length > 0 ? (
-                <div className="grid grid-cols-8 gap-1">
-                  {filteredEmojiItems.map((item) => (
-                    <button
-                      key={item.emoji}
-                      type="button"
-                      title={item.name}
-                      aria-label={item.name}
-                      onClick={() => handleInsertEmoji(item.emoji)}
-                      className="ep-reaction-tile h-8 w-full rounded-lg flex items-center justify-center text-[17px] leading-none cursor-pointer"
-                    >
-                      {item.emoji}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="py-4 text-center text-[11px] text-muted">
-                  No matching emojis — paste any emoji above (Win + .)
-                </div>
-              )}
-            </div>
           </div>
         </div>
       </div>

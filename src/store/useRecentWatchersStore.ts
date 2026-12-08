@@ -12,6 +12,7 @@ import {
   type PresencePeekEntry,
 } from "../lib/presence";
 import { loadMediaForRecentRoom, resolveSavedRoomPassword } from "../lib/roomJoinHelper";
+import { roomTransitionGuard } from "../lib/roomSessionLogic";
 import { playSoundCue } from "../lib/soundEffects";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { syncDisconnect } from "../lib/syncplay";
@@ -154,17 +155,13 @@ interface RecentWatchersState {
   acceptInvite: (inviteId: string) => Promise<void>;
 }
 
-let joinRoomInFlight = false;
-
 export async function joinRoomFromInviteDetails(invite: {
   roomName: string;
   literalRoom: boolean;
   serverHost?: string;
   roomPassword?: string;
 }): Promise<boolean> {
-  if (joinRoomInFlight) return false;
-  joinRoomInFlight = true;
-  try {
+  const res = await roomTransitionGuard.run(async () => {
     const app = useAppStore.getState();
     const targetEndpoint = invite.serverHost?.trim() || CLOUD_ENDPOINT;
     const targetId = buildRecentRoomId(invite.roomName, targetEndpoint, invite.literalRoom);
@@ -219,9 +216,8 @@ export async function joinRoomFromInviteDetails(invite: {
       .getState()
       .enterRoom(invite.roomName, invite.literalRoom, hostOnly, false);
     return true;
-  } finally {
-    joinRoomInFlight = false;
-  }
+  });
+  return res.executed ? res.value : false;
 }
 
 export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => ({

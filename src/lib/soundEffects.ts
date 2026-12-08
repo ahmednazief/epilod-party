@@ -1164,6 +1164,7 @@ export class RoomSoundTracker {
     this.wasAllReady = false;
     this.knownPeers.clear();
     this.recentLeftAtMs.clear();
+    this.lastCueAtMs.clear();
   }
 
   private allowCue(cue: SoundCue, nowMs: number): boolean {

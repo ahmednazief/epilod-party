@@ -28,6 +28,7 @@ import { useNotificationStore } from "../store/useNotificationStore";
 import { buildRecentRoomId } from "../store/useRecentRoomsStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
+import { EmojiPickerTray } from "./ui/EmojiPickerTray";
 import {
   AppBellStatusIcon,
   AppCheckIcon,
@@ -76,12 +77,6 @@ function FriendAvatar({
     </span>
   );
 }
-
-const DM_QUICK_EMOJIS = ["❤️", "😂", "🔥", "😮", "👍"] as const;
-const DM_COMPOSER_EMOJIS = [
-  "❤️", "😂", "🔥", "😮", "👍", "😭", "🥹", "👏",
-  "🍿", "🎬", "👀", "✨", "🙌", "🫶", "💀", "🤯",
-] as const;
 
 const HOME_DOCK_WIDTH_KEY = "ep.friendsDockWidth.v1";
 
@@ -338,6 +333,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const screen = useAppStore((s) => s.screen);
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const literalRoom = useAppStore((s) => s.literalRoom);
+  const pushRecentEmoji = useAppStore((s) => s.pushRecentEmoji);
+  const chatQuickReactions = useAppStore((s) => s.chatQuickReactions);
 
   const [addExpanded, setAddExpanded] = useState(false);
   const [addInput, setAddInput] = useState("");
@@ -576,7 +573,6 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (res.ok) {
       setAddInput("");
       setAddFeedback({ ok: true, text: "Friend request sent!" });
-      playSoundCue("dmSent");
     } else {
       setAddFeedback({ ok: false, text: mapFriendErrorReason(res.reason) });
     }
@@ -614,6 +610,23 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       lastTypingPingRef.current = now;
       notifyTyping(activeFriend.watcherId);
     }
+  };
+
+  const handleInsertEmoji = (emoji: string) => {
+    if (!activeFriend) return;
+    pushRecentEmoji(emoji);
+    const input = composerRef.current;
+    const current = draftsByPeer[activeFriend.watcherId] ?? "";
+    const start = input?.selectionStart ?? current.length;
+    const end = input?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${emoji}${current.slice(end)}`;
+    const nextCaret = start + emoji.length;
+    handleComposerChange(next);
+    requestAnimationFrame(() => {
+      if (!composerRef.current) return;
+      composerRef.current.focus({ preventScroll: true });
+      composerRef.current.setSelectionRange(nextCaret, nextCaret);
+    });
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -953,7 +966,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         } z-20`}
                       >
                       <div className="ep-chat-hover-pill h-7 px-1.5 rounded-full flex items-center gap-0.5">
-                        {DM_QUICK_EMOJIS.slice(0, 3).map((em) => (
+                        {chatQuickReactions.slice(0, 3).map((em) => (
                           <button
                             key={em}
                             type="button"
@@ -1168,25 +1181,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <div
               className={`ep-glass-submenu ${
                 emojiPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-              } absolute bottom-14 left-3.5 z-30 p-2 rounded-2xl grid grid-cols-8 gap-1 shadow-xl`}
+              } absolute bottom-14 left-3.5 right-3.5 z-30 p-2.5 rounded-2xl shadow-xl`}
             >
-              {DM_COMPOSER_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => {
-                    if (!activeFriend) return;
-                    setDraftsByPeer((prev) => ({
-                      ...prev,
-                      [activeFriend.watcherId]: `${prev[activeFriend.watcherId] ?? ""}${em}`,
-                    }));
-                    composerRef.current?.focus();
-                  }}
-                  className="h-7 w-7 rounded-lg hover:bg-white/[0.12] flex items-center justify-center text-[15px] cursor-pointer"
-                >
-                  {em}
-                </button>
-              ))}
+              <EmojiPickerTray
+                onSelectEmoji={handleInsertEmoji}
+                categoryAriaLabel="Friend chat emoji category"
+                searchInputId="dm-emoji-search"
+                searchInputName="dmEmojiSearch"
+              />
             </div>
           )}
 
@@ -1234,7 +1236,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
             >
               <div className="flex items-center justify-between px-1.5 py-1">
-                {DM_QUICK_EMOJIS.map((em) => (
+                {chatQuickReactions.map((em) => (
                   <button
                     key={em}
                     type="button"
@@ -1530,7 +1532,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     aria-label={`Block ${req.fromUsername}`}
                     title="Block user"
                     onClick={() => void handleRespondRequest(req.fromWatcherId, "block")}
-                    className="hidden group-hover:flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
+                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
                   >
                     <AppShieldBlockIcon size={11} />
                   </button>
@@ -1594,18 +1596,13 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               return (
                 <div
                   key={f.watcherId}
-                  onClick={() => openChat(f.watcherId)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      openChat(f.watcherId);
-                    }
-                  }}
-                  className="group ep-friend-row ep-friend-row-in rounded-2xl px-2.5 py-2 flex items-center justify-between gap-2.5 cursor-pointer"
+                  className="group ep-friend-row ep-friend-row-in rounded-2xl px-2.5 py-2 flex items-center justify-between gap-2.5"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => openChat(f.watcherId)}
+                    className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 rounded-xl"
+                  >
                     <FriendAvatar
                       avatarId={av}
                       size={34}
@@ -1630,7 +1627,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         {subLine}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {f.online && f.inRoom && (
@@ -1642,7 +1639,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             if (sendKnock(f.watcherId)) setKnockNowMs(Date.now());
                           }}
                           aria-label={`Ask ${f.username} to join`}
-                          className="opacity-0 group-hover:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
+                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
                         >
                           <AppHandWaveKnockIcon size={13} />
                         </button>
@@ -1658,7 +1655,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             void sendPartyInviteInDm(f.watcherId);
                           }}
                           aria-label={`Invite ${f.username}`}
-                          className="opacity-0 group-hover:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
+                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
                         >
                           <AppWatchInviteTicketIcon size={13} />
                         </button>
@@ -1707,16 +1704,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     {w.username}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void sendFriendRequest({ watcherId: w.watcherId, inviteCap: w.inviteCap })
-                  }
-                  className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
+                <span
+                  className="ep-bar-pill h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/55 shrink-0"
+                  title="Ask them for their Friend Tag (Name#1234) to add as a friend"
                 >
-                  <AppUserAddIcon size={11} />
-                  <span>Add</span>
-                </button>
+                  <span>In Room</span>
+                </span>
               </div>
             ))}
           </section>

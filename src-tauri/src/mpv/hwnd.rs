@@ -140,6 +140,16 @@ fn ensure_surface_class() {
     });
 }
 
+fn deliver_or_cleanup_hwnd(
+    tx: &mpsc::SyncSender<Result<isize, String>>,
+    res: Result<isize, String>,
+    destroy_on_main_thread: impl FnOnce(isize),
+) {
+    if let Err(mpsc::SendError(Ok(late_hwnd))) = tx.send(res) {
+        destroy_on_main_thread(late_hwnd);
+    }
+}
+
 pub fn create_child_hwnd(
     parent_hwnd: isize,
     rect: PhysicalRect,
@@ -215,7 +225,9 @@ pub fn create_child_hwnd(
                 Ok(hwnd as isize)
             }
         };
-        let _ = tx.send(res);
+        deliver_or_cleanup_hwnd(&tx, res, |late_hwnd| unsafe {
+            DestroyWindow(late_hwnd as HWND);
+        });
     })
     .map_err(|e| format!("Failed dispatching child HWND creation to main UI thread: {e}"))?;
 
@@ -583,5 +595,32 @@ pub fn capture_child_backdrop_rgba(
         }
 
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicIsize;
+
+    #[test]
+    fn deliver_or_cleanup_hwnd_destroys_late_hwnd_when_receiver_timed_out() {
+        let (tx, rx) = mpsc::sync_channel::<Result<isize, String>>(1);
+        drop(rx); // Simulate caller timeout dropping receiver
+
+        let destroyed = AtomicIsize::new(0);
+        deliver_or_cleanup_hwnd(&tx, Ok(0x1234), |hwnd| {
+            destroyed.store(hwnd, Ordering::SeqCst);
+        });
+        assert_eq!(destroyed.load(Ordering::SeqCst), 0x1234);
+
+        // Normal path delivers without calling cleanup
+        let (tx2, rx2) = mpsc::sync_channel::<Result<isize, String>>(1);
+        let destroyed2 = AtomicIsize::new(0);
+        deliver_or_cleanup_hwnd(&tx2, Ok(0x5678), |hwnd| {
+            destroyed2.store(hwnd, Ordering::SeqCst);
+        });
+        assert_eq!(destroyed2.load(Ordering::SeqCst), 0);
+        assert_eq!(rx2.recv().unwrap().unwrap(), 0x5678);
     }
 }

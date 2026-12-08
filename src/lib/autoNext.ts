@@ -197,6 +197,16 @@ export function resolveEpisodeLoadSyncPlan(
     if (hasExplicitEpisodeConflict(p.fileName, input.targetFileName)) {
       return false;
     }
+    const peerBase = p.fileName ? getFileDisplayName(p.fileName).trim() : "";
+    const targetBase = getFileDisplayName(input.targetFileName).trim();
+    const bothUnhashed =
+      Boolean(peerBase) &&
+      Boolean(targetBase) &&
+      !HASHED_FILENAME_RE.test(peerBase) &&
+      !HASHED_FILENAME_RE.test(targetBase);
+    if (input.hadPreviousFile === true && input.trigger === "manual" && bothUnhashed) {
+      return false;
+    }
     const td = input.targetDurationSecs;
     const pd = p.fileDuration;
     if (

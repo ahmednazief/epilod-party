@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { isDesktop } from "./bridge";
+import { isDesktop } from "./bridge.ts";
+import { isFreezeFrameBitmapValid } from "./freezeFrameLifecycle.ts";
 import type { MpvBackdropFrame } from "./mpv";
 
 export const CHAT_IMAGE_MAX_DIM = 1280;
@@ -100,11 +101,43 @@ export async function compressImageToWebP(
   maxDim = CHAT_IMAGE_MAX_DIM,
   maxBytes = CHAT_IMAGE_MAX_BYTES,
 ): Promise<CompressedChatImage> {
-  let bitmap: ImageBitmap;
+  let bitmap: ImageBitmap | null = null;
+  let syncSnapshotCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
   let shouldCloseBitmap = false;
   if (typeof source === "object" && !(source instanceof Blob)) {
     if (source.bitmap) {
-      bitmap = source.bitmap;
+      if (!isFreezeFrameBitmapValid(source)) {
+        throw new Error("Video frame is no longer available.");
+      }
+      // Snapshot the bitmap synchronously before any async yield so concurrent
+      // seeks/loads closing the cached bitmap cannot cause InvalidStateError.
+      const snapW = Math.max(1, source.bitmap.width);
+      const snapH = Math.max(1, source.bitmap.height);
+      const snapScale = Math.min(1, maxDim / Math.max(snapW, snapH));
+      const drawW = Math.max(1, Math.round(snapW * snapScale));
+      const drawH = Math.max(1, Math.round(snapH * snapScale));
+      try {
+        if (typeof OffscreenCanvas !== "undefined") {
+          const c = new OffscreenCanvas(drawW, drawH);
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D context unavailable.");
+          ctx.drawImage(source.bitmap, 0, 0, drawW, drawH);
+          syncSnapshotCanvas = c;
+        } else {
+          const c = document.createElement("canvas");
+          c.width = drawW;
+          c.height = drawH;
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D context unavailable.");
+          ctx.drawImage(source.bitmap, 0, 0, drawW, drawH);
+          syncSnapshotCanvas = c;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message === "Canvas 2D context unavailable.") {
+          throw err;
+        }
+        throw new Error("Video frame was invalidated before capture completed.");
+      }
     } else if (source.rgba) {
       const imgData = new ImageData(
         new Uint8ClampedArray(source.rgba),
@@ -132,8 +165,9 @@ export async function compressImageToWebP(
   }
 
   try {
-    const origW = Math.max(1, bitmap.width);
-    const origH = Math.max(1, bitmap.height);
+    const drawSource = syncSnapshotCanvas ?? bitmap!;
+    const origW = Math.max(1, drawSource.width);
+    const origH = Math.max(1, drawSource.height);
     let scale = Math.min(1, maxDim / Math.max(origW, origH));
 
     const qualities = [0.78, 0.66, 0.54, 0.42];
@@ -147,7 +181,7 @@ export async function compressImageToWebP(
         const canvas = new OffscreenCanvas(targetW, targetH);
         const ctx = canvas.getContext("2d");
         if (!ctx) throw new Error("Canvas 2D context unavailable.");
-        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+        ctx.drawImage(drawSource, 0, 0, targetW, targetH);
         outBlob = await canvas.convertToBlob({ type: "image/webp", quality });
       } else {
         const canvas = document.createElement("canvas");
@@ -155,7 +189,7 @@ export async function compressImageToWebP(
         canvas.height = targetH;
         const ctx = canvas.getContext("2d");
         if (!ctx) throw new Error("Canvas 2D context unavailable.");
-        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+        ctx.drawImage(drawSource, 0, 0, targetW, targetH);
         outBlob = await new Promise<Blob | null>((resolve) =>
           canvas.toBlob(resolve, "image/webp", quality),
         );
@@ -183,7 +217,7 @@ export async function compressImageToWebP(
     }
     throw new Error("Unable to compress image.");
   } finally {
-    if (shouldCloseBitmap) {
+    if (shouldCloseBitmap && bitmap) {
       bitmap.close();
     }
   }

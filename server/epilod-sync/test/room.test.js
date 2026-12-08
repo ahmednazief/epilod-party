@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SELF, env, runDurableObjectAlarm } from "cloudflare:test";
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { pickLocationHint } from "../src/index.js";
 
 async function sha256Hex(text) {
@@ -909,12 +909,12 @@ describe("RoomDO baseline & hardening", () => {
     const offlineId = "w_333333333333333333333333";
 
     const alice = await connectPresence(aliceId);
-    alice.send({ type: "hello", secret: aliceSecret, cap: aliceCap, inRoom: true });
+    alice.send({ type: "hello", secret: aliceSecret, cap: aliceCap, username: "Alice", inRoom: true });
     const aliceReady = await alice.nextMsg("ready");
     expect(aliceReady.type).toBe("ready");
 
     const bob = await connectPresence(bobId);
-    bob.send({ type: "hello", secret: bobSecret, cap: bobCap, inRoom: false });
+    bob.send({ type: "hello", secret: bobSecret, cap: bobCap, username: "Bob", inRoom: false });
     const bobReady = await bob.nextMsg("ready");
     expect(bobReady.type).toBe("ready");
 
@@ -927,14 +927,14 @@ describe("RoomDO baseline & hardening", () => {
     expect(peekJson.peers[aliceId]).toEqual({ online: true, inRoom: true });
     expect(peekJson.peers[bobId]).toEqual({ online: false, inRoom: false });
 
-    // Alice invites Bob
+    // Alice invites Bob (spoofed fromUsername must be ignored in favor of server-authoritative Alice)
     alice.send({
       type: "sendInvite",
       reqId: "req-1",
       targetId: bobId,
       targetCap: bobCap,
       fromWatcherId: aliceId,
-      fromUsername: "Alice",
+      fromUsername: "SpoofedEvil",
       fromAvatarId: "maya",
       roomName: "482917",
       roomNickname: "Movie Night",
@@ -1708,5 +1708,410 @@ describe("RoomDO baseline & hardening", () => {
 
     alice.close();
     bob.close();
+  });
+
+  it("ROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace", async () => {
+    const room = `test-room01-evict-${Math.random().toString(36).slice(2)}`;
+    const hostClientId = "1111aaaa2222bbbb3333cccc4444dddd";
+    const host = await connect(room, { "CF-Connecting-IP": "198.51.100.10" });
+    const wHost = await hello(host, {
+      username: "Alice",
+      claimEmpty: true,
+      hostOnly: true,
+      clientId: hostClientId,
+    });
+    expect(wHost.roomControl.localIsHost).toBe(true);
+    expect(wHost.hostToken).toBeTruthy();
+
+    const bob = await connect(room, { "CF-Connecting-IP": "198.51.100.11" });
+    await hello(bob, { username: "Bob", clientId: "9999aaaa2222bbbb3333cccc4444dddd" });
+    await host.nextMsg("participants");
+
+    // Reconnect with same clientId (or IP+name) WITHOUT hostToken -> evicts host socket
+    const hijack = await connect(room, { "CF-Connecting-IP": "198.51.100.10" });
+    const wHijack = await hello(hijack, {
+      username: "Alice",
+      clientId: hostClientId,
+    });
+    expect(wHijack.roomControl.localIsHost).toBe(false);
+    expect(wHijack.roomControl.hostControlActive).toBe(true);
+    expect(wHijack.username).not.toBe("Alice");
+
+    // Verify hostDisconnectedAt was recorded on the DO state
+    const roomId = env.ROOMS.idFromName(room);
+    const stub = env.ROOMS.get(roomId);
+    const recordedAt = await runInDurableObject(stub, (instance) => {
+      const st = instance.loadState();
+      return st.hostDisconnectedAt;
+    });
+    expect(typeof recordedAt).toBe("number");
+
+    // Duplicate unauthorized reconnect attempt still cannot inherit host
+    const hijack2 = await connect(room, { "CF-Connecting-IP": "198.51.100.10" });
+    const wHijack2 = await hello(hijack2, {
+      username: "Alice",
+      clientId: hostClientId,
+    });
+    expect(wHijack2.roomControl.localIsHost).toBe(false);
+    expect(wHijack2.roomControl.hostControlActive).toBe(true);
+
+    // Advance hostDisconnectedAt past 60s grace and run alarm -> room unlocks cleanly
+    await runInDurableObject(stub, (instance) => {
+      const st = instance.loadState();
+      st.hostDisconnectedAt = Date.now() - 61_000;
+      instance.saveState(st);
+    });
+    await runDurableObjectAlarm(stub);
+    const unlocked = await bob.nextMsg("roomControl");
+    expect(unlocked.roomControl.hostControlActive).toBe(false);
+    expect(unlocked.notice?.kind).toBe("hostAbsentUnlocked");
+
+    host.close();
+    bob.close();
+    hijack.close();
+    hijack2.close();
+  });
+
+  it("ROOM-01: valid hostToken reclaim during ghost eviction preserves host authority without unlocking", async () => {
+    const room = `test-room01-reclaim-${Math.random().toString(36).slice(2)}`;
+    const hostClientId = "2222aaaa2222bbbb3333cccc4444dddd";
+    const host1 = await connect(room);
+    const w1 = await hello(host1, {
+      username: "Alice",
+      claimEmpty: true,
+      hostOnly: true,
+      clientId: hostClientId,
+    });
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+    await host1.nextMsg("participants");
+
+    const host2 = await connect(room);
+    const w2 = await hello(host2, {
+      username: "Alice",
+      hostToken: w1.hostToken,
+      clientId: hostClientId,
+    });
+    expect(w2.username).toBe("Alice");
+    expect(w2.roomControl.localIsHost).toBe(true);
+
+    const roomId = env.ROOMS.idFromName(room);
+    const stub = env.ROOMS.get(roomId);
+    const discAt = await runInDurableObject(stub, (instance) => instance.loadState().hostDisconnectedAt);
+    expect(discAt).toBeNull();
+
+    host1.close();
+    host2.close();
+    bob.close();
+  });
+
+  it("ROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms", async () => {
+    const hostOnlyRoom = `test-room04-hostonly-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(hostOnlyRoom);
+    await hello(alice, {
+      username: "Alice",
+      claimEmpty: true,
+      hostOnly: true,
+    });
+    const bob = await connect(hostOnlyRoom);
+    await hello(bob, {
+      username: "Bob",
+      file: { name: "Movie.mkv", duration: 3600 },
+    });
+    await alice.nextMsg("participants");
+
+    // Host seeks & plays
+    alice.send({ type: "seek", position: 900, clientServerMs: Date.now() });
+    await alice.nextMsg("state");
+    await bob.nextMsg("state");
+
+    // Guest sends file:null -> bob's attachment clears, but shared playback state MUST NOT reset
+    bob.send({ type: "file", file: null });
+    const afterGuestFile = await alice.nextMsg("participants");
+    expect(afterGuestFile.participants.find((p) => p.username === "Bob")?.file).toBeNull();
+    await expect(alice.nextMsg("state", 150)).rejects.toThrow(/Timed out waiting for state/);
+
+    // Guest sends ~EPN:1: -> blocked with nested roomControl and not persisted
+    bob.send({ type: "chat", id: "rn-guest", text: "~EPN:1:SGFja2Vk", avatarId: "" });
+    const blocked = await bob.nextMsg("roomControl");
+    expect(blocked.roomControl).toBeTruthy();
+    expect(blocked.roomControl.hostControlActive).toBe(true);
+    expect(blocked.roomControl.localIsHost).toBe(false);
+    expect(blocked.notice?.kind).toBe("guestBlocked");
+    await expect(alice.nextMsg("chat", 150)).rejects.toThrow(/Timed out waiting for chat/);
+
+    // Guest sends oversized (300-char) ~EPN:1: -> still blocked and NOT forwarded
+    const oversizedEpn = `~EPN:1:${"A".repeat(293)}`;
+    bob.send({ type: "chat", id: "rn-guest-big", text: oversizedEpn, avatarId: "" });
+    const blockedBig = await bob.nextMsg("roomControl");
+    expect(blockedBig.roomControl?.hostControlActive).toBe(true);
+    expect(blockedBig.notice?.kind).toBe("guestBlocked");
+    await expect(alice.nextMsg("chat", 150)).rejects.toThrow(/Timed out waiting for chat/);
+
+    // Host CAN set ~EPN:1:
+    alice.send({ type: "chat", id: "rn-host", text: "~EPN:1:SG9zdE5hbWU", avatarId: "" });
+    const hostChat = await bob.nextMsg("chat");
+    expect(hostChat.text).toBe("~EPN:1:SG9zdE5hbWU");
+
+    // Retained hostOnly room: guest msg.resume MUST NOT mutate playback state, while valid hostToken CAN
+    const retainedRoom = `test-room04-retained-resume-${Math.random().toString(36).slice(2)}`;
+    const rHost = await connect(retainedRoom);
+    const rwHost = await hello(rHost, {
+      username: "Alice",
+      claimEmpty: true,
+      hostOnly: true,
+    });
+    expect(rwHost.state.seq).toBe(0);
+    rHost.close();
+    // Wait briefly so handleDisconnect marks room empty
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Guest reconnects first to retained room with msg.resume -> MUST NOT seed state
+    const rGuest = await connect(retainedRoom);
+    const rwGuest = await hello(rGuest, {
+      username: "Bob",
+      resume: { position: 777, paused: false },
+    });
+    expect(rwGuest.retained).toBe(true);
+    expect(rwGuest.state.seq).toBe(0);
+    expect(rwGuest.state.position).toBe(0);
+    expect(rwGuest.state.paused).toBe(true);
+    expect(rwGuest.state.setBy).toBeNull();
+    rGuest.close();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Valid hostToken reconnect CAN still seed retained room via msg.resume
+    const rHost2 = await connect(retainedRoom);
+    const rwHost2 = await hello(rHost2, {
+      username: "Alice",
+      hostToken: rwHost.hostToken,
+      resume: { position: 321, paused: false },
+    });
+    expect(rwHost2.retained).toBe(true);
+    expect(rwHost2.roomControl.localIsHost).toBe(true);
+    expect(rwHost2.state.seq).toBe(1);
+    expect(rwHost2.state.position).toBeGreaterThanOrEqual(321);
+    expect(rwHost2.state.paused).toBe(false);
+    rHost2.close();
+
+    // Non-hostOnly room preserves normal guest ~EPN:1: behavior
+    const openRoom = `test-room04-open-${Math.random().toString(36).slice(2)}`;
+    const openHost = await connect(openRoom);
+    await hello(openHost, { username: "Host", claimEmpty: true, hostOnly: false });
+    const openGuest = await connect(openRoom);
+    await hello(openGuest, { username: "Guest" });
+    await openHost.nextMsg("participants");
+    openGuest.send({ type: "chat", id: "rn-open", text: "~EPN:1:T3Blbk5hbWU", avatarId: "" });
+    const openMsg = await openHost.nextMsg("chat");
+    expect(openMsg.text).toBe("~EPN:1:T3Blbk5hbWU");
+
+    alice.close();
+    bob.close();
+    openHost.close();
+    openGuest.close();
+  });
+
+  it("ROOM-07: evaluates expired host grace during handleHello before reserving username or enforcing hostOnly", async () => {
+    const room = `test-room07-expire-${Math.random().toString(36).slice(2)}`;
+    const host = await connect(room);
+    const wHost = await hello(host, {
+      username: "Alice",
+      claimEmpty: true,
+      hostOnly: true,
+    });
+    const bob = await connect(room);
+    await hello(bob, { username: "Bob" });
+    await host.nextMsg("participants");
+
+    // Host disconnects
+    host.close();
+    await bob.nextMsg("peerLeft");
+
+    // Simulate >60s elapsed WITHOUT alarm having fired yet
+    const roomId = env.ROOMS.idFromName(room);
+    const stub = env.ROOMS.get(roomId);
+    await runInDurableObject(stub, (instance) => {
+      const st = instance.loadState();
+      st.hostDisconnectedAt = Date.now() - 61_000;
+      instance.saveState(st);
+    });
+
+    // New user joins as "Alice" -> host grace expired, so gets exact "Alice" and hostOnly is false
+    const newcomer = await connect(room);
+    const wNew = await hello(newcomer, { username: "Alice" });
+    expect(wNew.username).toBe("Alice");
+    expect(wNew.roomControl.hostControlActive).toBe(false);
+    expect(wNew.roomControl.localIsHost).toBe(false);
+
+    // Expired host reconnecting with old hostToken cannot reclaim host
+    const lateHost = await connect(room);
+    const wLate = await hello(lateHost, {
+      username: "Alice",
+      hostToken: wHost.hostToken,
+    });
+    expect(wLate.roomControl.hostControlActive).toBe(false);
+    expect(wLate.roomControl.localIsHost).toBe(false);
+
+    bob.close();
+    newcomer.close();
+    lateHost.close();
+  });
+
+  it("MEDIA-07: enforces readygate server-side and allows host/admin override without letting guests bypass", async () => {
+    const room = `test-media07-readygate-${Math.random().toString(36).slice(2)}`;
+    const host = await connect(room);
+    await hello(host, { username: "Host", claimEmpty: true, hostOnly: true, caps: [] }); // omits readygate cap!
+
+    const guest = await connect(room);
+    await hello(guest, { username: "Guest", hostOnly: true, caps: ["readygate"] });
+    await host.nextMsg("participants");
+
+    // Guest marks manualNotReady -> blocks Host even though Host omitted readygate cap
+    guest.send({ type: "ready", isReady: false, manual: true });
+    await host.nextMsg("peerNotReady");
+
+    host.send({ type: "play", position: 10 });
+    const blocked = await host.nextMsg("playBlocked");
+    expect(blocked.usernames).toEqual(["Guest"]);
+
+    // Unauthorized guest cannot override readygate
+    guest.send({ type: "play", position: 10, overrideReadyGate: true });
+    const guestBlocked = await guest.nextMsg("state");
+    expect(guestBlocked.reason).toBe("guestBlocked");
+
+    // Host can explicitly override readygate in hostOnly
+    host.send({ type: "play", position: 10, overrideReadyGate: true });
+    const started = await guest.nextMsg("state");
+    expect(started.paused).toBe(false);
+    expect(started.position).toBe(10);
+
+    // Non-hostOnly room: guest cannot use overrideReadyGate to bypass another peer's manualNotReady
+    const roomOpen = `test-media07-open-${Math.random().toString(36).slice(2)}`;
+    const p1 = await connect(roomOpen);
+    await hello(p1, { username: "P1", hostOnly: false });
+    const p2 = await connect(roomOpen);
+    await hello(p2, { username: "P2", hostOnly: false });
+    await p1.nextMsg("participants");
+
+    p2.send({ type: "ready", isReady: false, manual: true });
+    await p1.nextMsg("peerNotReady");
+    p1.send({ type: "play", position: 5, overrideReadyGate: true });
+    const openBlocked = await p1.nextMsg("playBlocked");
+    expect(openBlocked.usernames).toEqual(["P2"]);
+
+    host.close();
+    guest.close();
+    p1.close();
+    p2.close();
+  });
+
+  it("MEDIA-09: rejects invalid positions and stale baseSeq while preserving legacy clients", async () => {
+    const room = `test-media09-validation-${Math.random().toString(36).slice(2)}`;
+    const a = await connect(room);
+    const wa = await hello(a, { username: "Alice", hostOnly: false });
+    const b = await connect(room);
+    await hello(b, { username: "Bob", hostOnly: false });
+    await a.nextMsg("participants");
+
+    // Advance seq to 1
+    a.send({ type: "play", position: 20 });
+    const s1 = await b.nextMsg("state");
+    await a.nextMsg("state");
+    expect(s1.seq).toBe(wa.state.seq + 1);
+
+    // Negative position -> BAD_POSITION + resync, seq unchanged
+    a.send({ type: "seek", position: -5 });
+    const errNeg = await a.nextMsg("error");
+    expect(errNeg.code).toBe("BAD_POSITION");
+    const resyncNeg = await a.nextMsg("state");
+    expect(resyncNeg.reason).toBe("invalidPosition");
+    expect(resyncNeg.seq).toBe(s1.seq);
+
+    // Seek with missing position -> BAD_POSITION
+    a.send({ type: "seek" });
+    const errMissing = await a.nextMsg("error");
+    expect(errMissing.code).toBe("BAD_POSITION");
+    await a.nextMsg("state");
+
+    // Stale baseSeq < state.seq -> rejected with staleSeq resync, seq unchanged
+    b.send({ type: "pause", position: 5, baseSeq: 0 });
+    const staleResync = await b.nextMsg("state");
+    expect(staleResync.reason).toBe("staleSeq");
+    expect(staleResync.seq).toBe(s1.seq);
+    expect(staleResync.paused).toBe(false);
+
+    // Legacy client omitting baseSeq still succeeds
+    b.send({ type: "pause", position: 22 });
+    const s2 = await a.nextMsg("state");
+    expect(s2.paused).toBe(true);
+    expect(s2.seq).toBe(s1.seq + 1);
+
+    a.close();
+    b.close();
+  });
+
+  it("MEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch", async () => {
+    const room = `test-media10-${Math.random().toString(36).slice(2)}`;
+    const a = await connect(room);
+    await hello(a, { username: "Alice", hostOnly: false });
+    const b = await connect(room);
+    await hello(b, { username: "Bob", hostOnly: false });
+    await a.nextMsg("participants");
+    const c = await connect(room);
+    await hello(c, { username: "Charlie", hostOnly: false });
+    await a.nextMsg("participants");
+    await b.nextMsg("participants");
+
+    // 1. Alice, Bob, Charlie load Movie A and advance to 1200s
+    a.send({ type: "file", file: { name: "Movie.A.mkv", duration: 5400 } });
+    b.send({ type: "file", file: { name: "Movie.A.mkv", duration: 5400 } });
+    c.send({ type: "file", file: { name: "Movie.A.mkv", duration: 5400 } });
+    a.send({ type: "seek", position: 1200 });
+    const sSeek = await c.nextMsg("state");
+    await b.nextMsg("state");
+    await a.nextMsg("state");
+    expect(sSeek.position).toBe(1200);
+
+    // 2. Charlie closes Movie A while Alice & Bob still have it open -> room stays at 1200s
+    c.send({ type: "file", file: null });
+    const pAfterCharlieClose = await a.nextMsg("participants");
+    const charlieAfterClose = pAfterCharlieClose.participants.find((p) => p.username === "Charlie");
+    expect(charlieAfterClose.file).toBeNull();
+    const aliceStillOpen = pAfterCharlieClose.participants.find((p) => p.username === "Alice");
+    expect(aliceStillOpen.file?.name).toBe("Movie.A.mkv");
+
+    // 3. Alice switches to Movie B and resets room to 00:00 paused
+    a.send({ type: "seek", position: 0, baseSeq: sSeek.seq });
+    const sReset = await b.nextMsg("state");
+    expect(sReset.position).toBe(0);
+    a.send({ type: "file", file: { name: "Movie.B.mkv", duration: 6000 } });
+
+    // Stale playback from Bob with old baseSeq is rejected
+    b.send({ type: "play", position: 1205, baseSeq: sSeek.seq });
+    const staleB = await b.nextMsg("state");
+    expect(staleB.reason).toBe("staleSeq");
+    expect(staleB.position).toBe(0);
+
+    // 4. Late-joining 4th participant Dana receives current participants & 00:00 state
+    const d = await connect(room);
+    const wd = await hello(d, { username: "Dana", hostOnly: false });
+    expect(wd.state.position).toBe(0);
+    const aliceInWelcome = wd.participants.find((p) => p.username === "Alice");
+    expect(aliceInWelcome.file?.name).toBe("Movie.B.mkv");
+
+    // 5. Alice rapidly switches across 10 media items while Bob reconnects -> converges on item 10
+    b.close();
+    for (let i = 1; i <= 10; i += 1) {
+      a.send({ type: "file", file: { name: `Episode.${i}.mkv`, duration: 1800 + i } });
+    }
+    const b2 = await connect(room);
+    const wb2 = await hello(b2, { username: "Bob", hostOnly: false });
+    const aliceLatest = wb2.participants.find((p) => p.username === "Alice");
+    expect(aliceLatest.file?.name).toBe("Episode.10.mkv");
+
+    a.close();
+    b2.close();
+    c.close();
+    d.close();
   });
 });

@@ -742,22 +742,32 @@ pub struct TimelineSegment {
 
 impl TimelineSegment {
     pub fn sanitized(self) -> Self {
+        const MAX_SUPPORTED_MEDIA_SECS: f64 = 86_400.0;
         let room_start_secs = if self.room_start_secs.is_finite() && self.room_start_secs >= 0.0 {
-            self.room_start_secs
+            self.room_start_secs.min(MAX_SUPPORTED_MEDIA_SECS)
         } else {
             0.0
         };
+        let hold_room_until_secs = self.hold_room_until_secs.filter(|h| {
+            h.is_finite() && *h > room_start_secs + 0.25 && *h <= MAX_SUPPORTED_MEDIA_SECS
+        });
         let tx = TimelineTransform {
             offset_secs: self.offset_secs,
             scale: self.scale,
         }
         .sanitized();
-        let hold_room_until_secs = self
-            .hold_room_until_secs
-            .filter(|h| h.is_finite() && *h > room_start_secs + 0.25);
+        let offset_secs = if hold_room_until_secs.is_some() {
+            if self.offset_secs.is_finite() {
+                self.offset_secs.clamp(0.0, MAX_SUPPORTED_MEDIA_SECS)
+            } else {
+                0.0
+            }
+        } else {
+            tx.offset_secs
+        };
         Self {
             room_start_secs,
-            offset_secs: tx.offset_secs,
+            offset_secs,
             scale: tx.scale,
             hold_room_until_secs,
         }
@@ -916,6 +926,8 @@ pub struct SyncStateMachine {
     pub waiting_preroll: bool,
     pub waiting_postroll: bool,
     pub waiting_cut_hold: bool,
+    last_drift_seek_at_secs: Option<f64>,
+    last_drift_seek_segment_start: Option<f64>,
 }
 
 impl Default for SyncStateMachine {
@@ -956,6 +968,8 @@ impl SyncStateMachine {
             waiting_preroll: false,
             waiting_postroll: false,
             waiting_cut_hold: false,
+            last_drift_seek_at_secs: None,
+            last_drift_seek_segment_start: None,
         }
     }
 
@@ -976,6 +990,8 @@ impl SyncStateMachine {
         self.waiting_preroll = false;
         self.waiting_postroll = false;
         self.waiting_cut_hold = false;
+        self.last_drift_seek_at_secs = None;
+        self.last_drift_seek_segment_start = None;
     }
 
     pub fn set_local_username(&mut self, username: String) {
@@ -1228,8 +1244,8 @@ impl SyncStateMachine {
             self.waiting_cut_hold = cut_hold;
             self.local_paused = ps.paused;
             self.local_pos = target_room;
-            let target_local = if cut_hold {
-                raw_local
+            let target_local = if seg.hold_room_until_secs.is_some_and(|u| target_room < u) {
+                seg.offset_secs.max(0.0)
             } else {
                 tx.room_to_local(target_room, self.local_duration_secs)
             };
@@ -1406,18 +1422,38 @@ impl SyncStateMachine {
                 actions.push(SyncAction::SetPaused(ps.paused));
             }
 
-            let target_local = tx.room_to_local(target_room, self.local_duration_secs);
+            let target_local = if seg.hold_room_until_secs.is_some_and(|u| target_room < u) {
+                seg.offset_secs.max(0.0)
+            } else {
+                tx.room_to_local(target_room, self.local_duration_secs)
+            };
             let signed_drift = if self.segments.len() > 1 {
                 (self.last_local_mpv_pos - target_local) / tx.scale.max(0.25)
             } else {
                 self.local_pos - target_room
             };
             let drift = signed_drift.abs();
-            if was_hold || external_do_seek || server_override || drift > DRIFT_SEEK_THRESHOLD_SECS
-            {
+            const DRIFT_SEEK_COOLDOWN_SECS: f64 = 3.5;
+            let force_seek = was_hold || external_do_seek || server_override;
+            let same_segment = self
+                .last_drift_seek_segment_start
+                .is_some_and(|s| (s - seg.room_start_secs).abs() < 1e-6);
+            let drift_seek_allowed = drift > DRIFT_SEEK_THRESHOLD_SECS
+                && (!same_segment
+                    || self
+                        .last_drift_seek_at_secs
+                        .is_none_or(|t| (now_secs - t) >= DRIFT_SEEK_COOLDOWN_SECS));
+            if force_seek || drift_seek_allowed {
                 if (self.soft_speed - 1.0).abs() > 1e-3 || was_hold {
                     self.soft_speed = 1.0;
                     actions.push(SyncAction::SetSpeed(tx.effective_speed(1.0)));
+                }
+                if force_seek {
+                    self.last_drift_seek_at_secs = None;
+                    self.last_drift_seek_segment_start = None;
+                } else {
+                    self.last_drift_seek_at_secs = Some(now_secs);
+                    self.last_drift_seek_segment_start = Some(seg.room_start_secs);
                 }
                 self.local_pos = target_room;
                 self.last_local_mpv_pos = target_local;
@@ -2606,5 +2642,147 @@ mod tests {
             !ack_actions.iter().any(|a| matches!(a, SyncAction::Seek(_))),
             "acknowledged self-seek must stay at 900s: {ack_actions:?}"
         );
+    }
+
+    #[test]
+    fn timeline_segment_sanitized_preserves_cut_hold_offsets_over_3600s() {
+        // 30m cut hold
+        let seg_30m = TimelineSegment {
+            room_start_secs: 1800.0,
+            offset_secs: 1800.0,
+            scale: 1.0,
+            hold_room_until_secs: Some(1830.0),
+        }
+        .sanitized();
+        assert!((seg_30m.offset_secs - 1800.0).abs() < 1e-6);
+
+        // 75m cut hold (> 3600s must NOT be clamped to 3600s)
+        let seg_75m = TimelineSegment {
+            room_start_secs: 4500.0,
+            offset_secs: 4500.0,
+            scale: 1.0,
+            hold_room_until_secs: Some(4560.0),
+        }
+        .sanitized();
+        assert!((seg_75m.offset_secs - 4500.0).abs() < 1e-6);
+        assert_eq!(seg_75m.hold_room_until_secs, Some(4560.0));
+
+        // Near max supported duration (86400s)
+        let seg_max = TimelineSegment {
+            room_start_secs: 86_000.0,
+            offset_secs: 85_500.0,
+            scale: 1.0,
+            hold_room_until_secs: Some(86_400.0),
+        }
+        .sanitized();
+        assert!((seg_max.offset_secs - 85_500.0).abs() < 1e-6);
+
+        // Invalid NaN / Inf / negative / excessively large values are safely clamped/rejected
+        let seg_bad = TimelineSegment {
+            room_start_secs: -10.0,
+            offset_secs: f64::NAN,
+            scale: f64::INFINITY,
+            hold_room_until_secs: Some(100_000.0),
+        }
+        .sanitized();
+        assert_eq!(seg_bad.room_start_secs, 0.0);
+        assert_eq!(seg_bad.offset_secs, 0.0);
+        assert_eq!(seg_bad.scale, 1.0);
+        assert_eq!(seg_bad.hold_room_until_secs, None);
+
+        // Ordinary segment without hold retains [-3600, 3600] transform clamping
+        let seg_normal = TimelineSegment {
+            room_start_secs: 0.0,
+            offset_secs: 5000.0,
+            scale: 1.0,
+            hold_room_until_secs: None,
+        }
+        .sanitized();
+        assert_eq!(seg_normal.offset_secs, 3600.0);
+    }
+
+    #[test]
+    fn sync_state_machine_enforces_drift_seek_cooldown() {
+        let mut sm = SyncStateMachine::new();
+        sm.update_local_player(10.0, false);
+
+        let remote_tick = |pos: f64| ServerState {
+            playstate: Some(Playstate {
+                position: pos,
+                paused: false,
+                do_seek: false,
+                set_by: Some("Host".into()),
+            }),
+            ..Default::default()
+        };
+
+        // First large drift (> 2.5s) triggers Seek
+        let a1 = sm.handle_server_state(&remote_tick(20.0), 10.0);
+        assert!(a1.iter().any(|a| matches!(a, SyncAction::Seek(_))));
+
+        // Slow-seeking mpv still reports ~10.5s 1s later -> cooldown suppresses duplicate Seek
+        sm.update_local_player(10.5, false);
+        let a2 = sm.handle_server_state(&remote_tick(21.0), 11.0);
+        assert!(!a2.iter().any(|a| matches!(a, SyncAction::Seek(_))));
+
+        // After 3.5s cooldown elapses -> Seek is allowed again
+        sm.update_local_player(10.5, false);
+        let a3 = sm.handle_server_state(&remote_tick(24.0), 14.0);
+        assert!(a3.iter().any(|a| matches!(a, SyncAction::Seek(_))));
+    }
+
+    #[test]
+    fn sync_state_machine_holds_at_long_cut_offset_when_playing_and_when_paused() {
+        let mut sm = SyncStateMachine::new();
+        sm.set_local_duration(Some(5400.0));
+        sm.segments = vec![
+            TimelineSegment {
+                room_start_secs: 0.0,
+                offset_secs: 0.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+            TimelineSegment {
+                room_start_secs: 4500.0,
+                offset_secs: 4500.0,
+                scale: 1.0,
+                hold_room_until_secs: Some(4560.0),
+            },
+            TimelineSegment {
+                room_start_secs: 4560.0,
+                offset_secs: -60.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+        ];
+
+        // Playing inside >3600s hold -> waiting_cut_hold=true, seeks to 4500.0
+        let playing_hold = ServerState {
+            playstate: Some(Playstate {
+                position: 4520.0,
+                paused: false,
+                do_seek: true,
+                set_by: Some("Host".into()),
+            }),
+            ..Default::default()
+        };
+        let a_play = sm.handle_server_state(&playing_hold, 10.0);
+        assert!(sm.waiting_cut_hold);
+        assert!(a_play.contains(&SyncAction::SetPaused(true)));
+        assert!(a_play.contains(&SyncAction::Seek(4500.0)));
+
+        // Paused inside >3600s hold -> waiting_cut_hold=false, stays at 4500.0 (NOT 8120.0)
+        let paused_hold = ServerState {
+            playstate: Some(Playstate {
+                position: 4520.0,
+                paused: true,
+                do_seek: true,
+                set_by: Some("Host".into()),
+            }),
+            ..Default::default()
+        };
+        let a_pause = sm.handle_server_state(&paused_hold, 11.0);
+        assert!(!sm.waiting_cut_hold);
+        assert!(a_pause.contains(&SyncAction::Seek(4500.0)));
     }
 }

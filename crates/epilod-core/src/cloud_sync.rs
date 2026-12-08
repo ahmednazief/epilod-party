@@ -1,5 +1,8 @@
 use crate::room_control::RoomControlSummary;
-use crate::syncplay::{RoomParticipantUpdate, WireFileInfo};
+use crate::syncplay::{
+    map_room_to_local_piecewise, RoomParticipantUpdate, TimelineSegment, TimelineTransform,
+    WireFileInfo,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -466,6 +469,142 @@ pub fn compute_playback_action(
     };
     let seek_to = should_seek.then_some(target_local.max(0.0));
     PlaybackAction { set_pause, seek_to }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloudHoldEvaluation {
+    pub is_hold: bool,
+    pub target_local: f64,
+    pub scale: f64,
+}
+
+/// Evaluates whether local Cloud Sync playback must hold (pause locally) at a cut-hold,
+/// preroll, or postroll boundary instead of continuously seeking back while the room plays.
+pub fn evaluate_cloud_hold_state(
+    room_pos: f64,
+    room_paused: bool,
+    tx: TimelineTransform,
+    segments: &[TimelineSegment],
+    local_duration_secs: Option<f64>,
+) -> CloudHoldEvaluation {
+    let seg = if segments.is_empty() {
+        TimelineSegment {
+            room_start_secs: 0.0,
+            offset_secs: tx.offset_secs,
+            scale: tx.scale,
+            hold_room_until_secs: None,
+        }
+    } else {
+        let idx = segments
+            .partition_point(|s| s.room_start_secs <= room_pos)
+            .saturating_sub(1);
+        segments[idx]
+    };
+    let seg_tx = seg.to_transform();
+    let cut_hold = !room_paused && seg.hold_room_until_secs.is_some_and(|u| room_pos < u);
+    let raw_local = if cut_hold {
+        seg.offset_secs.max(0.0)
+    } else {
+        seg_tx.room_to_local_raw(room_pos)
+    };
+    let preroll = !room_paused && !cut_hold && raw_local < -0.05;
+    let postroll = !room_paused
+        && !cut_hold
+        && local_duration_secs
+            .filter(|d| d.is_finite() && *d > 5.0)
+            .is_some_and(|d| raw_local >= d - 0.05);
+    let is_hold = cut_hold || preroll || postroll;
+    let target_local = if cut_hold {
+        raw_local
+    } else if segments.is_empty() {
+        tx.room_to_local(room_pos, local_duration_secs)
+    } else {
+        let mapped = map_room_to_local_piecewise(room_pos, tx, segments);
+        match local_duration_secs.filter(|d| d.is_finite() && *d > 0.25) {
+            Some(d) => mapped.min((d - 0.05).max(0.0)),
+            None => mapped,
+        }
+    };
+    CloudHoldEvaluation {
+        is_hold,
+        target_local: target_local.max(0.0),
+        scale: seg_tx.scale,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HoldAwarePlaybackPlan {
+    pub action: PlaybackAction,
+    pub is_hold: bool,
+    pub effective_paused: bool,
+    pub target_local: f64,
+    pub base_speed: f64,
+}
+
+/// Shared production planner for both `apply_remote_playback_state` and `apply_welcome_playback_state`:
+/// evaluates hold/preroll/postroll using `local_duration_secs`, forces local pause while holding,
+/// and computes the target seek/pause action consistently.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_hold_aware_playback_plan(
+    state: &CloudPlaybackState,
+    room_pos: f64,
+    tx: TimelineTransform,
+    segments: &[TimelineSegment],
+    local_duration_secs: Option<f64>,
+    snap_position: f64,
+    snap_paused: bool,
+    seek_threshold_secs: f64,
+    is_welcome: bool,
+    is_reconnect: bool,
+) -> HoldAwarePlaybackPlan {
+    let hold_eval =
+        evaluate_cloud_hold_state(room_pos, state.paused, tx, segments, local_duration_secs);
+    let mut effective_state = state.clone();
+    if hold_eval.is_hold {
+        effective_state.paused = true;
+    }
+    let action = if is_welcome {
+        compute_welcome_playback_action(
+            &effective_state,
+            hold_eval.target_local,
+            snap_position,
+            snap_paused,
+            is_reconnect,
+        )
+    } else {
+        compute_playback_action(
+            &effective_state,
+            hold_eval.target_local,
+            snap_position,
+            snap_paused,
+            seek_threshold_secs,
+        )
+    };
+    HoldAwarePlaybackPlan {
+        action,
+        is_hold: hold_eval.is_hold,
+        effective_paused: effective_state.paused,
+        target_local: hold_eval.target_local,
+        base_speed: tx.effective_speed(1.0),
+    }
+}
+
+/// Returns `true` when an incoming non-self `State` frame is a routine tick/echo that should
+/// remain suppressed during an active local-action echo window instead of overwriting local state.
+pub fn should_suppress_remote_state_in_cloud_echo(
+    is_self: bool,
+    in_echo_window: bool,
+    do_seek: bool,
+    paused: bool,
+    prev_paused: Option<bool>,
+    forced_snap: bool,
+    seq_skipped: bool,
+) -> bool {
+    if is_self || !in_echo_window || forced_snap || seq_skipped {
+        return false;
+    }
+    let conflicting_transition = do_seek || prev_paused.is_some_and(|prev| prev != paused);
+    !conflicting_transition
 }
 
 /// Reconciles `Welcome` state without forcing a jarring keyframe hard-seek on reconnect blips
@@ -1386,5 +1525,237 @@ mod tests {
             clock.record_rtt_only(250.0);
         }
         assert!(clock.smoothed_rtt_ms().unwrap() > 240.0);
+    }
+
+    #[test]
+    fn cloud_echo_suppression_preserves_suppression_across_unrelated_peer_state_and_clears_on_conflict(
+    ) {
+        // Unrelated non-self routine tick while in echo window must remain suppressed
+        assert!(should_suppress_remote_state_in_cloud_echo(
+            false,
+            true,
+            false,
+            false,
+            Some(false),
+            false,
+            false,
+        ));
+        // Matching self echo is never suppressed
+        assert!(!should_suppress_remote_state_in_cloud_echo(
+            true,
+            true,
+            true,
+            false,
+            Some(false),
+            false,
+            false,
+        ));
+        // Genuine remote pause/play transition clears suppression
+        assert!(!should_suppress_remote_state_in_cloud_echo(
+            false,
+            true,
+            false,
+            true,
+            Some(false),
+            false,
+            false,
+        ));
+        // Genuine remote doSeek clears suppression
+        assert!(!should_suppress_remote_state_in_cloud_echo(
+            false,
+            true,
+            true,
+            false,
+            Some(false),
+            false,
+            false,
+        ));
+        // Echo timeout (in_echo_window = false) clears suppression
+        assert!(!should_suppress_remote_state_in_cloud_echo(
+            false,
+            false,
+            false,
+            false,
+            Some(false),
+            false,
+            false,
+        ));
+    }
+
+    #[test]
+    fn evaluate_cloud_hold_state_handles_cut_hold_preroll_postroll_and_paused_room() {
+        let segs = vec![
+            TimelineSegment {
+                room_start_secs: 0.0,
+                offset_secs: 0.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+            TimelineSegment {
+                room_start_secs: 4500.0,
+                offset_secs: 4500.0,
+                scale: 1.0,
+                hold_room_until_secs: Some(4560.0),
+            },
+            TimelineSegment {
+                room_start_secs: 4560.0,
+                offset_secs: -60.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+        ];
+        // Cut hold while playing -> holds at 4500.0
+        let hold = evaluate_cloud_hold_state(
+            4520.0,
+            false,
+            TimelineTransform::default(),
+            &segs,
+            Some(5400.0),
+        );
+        assert!(hold.is_hold);
+        assert!((hold.target_local - 4500.0).abs() < 1e-6);
+
+        // Cut hold while room is paused -> not holding
+        let paused = evaluate_cloud_hold_state(
+            4520.0,
+            true,
+            TimelineTransform::default(),
+            &segs,
+            Some(5400.0),
+        );
+        assert!(!paused.is_hold);
+
+        // Resume after hold (4565.0) -> no longer holding, maps to 4505.0
+        let resumed = evaluate_cloud_hold_state(
+            4565.0,
+            false,
+            TimelineTransform::default(),
+            &segs,
+            Some(5400.0),
+        );
+        assert!(!resumed.is_hold);
+        assert!((resumed.target_local - 4505.0).abs() < 1e-6);
+
+        // Preroll (offset -10s, room_pos 5s -> raw_local -5s) -> holds at 0.0
+        let preroll = evaluate_cloud_hold_state(
+            5.0,
+            false,
+            TimelineTransform {
+                offset_secs: -10.0,
+                scale: 1.0,
+            },
+            &[],
+            Some(1200.0),
+        );
+        assert!(preroll.is_hold);
+        assert_eq!(preroll.target_local, 0.0);
+
+        // Postroll (local_duration 100s, room_pos 105s) -> holds at 99.95s
+        let postroll =
+            evaluate_cloud_hold_state(105.0, false, TimelineTransform::default(), &[], Some(100.0));
+        assert!(postroll.is_hold);
+        assert!((postroll.target_local - 99.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clock_sync_estimator_ignores_backward_wall_clock_step() {
+        let mut clock = ClockSyncEstimator::new();
+        clock.record_pong(1000.0, 1040.0, 1520.0);
+        let baseline_offset = clock.offset_ms();
+        assert!((baseline_offset - 500.0).abs() < 0.01);
+
+        // Simulated backward step where recv < send is rejected without corrupting offset
+        clock.record_pong(2000.0, 1500.0, 2000.0);
+        assert!((clock.offset_ms() - baseline_offset).abs() < 0.01);
+    }
+
+    #[test]
+    fn compute_hold_aware_playback_plan_covers_welcome_state_postroll_and_resume() {
+        let segs = vec![
+            TimelineSegment {
+                room_start_secs: 0.0,
+                offset_secs: 0.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+            TimelineSegment {
+                room_start_secs: 4500.0,
+                offset_secs: 4500.0,
+                scale: 1.0,
+                hold_room_until_secs: Some(4560.0),
+            },
+            TimelineSegment {
+                room_start_secs: 4560.0,
+                offset_secs: -60.0,
+                scale: 1.0,
+                hold_room_until_secs: None,
+            },
+        ];
+        let playing_state = CloudPlaybackState {
+            position: 4520.0,
+            paused: false,
+            seq: 5,
+            server_time_ms: 1000.0,
+            set_by: Some("Host".into()),
+            do_seek: false,
+        };
+        // Welcome received while inside cut hold -> must pause locally, never unpause
+        let welcome_hold = compute_hold_aware_playback_plan(
+            &playing_state,
+            4520.0,
+            TimelineTransform::default(),
+            &segs,
+            Some(5400.0),
+            4500.0,
+            false,
+            2.5,
+            true,
+            false,
+        );
+        assert!(welcome_hold.is_hold);
+        assert!(welcome_hold.effective_paused);
+        assert_eq!(welcome_hold.action.set_pause, Some(true));
+
+        // State received during postroll with known local duration -> holds at dur - 0.05
+        let postroll_state = CloudPlaybackState {
+            position: 105.0,
+            paused: false,
+            seq: 6,
+            server_time_ms: 1000.0,
+            set_by: Some("Host".into()),
+            do_seek: true,
+        };
+        let postroll_plan = compute_hold_aware_playback_plan(
+            &postroll_state,
+            105.0,
+            TimelineTransform::default(),
+            &[],
+            Some(100.0),
+            99.95,
+            false,
+            2.5,
+            false,
+            false,
+        );
+        assert!(postroll_plan.is_hold);
+        assert!(postroll_plan.effective_paused);
+        assert_eq!(postroll_plan.action.set_pause, Some(true));
+
+        // Leaving hold when room is playing -> resumes playback
+        let resumed_plan = compute_hold_aware_playback_plan(
+            &playing_state,
+            4565.0,
+            TimelineTransform::default(),
+            &segs,
+            Some(5400.0),
+            4500.0,
+            true,
+            2.5,
+            false,
+            false,
+        );
+        assert!(!resumed_plan.is_hold);
+        assert!(!resumed_plan.effective_paused);
+        assert_eq!(resumed_plan.action.set_pause, Some(false));
     }
 }

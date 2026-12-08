@@ -43,6 +43,11 @@ import {
 import { fetchMediaPoster, getCachedMediaPoster } from "../lib/mediaPoster";
 import { deleteResumeThumbnail } from "../lib/thumbnails";
 import {
+  resolveJoinPasswordForHomeJoin,
+  roomTransitionGuard,
+} from "../lib/roomSessionLogic";
+import { createTargetSocketManager } from "../lib/networkRecovery";
+import {
   formatInviteClipboardText,
   parseInviteLink,
 } from "../lib/inviteLinks";
@@ -75,7 +80,11 @@ import {
 } from "../lib/syncStatusDisplay";
 import { syncPrewarm } from "../lib/syncplay";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
-import { sanitizeRoomCodeInput, sanitizeUsername } from "../lib/webviewHardening";
+import {
+  resolveDisplayNameLabel,
+  sanitizeRoomCodeInput,
+  sanitizeUsername,
+} from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -423,7 +432,7 @@ function LivePresencePill({
           left: anchorRect.right + 10,
           top: Math.max(12, Math.min(anchorRect.top - 10, vh - 230)),
           width: popoverWidth,
-          zIndex: 70,
+          zIndex: 45,
         }
       : {
           position: "fixed" as const,
@@ -432,7 +441,7 @@ function LivePresencePill({
             ? { top: anchorRect.bottom + 8 }
             : { bottom: vh - anchorRect.top + 8 }),
           width: popoverWidth,
-          zIndex: 70,
+          zIndex: 45,
         }
     : undefined;
 
@@ -829,7 +838,8 @@ export function HomeScreen() {
   const pendingDeepLinkPasswordRoomId = useAppStore((s) => s.pendingDeepLinkPasswordRoomId);
   const setPendingDeepLinkPasswordRoomId = useAppStore((s) => s.setPendingDeepLinkPasswordRoomId);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
-  const setUsername = useAppStore((s) => s.setUsername);
+  const setUsernameDraft = useAppStore((s) => s.setUsernameDraft);
+  const commitUsername = useAppStore((s) => s.commitUsername);
   const setAvatarId = useAppStore((s) => s.setAvatarId);
   const setServerPassword = useAppStore((s) => s.setServerPassword);
   const setServerEndpoint = useAppStore((s) => s.setServerEndpoint);
@@ -1150,6 +1160,7 @@ export function HomeScreen() {
   const probeTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
   const watchTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
   const verifyTimerRef = useRef<number | null>(null);
+  const verifyCancelRef = useRef<(() => void) | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const roomCopyTimerRef = useRef<number | null>(null);
   const passwordCopyTimerRef = useRef<number | null>(null);
@@ -1315,132 +1326,52 @@ export function HomeScreen() {
     }
 
     let disposed = false;
-    const sockets = new Map<string, WebSocket>();
-    const pingTimers = new Map<string, number>();
-    const retryTimers = new Map<string, number>();
-
-    const updateWatchCount = () => {
-      let openCount = 0;
-      for (const sock of sockets.values()) {
-        if (sock.readyState === WebSocket.OPEN) {
-          openCount += 1;
-        }
-      }
-      liveWatchCountRef.current = openCount;
-    };
-
-    const clearSocketResources = (id: string) => {
-      const pingTimer = pingTimers.get(id);
-      if (pingTimer !== undefined) {
-        window.clearInterval(pingTimer);
-        pingTimers.delete(id);
-      }
-      const sock = sockets.get(id);
-      if (sock) {
-        sockets.delete(id);
+    const socketManager = createTargetSocketManager({
+      createSocket: (wsUrl) => new WebSocket(wsUrl),
+      isVisible: () => !disposed && document.visibilityState === "visible",
+      onOpenCountChange: (openCount) => {
+        liveWatchCountRef.current = openCount;
+      },
+      onMessage: (id, data) => {
+        if (disposed || typeof data !== "string" || data === "pong") return;
         try {
-          sock.onopen = null;
-          sock.onmessage = null;
-          sock.onclose = null;
-          sock.onerror = null;
-          sock.close();
+          const msg = JSON.parse(data) as {
+            t?: string;
+            onlineCount?: number;
+            usernamesPreview?: unknown;
+            peersPreview?: unknown;
+            activeMediaHint?: unknown;
+          };
+          if (msg?.t !== "occupancy" || typeof msg.onlineCount !== "number") return;
+          const usernamesPreview = Array.isArray(msg.usernamesPreview)
+            ? msg.usernamesPreview.filter((u): u is string => typeof u === "string")
+            : [];
+          const peersPreview = Array.isArray(msg.peersPreview)
+            ? msg.peersPreview
+                .filter(
+                  (p): p is { username: string; avatarId?: string | null } =>
+                    Boolean(p && typeof p === "object" && typeof (p as { username?: unknown }).username === "string"),
+                )
+                .map((p) => ({
+                  username: p.username,
+                  avatarId: typeof p.avatarId === "string" ? p.avatarId : null,
+                }))
+            : [];
+          const nextOcc: RoomOccupancyDto = {
+            id,
+            ok: true,
+            onlineCount: msg.onlineCount,
+            usernamesPreview,
+            peersPreview,
+            activeMediaHint: typeof msg.activeMediaHint === "string" ? msg.activeMediaHint : null,
+            checkedAt: Date.now(),
+          };
+          setOccupancyById((prev) => ({ ...prev, [id]: nextOcc }));
         } catch {
-          // Ignore close errors
+          // Ignore malformed watcher payload
         }
-      }
-      updateWatchCount();
-    };
-
-    const closeAllSockets = () => {
-      for (const timer of retryTimers.values()) {
-        window.clearTimeout(timer);
-      }
-      retryTimers.clear();
-      for (const id of Array.from(sockets.keys())) {
-        clearSocketResources(id);
-      }
-      liveWatchCountRef.current = 0;
-    };
-
-    const openTargetSocket = (id: string, wsUrl: string) => {
-      if (disposed || document.visibilityState !== "visible") return;
-      clearSocketResources(id);
-      try {
-        const ws = new WebSocket(wsUrl);
-        sockets.set(id, ws);
-
-        ws.onopen = () => {
-          if (disposed) return;
-          updateWatchCount();
-          const timer = window.setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              try {
-                ws.send("ping");
-              } catch {
-                // Ignore send errors
-              }
-            }
-          }, 25_000);
-          pingTimers.set(id, timer);
-        };
-
-        ws.onmessage = (ev) => {
-          if (disposed || typeof ev.data !== "string" || ev.data === "pong") return;
-          try {
-            const msg = JSON.parse(ev.data) as {
-              t?: string;
-              onlineCount?: number;
-              usernamesPreview?: unknown;
-              peersPreview?: unknown;
-              activeMediaHint?: unknown;
-            };
-            if (msg?.t !== "occupancy" || typeof msg.onlineCount !== "number") return;
-            const usernamesPreview = Array.isArray(msg.usernamesPreview)
-              ? msg.usernamesPreview.filter((u): u is string => typeof u === "string")
-              : [];
-            const peersPreview = Array.isArray(msg.peersPreview)
-              ? msg.peersPreview
-                  .filter(
-                    (p): p is { username: string; avatarId?: string | null } =>
-                      Boolean(p && typeof p === "object" && typeof (p as { username?: unknown }).username === "string"),
-                  )
-                  .map((p) => ({
-                    username: p.username,
-                    avatarId: typeof p.avatarId === "string" ? p.avatarId : null,
-                  }))
-              : [];
-            const nextOcc: RoomOccupancyDto = {
-              id,
-              ok: true,
-              onlineCount: msg.onlineCount,
-              usernamesPreview,
-              peersPreview,
-              activeMediaHint: typeof msg.activeMediaHint === "string" ? msg.activeMediaHint : null,
-              checkedAt: Date.now(),
-            };
-            setOccupancyById((prev) => ({ ...prev, [id]: nextOcc }));
-          } catch {
-            // Ignore malformed watcher payload
-          }
-        };
-
-        const scheduleReconnect = () => {
-          clearSocketResources(id);
-          if (disposed || document.visibilityState !== "visible") return;
-          if (retryTimers.has(id)) return;
-          const retryId = window.setTimeout(() => {
-            retryTimers.delete(id);
-            openTargetSocket(id, wsUrl);
-          }, 2_500);
-          retryTimers.set(id, retryId);
-        };
-
-        ws.onclose = scheduleReconnect;
-        ws.onerror = scheduleReconnect;
-      } catch {
-        updateWatchCount();
-      }
-    };
+      },
+    });
 
     const connectAll = async () => {
       if (disposed || document.visibilityState !== "visible") return;
@@ -1455,7 +1386,7 @@ export function HomeScreen() {
         );
         if (disposed || document.visibilityState !== "visible") return;
         for (const t of targets) {
-          openTargetSocket(t.id, t.wsUrl);
+          socketManager.openTargetSocket(t.id, t.wsUrl);
         }
       } catch {
         // Non-fatal fallback: 4s HTTP /peek interval keeps polling
@@ -1466,7 +1397,13 @@ export function HomeScreen() {
       if (document.visibilityState === "visible") {
         void connectAll();
       } else {
-        closeAllSockets();
+        socketManager.closeAllSockets();
+      }
+    };
+
+    const onOnline = () => {
+      if (document.visibilityState === "visible") {
+        void connectAll();
       }
     };
 
@@ -1474,11 +1411,13 @@ export function HomeScreen() {
       void connectAll();
     }
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
 
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
-      closeAllSockets();
+      window.removeEventListener("online", onOnline);
+      socketManager.dispose();
     };
   }, [lobbyView, effectiveCardView, watchTargetsKey]);
 
@@ -1624,6 +1563,8 @@ export function HomeScreen() {
 
   useEffect(() => {
     return () => {
+      verifyCancelRef.current?.();
+      verifyCancelRef.current = null;
       if (verifyTimerRef.current !== null) {
         window.clearTimeout(verifyTimerRef.current);
       }
@@ -1929,6 +1870,9 @@ export function HomeScreen() {
     const resumeEntry = item.resumeEntry;
     if (!resumeEntry?.filePath || joiningMediaRef.current) return;
     if (options?.startNewParty && !ensureValidName()) return;
+    const initiatesRoom = Boolean(options?.startNewParty || (!options?.solo && item.linkedRoom));
+    const releaseRoomGuard = initiatesRoom ? roomTransitionGuard.tryAcquire() : null;
+    if (initiatesRoom && !releaseRoomGuard) return;
     joiningMediaRef.current = true;
     setError(null);
     try {
@@ -1967,6 +1911,7 @@ export function HomeScreen() {
       setError("Could not open movie file.");
     } finally {
       joiningMediaRef.current = false;
+      releaseRoomGuard?.();
     }
   };
 
@@ -1976,6 +1921,12 @@ export function HomeScreen() {
   ) => {
     if (joiningMediaRef.current) return;
     if (options?.startNewParty && !ensureValidName()) return;
+    const linkedRoom =
+      options?.linkedRoom ??
+      useRecentRoomsStore.getState().rooms.find((r) => r.seriesKey === entry.seriesKey);
+    const initiatesRoom = Boolean(options?.startNewParty || (!options?.solo && linkedRoom));
+    const releaseRoomGuard = initiatesRoom ? roomTransitionGuard.tryAcquire() : null;
+    if (initiatesRoom && !releaseRoomGuard) return;
     joiningMediaRef.current = true;
     setError(null);
     setMissingSeriesKey(null);
@@ -1998,14 +1949,12 @@ export function HomeScreen() {
         enterRoom(newCode, false, false, true);
         return;
       }
-      const linkedRoom =
-        options?.linkedRoom ??
-        useRecentRoomsStore.getState().rooms.find((r) => r.seriesKey === entry.seriesKey);
       await enterSeriesOrLinkedParty(linkedRoom, Boolean(options?.solo));
     } catch {
       setMissingSeriesKey(entry.seriesKey);
     } finally {
       joiningMediaRef.current = false;
+      releaseRoomGuard?.();
     }
   };
 
@@ -2039,7 +1988,17 @@ export function HomeScreen() {
       const linkedRoom = newKey
         ? useRecentRoomsStore.getState().rooms.find((r) => r.seriesKey === newKey)
         : prevLinkedRoom;
-      await enterSeriesOrLinkedParty(linkedRoom, false);
+      if (linkedRoom) {
+        const releaseRoomGuard = roomTransitionGuard.tryAcquire();
+        if (!releaseRoomGuard) return;
+        try {
+          await enterSeriesOrLinkedParty(linkedRoom, false);
+        } finally {
+          releaseRoomGuard();
+        }
+      } else {
+        await enterSeriesOrLinkedParty(undefined, false);
+      }
     } catch (err) {
       setError(formatUserError(err));
     } finally {
@@ -2159,36 +2118,71 @@ export function HomeScreen() {
     }
   };
 
-  const handleAutoVerifyOtp = (sixDigits: string) => {
-    if (verifyingJoin) return;
-    if (!ensureValidName()) return;
+  const startAutoVerifyOtp = (sixDigits: string, release: () => void) => {
     const cleaned = sixDigits.replace(/\D/g, "").slice(0, 6);
-    if (cleaned.length !== 6) return;
+    if (cleaned.length !== 6) {
+      release();
+      return;
+    }
     setError(null);
     setVerifyingJoin(true);
     playSoundCue("codeCopied");
     if (verifyTimerRef.current !== null) {
       window.clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
     }
+    let cancelled = false;
+    verifyCancelRef.current = () => {
+      cancelled = true;
+      if (verifyTimerRef.current !== null) {
+        window.clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = null;
+      }
+      setVerifyingJoin(false);
+      release();
+    };
     verifyTimerRef.current = window.setTimeout(() => {
       verifyTimerRef.current = null;
       void (async () => {
-        const check = await verifyRoomExistsBeforeJoin(
-          cleaned,
-          serverEndpoint || DEFAULT_ENDPOINT,
-          false,
-        );
-        setVerifyingJoin(false);
-        if (!check.exists) {
-          setError(check.errorMessage ?? "Room not found.");
-          return;
+        try {
+          const check = await verifyRoomExistsBeforeJoin(
+            cleaned,
+            serverEndpoint || DEFAULT_ENDPOINT,
+            false,
+          );
+          if (cancelled) return;
+          if (!check.exists) {
+            setError(check.errorMessage ?? "Room not found.");
+            return;
+          }
+          setServerPassword("");
+          enterRoom(cleaned, false, false);
+        } catch (err) {
+          if (!cancelled) {
+            setError(formatUserError(err, "Could not verify room."));
+          }
+        } finally {
+          verifyCancelRef.current = null;
+          setVerifyingJoin(false);
+          release();
         }
-        enterRoom(cleaned, false, false);
       })();
     }, 220);
   };
 
+  const handleAutoVerifyOtp = (sixDigits: string) => {
+    const cleaned = sixDigits.replace(/\D/g, "").slice(0, 6);
+    if (cleaned.length !== 6) return;
+    if (!ensureValidName()) return;
+    const release = roomTransitionGuard.tryAcquire();
+    if (!release) return;
+    startAutoVerifyOtp(cleaned, release);
+  };
+
   const handlePasteJoin = async () => {
+    const release = roomTransitionGuard.tryAcquire();
+    if (!release) return;
+    let transferred = false;
     try {
       const clip = await navigator.clipboard.readText();
       if (!clip) return;
@@ -2197,7 +2191,7 @@ export function HomeScreen() {
         if (!ensureValidName()) return;
         setError(null);
         playSoundCue("codeCopied");
-        await applyDeepLinkInvite(invite);
+        await applyDeepLinkInvite(invite, { guardHeld: true });
         return;
       }
       if (standardRoomName) {
@@ -2212,32 +2206,38 @@ export function HomeScreen() {
       }
       setJoinInput(digits);
       if (error) setError(null);
-      if (digits.length === 6) {
-        handleAutoVerifyOtp(digits);
+      if (digits.length === 6 && ensureValidName()) {
+        transferred = true;
+        startAutoVerifyOtp(digits, release);
       }
     } catch {
       // Ignore clipboard read error
+    } finally {
+      if (!transferred) {
+        release();
+      }
     }
   };
 
   const handleCreateRoom = () => {
-    if (!ensureValidName()) return;
-    try {
-      const text = formatInviteClipboardText(draftRoomCode, false, serverEndpoint);
-      void navigator.clipboard?.writeText(text).catch(() => undefined);
-    } catch {
-      // ignore
-    }
-    usePlaylistStore.getState().clearQueue();
-    if (!useAppStore.getState().selectedFilePath) {
-      usePlaylistStore.getState().clearPlaylist();
-    }
-    enterRoom(draftRoomCode, false, hostOnlyCreate, true);
+    roomTransitionGuard.runSync(() => {
+      if (!ensureValidName()) return;
+      try {
+        const text = formatInviteClipboardText(draftRoomCode, false, serverEndpoint);
+        void navigator.clipboard?.writeText(text).catch(() => undefined);
+      } catch {
+        // ignore
+      }
+      usePlaylistStore.getState().clearQueue();
+      if (!useAppStore.getState().selectedFilePath) {
+        usePlaylistStore.getState().clearPlaylist();
+      }
+      enterRoom(draftRoomCode, false, hostOnlyCreate, true);
+    });
   };
 
   const handleJoinRoom = async (e: FormEvent) => {
     e.preventDefault();
-    if (joiningMediaRef.current) return;
     if (!ensureValidName()) return;
     const cleaned = sanitizeRoomCodeInput(joinInput, standardRoomName);
     if (cleaned.length < (standardRoomName ? 1 : 6)) {
@@ -2248,151 +2248,142 @@ export function HomeScreen() {
       );
       return;
     }
-    const pendingRoom = passwordRoomId
-      ? recentRooms.find((r) => r.id === passwordRoomId)
-      : undefined;
-    const hostOnly = Boolean(passwordRoomId && pendingRecentHostOnly);
-    setPasswordRoomId(null);
-    setPendingRecentHostOnly(false);
-    if (pendingRoom) {
-      if (rememberRoomPassword && serverPassword) {
-        try {
-          const encrypted = await dpapiProtectSecret(serverPassword);
-          if (encrypted) {
-            setRecentRoomEncryptedPassword(pendingRoom.id, encrypted);
+    await roomTransitionGuard.run(async () => {
+      const pendingRoom = passwordRoomId
+        ? recentRooms.find((r) => r.id === passwordRoomId)
+        : undefined;
+      const hostOnly = Boolean(passwordRoomId && pendingRecentHostOnly);
+      setPasswordRoomId(null);
+      setPendingRecentHostOnly(false);
+      if (pendingRoom) {
+        if (rememberRoomPassword && serverPassword) {
+          try {
+            const encrypted = await dpapiProtectSecret(serverPassword);
+            if (encrypted) {
+              setRecentRoomEncryptedPassword(pendingRoom.id, encrypted);
+            }
+          } catch {
+            // Ignore DPAPI failure; password still works for current session
           }
-        } catch {
-          // Ignore DPAPI failure; password still works for current session
+        } else if (!rememberRoomPassword && pendingRoom.encryptedPassword) {
+          setRecentRoomEncryptedPassword(pendingRoom.id, undefined);
         }
-      } else if (!rememberRoomPassword && pendingRoom.encryptedPassword) {
-        setRecentRoomEncryptedPassword(pendingRoom.id, undefined);
-      }
-      if (!useAppStore.getState().selectedFilePath) {
-        joiningMediaRef.current = true;
-        try {
+        if (!useAppStore.getState().selectedFilePath) {
           const loaded = await loadMediaForRecentRoom(pendingRoom);
           if (!loaded) {
             usePlaylistStore.getState().clearPlaylist();
             setSelectedFile(null, null);
           }
+        }
+      }
+      if (!standardRoomName && !pendingRoom) {
+        setVerifyingJoin(true);
+        setError(null);
+        try {
+          const check = await verifyRoomExistsBeforeJoin(
+            cleaned,
+            serverEndpoint || DEFAULT_ENDPOINT,
+            false,
+          );
+          if (!check.exists) {
+            setError(check.errorMessage ?? "Room not found.");
+            return;
+          }
         } finally {
-          joiningMediaRef.current = false;
+          setVerifyingJoin(false);
         }
       }
-    }
-    if (!standardRoomName && !pendingRoom) {
-      setVerifyingJoin(true);
-      setError(null);
-      try {
-        const check = await verifyRoomExistsBeforeJoin(
-          cleaned,
-          serverEndpoint || DEFAULT_ENDPOINT,
-          false,
-        );
-        if (!check.exists) {
-          setError(check.errorMessage ?? "Room not found.");
-          return;
-        }
-      } finally {
-        setVerifyingJoin(false);
+      const nextPassword = resolveJoinPasswordForHomeJoin({
+        hasPendingRoom: Boolean(pendingRoom),
+        showOptions,
+        serverPassword,
+      });
+      if (nextPassword !== serverPassword) {
+        setServerPassword(nextPassword);
       }
-    }
-    enterRoom(cleaned, standardRoomName, hostOnly);
+      enterRoom(cleaned, standardRoomName, hostOnly);
+    });
   };
 
   const handleJoinRecentRoom = async (room: RecentRoomEntry) => {
-    if (joiningMediaRef.current) return;
     if (!ensureValidName()) return;
-    setError(null);
-    setServerEndpoint(room.serverHost);
-    setStandardRoomName(room.literalRoom);
-    setJoinInput(room.roomName);
-    const hostOnly = Boolean(room.hostOnly);
+    await roomTransitionGuard.run(async () => {
+      setError(null);
+      setServerEndpoint(room.serverHost);
+      setStandardRoomName(room.literalRoom);
+      setJoinInput(room.roomName);
+      const hostOnly = Boolean(room.hostOnly);
 
-    if (!room.hasPassword) {
-      setServerPassword("");
-      setPasswordRoomId(null);
-      setPendingRecentHostOnly(false);
-      joiningMediaRef.current = true;
-      try {
-        const loaded = await loadMediaForRecentRoom(room);
-        if (!loaded) {
-          usePlaylistStore.getState().clearPlaylist();
-          setSelectedFile(null, null);
-        }
-      } finally {
-        joiningMediaRef.current = false;
-      }
-      enterRoom(room.roomName, room.literalRoom, hostOnly);
-      return;
-    }
-
-    const savedPass = await resolveSavedRoomPassword(room);
-    if (savedPass) {
-      setServerPassword(savedPass);
-      setPasswordRoomId(null);
-      setPendingRecentHostOnly(false);
-      joiningMediaRef.current = true;
-      try {
-        const loaded = await loadMediaForRecentRoom(room);
-        if (!loaded) {
-          usePlaylistStore.getState().clearPlaylist();
-          setSelectedFile(null, null);
-        }
-      } finally {
-        joiningMediaRef.current = false;
-      }
-      enterRoom(room.roomName, room.literalRoom, hostOnly);
-      return;
-    }
-
-    if (passwordRoomId !== room.id || !serverPassword) {
-      if (passwordRoomId !== room.id) {
+      if (!room.hasPassword) {
         setServerPassword("");
-      }
-      setPasswordRoomId(room.id);
-      setRememberRoomPassword(Boolean(room.encryptedPassword));
-      setPendingRecentHostOnly(hostOnly);
-      setLobbyView("party");
-      setShowOptions(true);
-      setError("Enter the room password to join.");
-      if (focusTimerRef.current !== null) {
-        window.clearTimeout(focusTimerRef.current);
-      }
-      focusTimerRef.current = window.setTimeout(() => {
-        focusTimerRef.current = null;
-        passwordInputRef.current?.focus();
-      }, 80);
-      return;
-    }
-
-    setPasswordRoomId(null);
-    setPendingRecentHostOnly(false);
-    if (rememberRoomPassword && serverPassword) {
-      try {
-        const encrypted = await dpapiProtectSecret(serverPassword);
-        if (encrypted) {
-          setRecentRoomEncryptedPassword(room.id, encrypted);
-        }
-      } catch {
-        // Ignore DPAPI failure; password still works for current session
-      }
-    } else if (!rememberRoomPassword && room.encryptedPassword) {
-      setRecentRoomEncryptedPassword(room.id, undefined);
-    }
-    if (!useAppStore.getState().selectedFilePath) {
-      joiningMediaRef.current = true;
-      try {
+        setPasswordRoomId(null);
+        setPendingRecentHostOnly(false);
         const loaded = await loadMediaForRecentRoom(room);
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
         }
-      } finally {
-        joiningMediaRef.current = false;
+        enterRoom(room.roomName, room.literalRoom, hostOnly);
+        return;
       }
-    }
-    enterRoom(room.roomName, room.literalRoom, hostOnly);
+
+      const savedPass = await resolveSavedRoomPassword(room);
+      if (savedPass) {
+        setServerPassword(savedPass);
+        setPasswordRoomId(null);
+        setPendingRecentHostOnly(false);
+        const loaded = await loadMediaForRecentRoom(room);
+        if (!loaded) {
+          usePlaylistStore.getState().clearPlaylist();
+          setSelectedFile(null, null);
+        }
+        enterRoom(room.roomName, room.literalRoom, hostOnly);
+        return;
+      }
+
+      if (passwordRoomId !== room.id || !serverPassword) {
+        if (passwordRoomId !== room.id) {
+          setServerPassword("");
+        }
+        setPasswordRoomId(room.id);
+        setRememberRoomPassword(Boolean(room.encryptedPassword));
+        setPendingRecentHostOnly(hostOnly);
+        setLobbyView("party");
+        setShowOptions(true);
+        setError("Enter the room password to join.");
+        if (focusTimerRef.current !== null) {
+          window.clearTimeout(focusTimerRef.current);
+        }
+        focusTimerRef.current = window.setTimeout(() => {
+          focusTimerRef.current = null;
+          passwordInputRef.current?.focus();
+        }, 80);
+        return;
+      }
+
+      setPasswordRoomId(null);
+      setPendingRecentHostOnly(false);
+      if (rememberRoomPassword && serverPassword) {
+        try {
+          const encrypted = await dpapiProtectSecret(serverPassword);
+          if (encrypted) {
+            setRecentRoomEncryptedPassword(room.id, encrypted);
+          }
+        } catch {
+          // Ignore DPAPI failure; password still works for current session
+        }
+      } else if (!rememberRoomPassword && room.encryptedPassword) {
+        setRecentRoomEncryptedPassword(room.id, undefined);
+      }
+      if (!useAppStore.getState().selectedFilePath) {
+        const loaded = await loadMediaForRecentRoom(room);
+        if (!loaded) {
+          usePlaylistStore.getState().clearPlaylist();
+          setSelectedFile(null, null);
+        }
+      }
+      enterRoom(room.roomName, room.literalRoom, hostOnly);
+    });
   };
 
   const handleOpenFolderSolo = async () => {
@@ -2949,7 +2940,7 @@ export function HomeScreen() {
         setRoomContextMenu(null);
         setContextMenu({ x: e.clientX, y: e.clientY });
       }}
-      className="ep-amethyst-canvas relative h-full w-full overflow-y-auto overflow-x-hidden flex flex-col justify-between text-primary select-none"
+      className="ep-amethyst-canvas relative h-full w-full overflow-hidden flex flex-col text-primary select-none"
     >
       {/* Subtle luminous contours behind glass surfaces so liquid lens distortion melts shapes cleanly */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden z-0" aria-hidden="true">
@@ -2958,13 +2949,18 @@ export function HomeScreen() {
       </div>
 
       {/* Borderless frameless titlebar with floating profile & preferences pills */}
-      <div ref={profileRef} className="relative z-20">
+      <div ref={profileRef} className="relative z-[52]">
         <TitleBar
           onOpenUpdates={() => openSettings("updates")}
           leftSlot={
             <button
               type="button"
-              onClick={() => setEditingName((v) => !v)}
+              onClick={() => {
+                if (editingName) {
+                  commitUsername();
+                }
+                setEditingName((v) => !v);
+              }}
               title="Edit your display name and profile avatar"
               aria-expanded={editingName}
               className={`ep-glass-pill ep-press h-8 inline-flex items-center gap-2.5 pl-1 pr-3 rounded-full cursor-pointer ${
@@ -2972,8 +2968,12 @@ export function HomeScreen() {
               }`}
             >
               <ProfileAvatar avatarId={avatarId} size={24} />
-              <span className="text-xs font-medium text-primary max-w-[140px] truncate">
-                {username || "Viewer"}
+              <span
+                className={`text-xs font-medium max-w-[140px] truncate ${
+                  sanitizeUsername(username) ? "text-primary" : "text-warn"
+                }`}
+              >
+                {resolveDisplayNameLabel(username, "Set name")}
               </span>
               <AppEditIcon size={12} className="text-accent-soft opacity-85" />
             </button>
@@ -3058,7 +3058,7 @@ export function HomeScreen() {
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">
-                        {username || "Viewer"}
+                        {resolveDisplayNameLabel(username, "Set display name")}
                       </div>
                       <div className="text-[11px] text-secondary truncate">
                         Customize how friends see you
@@ -3068,6 +3068,7 @@ export function HomeScreen() {
                   <button
                     type="button"
                     onClick={() => {
+                      commitUsername();
                       setAvatarStudioOpen(false);
                       setEditingName(false);
                     }}
@@ -3091,12 +3092,14 @@ export function HomeScreen() {
                     placeholder="Enter your name..."
                     aria-label="Your display name"
                     onChange={(e) => {
-                      setUsername(e.target.value);
+                      setUsernameDraft(e.target.value);
                       if (error) setError(null);
                     }}
+                    onBlur={() => commitUsername()}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === "Escape") {
                         e.preventDefault();
+                        commitUsername();
                         setAvatarStudioOpen(false);
                         setEditingName(false);
                       }
@@ -3118,9 +3121,9 @@ export function HomeScreen() {
       </div>
 
       {/* Main Centered Lobby */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 py-6">
+      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-6">
         {lobbyView === "entry" ? (
-          <div key="entry" className="anim-fade-slide-up flex flex-col items-center gap-6">
+          <div key="entry" className="my-auto anim-fade-slide-up flex flex-col items-center gap-6">
             <div className="flex flex-col items-center text-center gap-2.5">
               <LogoMark size={46} />
               <div className="space-y-1">
@@ -3434,11 +3437,13 @@ export function HomeScreen() {
             </div>
           </div>
         ) : (
-          <div key="party" className="anim-fade-slide-up w-full max-w-[440px] flex flex-col gap-4">
+          <div key="party" className="my-auto anim-fade-slide-up w-full max-w-[440px] flex flex-col gap-4">
             <div className="flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => {
+                  verifyCancelRef.current?.();
+                  verifyCancelRef.current = null;
                   if (verifyTimerRef.current !== null) {
                     window.clearTimeout(verifyTimerRef.current);
                     verifyTimerRef.current = null;
@@ -3447,6 +3452,7 @@ export function HomeScreen() {
                   if (passwordRoomId) {
                     setPasswordRoomId(null);
                     setPendingRecentHostOnly(false);
+                    setServerPassword("");
                     usePlaylistStore.getState().clearPlaylist();
                     setSelectedFile(null, null);
                   }
@@ -3517,8 +3523,13 @@ export function HomeScreen() {
                       placeholder="Room name…"
                       onChange={(e) => {
                         setJoinInput(sanitizeRoomCodeInput(e.target.value, true));
-                        setPasswordRoomId(null);
-                        setPendingRecentHostOnly(false);
+                        if (passwordRoomId) {
+                          setPasswordRoomId(null);
+                          setPendingRecentHostOnly(false);
+                          setServerPassword("");
+                        } else {
+                          setPendingRecentHostOnly(false);
+                        }
                         if (error) setError(null);
                       }}
                       className="ep-glass-input flex-1 h-10 px-3.5 rounded-xl text-sm num tracking-wide text-primary placeholder:tracking-normal placeholder:text-muted focus:outline-none min-w-0"
@@ -3541,8 +3552,13 @@ export function HomeScreen() {
                     verifying={verifyingJoin}
                     onChange={(digits) => {
                       setJoinInput(digits);
-                      setPasswordRoomId(null);
-                      setPendingRecentHostOnly(false);
+                      if (passwordRoomId) {
+                        setPasswordRoomId(null);
+                        setPendingRecentHostOnly(false);
+                        setServerPassword("");
+                      } else {
+                        setPendingRecentHostOnly(false);
+                      }
                       if (error) setError(null);
                     }}
                     onComplete={handleAutoVerifyOtp}

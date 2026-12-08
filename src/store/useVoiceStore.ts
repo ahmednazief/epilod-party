@@ -185,6 +185,7 @@ interface VoiceState {
   localSpeaking: boolean;
   speakingPeers: string[];
   roster: VoicePeerRosterDto[];
+  rosterGen: number;
   devices: VoiceDeviceListDto | null;
   micCue: MicCueBadge | null;
   diagCaptureRecording: boolean;
@@ -206,6 +207,7 @@ interface VoiceState {
   setLocalLevel: (db: number, speechProb: number, gateOpen: boolean, speaking?: boolean) => void;
   setSpeakingPeers: (speakers: string[]) => void;
   setRoster: (roster: VoicePeerRosterDto[]) => void;
+  clearRoster: () => void;
   setDevices: (devices: VoiceDeviceListDto | null) => void;
   setDiagCaptureRecording: (recording: boolean) => void;
   setDiagCaptureResult: (result: DiagnosticCaptureResultDto | null) => void;
@@ -297,6 +299,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   localSpeaking: false,
   speakingPeers: [],
   roster: [],
+  rosterGen: 0,
   devices: null,
   micCue: null,
   diagCaptureRecording: false,
@@ -433,10 +436,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
           );
         })
       ) {
-        return s;
+        return { rosterGen: s.rosterGen + 1 };
       }
-      return { roster };
+      return { roster, rosterGen: s.rosterGen + 1 };
     }),
+  clearRoster: () => set((s) => ({ roster: [], speakingPeers: [], rosterGen: s.rosterGen + 1 })),
   setDevices: (devices) => set({ devices }),
   setDiagCaptureRecording: (diagCaptureRecording) => set({ diagCaptureRecording }),
   setDiagCaptureResult: (diagCaptureResult) => set({ diagCaptureResult }),

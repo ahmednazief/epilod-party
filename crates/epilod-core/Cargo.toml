@@ -1,6 +1,6 @@
 [package]
 name = "epilod-core"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -12,6 +12,7 @@ require-signed-updates = []
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+argon2 = "0.5"
 getrandom = "0.2"
 thiserror = "2"
 x25519-dalek = { version = "2", features = ["static_secrets"] }

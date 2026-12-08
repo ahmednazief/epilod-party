@@ -1,4 +1,7 @@
 import { useAppStore } from "../store/useAppStore";
+import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
+import { runTransactionalRestore } from "./backupTransactional";
+import { safeInvoke } from "./bridge";
 import { getExportableWatcherIdentityJson } from "./presence";
 import { useRatingStore, type PersonalEpisodeRating } from "../store/useRatingStore";
 import type { PartyEpisodeRatingSummary } from "./ratings";
@@ -195,7 +198,10 @@ export function collectBackupData(stripPaths = true): BackupDataPayload {
     for (const key of SETTINGS_STORAGE_KEYS) {
       if (key === "ep.watcherIdentity.v1") {
         const portable = getExportableWatcherIdentityJson();
-        if (portable !== null) settings[key] = portable;
+        if (portable !== null) {
+          const sanitized = sanitizeWatcherIdentityForStorage(portable);
+          if (sanitized !== null) settings[key] = sanitized;
+        }
         continue;
       }
       const val = localStorage.getItem(key);
@@ -235,6 +241,46 @@ export function buildBackupEnvelopeJson(appVersion = "0.1.5"): string {
     data,
   };
   return JSON.stringify(envelope);
+}
+
+export async function buildEncryptedBackupEnvelopeJson(
+  passphrase: string,
+  appVersion = "0.3.2",
+): Promise<string> {
+  if (!passphrase || passphrase.length < 8) {
+    throw new Error("Backup passphrase must be at least 8 characters.");
+  }
+  const plainJson = buildBackupEnvelopeJson(appVersion);
+  const parsed = JSON.parse(plainJson) as EpilodBackupEnvelope;
+  return safeInvoke<string>("backup_encrypt_envelope", {
+    envelopeJson: plainJson,
+    passphrase,
+    appVersion,
+    createdAt: parsed.createdAt,
+  });
+}
+
+export async function parseAndDecryptBackupEnvelope(
+  rawJson: string,
+  passphrase?: string,
+): Promise<BackupPreviewSummary> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  } catch {
+    throw new Error("This file is not valid JSON.");
+  }
+  if (parsed && parsed.format === "epilod-backup-enc") {
+    if (!passphrase) {
+      throw new Error("Passphrase required to decrypt this backup.");
+    }
+    const decryptedJson = await safeInvoke<string>("backup_decrypt_envelope", {
+      encryptedJson: rawJson,
+      passphrase,
+    });
+    return parseAndValidateBackup(decryptedJson);
+  }
+  return parseAndValidateBackup(rawJson);
 }
 
 export function parseAndValidateBackup(rawJson: string): BackupPreviewSummary {
@@ -352,6 +398,13 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
 
   for (const [key, val] of Object.entries(settings)) {
     if (SETTINGS_STORAGE_KEYS.includes(key as (typeof SETTINGS_STORAGE_KEYS)[number]) && typeof val === "string") {
+      if (key === "ep.watcherIdentity.v1") {
+        const sanitized = sanitizeWatcherIdentityForStorage(val);
+        if (sanitized !== null) {
+          localStorage.setItem(key, sanitized);
+        }
+        continue;
+      }
       localStorage.setItem(key, val);
     }
   }
@@ -404,83 +457,189 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   void useVoiceStore.getState();
 }
 
+const PREF_STORAGE_KEYS = [
+  "epilod.v1.subtitlePrefs",
+  "epilod.v1.seriesTrackPrefs",
+  "ep.sourceAlignments.v1",
+] as const;
+
 export async function applyBackupEnvelope(
   envelope: EpilodBackupEnvelope,
   mode: "merge" | "replace" = "merge",
 ): Promise<void> {
+  if (
+    !envelope ||
+    envelope.format !== BACKUP_FORMAT ||
+    typeof envelope.schema !== "number" ||
+    envelope.schema > BACKUP_SCHEMA_VERSION ||
+    !envelope.data ||
+    typeof envelope.data !== "object"
+  ) {
+    throw new Error("Invalid backup envelope.");
+  }
+  if (typeof envelope.checksum !== "string" || envelope.checksum !== computeBackupChecksum(envelope.data)) {
+    throw new Error("Backup checksum mismatch — restore aborted.");
+  }
+
   const { data } = envelope;
 
-  applySettingsToLocalAndStore(data.settings ?? {}, mode);
-
+  // Stage & compute all next states before mutating localStorage or Zustand stores.
   const ratingStore = useRatingStore.getState();
-  if (data.ratings && typeof data.ratings === "object") {
-    if (mode === "replace") {
-      ratingStore.replacePersonalRatings(data.ratings);
-    } else {
-      ratingStore.mergePersonalRatings(data.ratings);
-    }
-  }
-  if (data.partyRatings && typeof data.partyRatings === "object") {
-    if (mode === "replace") {
-      ratingStore.replacePartyRatings(data.partyRatings);
-    } else {
-      ratingStore.mergePartyRatings(data.partyRatings);
-    }
-  }
+  const nextPersonalRatings =
+    data.ratings && typeof data.ratings === "object" ? data.ratings : null;
+  const nextPartyRatings =
+    data.partyRatings && typeof data.partyRatings === "object" ? data.partyRatings : null;
 
   const progressStore = useSeriesProgressStore.getState();
-  if (data.progress?.series && typeof data.progress.series === "object") {
-    const nextSeries =
-      mode === "replace"
+  const nextSeries =
+    data.progress?.series && typeof data.progress.series === "object"
+      ? mode === "replace"
         ? data.progress.series
-        : mergeSeriesMaps(progressStore.series, data.progress.series);
-    progressStore.hydrateSeriesMap(nextSeries);
-  }
+        : mergeSeriesMaps(progressStore.series, data.progress.series)
+      : null;
 
   const resumeStore = useResumeStore.getState();
-  if (data.progress?.resume && typeof data.progress.resume === "object") {
-    const nextResume =
-      mode === "replace"
+  const nextResume =
+    data.progress?.resume && typeof data.progress.resume === "object"
+      ? mode === "replace"
         ? data.progress.resume
-        : mergeTimestampedMaps(resumeStore.entries, data.progress.resume);
-    resumeStore.hydrateEntries(nextResume);
-  }
+        : mergeTimestampedMaps(resumeStore.entries, data.progress.resume)
+      : null;
 
   const roomsStore = useRecentRoomsStore.getState();
-  if (Array.isArray(data.rooms)) {
-    const nextRooms =
-      mode === "replace" ? data.rooms : mergeRoomLists(roomsStore.rooms, data.rooms);
-    roomsStore.hydrateRooms(nextRooms);
-  }
+  const nextRooms = Array.isArray(data.rooms)
+    ? mode === "replace"
+      ? data.rooms
+      : mergeRoomLists(roomsStore.rooms, data.rooms)
+    : null;
 
-  if (data.prefs) {
-    const subPrefs =
-      mode === "replace"
-        ? data.prefs.subtitlePrefs ?? {}
-        : mergeTimestampedMaps(
-            safeReadLocalJson("epilod.v1.subtitlePrefs", {}),
-            (data.prefs.subtitlePrefs ?? {}) as Record<string, { updatedAt?: number }>,
-          );
-    safeWriteLocalJson("epilod.v1.subtitlePrefs", subPrefs);
+  const nextPrefs = data.prefs
+    ? {
+        subPrefs:
+          mode === "replace"
+            ? data.prefs.subtitlePrefs ?? {}
+            : mergeTimestampedMaps(
+                safeReadLocalJson("epilod.v1.subtitlePrefs", {}),
+                (data.prefs.subtitlePrefs ?? {}) as Record<string, { updatedAt?: number }>,
+              ),
+        trackPrefs:
+          mode === "replace"
+            ? data.prefs.seriesTrackPrefs ?? {}
+            : mergeTimestampedMaps(
+                safeReadLocalJson("epilod.v1.seriesTrackPrefs", {}),
+                (data.prefs.seriesTrackPrefs ?? {}) as Record<string, { updatedAt?: number }>,
+              ),
+        alignments:
+          mode === "replace"
+            ? data.prefs.sourceAlignments ?? {}
+            : mergeTimestampedMaps(
+                safeReadLocalJson("ep.sourceAlignments.v1", {}),
+                (data.prefs.sourceAlignments ?? {}) as Record<string, { updatedAt?: number }>,
+              ),
+      }
+    : null;
 
-    const trackPrefs =
-      mode === "replace"
-        ? data.prefs.seriesTrackPrefs ?? {}
-        : mergeTimestampedMaps(
-            safeReadLocalJson("epilod.v1.seriesTrackPrefs", {}),
-            (data.prefs.seriesTrackPrefs ?? {}) as Record<string, { updatedAt?: number }>,
-          );
-    safeWriteLocalJson("epilod.v1.seriesTrackPrefs", trackPrefs);
+  runTransactionalRestore(
+    () => {
+      const localSnapshot = new Map<string, string | null>();
+      if (typeof localStorage !== "undefined") {
+        for (const key of SETTINGS_STORAGE_KEYS) {
+          localSnapshot.set(key, localStorage.getItem(key));
+        }
+        for (const key of PREF_STORAGE_KEYS) {
+          localSnapshot.set(key, localStorage.getItem(key));
+        }
+      }
+      const appState = useAppStore.getState();
+      return {
+        localSnapshot,
+        personalRatings: ratingStore.personalByMediaId,
+        partyRatings: ratingStore.partyByMediaId,
+        series: progressStore.series,
+        resume: resumeStore.entries,
+        rooms: roomsStore.rooms,
+        app: {
+          username: appState.username,
+          avatarId: appState.avatarId,
+          serverEndpoint: appState.serverEndpoint,
+          reducedMotion: appState.reducedMotion,
+          lowPowerMode: appState.lowPowerMode,
+          soundEffectsEnabled: appState.soundEffectsEnabled,
+          fullWidthPlayBar: appState.fullWidthPlayBar,
+          playBarOpacity: appState.playBarOpacity,
+          seekbarThumbnails: appState.seekbarThumbnails,
+          thumbCacheCapMb: appState.thumbCacheCapMb,
+          outroRatingEnabled: appState.outroRatingEnabled,
+          trackWatchedEpisodes: appState.trackWatchedEpisodes,
+          rememberPlaybackPosition: appState.rememberPlaybackPosition,
+          saveChatHistory: appState.saveChatHistory,
+        },
+      };
+    },
+    () => {
+      applySettingsToLocalAndStore(data.settings ?? {}, mode);
 
-    const alignments =
-      mode === "replace"
-        ? data.prefs.sourceAlignments ?? {}
-        : mergeTimestampedMaps(
-            safeReadLocalJson("ep.sourceAlignments.v1", {}),
-            (data.prefs.sourceAlignments ?? {}) as Record<string, { updatedAt?: number }>,
-          );
-    safeWriteLocalJson("ep.sourceAlignments.v1", alignments);
-  }
+      if (nextPersonalRatings) {
+        if (mode === "replace") {
+          ratingStore.replacePersonalRatings(nextPersonalRatings);
+        } else {
+          ratingStore.mergePersonalRatings(nextPersonalRatings);
+        }
+      }
+      if (nextPartyRatings) {
+        if (mode === "replace") {
+          ratingStore.replacePartyRatings(nextPartyRatings);
+        } else {
+          ratingStore.mergePartyRatings(nextPartyRatings);
+        }
+      }
+      if (nextSeries) {
+        progressStore.hydrateSeriesMap(nextSeries);
+      }
+      if (nextResume) {
+        resumeStore.hydrateEntries(nextResume);
+      }
+      if (nextRooms) {
+        roomsStore.hydrateRooms(nextRooms);
+      }
+      if (nextPrefs) {
+        safeWriteLocalJson("epilod.v1.subtitlePrefs", nextPrefs.subPrefs);
+        safeWriteLocalJson("epilod.v1.seriesTrackPrefs", nextPrefs.trackPrefs);
+        safeWriteLocalJson("ep.sourceAlignments.v1", nextPrefs.alignments);
+      }
+    },
+    (snap) => {
+      if (typeof localStorage !== "undefined") {
+        for (const [key, prevVal] of snap.localSnapshot.entries()) {
+          if (prevVal === null) {
+            localStorage.removeItem(key);
+          } else {
+            localStorage.setItem(key, prevVal);
+          }
+        }
+      }
+      ratingStore.replacePersonalRatings(snap.personalRatings);
+      ratingStore.replacePartyRatings(snap.partyRatings);
+      progressStore.hydrateSeriesMap(snap.series);
+      resumeStore.hydrateEntries(snap.resume);
+      roomsStore.hydrateRooms(snap.rooms);
+      const appState = useAppStore.getState();
+      appState.setUsername(snap.app.username);
+      appState.setAvatarId(snap.app.avatarId);
+      appState.setServerEndpoint(snap.app.serverEndpoint);
+      appState.setReducedMotion(snap.app.reducedMotion);
+      appState.setLowPowerMode(snap.app.lowPowerMode);
+      appState.setSoundEffectsEnabled(snap.app.soundEffectsEnabled);
+      appState.setFullWidthPlayBar(snap.app.fullWidthPlayBar);
+      appState.setPlayBarOpacity(snap.app.playBarOpacity);
+      appState.setSeekbarThumbnails(snap.app.seekbarThumbnails);
+      appState.setThumbCacheCapMb?.(snap.app.thumbCacheCapMb);
+      appState.setOutroRatingEnabled(snap.app.outroRatingEnabled);
+      appState.setTrackWatchedEpisodes(snap.app.trackWatchedEpisodes);
+      appState.setRememberPlaybackPosition(snap.app.rememberPlaybackPosition);
+      appState.setSaveChatHistory(snap.app.saveChatHistory);
+    },
+  );
 
   await syncAllUserdataDomainsNow();
 }

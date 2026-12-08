@@ -1,3 +1,4 @@
+pub mod backup_crypto;
 pub mod cloud_sync;
 pub mod dpdfnet_onnx;
 pub mod ed25519;

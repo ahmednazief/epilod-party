@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { onFreezeFrameInvalidated } from "../lib/freezeFrameLifecycle";
 import {
   clearLastCleanFreezeFrame,
   type AspectMode,
@@ -263,3 +264,14 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     });
   },
 }));
+
+onFreezeFrameInvalidated((closedFrame) => {
+  usePlayerStore.setState((state) => {
+    const cur = state.frozenFrame;
+    if (!cur) return state;
+    if (cur === closedFrame || (closedFrame.bitmap && cur.bitmap === closedFrame.bitmap)) {
+      return { frozenFrame: null };
+    }
+    return state;
+  });
+});

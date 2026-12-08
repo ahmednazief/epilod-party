@@ -1,0 +1,144 @@
+import { memo, useMemo, useState } from "react";
+import {
+  EMOJI_CATEGORY_TABS,
+  filterEmojiCatalog,
+  isValidReactionEmoji,
+  type EmojiCategory,
+} from "../../lib/reactions";
+import { useAppStore } from "../../store/useAppStore";
+import { AppCloseIcon, AppSearchIcon } from "./AppIcons";
+import { SegmentedTabs } from "./SegmentedTabs";
+
+export interface EmojiPickerTrayProps {
+  /** Called when the user picks an emoji from the catalog or pastes a custom one. */
+  onSelectEmoji: (emoji: string) => void;
+  /** Accessible label for the category segmented tabs. */
+  categoryAriaLabel?: string;
+  /** Optional id for the search input element. */
+  searchInputId?: string;
+  /** Optional name for the search input element. */
+  searchInputName?: string;
+  /** Max height Tailwind class for the scrollable emoji grid (default: `max-h-48`). */
+  gridMaxHeightClass?: string;
+}
+
+/**
+ * Shared searchable, categorized emoji catalog picker used by both Party Chat
+ * and Friends Direct Messaging composers.
+ */
+export const EmojiPickerTray = memo(function EmojiPickerTray({
+  onSelectEmoji,
+  categoryAriaLabel = "Emoji category",
+  searchInputId,
+  searchInputName,
+  gridMaxHeightClass = "max-h-48",
+}: EmojiPickerTrayProps) {
+  const recentEmojis = useAppStore((s) => s.recentEmojis);
+  const reactionPresets = useAppStore((s) => s.reactionPresets);
+
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<"all" | EmojiCategory>("all");
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim();
+    const catalogHits = filterEmojiCatalog(q, category);
+    if (!q && category === "all") {
+      const seen = new Set<string>();
+      const merged: Array<{ emoji: string; name: string }> = [];
+      for (const e of recentEmojis) {
+        if (!seen.has(e)) {
+          seen.add(e);
+          merged.push({ emoji: e, name: "Recent" });
+        }
+      }
+      for (const emoji of reactionPresets) {
+        if (!seen.has(emoji)) {
+          seen.add(emoji);
+          merged.push({ emoji, name: emoji });
+        }
+      }
+      for (const item of catalogHits) {
+        if (!seen.has(item.emoji)) {
+          seen.add(item.emoji);
+          merged.push({ emoji: item.emoji, name: item.name });
+        }
+      }
+      return merged;
+    }
+    return catalogHits.map((item) => ({ emoji: item.emoji, name: item.name }));
+  }, [category, query, recentEmojis, reactionPresets]);
+
+  const customEmoji = useMemo(() => {
+    const trimmed = query.trim();
+    if (!isValidReactionEmoji(trimmed)) return null;
+    return filteredItems.some((item) => item.emoji === trimmed) ? null : trimmed;
+  }, [query, filteredItems]);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
+        <AppSearchIcon size={12} className="text-muted shrink-0" />
+        <input
+          id={searchInputId}
+          name={searchInputName}
+          type="text"
+          dir="auto"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search emoji (e.g. gun, مسدس, fire)…"
+          className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            aria-label="Clear emoji search"
+            className="text-muted hover:text-white cursor-pointer"
+          >
+            <AppCloseIcon size={11} />
+          </button>
+        )}
+      </div>
+      <SegmentedTabs
+        ariaLabel={categoryAriaLabel}
+        size="xs"
+        fullWidth
+        value={category}
+        items={EMOJI_CATEGORY_TABS}
+        onChange={setCategory}
+      />
+      {customEmoji && (
+        <button
+          type="button"
+          onClick={() => onSelectEmoji(customEmoji)}
+          className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
+        >
+          <span>Insert custom emoji</span>
+          <span className="text-base leading-none">{customEmoji}</span>
+        </button>
+      )}
+      <div className={`ep-menu-scroll ep-chat-feed-mask ${gridMaxHeightClass} overflow-y-auto overflow-x-hidden pr-0.5 py-0.5`}>
+        {filteredItems.length > 0 ? (
+          <div className="grid grid-cols-8 gap-1">
+            {filteredItems.map((item) => (
+              <button
+                key={item.emoji}
+                type="button"
+                title={item.name}
+                aria-label={item.name}
+                onClick={() => onSelectEmoji(item.emoji)}
+                className="ep-reaction-tile h-8 w-full rounded-lg flex items-center justify-center text-[17px] leading-none cursor-pointer"
+              >
+                {item.emoji}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="py-4 text-center text-[11px] text-muted">
+            No matching emojis — paste any emoji above (Win + .)
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});

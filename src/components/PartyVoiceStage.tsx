@@ -1035,7 +1035,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     const tileAvatarStatus = resolveMemberAvatarStatus({
                       isSelf: meta.isSelf,
                       voiceCaptureHealthy,
-                      inVoice: meta.peerInVoice,
+                      inVoice: meta.peerVoiceUsable,
                       voiceMutedOrDeafened: false,
                       locallyMuted: false,
                       isMismatch: badge.isMismatch,
@@ -1127,6 +1127,30 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                                 className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-bad/15"
                               >
                                 <PartySignalIcon tier="poor" size={13} />
+                              </span>
+                            </GlassHoverTip>
+                          )}
+
+                          {meta.peerVoiceBlocked && (
+                            <GlassHoverTip
+                              placement="top"
+                              accent="warn"
+                              tintRgb="251, 191, 36"
+                              showDot={false}
+                              label={
+                                meta.voiceEntry?.transport === "unavailable"
+                                  ? "Reconnecting voice route"
+                                  : "Voice route blocked (no direct/relay path)"
+                              }
+                              delayMs={65}
+                            >
+                              <span
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center justify-center h-6 px-2 rounded-full bg-warn/15 text-warn text-[10px] font-medium"
+                              >
+                                {meta.voiceEntry?.transport === "unavailable"
+                                  ? "Reconnecting"
+                                  : "Blocked"}
                               </span>
                             </GlassHoverTip>
                           )}
@@ -1307,7 +1331,11 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   captureHealthy={voiceCaptureHealthy}
                   size="lg"
                 />
-                <GlassHoverTip label="Voice Settings" placement="top">
+                <GlassHoverTip
+                  label="Voice Settings"
+                  placement="top"
+                  disabled={voiceSetupOpen}
+                >
                   <button
                     ref={voiceSetupBtnRef}
                     type="button"

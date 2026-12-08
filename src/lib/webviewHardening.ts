@@ -4,12 +4,24 @@ export function stripUnsafeUnicode(input: string): string {
   return input.replace(BIDI_AND_CONTROL_RE, "");
 }
 
+export function sanitizeUsernameDraft(raw: string): string {
+  const clean = stripUnsafeUnicode(raw).replace(/^\s+/, "");
+  if (!clean) {
+    return "";
+  }
+  return Array.from(clean).slice(0, 32).join("");
+}
+
 export function sanitizeUsername(raw: string): string {
   const clean = stripUnsafeUnicode(raw).trim();
   if (!clean) {
     return "";
   }
   return Array.from(clean).slice(0, 32).join("");
+}
+
+export function resolveDisplayNameLabel(username: string, fallback = "Set name"): string {
+  return sanitizeUsername(username) || fallback;
 }
 
 export function sanitizeRoomCodeInput(raw: string, literalRoom = false): string {

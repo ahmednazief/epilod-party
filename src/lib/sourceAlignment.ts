@@ -65,13 +65,20 @@ export function localToRoomSecs(
 ): number {
   if (!Number.isFinite(localSecs) || localSecs < 0) return 0;
   if (segments && segments.length > 1) {
+    // Check hold segments before post-cut segments so a held local position
+    // (which coincides with the post-cut start position) maps to the hold's roomStartSecs.
     for (let i = segments.length - 1; i >= 0; i--) {
       const seg = segments[i];
       if (seg.holdRoomUntilSecs !== undefined && seg.holdRoomUntilSecs !== null) {
-        const holdLocal = seg.roomStartSecs * (Number.isFinite(seg.scale) && seg.scale > 0 ? seg.scale : 1) + seg.offsetSecs;
+        const holdLocal = Number.isFinite(seg.offsetSecs) ? Math.max(0, seg.offsetSecs) : 0;
         if (Math.abs(localSecs - holdLocal) <= 1.25) {
           return Math.max(0, seg.roomStartSecs);
         }
+      }
+    }
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      if (seg.holdRoomUntilSecs !== undefined && seg.holdRoomUntilSecs !== null) {
         continue;
       }
       const segScale = Number.isFinite(seg.scale) && seg.scale > 0 ? seg.scale : 1;
@@ -91,8 +98,28 @@ export function roomToLocalSecs(
   roomSecs: number,
   offsetSecs = 0,
   scale = 1,
+  segments?: readonly TimelineSegment[],
 ): number {
   if (!Number.isFinite(roomSecs) || roomSecs < 0) return 0;
+  if (segments && segments.length > 1) {
+    let chosen = segments[0];
+    for (let i = segments.length - 1; i >= 0; i--) {
+      if (roomSecs >= segments[i].roomStartSecs) {
+        chosen = segments[i];
+        break;
+      }
+    }
+    if (
+      chosen.holdRoomUntilSecs !== undefined &&
+      chosen.holdRoomUntilSecs !== null &&
+      roomSecs <= chosen.holdRoomUntilSecs
+    ) {
+      return Number.isFinite(chosen.offsetSecs) ? Math.max(0, chosen.offsetSecs) : 0;
+    }
+    const segScale = Number.isFinite(chosen.scale) && chosen.scale > 0 ? chosen.scale : 1;
+    const segOffset = Number.isFinite(chosen.offsetSecs) ? chosen.offsetSecs : 0;
+    return Math.max(0, roomSecs * segScale + segOffset);
+  }
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const safeOffset = Number.isFinite(offsetSecs) ? offsetSecs : 0;
   return Math.max(0, roomSecs * safeScale + safeOffset);

@@ -4,15 +4,27 @@ const TEXT_ENCODER = new TextEncoder();
 const MAX_PRESENCE_MSG_BYTES = 8192;
 const MAX_WATCHER_CONNECTIONS = 8;
 const MAX_FRIENDS = 60;
+const MAX_BLOCKED = 500;
 const MAX_PENDING_REQUESTS = 20;
+const MAX_DECLINED_REQUESTS = 100;
+const MAX_OUTBOUND_REQUESTS = 50;
+const MAX_ROOM_TOKENS = 10;
 const MAX_OFFLINE_INBOX = 50;
 const OFFLINE_INBOX_TTL_MS = 14 * 86_400_000;
 const REQUEST_TTL_MS = 30 * 86_400_000;
 const DECLINE_COOLDOWN_MS = 7 * 86_400_000;
+const ROOM_TOKEN_TTL_MS = 6 * 3_600_000;
+const HANDLE_CLAIM_TTL_MS = 180 * 86_400_000;
+const HANDLE_REFRESH_INTERVAL_MS = 7 * 86_400_000;
+const AUTH_CHALLENGE_TTL_MS = 30_000;
+const STATE_PUSH_DEBOUNCE_MS = 1_500;
 
 const INVITE_RATE_LIMIT = { max: 12, windowMs: 60_000 };
 const DM_RATE_LIMIT = { max: 25, windowMs: 10_000 };
 const FRIEND_REQ_RATE_LIMIT = { max: 5, windowMs: 60_000 };
+const RESPOND_REQ_RATE_LIMIT = { max: 20, windowMs: 60_000 };
+const REMOVE_FRIEND_RATE_LIMIT = { max: 20, windowMs: 60_000 };
+const AUTH_FAIL_RATE_LIMIT = { max: 10, windowMs: 60_000 };
 const STATE_RATE_LIMIT = { max: 10, windowMs: 10_000 };
 const EPHEMERAL_RATE_LIMIT = { max: 30, windowMs: 10_000 };
 const MAX_READY_INBOX_BYTES = 180_000;
@@ -20,6 +32,10 @@ const HELLO_PEEK_TIMEOUT_MS = 2_500;
 const SENDER_COOLDOWN_MS = 10_000;
 const TYPING_COOLDOWN_MS = 3_000;
 const KNOCK_COOLDOWN_MS = 20_000;
+const DEVICE_ID_RE = /^(?:dev|pk)[_-][a-z0-9_-]{1,56}$/i;
+const ACCEPT_RETRY_BASE_MS = 15_000;
+const ACCEPT_RETRY_MAX_MS = 3_600_000;
+const MAX_ACCEPT_RETRIES = 8;
 
 function withTimeout(promise, ms) {
   let timer = null;
@@ -36,9 +52,51 @@ function withTimeout(promise, ms) {
 
 const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+const HEX128_RE = /^[0-9a-f]{128}$/i;
 const HEX32_RE = /^[0-9a-f]{32}$/i;
 const HEX6_RE = /^[0-9a-f]{6}$/i;
+const FRIEND_TAG_RE = /^(?:[0-9a-f]{6}|[0-9a-f]{32})$/i;
 const HANDLE_TAG_RE = /^\d{4}$/;
+
+function hexToBytes(hex) {
+  const clean = hex.trim().toLowerCase();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function randomHexBytes(byteCount) {
+  const buf = new Uint8Array(byteCount);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function verifyEd25519Challenge({ pubkeyHex, sigHex, selfId, nonce, issuedAt }) {
+  if (
+    !HEX64_RE.test(pubkeyHex) ||
+    !HEX128_RE.test(sigHex) ||
+    !WATCHER_ID_RE.test(selfId) ||
+    !HEX32_RE.test(nonce) ||
+    !Number.isFinite(issuedAt)
+  ) {
+    return false;
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      hexToBytes(pubkeyHex),
+      { name: "Ed25519" },
+      false,
+      ["verify"],
+    );
+    const payload = TEXT_ENCODER.encode(`epilod-presence-auth-v1:${selfId}:${nonce}:${issuedAt}`);
+    return await crypto.subtle.verify("Ed25519", key, hexToBytes(sigHex), payload);
+  } catch {
+    return false;
+  }
+}
 
 function sanitizeHandleName(raw) {
   const clean = stripUnsafeUnicode(typeof raw === "string" ? raw : "")
@@ -204,6 +262,10 @@ export class PresenceDO extends DurableObject {
     this.senderCooldowns = new Map();
     this.typingCooldowns = new Map();
     this.knockCooldowns = new Map();
+    this.persistentRlCache = new Map();
+    this.rotateLock = Promise.resolve();
+    this.lastPushedSnapKey = "";
+    this.lastPushedSnapAt = 0;
     this.onlineSubscribers = new Set();
     this.subscribersLoaded = false;
 
@@ -232,6 +294,9 @@ export class PresenceDO extends DurableObject {
         ["handle_name", "ALTER TABLE presence_meta ADD COLUMN handle_name TEXT NOT NULL DEFAULT ''"],
         ["handle_tag", "ALTER TABLE presence_meta ADD COLUMN handle_tag TEXT NOT NULL DEFAULT ''"],
         ["friend_tag_plain", "ALTER TABLE presence_meta ADD COLUMN friend_tag_plain TEXT NOT NULL DEFAULT ''"],
+        ["pubkey", "ALTER TABLE presence_meta ADD COLUMN pubkey TEXT NOT NULL DEFAULT ''"],
+        ["auth_version", "ALTER TABLE presence_meta ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1"],
+        ["handle_refreshed_at", "ALTER TABLE presence_meta ADD COLUMN handle_refreshed_at INTEGER NOT NULL DEFAULT 0"],
       ];
       for (const [col, sql] of migrations) {
         if (!existingCols.has(col)) {
@@ -250,6 +315,7 @@ export class PresenceDO extends DurableObject {
           peer_id TEXT PRIMARY KEY,
           username TEXT NOT NULL,
           avatar_id TEXT NOT NULL DEFAULT '',
+          pubkey TEXT NOT NULL DEFAULT '',
           status TEXT NOT NULL DEFAULT 'friend',
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
@@ -260,7 +326,9 @@ export class PresenceDO extends DurableObject {
           from_avatar_id TEXT NOT NULL DEFAULT '',
           status TEXT NOT NULL DEFAULT 'pending',
           created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
+          updated_at INTEGER NOT NULL,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          next_retry_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS outbound_requests (
           target_id TEXT PRIMARY KEY,
@@ -279,7 +347,49 @@ export class PresenceDO extends DurableObject {
           sent_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_offline_inbox_sent ON offline_inbox(sent_at);
+        CREATE INDEX IF NOT EXISTS idx_handle_claims_updated ON handle_claims(updated_at);
+        CREATE TABLE IF NOT EXISTS room_tokens (
+          token_hash TEXT PRIMARY KEY,
+          room_hash TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          revoked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_room_tokens_exp ON room_tokens(expires_at);
+        CREATE TABLE IF NOT EXISTS rate_limits (
+          bucket TEXT PRIMARY KEY,
+          window_start INTEGER NOT NULL,
+          count INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_presence_rl_window ON rate_limits(window_start);
+        CREATE TABLE IF NOT EXISTS device_cursors (
+          device_id TEXT PRIMARY KEY,
+          ack_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_cursors_updated ON device_cursors(updated_at);
       `);
+      const reqCols = new Set(
+        this.ctx.storage.sql
+          .exec("PRAGMA table_info(friend_requests)")
+          .toArray()
+          .map((c) => String(c.name)),
+      );
+      if (!reqCols.has("retry_count")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friend_requests ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0");
+      }
+      const friendCols = new Set(
+        this.ctx.storage.sql
+          .exec("PRAGMA table_info(friends)")
+          .toArray()
+          .map((c) => String(c.name)),
+      );
+      if (!friendCols.has("pubkey")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN pubkey TEXT NOT NULL DEFAULT ''");
+      }
+      if (!reqCols.has("next_retry_at")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friend_requests ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0");
+      }
     });
 
     this.ctx.setWebSocketAutoResponse(
@@ -330,10 +440,36 @@ export class PresenceDO extends DurableObject {
     }
   }
 
+  deauthSocket(ws, att) {
+    if (!att) return false;
+    const wasAuthed = Boolean(att.authed);
+    const wasInRoom = Boolean(att.inRoom);
+    const hadSubPack = Boolean(att.subPack);
+    if (!wasAuthed && !wasInRoom && !hadSubPack) return false;
+    att.authed = false;
+    att.inRoom = false;
+    delete att.subPack;
+    this.saveAttachment(ws, att);
+    return wasAuthed;
+  }
+
+  evictPresenceSocket(ws, code, reason) {
+    this.ensureSubscribersHydrated();
+    const att = this.getAttachment(ws);
+    const wasAuthed = this.deauthSocket(ws, att);
+    if (wasAuthed && this.getAuthedSockets().length > 0) {
+      this.flushSubscribersToAttachment();
+    }
+    try {
+      ws.close(code, reason);
+    } catch {}
+    return wasAuthed;
+  }
+
   readMeta() {
     const rows = this.ctx.storage.sql
       .exec(
-        "SELECT secret_hash, cap_hash, self_id, friend_tag_hash, username, avatar_id, last_seen_at, handle_name, handle_tag, friend_tag_plain FROM presence_meta WHERE id = 1",
+        "SELECT secret_hash, cap_hash, self_id, friend_tag_hash, username, avatar_id, last_seen_at, handle_name, handle_tag, friend_tag_plain, pubkey, auth_version, handle_refreshed_at FROM presence_meta WHERE id = 1",
       )
       .toArray();
     if (rows.length === 0) return null;
@@ -348,11 +484,14 @@ export class PresenceDO extends DurableObject {
       handleName: String(rows[0].handle_name || ""),
       handleTag: String(rows[0].handle_tag || ""),
       friendTagPlain: String(rows[0].friend_tag_plain || ""),
+      pubkey: String(rows[0].pubkey || ""),
+      authVersion: Number(rows[0].auth_version || 1),
+      handleRefreshedAt: Number(rows[0].handle_refreshed_at || 0),
     };
   }
 
   async ensureUserHandle(selfId, displayName, friendTag, forceRotate = false) {
-    if (!WATCHER_ID_RE.test(selfId) || !HEX6_RE.test(friendTag)) {
+    if (!WATCHER_ID_RE.test(selfId) || !FRIEND_TAG_RE.test(friendTag)) {
       return "";
     }
     const baseName = sanitizeHandleName(displayName);
@@ -367,12 +506,29 @@ export class PresenceDO extends DurableObject {
       oldName.toLowerCase() === baseName.toLowerCase() &&
       meta?.friendTagPlain === friendTag
     ) {
+      const nowMs = Date.now();
       if (oldName !== baseName) {
         this.ctx.storage.sql.exec(
           "UPDATE presence_meta SET handle_name = ?, updated_at = ? WHERE id = 1",
           baseName,
-          Date.now(),
+          nowMs,
         );
+      }
+      // Keep handle claim alive for active users so 180-day TTL never evicts an active handle.
+      if (nowMs - (meta?.handleRefreshedAt || 0) >= HANDLE_REFRESH_INTERVAL_MS) {
+        try {
+          const shard = this.env.PRESENCE.getByName(await handleShardName(oldKey));
+          const refreshed = await withTimeout(
+            shard.claimHandle({ handleKey: oldKey, watcherId: selfId, friendTag }),
+            1200,
+          );
+          if (refreshed?.ok) {
+            this.ctx.storage.sql.exec(
+              "UPDATE presence_meta SET handle_refreshed_at = ? WHERE id = 1",
+              nowMs,
+            );
+          }
+        } catch {}
       }
       return `${baseName}#${oldTag}`;
     }
@@ -408,12 +564,14 @@ export class PresenceDO extends DurableObject {
               );
             } catch {}
           }
+          const nowMs = Date.now();
           this.ctx.storage.sql.exec(
-            "UPDATE presence_meta SET handle_name = ?, handle_tag = ?, friend_tag_plain = ?, updated_at = ? WHERE id = 1",
+            "UPDATE presence_meta SET handle_name = ?, handle_tag = ?, friend_tag_plain = ?, handle_refreshed_at = ?, updated_at = ? WHERE id = 1",
             baseName,
             tag,
             friendTag,
-            Date.now(),
+            nowMs,
+            nowMs,
           );
           return `${baseName}#${tag}`;
         }
@@ -427,7 +585,7 @@ export class PresenceDO extends DurableObject {
 
   getFriendRow(peerId) {
     const rows = this.ctx.storage.sql
-      .exec("SELECT peer_id, username, avatar_id, status, updated_at FROM friends WHERE peer_id = ?", peerId)
+      .exec("SELECT peer_id, username, avatar_id, pubkey, status, updated_at FROM friends WHERE peer_id = ?", peerId)
       .toArray();
     return rows.length > 0 ? rows[0] : null;
   }
@@ -474,10 +632,11 @@ export class PresenceDO extends DurableObject {
       watcherId: latest?.selfId || m?.selfId || "",
       username: latest?.username || m?.username || "Friend",
       avatarId: latest?.avatarId || m?.avatarId || "",
+      pubkey: HEX64_RE.test(m?.pubkey || "") ? m.pubkey.toLowerCase() : "",
       online,
       inRoom: online && visible.some((s) => Boolean(s.att.inRoom)),
       mediaLabel: online ? visible.map((s) => s.att.mediaLabel).find(Boolean) || "" : "",
-      lastSeenAt: m?.lastSeenAt || 0,
+      lastSeenAt: meta?.lastSeenAt || (authed.length > 0 ? Date.now() : (m?.lastSeenAt || 0)),
     };
   }
 
@@ -491,6 +650,45 @@ export class PresenceDO extends DurableObject {
       return false;
     }
     bucket.count += 1;
+    return true;
+  }
+
+  checkPersistentRateLimit(bucketName, limit, nowMs = Date.now()) {
+    let entry = this.persistentRlCache.get(bucketName);
+    if (!entry) {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT window_start, count FROM rate_limits WHERE bucket = ?", bucketName)
+        .toArray();
+      if (rows.length > 0) {
+        entry = {
+          windowStart: Number(rows[0].window_start || 0),
+          count: Number(rows[0].count || 0),
+        };
+      }
+    }
+    if (!entry || nowMs - entry.windowStart >= limit.windowMs) {
+      entry = { windowStart: nowMs, count: 1 };
+      this.persistentRlCache.set(bucketName, entry);
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
+        bucketName,
+        entry.windowStart,
+        entry.count,
+      );
+      return true;
+    }
+    if (entry.count >= limit.max) {
+      this.persistentRlCache.set(bucketName, entry);
+      return false;
+    }
+    entry.count += 1;
+    this.persistentRlCache.set(bucketName, entry);
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
+      bucketName,
+      entry.windowStart,
+      entry.count,
+    );
     return true;
   }
 
@@ -512,17 +710,28 @@ export class PresenceDO extends DurableObject {
     return deliveredCount;
   }
 
-  async pushStateToOnlineSubscribers(snap) {
+  async pushStateToOnlineSubscribers(snap, force = false) {
     this.ensureSubscribersHydrated();
     const subs = Array.from(this.onlineSubscribers);
     if (subs.length === 0 || !WATCHER_ID_RE.test(snap.watcherId || "")) return;
+
+    const nowMs = Date.now();
+    const snapKey = `${snap.online ? 1 : 0}|${snap.inRoom ? 1 : 0}|${snap.mediaLabel || ""}|${snap.username || ""}|${snap.avatarId || ""}`;
+    if (!force && snapKey === this.lastPushedSnapKey && nowMs - this.lastPushedSnapAt < STATE_PUSH_DEBOUNCE_MS) {
+      return;
+    }
+    this.lastPushedSnapKey = snapKey;
+    this.lastPushedSnapAt = nowMs;
 
     const results = await Promise.all(
       subs.map(async (peerId) => {
         try {
           const stub = this.env.PRESENCE.getByName(peerId);
-          const res = await stub.pushFriendPresence(snap);
-          return [peerId, Boolean(res?.online)];
+          const res = await withTimeout(stub.pushFriendPresence(snap), 2500);
+          if (res === null || res === undefined) {
+            return [peerId, true];
+          }
+          return [peerId, Boolean(res.online)];
         } catch {
           return [peerId, true];
         }
@@ -554,14 +763,21 @@ export class PresenceDO extends DurableObject {
       const unauthed = existing.find((s) => !this.getAttachment(s)?.authed);
       const victim = unauthed || existing[0];
       if (victim) {
-        try {
-          victim.close(4008, "Replaced by newer presence session");
-        } catch {}
+        const wasAuthed = this.evictPresenceSocket(
+          victim,
+          4008,
+          "Replaced by newer presence session",
+        );
+        if (wasAuthed && !this.getAuthedSockets().some((s) => Boolean(s.att.inRoom))) {
+          this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
+        }
       }
     }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
+    const challengeNonce = randomHexBytes(16);
+    const challengeIssuedAt = Date.now();
     this.ctx.acceptWebSocket(server);
     this.saveAttachment(server, {
       authed: false,
@@ -570,32 +786,243 @@ export class PresenceDO extends DurableObject {
       mediaLabel: "",
       username: "",
       avatarId: "",
-      connectedAt: Date.now(),
+      connectedAt: challengeIssuedAt,
+      authChallenge: challengeNonce,
+      challengeIssuedAt,
+      challengeUsed: false,
     });
+    this.sendJson(server, {
+      type: "challenge",
+      nonce: challengeNonce,
+      issuedAt: challengeIssuedAt,
+      expiresInMs: AUTH_CHALLENGE_TTL_MS,
+    });
+    await this.scheduleNextAlarm(challengeIssuedAt);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async scheduleNextAlarm(nowMs = Date.now()) {
+    const inboxRow = this.ctx.storage.sql
+      .exec("SELECT MIN(sent_at) AS oldest FROM offline_inbox")
+      .toArray();
+    const retryRow = this.ctx.storage.sql
+      .exec(
+        "SELECT MIN(next_retry_at) AS next_retry FROM friend_requests WHERE status = 'accepting' AND retry_count < ?",
+        MAX_ACCEPT_RETRIES,
+      )
+      .toArray();
+    const candidates = [];
+    const oldest = inboxRow[0]?.oldest;
+    if (typeof oldest === "number" && oldest > 0) {
+      candidates.push(oldest + OFFLINE_INBOX_TTL_MS);
+    }
+    const nextRetry = retryRow[0]?.next_retry;
+    if (typeof nextRetry === "number" && nextRetry > 0) {
+      candidates.push(Math.max(nextRetry, nowMs + 100));
+    }
+    let oldestUnauthed = 0;
+    for (const sock of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(sock);
+      if (!att || att.authed) continue;
+      const issuedAt = Number(att.challengeIssuedAt || att.connectedAt || 0);
+      if (issuedAt > 0 && (oldestUnauthed === 0 || issuedAt < oldestUnauthed)) {
+        oldestUnauthed = issuedAt;
+      }
+    }
+    if (oldestUnauthed > 0) {
+      candidates.push(Math.max(oldestUnauthed + AUTH_CHALLENGE_TTL_MS, nowMs + 100));
+    }
+    if (candidates.length > 0) {
+      await this.ctx.storage.setAlarm(Math.min(...candidates));
+    }
+  }
+
+  async triggerCapacityRecoveryReconcile(nowMs = Date.now()) {
+    if (this.countActiveFriends() >= MAX_FRIENDS) return;
+    const hasAccepting =
+      Number(
+        this.ctx.storage.sql
+          .exec("SELECT COUNT(*) AS cnt FROM friend_requests WHERE status = 'accepting'")
+          .toArray()[0]?.cnt || 0,
+      ) > 0;
+    if (!hasAccepting) return;
+    await this.reconcileAcceptingRequests(nowMs, null, false);
+    await this.scheduleNextAlarm(nowMs);
+  }
+
+  async reconcileAcceptingRequests(nowMs, selfSnap = null, respectBackoff = false) {
+    if (this.reconcileInFlight) {
+      this.reconcilePending = true;
+      await this.reconcileInFlight;
+      return;
+    }
+    const run = async () => {
+      do {
+        this.reconcilePending = false;
+        await this.reconcileAcceptingRequestsOnce(Date.now(), selfSnap, respectBackoff);
+      } while (this.reconcilePending);
+    };
+    this.reconcileInFlight = run().finally(() => {
+      this.reconcileInFlight = null;
+    });
+    await this.reconcileInFlight;
+  }
+
+  async reconcileAcceptingRequestsOnce(nowMs, selfSnap = null, respectBackoff = false) {
+    const minValidUpdatedAt = nowMs - REQUEST_TTL_MS;
+    const rows = respectBackoff
+      ? this.ctx.storage.sql
+          .exec(
+            `SELECT from_id, from_username, from_avatar_id, retry_count
+             FROM friend_requests
+             WHERE status = 'accepting' AND next_retry_at <= ? AND retry_count < ? AND updated_at >= ?
+             ORDER BY next_retry_at ASC LIMIT 5`,
+            nowMs,
+            MAX_ACCEPT_RETRIES,
+            minValidUpdatedAt,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec(
+            `SELECT from_id, from_username, from_avatar_id, retry_count
+             FROM friend_requests
+             WHERE status = 'accepting' AND updated_at >= ?
+             ORDER BY updated_at ASC LIMIT 5`,
+            minValidUpdatedAt,
+          )
+          .toArray();
+
+    if (rows.length === 0) return;
+    const snap = selfSnap || this.buildLiveSnapshot();
+    for (const acc of rows) {
+      const peerId = String(acc.from_id || "");
+      if (!WATCHER_ID_RE.test(peerId)) continue;
+      if (this.countActiveFriends() >= MAX_FRIENDS) {
+        const nextCount = Number(acc.retry_count || 0) + 1;
+        const backoff = Math.min(
+          ACCEPT_RETRY_BASE_MS * (2 ** Math.min(nextCount - 1, 10)),
+          ACCEPT_RETRY_MAX_MS,
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE friend_requests SET retry_count = ?, next_retry_at = ?, updated_at = ? WHERE from_id = ? AND status = 'accepting'",
+          nextCount,
+          nowMs + backoff,
+          nowMs,
+          peerId,
+        );
+        continue;
+      }
+      let fin = null;
+      try {
+        const stub = this.env.PRESENCE.getByName(peerId);
+        fin = await withTimeout(stub.finalizeFriendAccept(snap), 2500);
+      } catch {
+        fin = null;
+      }
+
+      if (fin?.ok) {
+        const uname = clampString(fin.friend?.username || acc.from_username || "Friend", 32) || "Friend";
+        const av = clampString(fin.friend?.avatarId ?? acc.from_avatar_id ?? "", 48);
+        const pk = HEX64_RE.test(fin.friend?.pubkey || "") ? fin.friend.pubkey.toLowerCase() : "";
+        let committed = false;
+        this.ctx.storage.transactionSync(() => {
+          const stillAccepting = this.ctx.storage.sql
+            .exec(
+              "SELECT 1 FROM friend_requests WHERE from_id = ? AND status = 'accepting' AND updated_at >= ? LIMIT 1",
+              peerId,
+              minValidUpdatedAt,
+            )
+            .toArray();
+          if (stillAccepting.length === 0 || this.countActiveFriends() >= MAX_FRIENDS) {
+            return;
+          }
+          this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", peerId);
+          this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", peerId);
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+            peerId,
+            uname,
+            av,
+            pk,
+            nowMs,
+            nowMs,
+          );
+          committed = true;
+        });
+        if (committed && this.getAuthedSockets().length > 0) {
+          this.broadcastToAuthed({
+            type: "friendAccepted",
+            friend: {
+              watcherId: peerId,
+              username: uname,
+              avatarId: av,
+              pubkey: pk,
+              online: Boolean(fin.friend?.online),
+              inRoom: Boolean(fin.friend?.inRoom),
+              mediaLabel: clampString(fin.friend?.mediaLabel || "", 80),
+              lastSeenAt: Number(fin.friend?.lastSeenAt || nowMs),
+            },
+          });
+        }
+      } else if (fin && (fin.reason === "blocked" || fin.reason === "unauthorized")) {
+        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", peerId);
+      } else {
+        const nextCount = Number(acc.retry_count || 0) + 1;
+        const backoff = Math.min(
+          ACCEPT_RETRY_BASE_MS * (2 ** Math.min(nextCount - 1, 10)),
+          ACCEPT_RETRY_MAX_MS,
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE friend_requests SET retry_count = ?, next_retry_at = ?, updated_at = ? WHERE from_id = ? AND status = 'accepting'",
+          nextCount,
+          nowMs + backoff,
+          nowMs,
+          peerId,
+        );
+      }
+    }
   }
 
   async alarm() {
     const nowMs = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (!att || att.authed) continue;
+      const issuedAt = Number(att.challengeIssuedAt || att.connectedAt || 0);
+      if (issuedAt > 0 && nowMs - issuedAt >= AUTH_CHALLENGE_TTL_MS) {
+        this.attCache.delete(ws);
+        try {
+          ws.close(4008, "Authentication timeout");
+        } catch {}
+      }
+    }
+    await this.reconcileAcceptingRequests(nowMs, null, true);
     this.ctx.storage.sql.exec(
-      "DELETE FROM offline_inbox WHERE sent_at < ?",
+      "DELETE FROM offline_inbox WHERE seq IN (SELECT seq FROM offline_inbox WHERE sent_at < ? LIMIT 100)",
       nowMs - OFFLINE_INBOX_TTL_MS,
     );
     this.ctx.storage.sql.exec(
-      "DELETE FROM friend_requests WHERE updated_at < ?",
+      "DELETE FROM friend_requests WHERE from_id IN (SELECT from_id FROM friend_requests WHERE updated_at < ? LIMIT 100)",
       nowMs - REQUEST_TTL_MS,
     );
     this.ctx.storage.sql.exec(
-      "DELETE FROM outbound_requests WHERE created_at < ?",
+      "DELETE FROM outbound_requests WHERE target_id IN (SELECT target_id FROM outbound_requests WHERE created_at < ? LIMIT 100)",
       nowMs - REQUEST_TTL_MS,
     );
-    const remaining = this.ctx.storage.sql
-      .exec("SELECT MIN(sent_at) AS oldest FROM offline_inbox")
-      .toArray();
-    const oldest = remaining[0]?.oldest;
-    if (typeof oldest === "number" && oldest > 0) {
-      await this.ctx.storage.setAlarm(oldest + OFFLINE_INBOX_TTL_MS);
-    }
+    this.ctx.storage.sql.exec(
+      "DELETE FROM room_tokens WHERE token_hash IN (SELECT token_hash FROM room_tokens WHERE expires_at < ? OR revoked = 1 LIMIT 100)",
+      nowMs,
+    );
+    this.ctx.storage.sql.exec(
+      "DELETE FROM rate_limits WHERE bucket IN (SELECT bucket FROM rate_limits WHERE window_start < ? LIMIT 100)",
+      nowMs - 600_000,
+    );
+    this.ctx.storage.sql.exec(
+      "DELETE FROM device_cursors WHERE device_id IN (SELECT device_id FROM device_cursors WHERE updated_at < ? LIMIT 100)",
+      nowMs - OFFLINE_INBOX_TTL_MS,
+    );
+    await this.scheduleNextAlarm(nowMs);
   }
 
   async webSocketMessage(ws, raw) {
@@ -613,20 +1040,38 @@ export class PresenceDO extends DurableObject {
 
     const nowMs = Date.now();
     if (msg.type === "hello") {
+      if (!this.checkPersistentRateLimit("auth_hello", { max: 30, windowMs: 60_000 }, nowMs)) {
+        try {
+          ws.close(4029, "Rate limit exceeded");
+        } catch {}
+        return;
+      }
+
       const secret = typeof msg.secret === "string" ? msg.secret.trim().toLowerCase() : "";
+      const pubkey = typeof msg.pubkey === "string" ? msg.pubkey.trim().toLowerCase() : "";
+      const signature = typeof msg.signature === "string" ? msg.signature.trim().toLowerCase() : "";
+      const nonce = typeof msg.nonce === "string" ? msg.nonce.trim().toLowerCase() : "";
       const cap = typeof msg.cap === "string" ? msg.cap.trim().toLowerCase() : "";
       const friendTag =
         typeof msg.friendTag === "string" ? msg.friendTag.trim().toLowerCase() : "";
       const fallbackId =
         typeof msg.watcherId === "string" ? msg.watcherId.trim().toLowerCase() : "";
 
-      if (!HEX64_RE.test(secret) || !HEX32_RE.test(cap)) {
+      const hasEd25519 = Boolean(pubkey || signature);
+      if (hasEd25519) {
+        if (!HEX64_RE.test(pubkey) || !HEX128_RE.test(signature) || !HEX32_RE.test(nonce) || !HEX32_RE.test(cap)) {
+          try {
+            ws.close(4002, "Invalid presence credentials");
+          } catch {}
+          return;
+        }
+      } else if (!HEX64_RE.test(secret) || !HEX32_RE.test(cap)) {
         try {
           ws.close(4002, "Invalid presence credentials");
         } catch {}
         return;
       }
-      if (friendTag && !HEX6_RE.test(friendTag)) {
+      if (friendTag && !FRIEND_TAG_RE.test(friendTag)) {
         try {
           ws.close(4002, "Invalid friend tag");
         } catch {}
@@ -652,14 +1097,49 @@ export class PresenceDO extends DurableObject {
         return;
       }
 
-      const effectiveFriendTag = HEX6_RE.test(friendTag)
+      if (hasEd25519) {
+        const expectedNonce = typeof preAtt.authChallenge === "string" ? preAtt.authChallenge : "";
+        const issuedAt = Number(preAtt.challengeIssuedAt || 0);
+        if (
+          preAtt.challengeUsed ||
+          !expectedNonce ||
+          !constantTimeEqualHex(nonce, expectedNonce) ||
+          nowMs - issuedAt > AUTH_CHALLENGE_TTL_MS ||
+          nowMs - issuedAt < -5_000
+        ) {
+          this.checkPersistentRateLimit("auth_fail", AUTH_FAIL_RATE_LIMIT, nowMs);
+          try {
+            ws.close(4003, "Challenge expired or already used");
+          } catch {}
+          return;
+        }
+        preAtt.challengeUsed = true;
+        this.saveAttachment(ws, preAtt);
+
+        const sigValid = await verifyEd25519Challenge({
+          pubkeyHex: pubkey,
+          sigHex: signature,
+          selfId: resolvedSelfId,
+          nonce: expectedNonce,
+          issuedAt,
+        });
+        if (!sigValid) {
+          this.checkPersistentRateLimit("auth_fail", AUTH_FAIL_RATE_LIMIT, nowMs);
+          try {
+            ws.close(4003, "Unauthorized");
+          } catch {}
+          return;
+        }
+      }
+
+      const effectiveFriendTag = FRIEND_TAG_RE.test(friendTag)
         ? friendTag
-        : existing?.friendTagPlain && HEX6_RE.test(existing.friendTagPlain)
+        : existing?.friendTagPlain && FRIEND_TAG_RE.test(existing.friendTagPlain)
           ? existing.friendTagPlain
-          : randomHex3Bytes();
+          : randomHexBytes(16);
 
       const [secretHash, capHash, friendTagHash] = await Promise.all([
-        sha256Hex(secret),
+        HEX64_RE.test(secret) ? sha256Hex(secret) : Promise.resolve(""),
         sha256Hex(cap),
         sha256Hex(effectiveFriendTag),
       ]);
@@ -669,11 +1149,12 @@ export class PresenceDO extends DurableObject {
       const cleanMediaLabel = clampString(msg.mediaLabel || "", 80);
 
       if (!existing) {
+        const authVersion = hasEd25519 ? 2 : 1;
         this.ctx.storage.sql.exec(
           `INSERT OR REPLACE INTO presence_meta
-           (id, secret_hash, cap_hash, self_id, friend_tag_hash, friend_tag_plain, username, avatar_id, last_seen_at, updated_at)
-           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          secretHash,
+           (id, secret_hash, cap_hash, self_id, friend_tag_hash, friend_tag_plain, username, avatar_id, last_seen_at, updated_at, pubkey, auth_version)
+           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          hasEd25519 ? "" : secretHash,
           capHash,
           resolvedSelfId,
           friendTagHash,
@@ -682,20 +1163,37 @@ export class PresenceDO extends DurableObject {
           cleanAvatarId,
           nowMs,
           nowMs,
+          hasEd25519 ? pubkey : "",
+          authVersion,
         );
       } else {
-        if (!constantTimeEqualHex(secretHash, existing.secretHash)) {
-          try {
-            ws.close(4003, "Unauthorized");
-          } catch {}
-          return;
+        if (existing.authVersion >= 2 && existing.pubkey) {
+          if (!hasEd25519 || !constantTimeEqualHex(pubkey, existing.pubkey)) {
+            this.checkPersistentRateLimit("auth_fail", AUTH_FAIL_RATE_LIMIT, nowMs);
+            try {
+              ws.close(4003, "Unauthorized");
+            } catch {}
+            return;
+          }
+        } else {
+          // Legacy v1 account: either authenticate with secret (v1) or atomically migrate to v2 (secret + Ed25519 sig).
+          if (!HEX64_RE.test(secret) || !constantTimeEqualHex(secretHash, existing.secretHash)) {
+            this.checkPersistentRateLimit("auth_fail", AUTH_FAIL_RATE_LIMIT, nowMs);
+            try {
+              ws.close(4003, "Unauthorized");
+            } catch {}
+            return;
+          }
         }
+
+        const upgradingToV2 = hasEd25519 && (existing.authVersion < 2 || !existing.pubkey);
         const tagHashToSave =
           friendTag ? friendTagHash : existing.friendTagHash || friendTagHash;
         const tagPlainToSave =
           friendTag ? effectiveFriendTag : existing.friendTagPlain || effectiveFriendTag;
         const selfIdToSave = existing.selfId || resolvedSelfId;
         const needsMetaUpdate =
+          upgradingToV2 ||
           !constantTimeEqualHex(capHash, existing.capHash) ||
           tagHashToSave !== existing.friendTagHash ||
           tagPlainToSave !== existing.friendTagPlain ||
@@ -707,8 +1205,9 @@ export class PresenceDO extends DurableObject {
         if (needsMetaUpdate) {
           this.ctx.storage.sql.exec(
             `UPDATE presence_meta
-             SET cap_hash = ?, self_id = ?, friend_tag_hash = ?, friend_tag_plain = ?, username = ?, avatar_id = ?, last_seen_at = ?, updated_at = ?
+             SET secret_hash = ?, cap_hash = ?, self_id = ?, friend_tag_hash = ?, friend_tag_plain = ?, username = ?, avatar_id = ?, last_seen_at = ?, updated_at = ?, pubkey = ?, auth_version = ?
              WHERE id = 1`,
+            upgradingToV2 ? "" : existing.secretHash,
             capHash,
             selfIdToSave,
             tagHashToSave,
@@ -717,14 +1216,28 @@ export class PresenceDO extends DurableObject {
             cleanAvatarId,
             nowMs,
             nowMs,
+            upgradingToV2 ? pubkey : existing.pubkey,
+            upgradingToV2 ? 2 : existing.authVersion,
           );
         }
       }
 
+      const rawDeviceId = typeof msg.deviceId === "string" ? msg.deviceId.trim().toLowerCase() : "";
+      const deviceId =
+        DEVICE_ID_RE.test(rawDeviceId)
+          ? rawDeviceId
+          : (HEX64_RE.test(pubkey) ? `pk_${pubkey.slice(0, 24)}` : `dev_${resolvedSelfId.slice(2, 14)}`);
+      // Supersede any existing live connection for the exact same deviceId to avoid duplicate cursor races.
+      for (const existingSock of this.getAuthedSockets()) {
+        if (existingSock.ws !== ws && existingSock.att?.deviceId === deviceId) {
+          this.evictPresenceSocket(existingSock.ws, 4002, "Duplicate device session");
+        }
+      }
       this.ensureSubscribersHydrated();
       const att = {
         authed: true,
         selfId: resolvedSelfId,
+        deviceId,
         inRoom: Boolean(msg.inRoom),
         invisible: Boolean(msg.invisible),
         mediaLabel: cleanMediaLabel,
@@ -734,9 +1247,34 @@ export class PresenceDO extends DurableObject {
       };
       this.saveAttachment(ws, att);
 
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO device_cursors (device_id, ack_seq, updated_at) VALUES (?, 0, ?)",
+        deviceId,
+        nowMs,
+      );
+      const cursorRow = this.ctx.storage.sql
+        .exec("SELECT ack_seq FROM device_cursors WHERE device_id = ?", deviceId)
+        .toArray();
+      const deviceAckSeq = Number(cursorRow[0]?.ack_seq || 0);
+      this.ctx.storage.sql.exec(
+        "UPDATE device_cursors SET updated_at = ? WHERE device_id = ?",
+        nowMs,
+        deviceId,
+      );
+
+      const selfSnap = this.buildLiveSnapshot({
+        selfId: resolvedSelfId,
+        username: cleanUsername,
+        avatarId: cleanAvatarId,
+        lastSeenAt: nowMs,
+      });
+
+      // Reconcile any interrupted cross-DO friend acceptances ('accepting' state) on reconnect.
+      await this.reconcileAcceptingRequests(nowMs, selfSnap, false);
+
       const friendRows = this.ctx.storage.sql
         .exec(
-          "SELECT peer_id, username, avatar_id, updated_at FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
+          "SELECT peer_id, username, avatar_id, pubkey, updated_at FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
           MAX_FRIENDS,
         )
         .toArray();
@@ -748,7 +1286,8 @@ export class PresenceDO extends DurableObject {
         .toArray();
       const inboxRows = this.ctx.storage.sql
         .exec(
-          "SELECT seq, msg_id, from_id, from_username, from_avatar_id, text, reply_to_id, kind, invite_json, sent_at FROM offline_inbox ORDER BY seq ASC LIMIT ?",
+          "SELECT seq, msg_id, from_id, from_username, from_avatar_id, text, reply_to_id, kind, invite_json, sent_at FROM offline_inbox WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+          deviceAckSeq,
           MAX_OFFLINE_INBOX,
         )
         .toArray();
@@ -759,18 +1298,12 @@ export class PresenceDO extends DurableObject {
         )
         .toArray();
 
-      const selfSnap = this.buildLiveSnapshot({
-        selfId: resolvedSelfId,
-        username: cleanUsername,
-        avatarId: cleanAvatarId,
-        lastSeenAt: nowMs,
-      });
-
       const hydratedFriends = await Promise.all(
         friendRows.map(async (row) => {
           const peerId = String(row.peer_id);
           let username = String(row.username || "Friend");
           let avatarId = String(row.avatar_id || "");
+          let pubkey = HEX64_RE.test(String(row.pubkey || "")) ? String(row.pubkey).toLowerCase() : "";
           let online = false;
           let inRoom = false;
           let mediaLabel = "";
@@ -791,6 +1324,13 @@ export class PresenceDO extends DurableObject {
                 if (typeof res.friend.avatarId === "string") {
                   avatarId = clampString(res.friend.avatarId, 48);
                 }
+                const peekPubkey = HEX64_RE.test(res.friend.pubkey || "")
+                  ? res.friend.pubkey.toLowerCase()
+                  : "";
+                // Populate pubkey if not yet cached, but never silently replace a different cached key.
+                if (!pubkey && peekPubkey) {
+                  pubkey = peekPubkey;
+                }
                 if (typeof res.friend.lastSeenAt === "number" && res.friend.lastSeenAt > 0) {
                   lastSeenAt = res.friend.lastSeenAt;
                 }
@@ -799,11 +1339,12 @@ export class PresenceDO extends DurableObject {
                 } else {
                   this.onlineSubscribers.delete(peerId);
                 }
-                if (username !== row.username || avatarId !== row.avatar_id) {
+                if (username !== row.username || avatarId !== row.avatar_id || pubkey !== (row.pubkey || "")) {
                   this.ctx.storage.sql.exec(
-                    "UPDATE friends SET username = ?, avatar_id = ? WHERE peer_id = ?",
+                    "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ? WHERE peer_id = ?",
                     username,
                     avatarId,
+                    pubkey,
                     peerId,
                   );
                 }
@@ -817,6 +1358,7 @@ export class PresenceDO extends DurableObject {
             watcherId: peerId,
             username,
             avatarId,
+            pubkey,
             online,
             inRoom,
             mediaLabel,
@@ -927,7 +1469,7 @@ export class PresenceDO extends DurableObject {
         );
         if (nextUsername !== (metaBefore?.username || "") && WATCHER_ID_RE.test(selfId)) {
           const tagPlain =
-            metaBefore?.friendTagPlain && HEX6_RE.test(metaBefore.friendTagPlain)
+            metaBefore?.friendTagPlain && FRIEND_TAG_RE.test(metaBefore.friendTagPlain)
               ? metaBefore.friendTagPlain
               : "";
           if (tagPlain) {
@@ -943,59 +1485,158 @@ export class PresenceDO extends DurableObject {
         }
       }
 
+      if (!nextInRoom && !this.getAuthedSockets().some((s) => Boolean(s.att.inRoom))) {
+        this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
+      }
+
       if (presenceChanged || profileChanged) {
         await this.pushStateToOnlineSubscribers(this.buildLiveSnapshot());
       }
       return;
     }
 
+    if (msg.type === "issueRoomToken") {
+      const reqId = clampString(msg.reqId || "", 36);
+      const rawRoomInput = clampString(msg.roomHash || "", 64);
+      const inRoomNow = Boolean(att.inRoom) || this.getAuthedSockets().some((s) => Boolean(s.att.inRoom));
+      if (!inRoomNow) {
+        this.sendJson(ws, { type: "roomTokenIssued", reqId, ok: false, reason: "notInRoom" });
+        return;
+      }
+      if (!rawRoomInput) {
+        this.sendJson(ws, { type: "roomTokenIssued", reqId, ok: false, reason: "invalidRoom" });
+        return;
+      }
+      if (!this.checkPersistentRateLimit("room_token", INVITE_RATE_LIMIT, nowMs)) {
+        this.sendJson(ws, { type: "roomTokenIssued", reqId, ok: false, reason: "rateLimited" });
+        return;
+      }
+      const roomHash = HEX64_RE.test(rawRoomInput)
+        ? rawRoomInput.toLowerCase()
+        : await sha256Hex(rawRoomInput);
+      const rawToken = randomHexBytes(16);
+      const tokenHash = await sha256Hex(rawToken);
+      const expiresAt = nowMs + ROOM_TOKEN_TTL_MS;
+      this.ctx.storage.transactionSync(() => {
+        if (!Boolean(att.inRoom) && !this.getAuthedSockets().some((s) => Boolean(s.att.inRoom))) {
+          return;
+        }
+        this.ctx.storage.sql.exec(
+          "DELETE FROM room_tokens WHERE token_hash IN (SELECT token_hash FROM room_tokens WHERE expires_at < ? OR revoked = 1 LIMIT 50)",
+          nowMs,
+        );
+        const cnt = Number(
+          this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM room_tokens").toArray()[0]?.cnt || 0,
+        );
+        if (cnt >= MAX_ROOM_TOKENS) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM room_tokens WHERE token_hash IN (SELECT token_hash FROM room_tokens ORDER BY expires_at ASC LIMIT ?)",
+            cnt - MAX_ROOM_TOKENS + 1,
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "INSERT INTO room_tokens (token_hash, room_hash, scope, expires_at, revoked) VALUES (?, ?, 'room_invite', ?, 0)",
+          tokenHash,
+          roomHash,
+          expiresAt,
+        );
+      });
+      if (!Boolean(att.inRoom) && !this.getAuthedSockets().some((s) => Boolean(s.att.inRoom))) {
+        this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE token_hash = ?", tokenHash);
+        this.sendJson(ws, { type: "roomTokenIssued", reqId, ok: false, reason: "notInRoom" });
+        return;
+      }
+      this.sendJson(ws, { type: "roomTokenIssued", reqId, ok: true, roomToken: rawToken, expiresAt });
+      return;
+    }
+
+    if (msg.type === "revokeRoomTokens") {
+      this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
+      return;
+    }
+
     if (msg.type === "rotateHandle") {
       const reqId = clampString(msg.reqId || "", 36);
-      if (!this.checkRateLimit(this.friendReqRateState, ws, FRIEND_REQ_RATE_LIMIT, nowMs)) {
-        this.sendJson(ws, { type: "rotateHandleResult", reqId, ok: false, reason: "rateLimited" });
-        return;
-      }
-      if (!WATCHER_ID_RE.test(selfId)) {
-        this.sendJson(ws, { type: "rotateHandleResult", reqId, ok: false, reason: "invalid" });
-        return;
-      }
-      const meta = this.readMeta();
-      const requestedTag = typeof msg.friendTag === "string" ? msg.friendTag.trim().toLowerCase() : "";
-      const nextFriendTag = HEX6_RE.test(requestedTag) ? requestedTag : randomHex3Bytes();
-      const displayName = meta?.username || att.username || "Watcher";
-      const handle = await this.ensureUserHandle(selfId, displayName, nextFriendTag, true);
-      if (!handle) {
+      const runRotation = async () => {
+        const rotNowMs = Date.now();
+        if (
+          !this.checkRateLimit(this.friendReqRateState, ws, FRIEND_REQ_RATE_LIMIT, rotNowMs) ||
+          !this.checkPersistentRateLimit("rotate_handle", FRIEND_REQ_RATE_LIMIT, rotNowMs)
+        ) {
+          this.sendJson(ws, { type: "rotateHandleResult", reqId, ok: false, reason: "rateLimited" });
+          return;
+        }
+        if (!WATCHER_ID_RE.test(selfId)) {
+          this.sendJson(ws, { type: "rotateHandleResult", reqId, ok: false, reason: "invalid" });
+          return;
+        }
+        const meta = this.readMeta();
+        const requestedTag = typeof msg.friendTag === "string" ? msg.friendTag.trim().toLowerCase() : "";
+        const nextFriendTag = FRIEND_TAG_RE.test(requestedTag) ? requestedTag : randomHexBytes(16);
+        const displayName = meta?.username || att.username || "Watcher";
+        const handle = await this.ensureUserHandle(selfId, displayName, nextFriendTag, true);
+        if (!handle) {
+          this.sendJson(ws, {
+            type: "rotateHandleResult",
+            reqId,
+            ok: false,
+            handle: "",
+            friendTag: "",
+            reason: "error",
+          });
+          return;
+        }
+        const nextTagHash = await sha256Hex(nextFriendTag);
+        this.ctx.storage.sql.exec(
+          "UPDATE presence_meta SET friend_tag_hash = ?, friend_tag_plain = ?, updated_at = ? WHERE id = 1",
+          nextTagHash,
+          nextFriendTag,
+          rotNowMs,
+        );
+        this.broadcastToAuthed({ type: "handleUpdated", handle });
         this.sendJson(ws, {
           type: "rotateHandleResult",
           reqId,
-          ok: false,
-          handle: "",
-          friendTag: "",
-          reason: "error",
+          ok: true,
+          handle,
+          friendTag: nextFriendTag,
         });
-        return;
-      }
-      const nextTagHash = await sha256Hex(nextFriendTag);
-      this.ctx.storage.sql.exec(
-        "UPDATE presence_meta SET friend_tag_hash = ?, updated_at = ? WHERE id = 1",
-        nextTagHash,
-        nowMs,
-      );
-      this.broadcastToAuthed({ type: "handleUpdated", handle });
-      this.sendJson(ws, {
-        type: "rotateHandleResult",
-        reqId,
-        ok: true,
-        handle,
-        friendTag: nextFriendTag,
-      });
+      };
+      const queued = this.rotateLock.then(runRotation, runRotation);
+      this.rotateLock = queued.catch(() => {});
+      await queued;
       return;
     }
 
     if (msg.type === "ackInbox") {
       const upToSeq = Number(msg.upToSeq);
+      const deviceId = att.deviceId || `dev_${selfId.slice(2, 14)}`;
+      if (typeof msg.deviceId === "string" && msg.deviceId.trim().toLowerCase() !== deviceId) {
+        return;
+      }
       if (Number.isInteger(upToSeq) && upToSeq > 0) {
-        this.ctx.storage.sql.exec("DELETE FROM offline_inbox WHERE seq <= ?", upToSeq);
+        this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO device_cursors (device_id, ack_seq, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(device_id) DO UPDATE SET
+               ack_seq = MAX(device_cursors.ack_seq, excluded.ack_seq),
+               updated_at = excluded.updated_at`,
+            deviceId,
+            upToSeq,
+            nowMs,
+          );
+          const minRow = this.ctx.storage.sql
+            .exec(
+              "SELECT MIN(ack_seq) AS min_ack FROM device_cursors WHERE updated_at >= ?",
+              nowMs - OFFLINE_INBOX_TTL_MS,
+            )
+            .toArray();
+          const minAck = Number(minRow[0]?.min_ack || 0);
+          if (minAck > 0) {
+            this.ctx.storage.sql.exec("DELETE FROM offline_inbox WHERE seq <= ?", minAck);
+          }
+        });
       }
       return;
     }
@@ -1009,7 +1650,10 @@ export class PresenceDO extends DurableObject {
         typeof msg.targetCap === "string" ? msg.targetCap.trim().toLowerCase() : "";
       const rawHandle = typeof msg.handle === "string" ? msg.handle : "";
 
-      if (!this.checkRateLimit(this.friendReqRateState, ws, FRIEND_REQ_RATE_LIMIT, nowMs)) {
+      if (
+        !this.checkRateLimit(this.friendReqRateState, ws, FRIEND_REQ_RATE_LIMIT, nowMs) ||
+        !this.checkPersistentRateLimit("friend_req", FRIEND_REQ_RATE_LIMIT, nowMs)
+      ) {
         this.sendJson(ws, {
           type: "friendRequestResult",
           reqId,
@@ -1040,7 +1684,7 @@ export class PresenceDO extends DurableObject {
         if (
           !resolved ||
           !WATCHER_ID_RE.test(resolved.watcherId || "") ||
-          !HEX6_RE.test(resolved.friendTag || "")
+          !FRIEND_TAG_RE.test(resolved.friendTag || "")
         ) {
           this.sendJson(ws, {
             type: "friendRequestResult",
@@ -1069,7 +1713,7 @@ export class PresenceDO extends DurableObject {
         !WATCHER_ID_RE.test(selfId) ||
         !WATCHER_ID_RE.test(targetId) ||
         targetId === selfId ||
-        (!HEX6_RE.test(friendTag) && !HEX32_RE.test(targetCap))
+        !FRIEND_TAG_RE.test(friendTag)
       ) {
         this.sendJson(ws, {
           type: "friendRequestResult",
@@ -1103,11 +1747,22 @@ export class PresenceDO extends DurableObject {
         return;
       }
 
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO outbound_requests (target_id, created_at) VALUES (?, ?)",
-        targetId,
-        nowMs,
-      );
+      this.ctx.storage.transactionSync(() => {
+        const outCount = Number(
+          this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM outbound_requests").toArray()[0]?.cnt || 0,
+        );
+        if (outCount >= MAX_OUTBOUND_REQUESTS) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM outbound_requests WHERE target_id IN (SELECT target_id FROM outbound_requests ORDER BY created_at ASC LIMIT ?)",
+            outCount - MAX_OUTBOUND_REQUESTS + 1,
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO outbound_requests (target_id, created_at) VALUES (?, ?)",
+          targetId,
+          nowMs,
+        );
+      });
 
       try {
         const stub = this.env.PRESENCE.getByName(targetId);
@@ -1117,6 +1772,7 @@ export class PresenceDO extends DurableObject {
             fromId: selfId,
             fromUsername: snap.username,
             fromAvatarId: snap.avatarId,
+            pubkey: snap.pubkey || "",
             friendTag,
             targetCap,
             online: true,
@@ -1137,17 +1793,20 @@ export class PresenceDO extends DurableObject {
             mediaLabel: "",
             lastSeenAt: nowMs,
           };
-          this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", targetId);
-          this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", targetId);
-          this.ctx.storage.sql.exec(
-            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-             VALUES (?, ?, ?, 'friend', ?, ?)`,
-            targetId,
-            clampString(peer.username || "Friend", 32),
-            clampString(peer.avatarId || "", 48),
-            nowMs,
-            nowMs,
-          );
+          this.ctx.storage.transactionSync(() => {
+            this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", targetId);
+            this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", targetId);
+            this.ctx.storage.sql.exec(
+              `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+              targetId,
+              clampString(peer.username || "Friend", 32),
+              clampString(peer.avatarId || "", 48),
+              HEX64_RE.test(peer.pubkey || "") ? peer.pubkey.toLowerCase() : "",
+              nowMs,
+              nowMs,
+            );
+          });
           if (peer.online) {
             this.ensureSubscribersHydrated();
             this.onlineSubscribers.add(targetId);
@@ -1198,6 +1857,17 @@ export class PresenceDO extends DurableObject {
           ? msg.action
           : "";
 
+      if (!this.checkPersistentRateLimit("respond_req", RESPOND_REQ_RATE_LIMIT, nowMs)) {
+        this.sendJson(ws, {
+          type: "respondFriendResult",
+          reqId,
+          fromWatcherId: fromId,
+          ok: false,
+          reason: "rateLimited",
+        });
+        return;
+      }
+
       if (!WATCHER_ID_RE.test(selfId) || !WATCHER_ID_RE.test(fromId) || !action) {
         this.sendJson(ws, {
           type: "respondFriendResult",
@@ -1210,11 +1880,24 @@ export class PresenceDO extends DurableObject {
       }
 
       if (action === "decline") {
-        this.ctx.storage.sql.exec(
-          "UPDATE friend_requests SET status = 'declined', updated_at = ? WHERE from_id = ?",
-          nowMs,
-          fromId,
-        );
+        this.ctx.storage.transactionSync(() => {
+          const declinedCount = Number(
+            this.ctx.storage.sql
+              .exec("SELECT COUNT(*) AS cnt FROM friend_requests WHERE status = 'declined'")
+              .toArray()[0]?.cnt || 0,
+          );
+          if (declinedCount >= MAX_DECLINED_REQUESTS) {
+            this.ctx.storage.sql.exec(
+              "DELETE FROM friend_requests WHERE from_id IN (SELECT from_id FROM friend_requests WHERE status = 'declined' ORDER BY updated_at ASC LIMIT ?)",
+              declinedCount - MAX_DECLINED_REQUESTS + 1,
+            );
+          }
+          this.ctx.storage.sql.exec(
+            "UPDATE friend_requests SET status = 'declined', updated_at = ? WHERE from_id = ?",
+            nowMs,
+            fromId,
+          );
+        });
         this.sendJson(ws, {
           type: "respondFriendResult",
           reqId,
@@ -1238,17 +1921,40 @@ export class PresenceDO extends DurableObject {
           prevReq[0]?.from_avatar_id || prevFriend?.avatar_id || "",
           48,
         );
-        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
-        this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
-        this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-           VALUES (?, ?, ?, 'blocked', ?, ?)`,
-          fromId,
-          preservedName,
-          preservedAv,
-          nowMs,
-          nowMs,
-        );
+        let blockRejected = false;
+        this.ctx.storage.transactionSync(() => {
+          const existingRow = this.getFriendRow(fromId);
+          const blockedCount = Number(
+            this.ctx.storage.sql
+              .exec("SELECT COUNT(*) AS cnt FROM friends WHERE status = 'blocked'")
+              .toArray()[0]?.cnt || 0,
+          );
+          if (blockedCount >= MAX_BLOCKED && existingRow?.status !== "blocked") {
+            blockRejected = true;
+            return;
+          }
+          this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
+          this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
+             VALUES (?, ?, ?, 'blocked', ?, ?)`,
+            fromId,
+            preservedName,
+            preservedAv,
+            nowMs,
+            nowMs,
+          );
+        });
+        if (blockRejected) {
+          this.sendJson(ws, {
+            type: "respondFriendResult",
+            reqId,
+            fromWatcherId: fromId,
+            ok: false,
+            reason: "blockListFull",
+          });
+          return;
+        }
         this.ensureSubscribersHydrated();
         if (this.onlineSubscribers.delete(fromId)) {
           this.flushSubscribersToAttachment();
@@ -1269,7 +1975,7 @@ export class PresenceDO extends DurableObject {
       // action === "accept"
       const pendingRows = this.ctx.storage.sql
         .exec(
-          "SELECT from_username, from_avatar_id FROM friend_requests WHERE from_id = ? AND status = 'pending'",
+          "SELECT from_username, from_avatar_id FROM friend_requests WHERE from_id = ? AND status IN ('pending', 'accepting')",
           fromId,
         )
         .toArray();
@@ -1294,6 +2000,13 @@ export class PresenceDO extends DurableObject {
         return;
       }
 
+      this.ctx.storage.sql.exec(
+        "UPDATE friend_requests SET status = 'accepting', retry_count = 0, next_retry_at = ?, updated_at = ? WHERE from_id = ?",
+        nowMs + ACCEPT_RETRY_BASE_MS,
+        nowMs,
+        fromId,
+      );
+
       const fallbackUser = String(pendingRows[0].from_username || "Friend");
       const fallbackAvatar = String(pendingRows[0].from_avatar_id || "");
 
@@ -1307,6 +2020,7 @@ export class PresenceDO extends DurableObject {
       }
 
       if (!finalizeRes) {
+        await this.scheduleNextAlarm(nowMs);
         this.sendJson(ws, {
           type: "respondFriendResult",
           reqId,
@@ -1320,6 +2034,8 @@ export class PresenceDO extends DurableObject {
       if (!finalizeRes.ok) {
         if (finalizeRes.reason === "blocked" || finalizeRes.reason === "unauthorized") {
           this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
+        } else {
+          await this.scheduleNextAlarm(nowMs);
         }
         this.sendJson(ws, {
           type: "respondFriendResult",
@@ -1336,6 +2052,9 @@ export class PresenceDO extends DurableObject {
             watcherId: fromId,
             username: clampString(finalizeRes.friend.username || fallbackUser, 32) || fallbackUser,
             avatarId: clampString(finalizeRes.friend.avatarId ?? fallbackAvatar, 48),
+            pubkey: HEX64_RE.test(finalizeRes.friend.pubkey || "")
+              ? finalizeRes.friend.pubkey.toLowerCase()
+              : "",
             online: Boolean(finalizeRes.friend.online),
             inRoom: Boolean(finalizeRes.friend.inRoom),
             mediaLabel: clampString(finalizeRes.friend.mediaLabel || "", 80),
@@ -1345,23 +2064,27 @@ export class PresenceDO extends DurableObject {
             watcherId: fromId,
             username: fallbackUser,
             avatarId: fallbackAvatar,
+            pubkey: "",
             online: false,
             inRoom: false,
             mediaLabel: "",
             lastSeenAt: nowMs,
           };
 
-      this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
-      this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
-      this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, 'friend', ?, ?)`,
-        fromId,
-        acceptedFriend.username,
-        acceptedFriend.avatarId,
-        nowMs,
-        nowMs,
-      );
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
+        this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
+        this.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+          fromId,
+          acceptedFriend.username,
+          acceptedFriend.avatarId,
+          HEX64_RE.test(acceptedFriend.pubkey || "") ? acceptedFriend.pubkey.toLowerCase() : "",
+          nowMs,
+          nowMs,
+        );
+      });
 
       if (acceptedFriend.online) {
         this.ensureSubscribersHydrated();
@@ -1385,6 +2108,17 @@ export class PresenceDO extends DurableObject {
       const targetId = typeof msg.targetId === "string" ? msg.targetId.trim().toLowerCase() : "";
       const block = Boolean(msg.block);
 
+      if (!this.checkPersistentRateLimit("remove_friend", REMOVE_FRIEND_RATE_LIMIT, nowMs)) {
+        this.sendJson(ws, {
+          type: "removeFriendResult",
+          reqId,
+          targetId,
+          ok: false,
+          reason: "rateLimited",
+        });
+        return;
+      }
+
       if (!WATCHER_ID_RE.test(selfId) || !WATCHER_ID_RE.test(targetId) || targetId === selfId) {
         this.sendJson(ws, {
           type: "removeFriendResult",
@@ -1400,17 +2134,40 @@ export class PresenceDO extends DurableObject {
         const prevFriend = this.getFriendRow(targetId);
         const preservedName = clampString(prevFriend?.username || "User", 32) || "User";
         const preservedAv = clampString(prevFriend?.avatar_id || "", 48);
-        this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-           VALUES (?, ?, ?, 'blocked', ?, ?)`,
-          targetId,
-          preservedName,
-          preservedAv,
-          nowMs,
-          nowMs,
-        );
-        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", targetId);
-        this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", targetId);
+        let blockRejected = false;
+        this.ctx.storage.transactionSync(() => {
+          const existingRow = this.getFriendRow(targetId);
+          const blockedCount = Number(
+            this.ctx.storage.sql
+              .exec("SELECT COUNT(*) AS cnt FROM friends WHERE status = 'blocked'")
+              .toArray()[0]?.cnt || 0,
+          );
+          if (blockedCount >= MAX_BLOCKED && existingRow?.status !== "blocked") {
+            blockRejected = true;
+            return;
+          }
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
+             VALUES (?, ?, ?, 'blocked', ?, ?)`,
+            targetId,
+            preservedName,
+            preservedAv,
+            nowMs,
+            nowMs,
+          );
+          this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", targetId);
+          this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", targetId);
+        });
+        if (blockRejected) {
+          this.sendJson(ws, {
+            type: "removeFriendResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "blockListFull",
+          });
+          return;
+        }
       } else {
         this.ctx.storage.sql.exec("DELETE FROM friends WHERE peer_id = ?", targetId);
       }
@@ -1430,6 +2187,7 @@ export class PresenceDO extends DurableObject {
         ok: true,
         blocked: block,
       });
+      await this.triggerCapacityRecoveryReconcile(nowMs);
       return;
     }
 
@@ -1468,7 +2226,10 @@ export class PresenceDO extends DurableObject {
       const replyToId = clampString(msg.replyToId || "", 36);
       const invite = kind === "partyInvite" ? sanitizeInviteTicket(msg.invite, true) : null;
 
-      if (!this.checkRateLimit(this.dmRateState, ws, DM_RATE_LIMIT, nowMs)) {
+      if (
+        !this.checkRateLimit(this.dmRateState, ws, DM_RATE_LIMIT, nowMs) ||
+        !this.checkPersistentRateLimit("dm_send", DM_RATE_LIMIT, nowMs)
+      ) {
         this.sendJson(ws, {
           type: "dmSendResult",
           reqId,
@@ -1665,7 +2426,10 @@ export class PresenceDO extends DurableObject {
             : "";
       const roomName = clampString(msg.roomName || "", 64);
 
-      if (!this.checkRateLimit(this.inviteRateState, ws, INVITE_RATE_LIMIT, nowMs)) {
+      if (
+        !this.checkRateLimit(this.inviteRateState, ws, INVITE_RATE_LIMIT, nowMs) ||
+        !this.checkPersistentRateLimit("invite_send", INVITE_RATE_LIMIT, nowMs)
+      ) {
         this.sendJson(ws, {
           type: "inviteResult",
           reqId,
@@ -1703,8 +2467,8 @@ export class PresenceDO extends DurableObject {
           stub.deliverInvite({
             targetCap,
             fromWatcherId,
-            fromUsername: clampString(msg.fromUsername || snap.username || "", 32) || "Friend",
-            fromAvatarId: clampString(msg.fromAvatarId || snap.avatarId || "", 48),
+            fromUsername: clampString(snap.username || "", 32) || "Friend",
+            fromAvatarId: clampString(snap.avatarId || "", 48),
             roomName,
             roomNickname: clampString(msg.roomNickname || "", 40),
             literalRoom: Boolean(msg.literalRoom),
@@ -1735,28 +2499,49 @@ export class PresenceDO extends DurableObject {
 
   async webSocketClose(ws) {
     const att = this.getAttachment(ws);
-    if (att && att.authed && this.getAuthedSockets(ws).length === 0) {
-      const nowMs = Date.now();
-      const meta = this.readMeta();
-      const selfId = att.selfId || meta?.selfId || "";
-      this.ctx.storage.sql.exec(
-        "UPDATE presence_meta SET last_seen_at = ?, updated_at = ? WHERE id = 1",
-        nowMs,
-        nowMs,
-      );
-      this.ensureSubscribersHydrated();
-      if (this.onlineSubscribers.size > 0 && WATCHER_ID_RE.test(selfId)) {
-        await this.pushStateToOnlineSubscribers({
-          watcherId: selfId,
-          username: att.username || meta?.username || "Friend",
-          avatarId: att.avatarId || meta?.avatarId || "",
-          online: false,
-          inRoom: false,
-          mediaLabel: "",
-          lastSeenAt: nowMs,
-        });
+    const hadVisibleOrRoom = Boolean(att && att.authed && (!att.invisible || att.inRoom));
+    this.ensureSubscribersHydrated();
+    const wasAuthed = this.deauthSocket(ws, att);
+    if (wasAuthed) {
+      const remaining = this.getAuthedSockets();
+      if (remaining.length === 0) {
+        const nowMs = Date.now();
+        const meta = this.readMeta();
+        const selfId = att.selfId || meta?.selfId || "";
+        this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
+        this.ctx.storage.sql.exec(
+          "UPDATE presence_meta SET last_seen_at = ?, updated_at = ? WHERE id = 1",
+          nowMs,
+          nowMs,
+        );
+        if (this.onlineSubscribers.size > 0 && WATCHER_ID_RE.test(selfId)) {
+          await this.pushStateToOnlineSubscribers(
+            {
+              watcherId: selfId,
+              username: att.username || meta?.username || "Friend",
+              avatarId: att.avatarId || meta?.avatarId || "",
+              online: false,
+              inRoom: false,
+              mediaLabel: "",
+              lastSeenAt: nowMs,
+            },
+            true,
+          );
+        }
+        if (this.getAuthedSockets().length === 0) {
+          this.onlineSubscribers.clear();
+        } else {
+          this.flushSubscribersToAttachment();
+        }
+      } else {
+        this.flushSubscribersToAttachment();
+        if (!remaining.some((s) => Boolean(s.att.inRoom))) {
+          this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
+        }
+        if (hadVisibleOrRoom) {
+          await this.pushStateToOnlineSubscribers(this.buildLiveSnapshot(), true);
+        }
       }
-      this.onlineSubscribers.clear();
     }
     try {
       ws.close();
@@ -1765,6 +2550,30 @@ export class PresenceDO extends DurableObject {
 
   async webSocketError(ws) {
     await this.webSocketClose(ws);
+  }
+
+  async hasValidRoomToken(rawToken, expectedRoomHash = null, nowMs = Date.now()) {
+    if (!HEX32_RE.test(rawToken)) return false;
+    const tokenHash = await sha256Hex(rawToken);
+    if (expectedRoomHash) {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT 1 FROM room_tokens WHERE token_hash = ? AND room_hash = ? AND revoked = 0 AND expires_at > ? LIMIT 1",
+          tokenHash,
+          expectedRoomHash,
+          nowMs,
+        )
+        .toArray();
+      return rows.length > 0;
+    }
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT 1 FROM room_tokens WHERE token_hash = ? AND revoked = 0 AND expires_at > ? LIMIT 1",
+        tokenHash,
+        nowMs,
+      )
+      .toArray();
+    return rows.length > 0;
   }
 
   async peekPresence(rawCap) {
@@ -1777,13 +2586,19 @@ export class PresenceDO extends DurableObject {
       return { online: false, inRoom: false };
     }
     const capHash = await sha256Hex(cap);
-    if (!constantTimeEqualHex(capHash, meta.capHash)) {
-      return { online: false, inRoom: false };
-    }
+    const isPrivateCap = constantTimeEqualHex(capHash, meta.capHash);
     const authed = this.getAuthedSockets().filter((s) => !s.att.invisible);
+    const inRoom = authed.some((s) => Boolean(s.att.inRoom));
+    if (!isPrivateCap) {
+      const hasRoomTok = inRoom && (await this.hasValidRoomToken(cap, null));
+      if (!hasRoomTok) {
+        return { online: false, inRoom: false };
+      }
+      return { online: true, inRoom: true };
+    }
     return {
       online: authed.length > 0,
-      inRoom: authed.some((s) => Boolean(s.att.inRoom)),
+      inRoom,
     };
   }
 
@@ -1799,10 +2614,18 @@ export class PresenceDO extends DurableObject {
     const cleanName = clampString(callerSnap.username || friendRow.username || "", 32) || "Friend";
     const cleanAv = clampString(callerSnap.avatarId ?? friendRow.avatar_id ?? "", 48);
     if (cleanName !== friendRow.username || cleanAv !== friendRow.avatar_id) {
+      const existingPubkey = HEX64_RE.test(String(friendRow.pubkey || ""))
+        ? String(friendRow.pubkey).toLowerCase()
+        : "";
+      const callerPubkey = HEX64_RE.test(callerSnap.pubkey || "")
+        ? callerSnap.pubkey.toLowerCase()
+        : "";
+      const resolvedPubkey = existingPubkey || callerPubkey;
       this.ctx.storage.sql.exec(
-        "UPDATE friends SET username = ?, avatar_id = ?, updated_at = ? WHERE peer_id = ?",
+        "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ?, updated_at = ? WHERE peer_id = ?",
         cleanName,
         cleanAv,
+        resolvedPubkey,
         Date.now(),
         fromId,
       );
@@ -1816,11 +2639,18 @@ export class PresenceDO extends DurableObject {
         this.flushSubscribersToAttachment();
       }
       if (callerSnap.online) {
+        const callerPubkey = HEX64_RE.test(callerSnap.pubkey || "")
+          ? callerSnap.pubkey.toLowerCase()
+          : "";
+        const cachedPubkey = HEX64_RE.test(String(friendRow.pubkey || ""))
+          ? String(friendRow.pubkey).toLowerCase()
+          : "";
         this.broadcastToAuthed({
           type: "friendPresence",
           watcherId: fromId,
           username: cleanName,
           avatarId: cleanAv,
+          pubkey: cachedPubkey || callerPubkey,
           online: true,
           inRoom: Boolean(callerSnap.inRoom),
           mediaLabel: clampString(callerSnap.mediaLabel || "", 80),
@@ -1835,6 +2665,7 @@ export class PresenceDO extends DurableObject {
         watcherId: snap.watcherId || "",
         username: snap.username,
         avatarId: snap.avatarId,
+        pubkey: snap.pubkey || "",
         online: snap.online,
         inRoom: snap.inRoom,
         mediaLabel: snap.mediaLabel,
@@ -1863,10 +2694,28 @@ export class PresenceDO extends DurableObject {
 
     const cleanName = clampString(peerSnap.username || friendRow.username || "", 32) || "Friend";
     const cleanAv = clampString(peerSnap.avatarId ?? friendRow.avatar_id ?? "", 48);
+    const existingPubkey = HEX64_RE.test(String(friendRow.pubkey || ""))
+      ? String(friendRow.pubkey).toLowerCase()
+      : "";
+    const incomingPubkey = HEX64_RE.test(peerSnap.pubkey || "")
+      ? peerSnap.pubkey.toLowerCase()
+      : "";
+    const resolvedPubkey = existingPubkey || incomingPubkey;
     const lastSeenAt = Number(peerSnap.lastSeenAt || Date.now());
     const isOnline = Boolean(peerSnap.online);
+    const prevUpdatedAt = Number(friendRow.updated_at || 0);
+    if (!this.lastPresenceApplied) {
+      this.lastPresenceApplied = new Map();
+    }
+    const prevMem = this.lastPresenceApplied.get(peerId);
+    const effectivePrevTs = Math.max(prevUpdatedAt, prevMem?.ts || 0);
 
     this.ensureSubscribersHydrated();
+    if (lastSeenAt > 0 && effectivePrevTs > 0 && lastSeenAt < effectivePrevTs) {
+      return { online: this.onlineSubscribers.has(peerId) };
+    }
+    this.lastPresenceApplied.set(peerId, { ts: lastSeenAt, online: isOnline });
+
     let subChanged = false;
     if (isOnline && !this.onlineSubscribers.has(peerId)) {
       this.onlineSubscribers.add(peerId);
@@ -1878,12 +2727,19 @@ export class PresenceDO extends DurableObject {
       this.flushSubscribersToAttachment();
     }
 
-    if (cleanName !== friendRow.username || cleanAv !== friendRow.avatar_id || !isOnline) {
+    if (
+      cleanName !== friendRow.username ||
+      cleanAv !== friendRow.avatar_id ||
+      resolvedPubkey !== (friendRow.pubkey || "") ||
+      !isOnline ||
+      lastSeenAt > prevUpdatedAt
+    ) {
       this.ctx.storage.sql.exec(
-        "UPDATE friends SET username = ?, avatar_id = ?, updated_at = ? WHERE peer_id = ?",
+        "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ?, updated_at = ? WHERE peer_id = ?",
         cleanName,
         cleanAv,
-        lastSeenAt,
+        resolvedPubkey,
+        Math.max(prevUpdatedAt, lastSeenAt),
         peerId,
       );
     }
@@ -1893,6 +2749,7 @@ export class PresenceDO extends DurableObject {
       watcherId: peerId,
       username: cleanName,
       avatarId: cleanAv,
+      pubkey: resolvedPubkey,
       online: isOnline,
       inRoom: Boolean(peerSnap.inRoom),
       mediaLabel: clampString(peerSnap.mediaLabel || "", 80),
@@ -1932,13 +2789,9 @@ export class PresenceDO extends DurableObject {
     }
 
     let authorized = false;
-    if (HEX6_RE.test(friendTag) && meta.friendTagHash) {
+    if (FRIEND_TAG_RE.test(friendTag) && meta.friendTagHash) {
       const hash = await sha256Hex(friendTag);
       authorized = constantTimeEqualHex(hash, meta.friendTagHash);
-    }
-    if (!authorized && HEX32_RE.test(targetCap) && meta.capHash) {
-      const hash = await sha256Hex(targetCap);
-      authorized = constantTimeEqualHex(hash, meta.capHash);
     }
     if (!authorized) {
       return { ok: false, reason: "invalidCode" };
@@ -1955,17 +2808,21 @@ export class PresenceDO extends DurableObject {
       if (this.countActiveFriends() >= MAX_FRIENDS) {
         return { ok: false, reason: "unavailable" };
       }
-      this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
-      this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
-      this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, 'friend', ?, ?)`,
-        fromId,
-        fromUsername,
-        fromAvatarId,
-        nowMs,
-        nowMs,
-      );
+      const fromPubkey = HEX64_RE.test(req.pubkey || "") ? req.pubkey.toLowerCase() : "";
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
+        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
+        this.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+          fromId,
+          fromUsername,
+          fromAvatarId,
+          fromPubkey,
+          nowMs,
+          nowMs,
+        );
+      });
       if (req.online) {
         this.ensureSubscribersHydrated();
         this.onlineSubscribers.add(fromId);
@@ -1975,6 +2832,7 @@ export class PresenceDO extends DurableObject {
         watcherId: fromId,
         username: fromUsername,
         avatarId: fromAvatarId,
+        pubkey: fromPubkey,
         online: Boolean(req.online),
         inRoom: Boolean(req.inRoom),
         mediaLabel: clampString(req.mediaLabel || "", 80),
@@ -2034,15 +2892,23 @@ export class PresenceDO extends DurableObject {
     const nowMs = Date.now();
     const cleanName = clampString(peerSnap.username || "", 32) || "Friend";
     const cleanAv = clampString(peerSnap.avatarId || "", 48);
+    const existingPubkey = HEX64_RE.test(String(existingFriend?.pubkey || ""))
+      ? String(existingFriend.pubkey).toLowerCase()
+      : "";
+    const incomingPubkey = HEX64_RE.test(peerSnap.pubkey || "")
+      ? peerSnap.pubkey.toLowerCase()
+      : "";
+    const resolvedPubkey = existingPubkey || incomingPubkey;
 
     this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", peerId);
     this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", peerId);
     this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, status, created_at, updated_at)
-       VALUES (?, ?, ?, 'friend', ?, ?)`,
+      `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
       peerId,
       cleanName,
       cleanAv,
+      resolvedPubkey,
       nowMs,
       nowMs,
     );
@@ -2057,6 +2923,7 @@ export class PresenceDO extends DurableObject {
       watcherId: peerId,
       username: cleanName,
       avatarId: cleanAv,
+      pubkey: resolvedPubkey,
       online: Boolean(peerSnap.online),
       inRoom: Boolean(peerSnap.inRoom),
       mediaLabel: clampString(peerSnap.mediaLabel || "", 80),
@@ -2080,6 +2947,7 @@ export class PresenceDO extends DurableObject {
       this.flushSubscribersToAttachment();
     }
     this.broadcastToAuthed({ type: "friendRemoved", watcherId: cleanId });
+    await this.triggerCapacityRecoveryReconcile(Date.now());
     return { ok: true };
   }
 
@@ -2128,30 +2996,32 @@ export class PresenceDO extends DurableObject {
 
     // Store-and-forward offline drop-box (strictly capped at 50 messages, strips roomPassword).
     const safeInvite = kind === "partyInvite" ? sanitizeInviteTicket(dm.invite, false) : null;
-    const count = Number(
-      this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM offline_inbox").toArray()[0]?.cnt || 0,
-    );
-    if (count >= MAX_OFFLINE_INBOX) {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM offline_inbox WHERE seq IN (SELECT seq FROM offline_inbox ORDER BY seq ASC LIMIT ?)",
-        count - MAX_OFFLINE_INBOX + 1,
+    this.ctx.storage.transactionSync(() => {
+      const count = Number(
+        this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM offline_inbox").toArray()[0]?.cnt || 0,
       );
-    }
+      if (count >= MAX_OFFLINE_INBOX) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM offline_inbox WHERE seq IN (SELECT seq FROM offline_inbox ORDER BY seq ASC LIMIT ?)",
+          count - MAX_OFFLINE_INBOX + 1,
+        );
+      }
 
-    this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO offline_inbox
-       (msg_id, from_id, from_username, from_avatar_id, text, reply_to_id, kind, invite_json, sent_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      msgId,
-      fromId,
-      fromUsername,
-      fromAvatarId,
-      text,
-      replyToId || "",
-      kind,
-      safeInvite ? JSON.stringify(safeInvite) : "",
-      sentAt,
-    );
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO offline_inbox
+         (msg_id, from_id, from_username, from_avatar_id, text, reply_to_id, kind, invite_json, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        msgId,
+        fromId,
+        fromUsername,
+        fromAvatarId,
+        text,
+        replyToId || "",
+        kind,
+        safeInvite ? JSON.stringify(safeInvite) : "",
+        sentAt,
+      );
+    });
 
     const existingAlarm = await this.ctx.storage.getAlarm();
     if (!existingAlarm) {
@@ -2247,17 +3117,23 @@ export class PresenceDO extends DurableObject {
       return { delivered: false, reason: "offline" };
     }
 
+    const authed = this.getAuthedSockets();
     if (!isFriend) {
       if (!HEX32_RE.test(cap) || !meta.capHash) {
         return { delivered: false, reason: "unauthorized" };
       }
       const capHash = await sha256Hex(cap);
-      if (!constantTimeEqualHex(capHash, meta.capHash)) {
-        return { delivered: false, reason: "unauthorized" };
+      const isPrivateCap = constantTimeEqualHex(capHash, meta.capHash);
+      if (!isPrivateCap) {
+        const expectedRoomHash = await sha256Hex(roomName);
+        const inRoom = authed.some((s) => Boolean(s.att.inRoom));
+        const hasRoomTok = inRoom && (await this.hasValidRoomToken(cap, expectedRoomHash));
+        if (!hasRoomTok) {
+          return { delivered: false, reason: "unauthorized" };
+        }
       }
     }
 
-    const authed = this.getAuthedSockets();
     if (authed.length === 0) {
       return { delivered: false, reason: "offline" };
     }
@@ -2303,9 +3179,14 @@ export class PresenceDO extends DurableObject {
     const handleKey = typeof input?.handleKey === "string" ? input.handleKey.trim().toLowerCase() : "";
     const watcherId = typeof input?.watcherId === "string" ? input.watcherId.trim().toLowerCase() : "";
     const friendTag = typeof input?.friendTag === "string" ? input.friendTag.trim().toLowerCase() : "";
-    if (!handleKey || !WATCHER_ID_RE.test(watcherId) || !HEX6_RE.test(friendTag)) {
+    if (!handleKey || !WATCHER_ID_RE.test(watcherId) || !FRIEND_TAG_RE.test(friendTag)) {
       return { ok: false, reason: "invalid" };
     }
+    const nowMs = Date.now();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM handle_claims WHERE handle_key IN (SELECT handle_key FROM handle_claims WHERE updated_at < ? LIMIT 100)",
+      nowMs - HANDLE_CLAIM_TTL_MS,
+    );
     const existing = this.ctx.storage.sql
       .exec("SELECT watcher_id FROM handle_claims WHERE handle_key = ?", handleKey)
       .toArray();
@@ -2317,7 +3198,7 @@ export class PresenceDO extends DurableObject {
       handleKey,
       watcherId,
       friendTag,
-      Date.now(),
+      nowMs,
     );
     return { ok: true };
   }

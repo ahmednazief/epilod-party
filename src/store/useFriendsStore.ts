@@ -11,7 +11,6 @@ import {
   decodeFriendCode,
   getOrCreateWatcherIdentity,
   isValidFriendTag,
-  isValidInviteCap,
   isValidWatcherId,
   normalizeFriendHandle,
   presenceRpc,
@@ -29,6 +28,10 @@ import {
   type PresenceReadyPayload,
 } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
+import {
+  roomTransitionGuard,
+  waitForConfirmedRoomConnection,
+} from "../lib/roomSessionLogic";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { useAppStore } from "./useAppStore";
@@ -53,6 +56,7 @@ const TYPING_THROTTLE_MS = 4_000;
 const TYPING_EXPIRY_MS = 4_500;
 const PEEK_TTL_MS = 6_000;
 const BURST_COALESCE_WINDOW_MS = 15_000;
+const pendingPartyInviteTargets = new Set<string>();
 const KNOCK_COOLDOWN_MS = 20_000;
 
 export type PresencePrivacyMode = "public" | "private" | "invisible";
@@ -1242,10 +1246,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     }
   },
 
-  sendFriendRequest: async ({ code, watcherId, friendTag, inviteCap }) => {
+  sendFriendRequest: async ({ code, watcherId, friendTag }) => {
     let targetId = watcherId?.trim().toLowerCase() ?? "";
     let tag = friendTag?.trim().toLowerCase() ?? "";
-    const cap = inviteCap?.trim().toLowerCase() ?? "";
     let handleQuery = "";
 
     if (code) {
@@ -1267,7 +1270,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     }
 
     if (!handleQuery) {
-      if (!isValidWatcherId(targetId) || (!isValidFriendTag(tag) && !isValidInviteCap(cap))) {
+      if (!isValidWatcherId(targetId) || !isValidFriendTag(tag)) {
         return { ok: false, reason: "invalidCode" };
       }
 
@@ -1295,7 +1298,6 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               type: "sendFriendRequest",
               targetId,
               ...(tag ? { friendTag: tag } : {}),
-              ...(cap ? { targetCap: cap } : {}),
             },
       );
 
@@ -1557,116 +1559,157 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   sendPartyInviteInDm: async (targetId) => {
     const cleanId = targetId.trim().toLowerCase();
     if (!isValidWatcherId(cleanId)) return false;
-
-    let app = useAppStore.getState();
-    let roomCode = app.roomCode.trim();
-    const createdNewRoom = app.screen !== "room" || !roomCode;
-    if (createdNewRoom) {
-      roomCode = String(Math.floor(100000 + Math.random() * 900000));
-      app.enterRoom(roomCode, false, false, true);
-      app = useAppStore.getState();
-      set({ drawerOpen: false });
-    }
-
-    const sync = useSyncStore.getState();
-    const playlist = usePlaylistStore.getState();
-    const activeItem =
-      playlist.currentIndex >= 0 && playlist.currentIndex < playlist.items.length
-        ? playlist.items[playlist.currentIndex]
-        : null;
-    const roomId = buildRecentRoomId(
-      roomCode,
-      app.serverEndpoint || CLOUD_ENDPOINT,
-      app.literalRoom,
-    );
-    const recentRoom = useRecentRoomsStore.getState().rooms.find((r) => r.id === roomId);
-    const mediaTitle =
-      (activeItem
-        ? activeItem.episodeBadge
-          ? `${activeItem.episodeBadge} · ${activeItem.cleanTitle}`
-          : activeItem.cleanTitle.trim()
-        : "") ||
-      app.selectedFileName?.replace(/\.[^.]+$/, "").trim() ||
-      "";
-    const selfName = resolveEffectiveUsername(sync.status, app.username);
-    const friend = get().friends.find((f) => f.watcherId === cleanId);
-
-    const inviteTicket: DmPartyInviteTicket = {
-      roomName: roomCode,
-      roomNickname: recentRoom?.nickname?.trim() || "",
-      literalRoom: app.literalRoom,
-      serverHost: app.serverEndpoint || CLOUD_ENDPOINT,
-      mediaTitle: mediaTitle.slice(0, 80),
-      roomPassword: app.serverPassword || "",
-    };
-
-    const msgId = `dmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const nowMs = Date.now();
-    const entry: DirectMessageEntry = {
-      id: msgId,
-      sender: selfName,
-      avatarId: app.avatarId,
-      text: "",
-      isSelf: true,
-      timestampMs: nowMs,
-      reactions: {},
-      kind: "partyInvite",
-      invite: inviteTicket,
-      delivery: "sending",
-    };
-
-    set((s) => {
-      const { nextThreads } = appendMessageToThread(s.threadsByPeer, cleanId, entry);
-      const nextFriends = s.friends.map((f) =>
-        f.watcherId === cleanId
-          ? {
-              ...f,
-              lastMessagePreview: formatMessagePreview(entry),
-              lastMessageAt: nowMs,
-            }
-          : f,
-      );
-      writeCachedFriends(nextFriends);
-      return { threadsByPeer: nextThreads, friends: nextFriends };
-    });
+    if (pendingPartyInviteTargets.has(cleanId)) return false;
+    pendingPartyInviteTargets.add(cleanId);
 
     try {
-      const res = await presenceRpc<{
-        delivered?: boolean;
-        online?: boolean;
-      }>({
-        type: "sendDirectMessage",
-        targetId: cleanId,
-        msgId,
+      let app = useAppStore.getState();
+      let roomCode = app.roomCode.trim();
+      const createdNewRoom = app.screen !== "room" || !roomCode;
+      let releaseTransition: (() => void) | null = null;
+      let confirmed;
+      try {
+        if (createdNewRoom) {
+          releaseTransition = roomTransitionGuard.tryAcquire();
+          if (!releaseTransition) {
+            return false;
+          }
+          roomCode = String(Math.floor(100000 + Math.random() * 900000));
+          app.enterRoom(roomCode, false, false, true);
+          set({ drawerOpen: false });
+        }
+
+        confirmed = await waitForConfirmedRoomConnection({
+          getSnapshot: () => {
+            const a = useAppStore.getState();
+            const s = useSyncStore.getState();
+            return {
+              inRoom: a.screen === "room",
+              roomCode: a.roomCode,
+              syncState: s.status.state,
+            };
+          },
+          subscribe: (listener) => {
+            const unsubApp = useAppStore.subscribe(listener);
+            const unsubSync = useSyncStore.subscribe(listener);
+            return () => {
+              unsubApp();
+              unsubSync();
+            };
+          },
+        });
+      } finally {
+        releaseTransition?.();
+        releaseTransition = null;
+      }
+      if (!confirmed.ok) {
+        return false;
+      }
+
+      app = useAppStore.getState();
+      roomCode = confirmed.roomCode;
+      const sync = useSyncStore.getState();
+      const playlist = usePlaylistStore.getState();
+      const activeItem =
+        playlist.currentIndex >= 0 && playlist.currentIndex < playlist.items.length
+          ? playlist.items[playlist.currentIndex]
+          : null;
+      const roomId = buildRecentRoomId(
+        roomCode,
+        app.serverEndpoint || CLOUD_ENDPOINT,
+        app.literalRoom,
+      );
+      const recentRoom = useRecentRoomsStore.getState().rooms.find((r) => r.id === roomId);
+      const mediaTitle =
+        (activeItem
+          ? activeItem.episodeBadge
+            ? `${activeItem.episodeBadge} · ${activeItem.cleanTitle}`
+            : activeItem.cleanTitle.trim()
+          : "") ||
+        app.selectedFileName?.replace(/\.[^.]+$/, "").trim() ||
+        "";
+      const selfName = resolveEffectiveUsername(sync.status, app.username);
+      const friend = get().friends.find((f) => f.watcherId === cleanId);
+
+      const inviteTicket: DmPartyInviteTicket = {
+        roomName: roomCode,
+        roomNickname: recentRoom?.nickname?.trim() || "",
+        literalRoom: app.literalRoom,
+        serverHost: app.serverEndpoint || CLOUD_ENDPOINT,
+        mediaTitle: mediaTitle.slice(0, 80),
+        roomPassword: app.serverPassword || "",
+      };
+
+      const msgId = `dmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const nowMs = Date.now();
+      const entry: DirectMessageEntry = {
+        id: msgId,
+        sender: selfName,
+        avatarId: app.avatarId,
         text: "",
+        isSelf: true,
+        timestampMs: nowMs,
+        reactions: {},
         kind: "partyInvite",
         invite: inviteTicket,
+        delivery: "sending",
+      };
+
+      set((s) => {
+        const { nextThreads } = appendMessageToThread(s.threadsByPeer, cleanId, entry);
+        const nextFriends = s.friends.map((f) =>
+          f.watcherId === cleanId
+            ? {
+                ...f,
+                lastMessagePreview: formatMessagePreview(entry),
+                lastMessageAt: nowMs,
+              }
+            : f,
+        );
+        writeCachedFriends(nextFriends);
+        return { threadsByPeer: nextThreads, friends: nextFriends };
       });
 
-      const finalStatus = res?.delivered
-        ? res.online
-          ? ("delivered" as const)
-          : ("queued" as const)
-        : ("failed" as const);
-
-      set((s) => ({
-        threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, finalStatus),
-      }));
-
-      if (res?.delivered) {
-        playSoundCue("inviteSent");
-        persistDirectMessage(cleanId, friend?.username || "Friend", {
-          ...entry,
-          delivery: finalStatus,
+      try {
+        const res = await presenceRpc<{
+          delivered?: boolean;
+          online?: boolean;
+        }>({
+          type: "sendDirectMessage",
+          targetId: cleanId,
+          msgId,
+          text: "",
+          kind: "partyInvite",
+          invite: inviteTicket,
         });
-        return true;
+
+        const finalStatus = res?.delivered
+          ? res.online
+            ? ("delivered" as const)
+            : ("queued" as const)
+          : ("failed" as const);
+
+        set((s) => ({
+          threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, finalStatus),
+        }));
+
+        if (res?.delivered) {
+          playSoundCue("inviteSent");
+          persistDirectMessage(cleanId, friend?.username || "Friend", {
+            ...entry,
+            delivery: finalStatus,
+          });
+          return true;
+        }
+        return false;
+      } catch {
+        set((s) => ({
+          threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, "failed"),
+        }));
+        return false;
       }
-      return false;
-    } catch {
-      set((s) => ({
-        threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, "failed"),
-      }));
-      return false;
+    } finally {
+      pendingPartyInviteTargets.delete(cleanId);
     }
   },
 

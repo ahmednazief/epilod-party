@@ -2,6 +2,7 @@ import { consumePendingDeepLink, onDeepLinkInvite, type DeepLinkInvite } from ".
 import { dpapiUnprotectSecret, probePinnedRooms } from "./localLibrary";
 import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
+import { roomTransitionGuard } from "./roomSessionLogic";
 import {
   isValidSeriesProgressEntry,
   pickInitialSeriesIndex,
@@ -106,7 +107,7 @@ export async function verifyRoomExistsBeforeJoin(
   return { exists: true };
 }
 
-export async function applyDeepLinkInvite(
+async function applyDeepLinkInviteInternal(
   invite: DeepLinkInvite,
   options?: { requireConfirm?: boolean },
 ): Promise<void> {
@@ -174,6 +175,17 @@ export async function applyDeepLinkInvite(
   useAppStore
     .getState()
     .enterRoom(invite.roomName, invite.literalRoom, hostOnly, false);
+}
+
+export async function applyDeepLinkInvite(
+  invite: DeepLinkInvite,
+  options?: { requireConfirm?: boolean; guardHeld?: boolean },
+): Promise<void> {
+  if (options?.guardHeld) {
+    await applyDeepLinkInviteInternal(invite, options);
+    return;
+  }
+  await roomTransitionGuard.run(() => applyDeepLinkInviteInternal(invite, options));
 }
 
 let lastAppliedInviteUri = "";

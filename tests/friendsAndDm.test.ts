@@ -47,6 +47,8 @@ async function loadBundle() {
         contents: `
           export * from "./src/lib/presence.ts";
           export * from "./src/store/useFriendsStore.ts";
+          export * from "./src/store/useAppStore.ts";
+          export * from "./src/store/useSyncStore.ts";
         `,
         resolveDir: REPO_ROOT,
         loader: "ts",
@@ -67,6 +69,8 @@ async function loadBundle() {
       isValidFriendTag: typeof import("../src/lib/presence").isValidFriendTag;
       resolvePresenceEndpoint: typeof import("../src/lib/presence").resolvePresenceEndpoint;
       useFriendsStore: typeof import("../src/store/useFriendsStore").useFriendsStore;
+      useAppStore: typeof import("../src/store/useAppStore").useAppStore;
+      useSyncStore: typeof import("../src/store/useSyncStore").useSyncStore;
     };
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -456,6 +460,15 @@ test("useFriendsStore handles offline status reset, respondFriendRequest retry r
     assert.equal(store.getState().friends.some((f) => f.watcherId === requesterB), true);
 
     // Failing sendPartyInviteInDm marks the optimistic invite message as delivery: "failed"
+    mod.useAppStore.setState({ screen: "room", roomCode: "482917" });
+    mod.useSyncStore.setState({
+      status: {
+        state: "connected",
+        endpoint: "sync.epilod.app:443",
+        tls: true,
+        username: "Ahmed",
+      },
+    });
     (
       (globalThis as Record<string, unknown>).window as {
         __TAURI_INTERNALS__: { invoke: () => Promise<never> };
@@ -476,4 +489,22 @@ test("useFriendsStore handles offline status reset, respondFriendRequest retry r
       (globalThis as Record<string, unknown>).window = prevWindow;
     }
   }
+});
+
+test("NET-01: hasPresenceBootstrapCredentials accepts DPAPI pubkeyHex or legacy secret and rejects missing credentials", async () => {
+  const mod = await loadBundle();
+  assert.equal(
+    mod.hasPresenceBootstrapCredentials({ secret: "", pubkeyHex: "ab".repeat(32) }),
+    true,
+  );
+  assert.equal(
+    mod.hasPresenceBootstrapCredentials({ secret: "cd".repeat(32), pubkeyHex: "" }),
+    true,
+  );
+  assert.equal(mod.hasPresenceBootstrapCredentials({ secret: "", pubkeyHex: "" }), false);
+  assert.equal(mod.hasPresenceBootstrapCredentials(null), false);
+  assert.equal(mod.hasPresenceBootstrapCredentials(undefined), false);
+
+  const appSrc = fs.readFileSync(path.join(REPO_ROOT, "src", "App.tsx"), "utf8");
+  assert.match(appSrc, /hasPresenceBootstrapCredentials\(identity\)/);
 });

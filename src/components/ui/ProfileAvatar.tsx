@@ -160,6 +160,10 @@ export function isValidAvatarId(raw: string): raw is AvatarId {
   return VALID_PRESET_AVATAR_IDS.has(raw) || isValidCustomAvatarId(raw);
 }
 
+export function resolveValidAvatarId(raw: unknown): AvatarId {
+  return typeof raw === "string" && isValidAvatarId(raw) ? raw : DEFAULT_AVATAR_ID;
+}
+
 export function resolvePeerAvatarId(
   peerUsername: string,
   localUsername?: string,
@@ -257,12 +261,13 @@ function Cheeks({ y = 37.8, color = "#FB7185" }: { y?: number; color?: string })
   );
 }
 
-function AvatarIllustration({ id }: { id: AvatarId }): ReactNode {
-  if (isValidCustomAvatarId(id)) {
-    return <CustomAvatarSvgContent avatarId={id} />;
+function AvatarIllustration({ id }: { id: AvatarId | string }): ReactNode {
+  const resolvedId = resolveValidAvatarId(id);
+  if (isValidCustomAvatarId(resolvedId)) {
+    return <CustomAvatarSvgContent avatarId={resolvedId} />;
   }
 
-  switch (id) {
+  switch (resolvedId) {
     // ── GIRLS ────────────────────────────────────────────────────────────────
     case "nova":
       return (
@@ -467,6 +472,7 @@ function AvatarIllustration({ id }: { id: AvatarId }): ReactNode {
 
     // ── MASCOTS (Reddit Snoo & Cinema Characters) ────────────────────────────
     case "snoo-violet":
+    default:
       return (
         <>
           <rect width="64" height="64" fill="#4C1D95" />

@@ -80,6 +80,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "argon2"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.2.17",
+ "password-hash",
+]
+
+[[package]]
 name = "atk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -213,6 +225,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
 ]
 
 [[package]]
@@ -827,6 +848,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -1012,8 +1034,9 @@ checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
 name = "epilod-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
+ "argon2",
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -1032,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "epilod-installer-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "epilod-core",
  "lzma-rust2 0.25.0",
@@ -1044,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "epilod-party"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "audiopus",
  "cpal",
@@ -1069,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "epilod-setup"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "epilod-installer-core",
  "serde",
@@ -2889,6 +2912,17 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "password-hash"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
+dependencies = [
+ "base64ct",
+ "rand_core",
+ "subtle",
 ]
 
 [[package]]

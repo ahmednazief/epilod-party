@@ -358,33 +358,14 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               <div
                 key={item.path}
                 ref={active ? activeItemRef : undefined}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  if (idx !== currentIndex) {
-                    playSoundCue("episodeChanged", { moviePlaying: loaded && !paused });
-                  }
-                  onSelectEpisode(idx);
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    if (idx !== currentIndex) {
-                      playSoundCue("episodeChanged", { moviePlaying: loaded && !paused });
-                    }
-                    onSelectEpisode(idx);
-                  }
-                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   setEpContextMenu({ x: e.clientX, y: e.clientY, index: idx });
                 }}
-                aria-current={active ? "true" : undefined}
                 data-droplet={active && indicator.visible ? "true" : undefined}
                 title={`${item.cleanTitle}${item.subtitlePath ? " (Paired subtitle ready)" : ""}`}
-                className={`group relative z-10 w-full rounded-[14px] px-2.5 py-2 text-left flex items-center gap-3 cursor-pointer ep-menu-row ep-press overflow-hidden ${
+                className={`group relative z-10 w-full rounded-[14px] px-2.5 py-2 text-left flex items-center gap-3 ep-menu-row overflow-hidden ${
                   active
                     ? "ep-episode-active text-white"
                     : isWatched
@@ -392,71 +373,83 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       : "hover:bg-white/[0.055] border border-transparent text-secondary hover:text-white"
                 }`}
               >
-                {/* Crystal episode number jewel or live equalizer */}
-                <div
-                  className={`w-7 h-7 rounded-[10px] shrink-0 flex items-center justify-center text-[11px] num transition-colors duration-200 ${
-                    active
-                      ? "ep-episode-index-active font-semibold text-white"
-                      : "font-semibold text-white/85 group-hover:text-white group-hover:bg-white/[0.06]"
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (idx !== currentIndex) {
+                      playSoundCue("episodeChanged", { moviePlaying: loaded && !paused });
+                    }
+                    onSelectEpisode(idx);
+                  }}
+                  aria-current={active ? "true" : undefined}
+                  className="ep-press min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer rounded-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
                 >
-                  {active && loaded && !paused ? (
-                    <span className="flex items-end gap-0.5 h-3" aria-hidden="true">
-                      <span className="ep-eq-bar w-0.5 h-3 rounded-full bg-white/90" />
-                      <span
-                        className="ep-eq-bar w-0.5 h-2 rounded-full bg-white/90"
-                        style={{ animationDelay: "180ms" }}
-                      />
-                      <span
-                        className="ep-eq-bar w-0.5 h-2.5 rounded-full bg-white/90"
-                        style={{ animationDelay: "340ms" }}
-                      />
-                    </span>
-                  ) : (
-                    <span>{epNum}</span>
-                  )}
-                </div>
-
-                {/* Clean episode title + subtitle & watch progress */}
-                <div className="min-w-0 flex-1 overflow-hidden">
+                  {/* Crystal episode number jewel or live equalizer */}
                   <div
-                    className={`text-[12.5px] leading-snug truncate ${
-                      active ? "text-white font-semibold" : "font-medium text-primary/90 group-hover:text-white"
+                    className={`w-7 h-7 rounded-[10px] shrink-0 flex items-center justify-center text-[11px] num transition-colors duration-200 ${
+                      active
+                        ? "ep-episode-index-active font-semibold text-white"
+                        : "font-semibold text-white/85 group-hover:text-white group-hover:bg-white/[0.06]"
                     }`}
                   >
-                    {epTitle}
+                    {active && loaded && !paused ? (
+                      <span className="flex items-end gap-0.5 h-3" aria-hidden="true">
+                        <span className="ep-eq-bar w-0.5 h-3 rounded-full bg-white/90" />
+                        <span
+                          className="ep-eq-bar w-0.5 h-2 rounded-full bg-white/90"
+                          style={{ animationDelay: "180ms" }}
+                        />
+                        <span
+                          className="ep-eq-bar w-0.5 h-2.5 rounded-full bg-white/90"
+                          style={{ animationDelay: "340ms" }}
+                        />
+                      </span>
+                    ) : (
+                      <span>{epNum}</span>
+                    )}
                   </div>
 
-                  {(item.subtitlePath || progressPct > 0) && (
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5 min-w-0 text-[10.5px] leading-none">
-                      {item.subtitlePath && (
-                        <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
-                          <PlayerCaptionsIcon size={11} />
-                          <span>Sub</span>
-                        </span>
-                      )}
-                      {item.subtitlePath && progressPct > 0 && (
-                        <span aria-hidden="true" className="text-white/25">·</span>
-                      )}
-                      {progressPct > 0 && (
-                        <span
-                          title={`${progressPct}% watched`}
-                          className="inline-flex items-center w-8 shrink-0"
-                        >
+                  {/* Clean episode title + subtitle & watch progress */}
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <div
+                      className={`text-[12.5px] leading-snug truncate ${
+                        active ? "text-white font-semibold" : "font-medium text-primary/90 group-hover:text-white"
+                      }`}
+                    >
+                      {epTitle}
+                    </div>
+
+                    {(item.subtitlePath || progressPct > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5 min-w-0 text-[10.5px] leading-none">
+                        {item.subtitlePath && (
+                          <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
+                            <PlayerCaptionsIcon size={11} />
+                            <span>Sub</span>
+                          </span>
+                        )}
+                        {item.subtitlePath && progressPct > 0 && (
+                          <span aria-hidden="true" className="text-white/25">·</span>
+                        )}
+                        {progressPct > 0 && (
                           <span
-                            aria-hidden="true"
-                            className="ep-episode-progress-track w-full"
+                            title={`${progressPct}% watched`}
+                            className="inline-flex items-center w-8 shrink-0"
                           >
                             <span
-                              className="ep-episode-progress-fill block"
-                              style={{ width: `${progressPct}%` }}
-                            />
+                              aria-hidden="true"
+                              className="ep-episode-progress-track w-full"
+                            >
+                              <span
+                                className="ep-episode-progress-fill block"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </span>
                           </span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </button>
 
                 {/* Right-aligned square Liquid Glass ratings + peer avatars + badge */}
                 <div className="shrink-0 flex items-center gap-1.5">

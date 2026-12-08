@@ -9,7 +9,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 pub const EP2_CHAT_PREFIX: &str = "~EP2:";
+pub const EP2_V2_BEACON_PREFIX: &str = "~EP2:V2:";
 pub const EP2_AVATAR_PREFIX: &str = "~EP2:AV:";
+pub const EP2_VOICE_STATE_PREFIX: &str = "~EP2:VS:";
+pub const MAX_EP2_VOICE_STATE_CHARS: usize = 240;
 pub const EP_REACTION_CHAT_PREFIX: &str = "~EPR:";
 pub const EP_RATING_CHAT_PREFIX: &str = "~EPV:";
 pub const EP_CHAT_TEXT_PREFIX: &str = "~EPT:";
@@ -159,6 +162,334 @@ pub struct P2pBeacon {
     pub pubkey: [u8; 32],
     pub session_id: u32,
     pub candidates: Vec<P2pCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P2pSignedBeaconV2 {
+    pub beacon: P2pBeacon,
+    pub issued_at_ms: u64,
+    pub ed25519_pubkey: [u8; 32],
+    pub signature: [u8; 64],
+}
+
+pub const BEACON_V2_MAX_CLOCK_SKEW_MS: u64 = 300_000;
+
+fn beacon_v2_transcript(
+    wire_room: &str,
+    sender_username: &str,
+    nat_symmetric: bool,
+    x25519_pubkey: &[u8; 32],
+    session_id: u32,
+    issued_at_ms: u64,
+    candidates: &[P2pCandidate],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(160);
+    msg.extend_from_slice(b"epilod-p2p-beacon-v2:");
+    msg.extend_from_slice(wire_room.trim().as_bytes());
+    msg.push(b':');
+    msg.extend_from_slice(sender_username.trim().to_ascii_lowercase().as_bytes());
+    msg.push(b':');
+    msg.push(2u8);
+    msg.push(u8::from(nat_symmetric));
+    msg.extend_from_slice(x25519_pubkey);
+    msg.extend_from_slice(&session_id.to_be_bytes());
+    msg.extend_from_slice(&issued_at_ms.to_be_bytes());
+    let kept = candidates.len().min(4);
+    msg.push(kept as u8);
+    for &cand in candidates.iter().take(kept) {
+        push_candidate_bytes(&mut msg, cand);
+    }
+    msg
+}
+
+pub fn encode_ep2_beacon_v2(
+    beacon: &P2pBeacon,
+    wire_room: &str,
+    sender_username: &str,
+    issued_at_ms: u64,
+    ed25519_seed: &[u8; 32],
+) -> String {
+    let transcript = beacon_v2_transcript(
+        wire_room,
+        sender_username,
+        beacon.nat_symmetric,
+        &beacon.pubkey,
+        beacon.session_id,
+        issued_at_ms,
+        &beacon.candidates,
+    );
+    let (ed25519_pubkey, signature) = crate::ed25519::ed25519_sign(ed25519_seed, &transcript);
+    let mut raw = Vec::with_capacity(160);
+    raw.push(2u8);
+    raw.push(u8::from(beacon.nat_symmetric));
+    raw.extend_from_slice(&beacon.pubkey);
+    raw.extend_from_slice(&beacon.session_id.to_be_bytes());
+    raw.extend_from_slice(&issued_at_ms.to_be_bytes());
+    raw.extend_from_slice(&ed25519_pubkey);
+    let kept = beacon.candidates.len().min(4);
+    raw.push(kept as u8);
+    for &cand in beacon.candidates.iter().take(kept) {
+        push_candidate_bytes(&mut raw, cand);
+    }
+    raw.extend_from_slice(&signature);
+    format!("{EP2_V2_BEACON_PREFIX}{}", encode_base64_url(&raw))
+}
+
+pub fn decode_and_verify_ep2_beacon_v2(
+    message: &str,
+    wire_room: &str,
+    sender_username: &str,
+    now_ms: u64,
+    expected_ed25519_pubkey: Option<&[u8; 32]>,
+    allow_loopback: bool,
+) -> Result<P2pSignedBeaconV2, &'static str> {
+    let payload = message
+        .trim()
+        .strip_prefix(EP2_V2_BEACON_PREFIX)
+        .ok_or("Not an EP2 v2 beacon")?;
+    let bytes = decode_base64_url(payload).ok_or("Invalid base64url in EP2 v2 beacon")?;
+    // Minimum size: 1(ver) + 1(nat) + 32(x25519) + 4(sid) + 8(ts) + 32(ed_pk) + 1(cnt) + 64(sig) = 143
+    if bytes.len() < 143 || bytes[0] != 2 {
+        return Err("Invalid EP2 v2 beacon header or length");
+    }
+    let nat_symmetric = (bytes[1] & 1) != 0;
+    let mut pubkey = [0u8; 32];
+    pubkey.copy_from_slice(&bytes[2..34]);
+    let session_id = u32::from_be_bytes(bytes[34..38].try_into().map_err(|_| "Bad session_id")?);
+    let issued_at_ms = u64::from_be_bytes(bytes[38..46].try_into().map_err(|_| "Bad issued_at")?);
+    let mut ed25519_pubkey = [0u8; 32];
+    ed25519_pubkey.copy_from_slice(&bytes[46..78]);
+
+    if let Some(expected) = expected_ed25519_pubkey {
+        if &ed25519_pubkey != expected {
+            return Err("Ed25519 identity key mismatch for participant");
+        }
+    }
+    if issued_at_ms.abs_diff(now_ms) > BEACON_V2_MAX_CLOCK_SKEW_MS {
+        return Err("EP2 v2 beacon timestamp outside freshness window");
+    }
+
+    let cand_count = bytes[78] as usize;
+    if cand_count > 4 {
+        return Err("Too many candidates in EP2 v2 beacon");
+    }
+    let mut pos = 79usize;
+    let sig_start = bytes.len() - 64;
+    let mut candidates = Vec::with_capacity(cand_count);
+    for _ in 0..cand_count {
+        if pos >= sig_start {
+            return Err("Truncated candidate list in EP2 v2 beacon");
+        }
+        let tag = bytes[pos];
+        pos += 1;
+        match tag {
+            1 | 2 => {
+                if pos + 6 > sig_start {
+                    return Err("Truncated IPv4 candidate");
+                }
+                let ip = Ipv4Addr::new(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+                let port = u16::from_be_bytes([bytes[pos + 4], bytes[pos + 5]]);
+                pos += 6;
+                if port > 0
+                    && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v4(ip, tag == 1))
+                {
+                    candidates.push(P2pCandidate {
+                        kind: if tag == 1 {
+                            P2pCandidateKind::Lan
+                        } else {
+                            P2pCandidateKind::Wan
+                        },
+                        addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
+                    });
+                }
+            }
+            3 => {
+                if pos + 18 > sig_start {
+                    return Err("Truncated IPv6 candidate");
+                }
+                let octets: [u8; 16] = bytes[pos..pos + 16]
+                    .try_into()
+                    .map_err(|_| "Bad IPv6 octets")?;
+                let ip = Ipv6Addr::from(octets);
+                let port = u16::from_be_bytes([bytes[pos + 16], bytes[pos + 17]]);
+                pos += 18;
+                if port > 0 && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v6(ip)) {
+                    candidates.push(P2pCandidate {
+                        kind: P2pCandidateKind::Ipv6,
+                        addr: SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)),
+                    });
+                }
+            }
+            _ => return Err("Unknown candidate tag in EP2 v2 beacon"),
+        }
+    }
+    if pos != sig_start {
+        return Err("Trailing bytes in EP2 v2 beacon");
+    }
+    let mut signature = [0u8; 64];
+    signature.copy_from_slice(&bytes[sig_start..]);
+
+    let transcript = beacon_v2_transcript(
+        wire_room,
+        sender_username,
+        nat_symmetric,
+        &pubkey,
+        session_id,
+        issued_at_ms,
+        &candidates,
+    );
+    crate::ed25519::ed25519_verify(&ed25519_pubkey, &transcript, &signature)?;
+
+    Ok(P2pSignedBeaconV2 {
+        beacon: P2pBeacon {
+            version: 2,
+            nat_symmetric,
+            pubkey,
+            session_id,
+            candidates,
+        },
+        issued_at_ms,
+        ed25519_pubkey,
+        signature,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P2pSignedVoiceState {
+    pub session_id: u32,
+    pub voice_id: u8,
+    pub epoch: u8,
+    pub voice_gen: u32,
+    pub in_voice: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    pub allow_relay_for_others: bool,
+    pub allow_relayed_voice: bool,
+    pub on_battery: bool,
+    pub relay_cap: u8,
+    pub est_upload_kbps: u16,
+    pub issued_at_ms: u64,
+    pub ed25519_pubkey: [u8; 32],
+}
+
+fn voice_state_transcript(wire_room: &str, sender_username: &str, body: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(96 + body.len());
+    msg.extend_from_slice(b"epilod-p2p-voice-state-v1:");
+    msg.extend_from_slice(wire_room.trim().as_bytes());
+    msg.push(b':');
+    msg.extend_from_slice(sender_username.trim().to_ascii_lowercase().as_bytes());
+    msg.push(b':');
+    msg.extend_from_slice(body);
+    msg
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_ep2_voice_state(
+    wire_room: &str,
+    sender_username: &str,
+    session_id: u32,
+    voice_id: u8,
+    epoch: u8,
+    voice_gen: u32,
+    in_voice: bool,
+    muted: bool,
+    deafened: bool,
+    allow_relay_for_others: bool,
+    allow_relayed_voice: bool,
+    on_battery: bool,
+    relay_cap: u8,
+    est_upload_kbps: u32,
+    issued_at_ms: u64,
+    ed25519_seed: &[u8; 32],
+) -> String {
+    let flags = u8::from(in_voice)
+        | (u8::from(muted) << 1)
+        | (u8::from(deafened) << 2)
+        | (u8::from(allow_relay_for_others) << 3)
+        | (u8::from(allow_relayed_voice) << 4)
+        | (u8::from(on_battery) << 5);
+    let kbps = est_upload_kbps.min(u16::MAX as u32) as u16;
+    let mut body = Vec::with_capacity(26);
+    body.push(1u8); // version
+    body.extend_from_slice(&session_id.to_be_bytes());
+    body.push(voice_id);
+    body.push(epoch);
+    body.extend_from_slice(&voice_gen.to_be_bytes());
+    body.push(flags);
+    body.push(relay_cap);
+    body.extend_from_slice(&kbps.to_be_bytes());
+    body.extend_from_slice(&issued_at_ms.to_be_bytes());
+
+    let transcript = voice_state_transcript(wire_room, sender_username, &body);
+    let (ed25519_pubkey, signature) = crate::ed25519::ed25519_sign(ed25519_seed, &transcript);
+
+    let mut raw = Vec::with_capacity(body.len() + 32 + 64);
+    raw.extend_from_slice(&body);
+    raw.extend_from_slice(&ed25519_pubkey);
+    raw.extend_from_slice(&signature);
+    format!("{EP2_VOICE_STATE_PREFIX}{}", encode_base64_url(&raw))
+}
+
+pub fn decode_and_verify_ep2_voice_state(
+    message: &str,
+    wire_room: &str,
+    sender_username: &str,
+    now_ms: u64,
+    expected_ed25519_pubkey: Option<&[u8; 32]>,
+) -> Result<P2pSignedVoiceState, &'static str> {
+    let trimmed = message.trim();
+    if trimmed.len() > MAX_EP2_VOICE_STATE_CHARS {
+        return Err("EP2 voice state message exceeds size limit");
+    }
+    let payload = trimmed
+        .strip_prefix(EP2_VOICE_STATE_PREFIX)
+        .ok_or("Not an EP2 voice state message")?;
+    let bytes = decode_base64_url(payload).ok_or("Invalid base64url in EP2 voice state")?;
+    // 23 (body) + 32 (ed_pk) + 64 (sig) = 119 bytes exact
+    if bytes.len() != 119 || bytes[0] != 1 {
+        return Err("Invalid EP2 voice state header or length");
+    }
+    let session_id = u32::from_be_bytes(bytes[1..5].try_into().map_err(|_| "Bad session_id")?);
+    let voice_id = bytes[5];
+    let epoch = bytes[6];
+    let voice_gen = u32::from_be_bytes(bytes[7..11].try_into().map_err(|_| "Bad voice_gen")?);
+    let flags = bytes[11];
+    let relay_cap = bytes[12];
+    let est_upload_kbps = u16::from_be_bytes([bytes[13], bytes[14]]);
+    let issued_at_ms = u64::from_be_bytes(bytes[15..23].try_into().map_err(|_| "Bad issued_at")?);
+    let mut ed25519_pubkey = [0u8; 32];
+    ed25519_pubkey.copy_from_slice(&bytes[23..55]);
+    let mut signature = [0u8; 64];
+    signature.copy_from_slice(&bytes[55..119]);
+
+    if let Some(expected) = expected_ed25519_pubkey {
+        if &ed25519_pubkey != expected {
+            return Err("Ed25519 identity key mismatch for voice state");
+        }
+    }
+    if issued_at_ms.abs_diff(now_ms) > BEACON_V2_MAX_CLOCK_SKEW_MS {
+        return Err("EP2 voice state timestamp outside freshness window");
+    }
+
+    let transcript = voice_state_transcript(wire_room, sender_username, &bytes[..23]);
+    crate::ed25519::ed25519_verify(&ed25519_pubkey, &transcript, &signature)?;
+
+    Ok(P2pSignedVoiceState {
+        session_id,
+        voice_id,
+        epoch,
+        voice_gen,
+        in_voice: (flags & 1) != 0,
+        muted: (flags & (1 << 1)) != 0,
+        deafened: (flags & (1 << 2)) != 0,
+        allow_relay_for_others: (flags & (1 << 3)) != 0,
+        allow_relayed_voice: (flags & (1 << 4)) != 0,
+        on_battery: (flags & (1 << 5)) != 0,
+        relay_cap,
+        est_upload_kbps,
+        issued_at_ms,
+        ed25519_pubkey,
+    })
 }
 
 fn push_candidate_bytes(out: &mut Vec<u8>, cand: P2pCandidate) {
@@ -1600,6 +1931,15 @@ pub enum P2pWireFrame {
         flags: u8,
         opus: Vec<u8>,
     },
+    VoiceE2e {
+        voice_id: u8,
+        epoch: u8,
+        seq: u16,
+        ts_48k: u32,
+        flags: u8,
+        opus: Vec<u8>,
+        auth_tags: Vec<(u32, [u8; 16])>,
+    },
 }
 
 impl P2pWireFrame {
@@ -1664,6 +2004,31 @@ impl P2pWireFrame {
                 out.push(*flags);
                 out.extend_from_slice(&(len as u16).to_be_bytes());
                 out.extend_from_slice(&opus[..len]);
+            }
+            Self::VoiceE2e {
+                voice_id,
+                epoch,
+                seq,
+                ts_48k,
+                flags,
+                opus,
+                auth_tags,
+            } => {
+                let len = opus.len().min(MAX_VOICE_OPUS_BYTES);
+                let tag_cnt = auth_tags.len().min(16);
+                out.push(8);
+                out.push(*voice_id);
+                out.push(*epoch);
+                out.extend_from_slice(&seq.to_be_bytes());
+                out.extend_from_slice(&ts_48k.to_be_bytes());
+                out.push(*flags);
+                out.extend_from_slice(&(len as u16).to_be_bytes());
+                out.extend_from_slice(&opus[..len]);
+                out.push(tag_cnt as u8);
+                for (sid, mac) in auth_tags.iter().take(tag_cnt) {
+                    out.extend_from_slice(&sid.to_be_bytes());
+                    out.extend_from_slice(mac);
+                }
             }
         }
         out
@@ -1738,6 +2103,44 @@ impl P2pWireFrame {
                     opus: rest[11..].to_vec(),
                 })
             }
+            8 if rest.len() >= 12 => {
+                let voice_id = rest[0];
+                let epoch = rest[1];
+                let seq = u16::from_be_bytes([rest[2], rest[3]]);
+                let ts_48k = u32::from_be_bytes(rest[4..8].try_into().ok()?);
+                let flags = rest[8];
+                let len = u16::from_be_bytes([rest[9], rest[10]]) as usize;
+                let end_of_talk = (flags & VOICE_FLAG_END_OF_TALK) != 0;
+                if len > MAX_VOICE_OPUS_BYTES
+                    || (len == 0 && !end_of_talk)
+                    || rest.len() < 12 + len
+                {
+                    return None;
+                }
+                let opus = rest[11..11 + len].to_vec();
+                let tag_cnt = rest[11 + len] as usize;
+                if tag_cnt == 0 || tag_cnt > 16 || rest.len() != 12 + len + tag_cnt * 20 {
+                    return None;
+                }
+                let mut auth_tags = Vec::with_capacity(tag_cnt);
+                let mut pos = 12 + len;
+                for _ in 0..tag_cnt {
+                    let sid = u32::from_be_bytes(rest[pos..pos + 4].try_into().ok()?);
+                    let mut mac = [0u8; 16];
+                    mac.copy_from_slice(&rest[pos + 4..pos + 20]);
+                    auth_tags.push((sid, mac));
+                    pos += 20;
+                }
+                Some(Self::VoiceE2e {
+                    voice_id,
+                    epoch,
+                    seq,
+                    ts_48k,
+                    flags,
+                    opus,
+                    auth_tags,
+                })
+            }
             _ => None,
         }
     }
@@ -1757,6 +2160,219 @@ pub struct VoiceRxCrypto {
     rx_seen_any: bool,
 }
 
+/// Pairwise end-to-end voice origin authentication state (independent of hop-by-hop `VoiceTxCrypto`).
+/// Derives directional HMAC-SHA256 keys from the X25519 shared secret + optional room PSK + room ID,
+/// and enforces an independent 64-packet replay window per `(origin, epoch)`.
+#[derive(Clone)]
+pub struct VoiceE2eOriginAuth {
+    e2e_send_key: [u8; 32],
+    e2e_recv_key: [u8; 32],
+    local_pubkey: [u8; 32],
+    local_session_id: u32,
+    peer_pubkey: [u8; 32],
+    peer_session_id: u32,
+    rx_epoch: u8,
+    rx_highest_seq: u64,
+    rx_window_mask: u64,
+    rx_seen_any: bool,
+}
+
+fn hmac_sha256(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..32 {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_hash: [u8; 32] = inner.finalize().into();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn constant_time_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..16 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn e2e_voice_mac_transcript(
+    wire_room: &str,
+    origin_username_lower: &str,
+    origin_pubkey: &[u8; 32],
+    origin_session_id: u32,
+    receiver_pubkey: &[u8; 32],
+    receiver_session_id: u32,
+    voice_id: u8,
+    epoch: u8,
+    seq: u16,
+    ts_48k: u32,
+    flags: u8,
+    opus: &[u8],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(128 + opus.len());
+    msg.extend_from_slice(b"epilod-voice-e2e-mac-v1:");
+    msg.extend_from_slice(wire_room.trim().as_bytes());
+    msg.push(b':');
+    msg.extend_from_slice(origin_username_lower.trim().to_ascii_lowercase().as_bytes());
+    msg.push(b':');
+    msg.extend_from_slice(origin_pubkey);
+    msg.extend_from_slice(&origin_session_id.to_be_bytes());
+    msg.extend_from_slice(receiver_pubkey);
+    msg.extend_from_slice(&receiver_session_id.to_be_bytes());
+    msg.push(1u8); // protocol version
+    msg.push(voice_id);
+    msg.push(epoch);
+    msg.extend_from_slice(&seq.to_be_bytes());
+    msg.extend_from_slice(&ts_48k.to_be_bytes());
+    msg.push(flags & !VOICE_FLAG_RELAYED);
+    msg.extend_from_slice(&(opus.len() as u16).to_be_bytes());
+    msg.extend_from_slice(opus);
+    msg
+}
+
+impl VoiceE2eOriginAuth {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_outgoing(
+        &self,
+        wire_room: &str,
+        local_username_lower: &str,
+        voice_id: u8,
+        epoch: u8,
+        seq: u16,
+        ts_48k: u32,
+        flags: u8,
+        opus: &[u8],
+    ) -> [u8; 16] {
+        let transcript = e2e_voice_mac_transcript(
+            wire_room,
+            local_username_lower,
+            &self.local_pubkey,
+            self.local_session_id,
+            &self.peer_pubkey,
+            self.peer_session_id,
+            voice_id,
+            epoch,
+            seq,
+            ts_48k,
+            flags,
+            opus,
+        );
+        let full = hmac_sha256(&self.e2e_send_key, &transcript);
+        let mut tag = [0u8; 16];
+        tag.copy_from_slice(&full[..16]);
+        tag
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_and_accept(
+        &mut self,
+        wire_room: &str,
+        origin_username_lower: &str,
+        voice_id: u8,
+        epoch: u8,
+        seq: u16,
+        ts_48k: u32,
+        flags: u8,
+        opus: &[u8],
+        mac: &[u8; 16],
+    ) -> bool {
+        let transcript = e2e_voice_mac_transcript(
+            wire_room,
+            origin_username_lower,
+            &self.peer_pubkey,
+            self.peer_session_id,
+            &self.local_pubkey,
+            self.local_session_id,
+            voice_id,
+            epoch,
+            seq,
+            ts_48k,
+            flags,
+            opus,
+        );
+        let full = hmac_sha256(&self.e2e_recv_key, &transcript);
+        let mut expected = [0u8; 16];
+        expected.copy_from_slice(&full[..16]);
+        if !constant_time_eq_16(&expected, mac) {
+            return false;
+        }
+
+        if epoch == 0 {
+            return false;
+        }
+
+        // Reset E2E replay window on forward epoch change; reject stale/backward epochs.
+        if self.rx_seen_any && epoch != self.rx_epoch {
+            if self.rx_epoch != 0 {
+                let forward_delta = if epoch > self.rx_epoch {
+                    epoch - self.rx_epoch
+                } else {
+                    (255u8 - self.rx_epoch) + epoch
+                };
+                if forward_delta > 127 {
+                    return false;
+                }
+            }
+            self.rx_epoch = epoch;
+            self.rx_highest_seq = 0;
+            self.rx_window_mask = 0;
+            self.rx_seen_any = false;
+        }
+        if !self.rx_seen_any {
+            self.rx_epoch = epoch;
+        }
+
+        // Unwrap 16-bit voice sequence into monotonic 64-bit space for sliding window replay protection
+        let ext_seq = if !self.rx_seen_any {
+            seq as u64
+        } else {
+            let high = self.rx_highest_seq & !0xFFFFu64;
+            let cand = high | (seq as u64);
+            if cand + 32768 < self.rx_highest_seq {
+                cand + 65536
+            } else if self.rx_highest_seq + 32768 < cand && cand >= 65536 {
+                cand - 65536
+            } else {
+                cand
+            }
+        };
+
+        if self.rx_seen_any && ext_seq <= self.rx_highest_seq {
+            let diff = self.rx_highest_seq - ext_seq;
+            if diff >= 64 || ((self.rx_window_mask >> diff) & 1) != 0 {
+                return false;
+            }
+        }
+
+        if !self.rx_seen_any {
+            self.rx_seen_any = true;
+            self.rx_highest_seq = ext_seq;
+            self.rx_window_mask = 1;
+        } else if ext_seq > self.rx_highest_seq {
+            let shift = ext_seq - self.rx_highest_seq;
+            self.rx_window_mask = if shift >= 64 {
+                1
+            } else {
+                (self.rx_window_mask << shift) | 1
+            };
+            self.rx_highest_seq = ext_seq;
+        } else {
+            let diff = self.rx_highest_seq - ext_seq;
+            self.rx_window_mask |= 1u64 << diff;
+        }
+        true
+    }
+}
+
 impl VoiceTxCrypto {
     pub fn seal(&mut self, frame: &P2pWireFrame) -> Option<Vec<u8>> {
         seal_frame_with_cipher(&mut self.send_cipher, &self.tx_tag, &mut self.tx_seq, frame)
@@ -1764,6 +2380,17 @@ impl VoiceTxCrypto {
 }
 
 impl VoiceRxCrypto {
+    pub fn passes_replay_precheck(&self, packet: &[u8]) -> bool {
+        passes_replay_precheck(
+            &self.rx_tag,
+            self.rx_highest_seq,
+            self.rx_window_mask,
+            self.rx_seen_any,
+            packet,
+        )
+        .is_some()
+    }
+
     pub fn open(&mut self, packet: &[u8]) -> Option<P2pWireFrame> {
         open_frame_with_cipher(
             &self.recv_cipher,
@@ -1825,13 +2452,13 @@ impl P2pIdentity {
         self.establish_with_psk(peer_pubkey, peer_session_id, None)
     }
 
-    pub fn establish_with_psk(
+    pub fn try_establish_with_psk(
         &self,
         peer_pubkey: [u8; 32],
         peer_session_id: u32,
         room_psk: Option<[u8; 32]>,
-    ) -> P2pCryptoSession {
-        P2pCryptoSession::establish_with_psk(
+    ) -> Option<P2pCryptoSession> {
+        P2pCryptoSession::try_establish_with_psk(
             &self.secret,
             self.pubkey,
             self.session_id,
@@ -1839,6 +2466,16 @@ impl P2pIdentity {
             peer_session_id,
             room_psk,
         )
+    }
+
+    pub fn establish_with_psk(
+        &self,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> P2pCryptoSession {
+        self.try_establish_with_psk(peer_pubkey, peer_session_id, room_psk)
+            .expect("non-contributory X25519 peer public key")
     }
 
     pub fn establish_voice_with(
@@ -1849,12 +2486,12 @@ impl P2pIdentity {
         self.establish_voice_with_psk(peer_pubkey, peer_session_id, None)
     }
 
-    pub fn establish_voice_with_psk(
+    pub fn try_establish_voice_with_psk(
         &self,
         peer_pubkey: [u8; 32],
         peer_session_id: u32,
         room_psk: Option<[u8; 32]>,
-    ) -> (VoiceTxCrypto, VoiceRxCrypto) {
+    ) -> Option<(VoiceTxCrypto, VoiceRxCrypto)> {
         let (key_domain, tag_domain): (&[u8], &[u8]) = if room_psk.is_some() {
             (b"epilod-voice-v1-psk:", b"epilod-voice-tag-v1-psk:")
         } else {
@@ -1869,8 +2506,8 @@ impl P2pIdentity {
             peer_pubkey,
             peer_session_id,
             room_psk.as_ref(),
-        );
-        (
+        )?;
+        Some((
             VoiceTxCrypto {
                 send_cipher,
                 tx_tag,
@@ -1883,7 +2520,85 @@ impl P2pIdentity {
                 rx_window_mask: 0,
                 rx_seen_any: false,
             },
-        )
+        ))
+    }
+
+    pub fn establish_voice_with_psk(
+        &self,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> (VoiceTxCrypto, VoiceRxCrypto) {
+        self.try_establish_voice_with_psk(peer_pubkey, peer_session_id, room_psk)
+            .expect("non-contributory X25519 peer public key")
+    }
+
+    pub fn try_establish_voice_e2e_auth_with_psk(
+        &self,
+        wire_room: &str,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> Option<VoiceE2eOriginAuth> {
+        let domain: &[u8] = if room_psk.is_some() {
+            b"epilod-voice-e2e-origin-v1-psk:"
+        } else {
+            b"epilod-voice-e2e-origin-v1:"
+        };
+        let shared = self.secret.diffie_hellman(&PublicKey::from(peer_pubkey));
+        if !shared.was_contributory() {
+            return None;
+        }
+        let is_initiator = (self.pubkey, self.session_id) < (peer_pubkey, peer_session_id);
+        let (min_pub, min_sid, max_pub, max_sid) = if is_initiator {
+            (self.pubkey, self.session_id, peer_pubkey, peer_session_id)
+        } else {
+            (peer_pubkey, peer_session_id, self.pubkey, self.session_id)
+        };
+        let derive_key = |label: &[u8]| -> [u8; 32] {
+            let mut h = Sha256::new();
+            h.update(domain);
+            h.update(label);
+            h.update(wire_room.trim().as_bytes());
+            h.update(b":");
+            h.update(shared.as_bytes());
+            if let Some(ref psk) = room_psk {
+                h.update(psk);
+            }
+            h.update(min_pub);
+            h.update(min_sid.to_be_bytes());
+            h.update(max_pub);
+            h.update(max_sid.to_be_bytes());
+            h.finalize().into()
+        };
+        let (e2e_send_key, e2e_recv_key) = if is_initiator {
+            (derive_key(b"init->resp"), derive_key(b"resp->init"))
+        } else {
+            (derive_key(b"resp->init"), derive_key(b"init->resp"))
+        };
+        Some(VoiceE2eOriginAuth {
+            e2e_send_key,
+            e2e_recv_key,
+            local_pubkey: self.pubkey,
+            local_session_id: self.session_id,
+            peer_pubkey,
+            peer_session_id,
+            rx_epoch: 0,
+            rx_highest_seq: 0,
+            rx_window_mask: 0,
+            rx_seen_any: false,
+        })
+    }
+
+    pub fn establish_voice_e2e_auth_with_psk(
+        &self,
+        wire_room: &str,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> VoiceE2eOriginAuth {
+        self.try_establish_voice_e2e_auth_with_psk(wire_room, peer_pubkey, peer_session_id, room_psk)
+            .expect("non-contributory X25519 peer public key")
     }
 }
 
@@ -1901,8 +2616,11 @@ fn derive_directional_ciphers(
     peer_pubkey: [u8; 32],
     peer_session_id: u32,
     room_psk: Option<&[u8; 32]>,
-) -> (ChaCha20Poly1305, ChaCha20Poly1305, [u8; 4], [u8; 4]) {
+) -> Option<(ChaCha20Poly1305, ChaCha20Poly1305, [u8; 4], [u8; 4])> {
     let shared = local_secret.diffie_hellman(&PublicKey::from(peer_pubkey));
+    if !shared.was_contributory() {
+        return None;
+    }
     let local_id = (local_pubkey, local_session_id);
     let peer_id = (peer_pubkey, peer_session_id);
     let is_initiator = local_id < peer_id;
@@ -1947,12 +2665,12 @@ fn derive_directional_ciphers(
         (derive_key(b"resp->init"), derive_key(b"init->resp"))
     };
 
-    (
+    Some((
         ChaCha20Poly1305::new((&send_key).into()),
         ChaCha20Poly1305::new((&recv_key).into()),
         derive_tag(&local_pubkey, local_session_id),
         derive_tag(&peer_pubkey, peer_session_id),
-    )
+    ))
 }
 
 fn seal_frame_with_cipher(
@@ -1986,14 +2704,13 @@ fn seal_frame_with_cipher(
     Some(pkt)
 }
 
-fn open_frame_with_cipher(
-    recv_cipher: &ChaCha20Poly1305,
+fn passes_replay_precheck(
     rx_tag: &[u8; 4],
-    rx_highest_seq: &mut u64,
-    rx_window_mask: &mut u64,
-    rx_seen_any: &mut bool,
+    rx_highest_seq: u64,
+    rx_window_mask: u64,
+    rx_seen_any: bool,
     packet: &[u8],
-) -> Option<P2pWireFrame> {
+) -> Option<u64> {
     if packet.len() < 12 + 16 {
         return None;
     }
@@ -2004,12 +2721,30 @@ fn open_frame_with_cipher(
     if seq == 0 {
         return None;
     }
-    if *rx_seen_any && seq <= *rx_highest_seq {
-        let diff = *rx_highest_seq - seq;
-        if diff >= 64 || ((*rx_window_mask >> diff) & 1) != 0 {
+    if rx_seen_any && seq <= rx_highest_seq {
+        let diff = rx_highest_seq - seq;
+        if diff >= 64 || ((rx_window_mask >> diff) & 1) != 0 {
             return None;
         }
     }
+    Some(seq)
+}
+
+fn open_frame_with_cipher(
+    recv_cipher: &ChaCha20Poly1305,
+    rx_tag: &[u8; 4],
+    rx_highest_seq: &mut u64,
+    rx_window_mask: &mut u64,
+    rx_seen_any: &mut bool,
+    packet: &[u8],
+) -> Option<P2pWireFrame> {
+    let seq = passes_replay_precheck(
+        rx_tag,
+        *rx_highest_seq,
+        *rx_window_mask,
+        *rx_seen_any,
+        packet,
+    )?;
 
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes[4..12].copy_from_slice(&seq.to_le_bytes());
@@ -2063,14 +2798,15 @@ impl P2pCryptoSession {
         )
     }
 
-    pub fn establish_with_psk(
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_establish_with_psk(
         local_secret: &StaticSecret,
         local_pubkey: [u8; 32],
         local_session_id: u32,
         peer_pubkey: [u8; 32],
         peer_session_id: u32,
         room_psk: Option<[u8; 32]>,
-    ) -> Self {
+    ) -> Option<Self> {
         let (key_domain, tag_domain): (&[u8], &[u8]) = if room_psk.is_some() {
             (b"epilod-p2p-v1-psk:", b"epilod-p2p-tag-v1-psk:")
         } else {
@@ -2085,9 +2821,9 @@ impl P2pCryptoSession {
             peer_pubkey,
             peer_session_id,
             room_psk.as_ref(),
-        );
+        )?;
 
-        Self {
+        Some(Self {
             send_cipher,
             recv_cipher,
             tx_tag,
@@ -2096,11 +2832,41 @@ impl P2pCryptoSession {
             rx_highest_seq: 0,
             rx_window_mask: 0,
             rx_seen_any: false,
-        }
+        })
+    }
+
+    pub fn establish_with_psk(
+        local_secret: &StaticSecret,
+        local_pubkey: [u8; 32],
+        local_session_id: u32,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> Self {
+        Self::try_establish_with_psk(
+            local_secret,
+            local_pubkey,
+            local_session_id,
+            peer_pubkey,
+            peer_session_id,
+            room_psk,
+        )
+        .expect("non-contributory X25519 peer public key")
     }
 
     pub fn seal(&mut self, frame: &P2pWireFrame) -> Option<Vec<u8>> {
         seal_frame_with_cipher(&mut self.send_cipher, &self.tx_tag, &mut self.tx_seq, frame)
+    }
+
+    pub fn passes_replay_precheck(&self, packet: &[u8]) -> bool {
+        passes_replay_precheck(
+            &self.rx_tag,
+            self.rx_highest_seq,
+            self.rx_window_mask,
+            self.rx_seen_any,
+            packet,
+        )
+        .is_some()
     }
 
     pub fn open(&mut self, packet: &[u8]) -> Option<P2pWireFrame> {
@@ -3076,5 +3842,334 @@ mod tests {
             decode_epn_room_name(&format!("~EPN:1:{}", "A".repeat(257))),
             None
         );
+    }
+
+    #[test]
+    fn ep2_beacon_v2_signs_verifies_and_blocks_mitm_tamper_replay_and_downgrade() {
+        let mut seed_alice = [0u8; 32];
+        fill_random_bytes(&mut seed_alice);
+        let pk_alice = crate::ed25519::ed25519_public_key_from_seed(&seed_alice);
+
+        let mut seed_mallory = [0u8; 32];
+        fill_random_bytes(&mut seed_mallory);
+        let pk_mallory = crate::ed25519::ed25519_public_key_from_seed(&seed_mallory);
+
+        let alice_x25519 = P2pIdentity::generate();
+        let beacon = P2pBeacon {
+            version: 2,
+            nat_symmetric: false,
+            pubkey: alice_x25519.pubkey,
+            session_id: alice_x25519.session_id,
+            candidates: vec![P2pCandidate {
+                kind: P2pCandidateKind::Wan,
+                addr: "203.0.113.42:51234".parse().unwrap(),
+            }],
+        };
+        let now_ms = 1_796_000_000_000u64;
+        let encoded = encode_ep2_beacon_v2(&beacon, "movie-room", "Alice", now_ms, &seed_alice);
+        assert!(encoded.starts_with(EP2_V2_BEACON_PREFIX));
+
+        // Valid verification against trusted Ed25519 key
+        let verified = decode_and_verify_ep2_beacon_v2(
+            &encoded,
+            "movie-room",
+            "alice",
+            now_ms + 1_000,
+            Some(&pk_alice),
+            false,
+        )
+        .expect("valid v2 beacon should verify");
+        assert_eq!(verified.beacon.pubkey, alice_x25519.pubkey);
+        assert_eq!(verified.ed25519_pubkey, pk_alice);
+
+        // Wrong trusted Ed25519 key (MITM identity substitution)
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &encoded,
+            "movie-room",
+            "Alice",
+            now_ms,
+            Some(&pk_mallory),
+            false,
+        )
+        .is_err());
+
+        // Cross-room replay rejected
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &encoded,
+            "other-room",
+            "Alice",
+            now_ms,
+            Some(&pk_alice),
+            false,
+        )
+        .is_err());
+
+        // Cross-sender identity substitution rejected
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &encoded,
+            "movie-room",
+            "Bob",
+            now_ms,
+            Some(&pk_alice),
+            false,
+        )
+        .is_err());
+
+        // Stale/expired timestamp rejected
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &encoded,
+            "movie-room",
+            "Alice",
+            now_ms + BEACON_V2_MAX_CLOCK_SKEW_MS + 1_000,
+            Some(&pk_alice),
+            false,
+        )
+        .is_err());
+
+        // Signature tampering rejected
+        let mut raw = decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x55;
+        let tampered = format!("{EP2_V2_BEACON_PREFIX}{}", encode_base64_url(&raw));
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &tampered,
+            "movie-room",
+            "Alice",
+            now_ms,
+            Some(&pk_alice),
+            false,
+        )
+        .is_err());
+
+        // MITM X25519 key substitution in payload rejected
+        let mut raw_mitm =
+            decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
+        raw_mitm[2] ^= 0x01;
+        let mitm_encoded = format!("{EP2_V2_BEACON_PREFIX}{}", encode_base64_url(&raw_mitm));
+        assert!(decode_and_verify_ep2_beacon_v2(
+            &mitm_encoded,
+            "movie-room",
+            "Alice",
+            now_ms,
+            Some(&pk_alice),
+            false,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn voice_e2e_origin_auth_survives_relay_and_blocks_forgery_tamper_and_replay() {
+        let victim = P2pIdentity::generate();
+        let receiver = P2pIdentity::generate();
+        let mallory = P2pIdentity::generate();
+
+        let v_to_r = victim.establish_voice_e2e_auth_with_psk(
+            "room-alpha",
+            receiver.pubkey,
+            receiver.session_id,
+            None,
+        );
+        let mut r_from_v = receiver.establish_voice_e2e_auth_with_psk(
+            "room-alpha",
+            victim.pubkey,
+            victim.session_id,
+            None,
+        );
+        let m_to_r = mallory.establish_voice_e2e_auth_with_psk(
+            "room-alpha",
+            receiver.pubkey,
+            receiver.session_id,
+            None,
+        );
+
+        let opus = vec![0xAB; 32];
+        let mac = v_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 10, 9600, 0, &opus);
+
+        // Wire roundtrip of VoiceE2e
+        let frame = P2pWireFrame::VoiceE2e {
+            voice_id: 42,
+            epoch: 1,
+            seq: 10,
+            ts_48k: 9600,
+            flags: VOICE_FLAG_RELAYED,
+            opus: opus.clone(),
+            auth_tags: vec![(receiver.session_id, mac)],
+        };
+        let decoded = P2pWireFrame::decode_binary(&frame.encode_binary()).unwrap();
+        assert_eq!(decoded, frame);
+
+        // 1. Legitimate relayed packet verifies
+        assert!(r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+
+        // 2. Replay of same (epoch, seq) rejected
+        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+
+        // 3. Mallory's forged MAC for Victim rejected
+        let forged_mac = m_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 11, 10560, 0, &opus);
+        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 11, 10560, VOICE_FLAG_RELAYED, &opus, &forged_mac));
+
+        // 4. Tampered opus rejected
+        let mac12 = v_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 12, 11520, 0, &opus);
+        let mut bad_opus = opus.clone();
+        bad_opus[0] ^= 0xFF;
+        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &bad_opus, &mac12));
+
+        // 5. Cross-room replay rejected
+        assert!(!r_from_v.verify_and_accept("room-beta", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &opus, &mac12));
+    }
+
+    #[test]
+    fn e2e_origin_auth_rejects_arbitrary_epoch_rollback_and_epoch_zero() {
+        let sender = P2pIdentity::generate();
+        let receiver = P2pIdentity::generate();
+        let tx = sender.establish_voice_e2e_auth_with_psk(
+            "room-epoch",
+            receiver.pubkey,
+            receiver.session_id,
+            None,
+        );
+        let mut rx = receiver.establish_voice_e2e_auth_with_psk(
+            "room-epoch",
+            sender.pubkey,
+            sender.session_id,
+            None,
+        );
+        let opus = vec![0x55; 24];
+
+        // Epoch 0 is always invalid
+        let mac_e0 = tx.sign_outgoing("room-epoch", "sender", 1, 0, 1, 960, 0, &opus);
+        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 0, 1, 960, 0, &opus, &mac_e0));
+
+        // Advance epoch 1 -> 2 -> 3
+        let mac_e1 = tx.sign_outgoing("room-epoch", "sender", 1, 1, 1, 960, 0, &opus);
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 1, 1, 960, 0, &opus, &mac_e1));
+
+        let mac_e3 = tx.sign_outgoing("room-epoch", "sender", 1, 3, 1, 1920, 0, &opus);
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 3, 1, 1920, 0, &opus, &mac_e3));
+
+        // Rollback to epoch 2 AND arbitrary rollback to epoch 1 must both be rejected
+        let mac_e2_stale = tx.sign_outgoing("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus);
+        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus, &mac_e2_stale));
+
+        let mac_e1_replay = tx.sign_outgoing("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus);
+        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus, &mac_e1_replay));
+
+        // Forward wraparound 255 -> 1 is still allowed
+        let mac_e255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 1, 4800, 0, &opus);
+        // Jump to 120 first (forward delta = 117), then 240 (delta = 120), then 255 (delta = 15), then 1 (delta = 1)
+        let mac_e120 = tx.sign_outgoing("room-epoch", "sender", 1, 120, 1, 4000, 0, &opus);
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 120, 1, 4000, 0, &opus, &mac_e120));
+        let mac_e240 = tx.sign_outgoing("room-epoch", "sender", 1, 240, 1, 4400, 0, &opus);
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 240, 1, 4400, 0, &opus, &mac_e240));
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 255, 1, 4800, 0, &opus, &mac_e255));
+
+        let mac_wrap_1 = tx.sign_outgoing("room-epoch", "sender", 1, 1, 1, 5760, 0, &opus);
+        assert!(rx.verify_and_accept("room-epoch", "sender", 1, 1, 1, 5760, 0, &opus, &mac_wrap_1));
+
+        // After wrapping to 1, jumping back to 255 is rejected
+        let mac_back_255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus);
+        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus, &mac_back_255));
+    }
+
+    #[test]
+    fn rejects_non_contributory_low_order_x25519_public_keys() {
+        let local = P2pIdentity::generate();
+        let all_zero = [0u8; 32];
+        let mut order_one = [0u8; 32];
+        order_one[0] = 1;
+        let low_order_eight: [u8; 32] = [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae,
+            0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a,
+            0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd,
+            0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+        ];
+
+        for bad_pk in [all_zero, order_one, low_order_eight] {
+            assert!(local.try_establish_with_psk(bad_pk, 7, None).is_none());
+            assert!(local.try_establish_voice_with_psk(bad_pk, 7, None).is_none());
+            assert!(local
+                .try_establish_voice_e2e_auth_with_psk("room", bad_pk, 7, None)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn ep2_voice_state_signs_verifies_and_blocks_tamper_room_sender_and_replay() {
+        let mut seed = [0u8; 32];
+        fill_random_bytes(&mut seed);
+        let (pk, _) = crate::ed25519::ed25519_sign(&seed, b"probe");
+        let now_ms = 1_700_000_000_000u64;
+        let msg = encode_ep2_voice_state(
+            "party-room-1",
+            "Alice",
+            42,
+            3,
+            2,
+            7,
+            true,
+            true,
+            false,
+            true,
+            true,
+            false,
+            4,
+            1500,
+            now_ms,
+            &seed,
+        );
+        assert!(msg.starts_with(EP2_VOICE_STATE_PREFIX));
+        assert!(msg.len() <= MAX_EP2_VOICE_STATE_CHARS);
+
+        let dec = decode_and_verify_ep2_voice_state(
+            &msg,
+            "party-room-1",
+            "alice",
+            now_ms + 1_000,
+            Some(&pk),
+        )
+        .expect("valid signed voice state must verify");
+        assert_eq!(dec.session_id, 42);
+        assert_eq!(dec.voice_id, 3);
+        assert_eq!(dec.epoch, 2);
+        assert_eq!(dec.voice_gen, 7);
+        assert!(dec.in_voice);
+        assert!(dec.muted);
+        assert!(!dec.deafened);
+
+        // Wrong room, wrong sender, wrong key, expired timestamp must all fail
+        assert!(decode_and_verify_ep2_voice_state(
+            &msg,
+            "other-room",
+            "alice",
+            now_ms,
+            Some(&pk),
+        )
+        .is_err());
+        assert!(decode_and_verify_ep2_voice_state(
+            &msg,
+            "party-room-1",
+            "mallory",
+            now_ms,
+            Some(&pk),
+        )
+        .is_err());
+        let mut other_pk = pk;
+        other_pk[0] ^= 0xFF;
+        assert!(decode_and_verify_ep2_voice_state(
+            &msg,
+            "party-room-1",
+            "alice",
+            now_ms,
+            Some(&other_pk),
+        )
+        .is_err());
+        assert!(decode_and_verify_ep2_voice_state(
+            &msg,
+            "party-room-1",
+            "alice",
+            now_ms + BEACON_V2_MAX_CLOCK_SKEW_MS + 10,
+            Some(&pk),
+        )
+        .is_err());
     }
 }

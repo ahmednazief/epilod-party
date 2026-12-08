@@ -505,6 +505,7 @@ export interface AutoOpenPartyMediaInput {
   handledAutoOpenKeys: ReadonlySet<string>;
   lastLocalManualOpenAtMs: number | null;
   lastLocalCloseAtMs?: number | null;
+  closedFileKeys?: ReadonlySet<string>;
 }
 
 export type AutoOpenPartyMediaDecision =
@@ -623,13 +624,18 @@ export function resolveAutoOpenPartyMedia(
     }
   }
 
-  if (input.mismatch.kind === "notOpenOnPc" && input.lastLocalCloseAtMs != null) {
-    const latestPeerOpenAt = getLatestPeerObservationAtMs(
-      remotePeersMatchingTarget,
-      input.peerFileObservations,
-    );
-    if (latestPeerOpenAt <= input.lastLocalCloseAtMs) {
+  if (input.mismatch.kind === "notOpenOnPc") {
+    if (targetFileKey && input.closedFileKeys?.has(targetFileKey)) {
       return { action: "none", suppressBanner: false };
+    }
+    if (input.lastLocalCloseAtMs != null) {
+      const latestPeerOpenAt = getLatestPeerObservationAtMs(
+        remotePeersMatchingTarget,
+        input.peerFileObservations,
+      );
+      if (latestPeerOpenAt <= input.lastLocalCloseAtMs) {
+        return { action: "none", suppressBanner: false };
+      }
     }
   }
 
@@ -653,7 +659,11 @@ export function resolveAutoOpenPartyMedia(
     }
   }
 
-  const autoOpenKey = `${input.mismatch.kind}|${targetFileKey || input.mismatch.signature}`;
+  const latestPeerOpenAt = getLatestPeerObservationAtMs(
+    remotePeersMatchingTarget,
+    input.peerFileObservations,
+  );
+  const autoOpenKey = `${input.mismatch.kind}|${targetFileKey || input.mismatch.signature}|${latestPeerOpenAt}`;
   if (input.handledAutoOpenKeys.has(autoOpenKey)) {
     return { action: "none", suppressBanner: false };
   }

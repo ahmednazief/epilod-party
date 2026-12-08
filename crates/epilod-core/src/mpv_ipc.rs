@@ -57,10 +57,14 @@ pub enum MpvEvent {
     Seek,
     PlaybackRestart,
     Seeking(bool),
+    StartFile {
+        playlist_entry_id: Option<u64>,
+    },
     FileLoaded,
     EndFile {
         reason: Option<String>,
         file_error: Option<String>,
+        playlist_entry_id: Option<u64>,
     },
     TrackList(Vec<MpvTrack>),
     ChapterList(Vec<MpvChapter>),
@@ -390,6 +394,10 @@ pub fn parse_line(line: &str) -> Result<MpvMessage, MpvParseError> {
 
     if let Some(event_name) = obj.get("event").and_then(|v| v.as_str()) {
         match event_name {
+            "start-file" => {
+                let playlist_entry_id = obj.get("playlist_entry_id").and_then(|v| v.as_u64());
+                return Ok(MpvMessage::Event(MpvEvent::StartFile { playlist_entry_id }));
+            }
             "file-loaded" => return Ok(MpvMessage::Event(MpvEvent::FileLoaded)),
             "video-reconfig" => return Ok(MpvMessage::Event(MpvEvent::VideoReconfig)),
             "seek" => return Ok(MpvMessage::Event(MpvEvent::Seek)),
@@ -403,7 +411,12 @@ pub fn parse_line(line: &str) -> Result<MpvMessage, MpvParseError> {
                     .get("file_error")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                return Ok(MpvMessage::Event(MpvEvent::EndFile { reason, file_error }));
+                let playlist_entry_id = obj.get("playlist_entry_id").and_then(|v| v.as_u64());
+                return Ok(MpvMessage::Event(MpvEvent::EndFile {
+                    reason,
+                    file_error,
+                    playlist_entry_id,
+                }));
             }
             "property-change" => {
                 let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -847,6 +860,295 @@ impl PendingSeekTracker {
             return TimePosDecision::AcceptAfterSeek(position);
         }
         TimePosDecision::Drop
+    }
+}
+
+/// Correlates mpv's `loadfile` reply (`playlist_entry_id`), `start-file`, `file-loaded`,
+/// and `end-file` events against the latest backend `load_gen` over mpv's FIFO IPC pipe.
+///
+/// Protocol limitation: mpv's `file-loaded` and property-change events do not carry
+/// `playlist_entry_id`, and some mpv builds/replies omit `playlist_entry_id` on `loadfile`
+/// replies. When `playlist_entry_id` is absent and multiple loads overlap, this tracker fails
+/// closed against ambiguous pre-reply bindings and rejects known superseded entry IDs.
+#[derive(Debug, Clone, Default)]
+pub struct MpvIpcLoadTracker {
+    pub active_ipc_load_gen: u64,
+    pub latest_acked_gen: u64,
+    pub awaiting_start_file: bool,
+    pub expected_playlist_entry_id: Option<u64>,
+    pub active_playlist_entry_id: Option<u64>,
+    pending_start_files: VecDeque<(Option<u64>, u64)>,
+    superseded_entry_ids: VecDeque<u64>,
+    had_ambiguous_overlap: bool,
+    unidentified_superseded_pending: bool,
+    pub ambiguous_unidentified: bool,
+}
+
+impl MpvIpcLoadTracker {
+    pub fn new(initial_load_gen: u64) -> Self {
+        Self {
+            active_ipc_load_gen: initial_load_gen,
+            latest_acked_gen: initial_load_gen,
+            awaiting_start_file: false,
+            expected_playlist_entry_id: None,
+            active_playlist_entry_id: None,
+            pending_start_files: VecDeque::new(),
+            superseded_entry_ids: VecDeque::new(),
+            had_ambiguous_overlap: false,
+            unidentified_superseded_pending: false,
+            ambiguous_unidentified: false,
+        }
+    }
+
+    fn note_superseded_entry_id(&mut self, eid: u64) {
+        if !self.superseded_entry_ids.contains(&eid) {
+            if self.superseded_entry_ids.len() >= 16 {
+                self.superseded_entry_ids.pop_front();
+            }
+            self.superseded_entry_ids.push_back(eid);
+        }
+    }
+
+    pub fn on_loadfile_reply(
+        &mut self,
+        acked_gen: u64,
+        latest_load_gen: u64,
+        reply_data: Option<&Value>,
+        is_success: bool,
+    ) {
+        if acked_gen > self.latest_acked_gen {
+            self.latest_acked_gen = acked_gen;
+        }
+        let exp_id = reply_data
+            .and_then(|d| d.get("playlist_entry_id"))
+            .and_then(|v| v.as_u64());
+
+        if acked_gen == latest_load_gen && is_success {
+            if let Some(old_active) = self.active_playlist_entry_id {
+                if Some(old_active) != exp_id {
+                    self.note_superseded_entry_id(old_active);
+                }
+            }
+            if self.awaiting_start_file {
+                if let Some(prev_exp) = self.expected_playlist_entry_id {
+                    if Some(prev_exp) != exp_id {
+                        self.note_superseded_entry_id(prev_exp);
+                    }
+                } else {
+                    // Previous load had `awaiting_start_file = true` without a reliable ID;
+                    // mark as unidentified superseded so another no-ID reply fails closed.
+                    self.unidentified_superseded_pending = true;
+                }
+            }
+            if let Some(eid) = exp_id {
+                self.ambiguous_unidentified = false;
+                self.unidentified_superseded_pending = false;
+                if let Some(pos) = self
+                    .pending_start_files
+                    .iter()
+                    .position(|(p, _)| *p == Some(eid))
+                {
+                    for _ in 0..=pos {
+                        if let Some((Some(dropped), _)) = self.pending_start_files.pop_front() {
+                            if dropped != eid {
+                                self.note_superseded_entry_id(dropped);
+                            }
+                        }
+                    }
+                    self.awaiting_start_file = false;
+                    self.expected_playlist_entry_id = None;
+                    self.active_playlist_entry_id = Some(eid);
+                    self.active_ipc_load_gen = acked_gen;
+                    self.had_ambiguous_overlap = false;
+                    return;
+                }
+            } else if self.unidentified_superseded_pending {
+                // Consecutive no-ID replies with an unidentified superseded load: fail closed.
+                // Neither B's late `start-file` nor C's `start-file` can be distinguished without an ID.
+                while let Some((maybe_eid, _)) = self.pending_start_files.pop_front() {
+                    if let Some(eid) = maybe_eid {
+                        self.note_superseded_entry_id(eid);
+                    }
+                }
+                self.ambiguous_unidentified = true;
+                self.expected_playlist_entry_id = None;
+                self.awaiting_start_file = true;
+                self.active_playlist_entry_id = None;
+                return;
+            } else if !self.had_ambiguous_overlap && self.pending_start_files.len() == 1 {
+                let (pending_eid, seen_at_gen) = self.pending_start_files[0];
+                if seen_at_gen == acked_gen {
+                    self.pending_start_files.clear();
+                    self.awaiting_start_file = false;
+                    self.expected_playlist_entry_id = None;
+                    self.active_playlist_entry_id = pending_eid;
+                    self.active_ipc_load_gen = acked_gen;
+                    self.had_ambiguous_overlap = false;
+                    self.ambiguous_unidentified = false;
+                    return;
+                }
+            }
+            // Ambiguous pre-reply or no matching `start-file`: record cleared IDs as superseded
+            // and wait for a fresh `start-file` after the reply.
+            while let Some((maybe_eid, _)) = self.pending_start_files.pop_front() {
+                if let Some(eid) = maybe_eid {
+                    self.note_superseded_entry_id(eid);
+                }
+            }
+            self.expected_playlist_entry_id = exp_id;
+            self.awaiting_start_file = true;
+            self.active_playlist_entry_id = None;
+        } else if acked_gen == latest_load_gen {
+            // Failed replacement must NOT relabel an already-active playlist entry as belonging
+            // to the failed generation, and must NOT erase an already-established ambiguity state.
+            if let Some(eid) = exp_id {
+                self.note_superseded_entry_id(eid);
+            }
+            while let Some((maybe_eid, _)) = self.pending_start_files.pop_front() {
+                if let Some(eid) = maybe_eid {
+                    self.note_superseded_entry_id(eid);
+                }
+            }
+            self.expected_playlist_entry_id = None;
+            if !self.ambiguous_unidentified {
+                self.awaiting_start_file = false;
+                self.had_ambiguous_overlap = false;
+                self.unidentified_superseded_pending = false;
+            }
+        } else {
+            self.had_ambiguous_overlap = true;
+            if let Some(eid) = exp_id {
+                // Superseded reply: record its ID as superseded and drop matching buffered `start-file`.
+                self.note_superseded_entry_id(eid);
+                self.pending_start_files.retain(|(p, _)| *p != Some(eid));
+            } else {
+                // Superseded reply lacked `playlist_entry_id`: its `start-file` may still be in flight.
+                self.unidentified_superseded_pending = true;
+            }
+        }
+    }
+
+    pub fn on_start_file(&mut self, playlist_entry_id: Option<u64>, latest_load_gen: u64) -> bool {
+        if let Some(ev_id) = playlist_entry_id {
+            if self.superseded_entry_ids.contains(&ev_id) {
+                return false;
+            }
+        }
+        if self.latest_acked_gen < latest_load_gen {
+            if !self.pending_start_files.is_empty() || self.awaiting_start_file {
+                self.had_ambiguous_overlap = true;
+            }
+            if self.pending_start_files.len() >= 8 {
+                if let Some((Some(evicted), _)) = self.pending_start_files.pop_front() {
+                    self.note_superseded_entry_id(evicted);
+                }
+            }
+            self.pending_start_files
+                .push_back((playlist_entry_id, latest_load_gen));
+            return false;
+        }
+        if self.ambiguous_unidentified {
+            // Fail closed: while consecutive no-ID replies left ownership ambiguous, do not
+            // accept an unidentifiable `start-file` for the current load.
+            if let Some(ev_id) = playlist_entry_id {
+                self.note_superseded_entry_id(ev_id);
+            }
+            return false;
+        }
+        if self.awaiting_start_file {
+            if let (Some(exp), Some(ev_id)) = (self.expected_playlist_entry_id, playlist_entry_id) {
+                if ev_id != exp {
+                    self.note_superseded_entry_id(ev_id);
+                    return false;
+                }
+            }
+            self.awaiting_start_file = false;
+            self.active_ipc_load_gen = self.latest_acked_gen;
+            self.active_playlist_entry_id = playlist_entry_id.or(self.expected_playlist_entry_id);
+            self.expected_playlist_entry_id = None;
+            self.had_ambiguous_overlap = false;
+            self.unidentified_superseded_pending = false;
+            self.pending_start_files.clear();
+            return true;
+        }
+        self.active_playlist_entry_id = playlist_entry_id.or(self.active_playlist_entry_id);
+        true
+    }
+
+    pub fn is_stale_for_events(&self, latest_load_gen: u64) -> bool {
+        self.latest_acked_gen < latest_load_gen || self.awaiting_start_file
+    }
+
+    pub fn accepts_end_file(&self, playlist_entry_id: Option<u64>, latest_load_gen: u64) -> bool {
+        if self.is_stale_for_events(latest_load_gen) {
+            return false;
+        }
+        match (self.active_playlist_entry_id, playlist_entry_id) {
+            (Some(cur), Some(ev_id)) => ev_id == cur,
+            // Current load has a known playlist_entry_id, but end-file lacks one -> cannot prove ownership.
+            (Some(_), None) => false,
+            // Current load lacks an ID: allow only when there is no superseded/ambiguous history
+            // on this tracker session (single clean load).
+            (None, _) => {
+                self.superseded_entry_ids.is_empty()
+                    && !self.unidentified_superseded_pending
+                    && !self.ambiguous_unidentified
+            }
+        }
+    }
+}
+
+/// Defers `TrackList` and `ChapterList` metadata events that arrive after `start-file`
+/// and before `file-loaded` while `loading_media` is true, and discards them if the
+/// load is superseded, fails, or becomes stale.
+#[derive(Debug, Clone, Default)]
+pub struct DeferredLoadMetadata {
+    tracks: Option<Vec<MpvTrack>>,
+    chapters: Option<Vec<MpvChapter>>,
+}
+
+impl DeferredLoadMetadata {
+    pub fn clear(&mut self) {
+        self.tracks = None;
+        self.chapters = None;
+    }
+
+    pub fn on_tracks(
+        &mut self,
+        tracks: Vec<MpvTrack>,
+        stale_load: bool,
+        loading_media: bool,
+    ) -> Option<Vec<MpvTrack>> {
+        if stale_load {
+            self.clear();
+            return None;
+        }
+        if loading_media {
+            self.tracks = Some(tracks);
+            return None;
+        }
+        Some(tracks)
+    }
+
+    pub fn on_chapters(
+        &mut self,
+        chapters: Vec<MpvChapter>,
+        stale_load: bool,
+        loading_media: bool,
+    ) -> Option<Vec<MpvChapter>> {
+        if stale_load {
+            self.clear();
+            return None;
+        }
+        if loading_media {
+            self.chapters = Some(chapters);
+            return None;
+        }
+        Some(chapters)
+    }
+
+    pub fn take_on_file_loaded(&mut self) -> (Option<Vec<MpvTrack>>, Option<Vec<MpvChapter>>) {
+        (self.tracks.take(), self.chapters.take())
     }
 }
 
@@ -1390,6 +1692,7 @@ mod tests {
             MpvMessage::Event(MpvEvent::EndFile {
                 reason: Some("error".to_string()),
                 file_error: Some("loading failed".to_string()),
+                playlist_entry_id: None,
             })
         );
     }
@@ -1910,5 +2213,297 @@ mod tests {
         let off_parsed: Value = serde_json::from_str(off_cmd.trim()).expect("valid off json");
         assert_eq!(off_parsed["request_id"], 92);
         assert_eq!(off_parsed["command"], json!(["set_property", "af", ""]));
+    }
+
+    #[test]
+    fn ipc_load_tracker_isolates_rapid_abc_replacement_and_playlist_entry_ids() {
+        let mut tracker = MpvIpcLoadTracker::new(0);
+        // Rapid A(1) -> B(2) -> C(3) submitted
+        let latest_gen = 3;
+
+        // Delayed reply(A) and reply(B) arrive while latest_gen == 3 -> still stale
+        tracker.on_loadfile_reply(1, latest_gen, Some(&json!({"playlist_entry_id": 10})), true);
+        assert!(tracker.is_stale_for_events(latest_gen));
+        assert!(!tracker.on_start_file(Some(10), latest_gen));
+
+        tracker.on_loadfile_reply(2, latest_gen, Some(&json!({"playlist_entry_id": 20})), true);
+        assert!(tracker.is_stale_for_events(latest_gen));
+
+        // reply(C) arrives with playlist_entry_id: 30 -> awaiting_start_file until start-file(30)
+        tracker.on_loadfile_reply(3, latest_gen, Some(&json!({"playlist_entry_id": 30})), true);
+        assert!(tracker.is_stale_for_events(latest_gen));
+        assert!(!tracker.accepts_end_file(Some(20), latest_gen));
+        assert!(!tracker.on_start_file(Some(20), latest_gen));
+
+        // start-file(30) arrives -> C becomes active, old entry 20 end-file still rejected
+        assert!(tracker.on_start_file(Some(30), latest_gen));
+        assert!(!tracker.is_stale_for_events(latest_gen));
+        assert!(!tracker.accepts_end_file(Some(20), latest_gen));
+        assert!(tracker.accepts_end_file(Some(30), latest_gen));
+
+        // Failed loadfile(D, gen=4) clears awaiting_start_file cleanly
+        tracker.on_loadfile_reply(4, 4, None, false);
+        assert!(!tracker.awaiting_start_file);
+        // Active generation remains C(3), not relabeled as failed D(4)
+        assert_eq!(tracker.active_ipc_load_gen, 3);
+        assert_eq!(tracker.active_playlist_entry_id, Some(30));
+    }
+
+    #[test]
+    fn ipc_load_tracker_failed_replacement_does_not_relabel_active_file() {
+        let mut tracker = MpvIpcLoadTracker::new(0);
+        // 1. Activate A with gen=1, entry=10
+        tracker.on_loadfile_reply(1, 1, Some(&json!({"playlist_entry_id": 10})), true);
+        assert!(tracker.on_start_file(Some(10), 1));
+        assert_eq!(tracker.active_ipc_load_gen, 1);
+        assert_eq!(tracker.active_playlist_entry_id, Some(10));
+
+        // 2. Submit B with gen=2 and simulate failed loadfile reply
+        tracker.on_loadfile_reply(2, 2, None, false);
+        assert!(!tracker.awaiting_start_file);
+        assert!(!tracker.is_stale_for_events(2));
+
+        // 3. A's subsequent events (time/duration/paused/end-file) must NOT be tagged as gen=2
+        assert_eq!(tracker.active_ipc_load_gen, 1);
+        assert_eq!(tracker.active_playlist_entry_id, Some(10));
+        assert!(tracker.accepts_end_file(Some(10), 2));
+
+        // 4. Subsequent valid load C(gen=3, entry=30) recovers and advances active_ipc_load_gen
+        tracker.on_loadfile_reply(3, 3, Some(&json!({"playlist_entry_id": 30})), true);
+        assert!(tracker.is_stale_for_events(3));
+        assert!(tracker.on_start_file(Some(30), 3));
+        assert!(!tracker.is_stale_for_events(3));
+        assert_eq!(tracker.active_ipc_load_gen, 3);
+        assert_eq!(tracker.active_playlist_entry_id, Some(30));
+        assert!(!tracker.accepts_end_file(Some(10), 3));
+        assert!(tracker.accepts_end_file(Some(30), 3));
+    }
+
+    #[test]
+    fn ipc_load_tracker_reconciles_start_file_before_loadfile_reply_and_reconnect() {
+        let mut tracker = MpvIpcLoadTracker::new(0);
+
+        // Old stale start-file(9) and new start-file(11) both arrive BEFORE reply for gen=1
+        assert!(!tracker.on_start_file(Some(9), 1));
+        assert!(!tracker.on_start_file(Some(11), 1));
+        assert!(tracker.is_stale_for_events(1));
+
+        // Reply arrives with playlist_entry_id: 11 -> reconciles immediately without wedging
+        tracker.on_loadfile_reply(1, 1, Some(&json!({"playlist_entry_id": 11})), true);
+        assert!(!tracker.awaiting_start_file);
+        assert!(!tracker.is_stale_for_events(1));
+        assert_eq!(tracker.active_ipc_load_gen, 1);
+        assert_eq!(tracker.active_playlist_entry_id, Some(11));
+        assert!(!tracker.accepts_end_file(Some(9), 1));
+        assert!(tracker.accepts_end_file(Some(11), 1));
+
+        // Unrelated old start-file(5) arriving before reply for gen=2 (entry 12) must not falsely activate
+        assert!(!tracker.on_start_file(Some(5), 2));
+        tracker.on_loadfile_reply(2, 2, Some(&json!({"playlist_entry_id": 12})), true);
+        assert!(tracker.awaiting_start_file);
+        assert!(tracker.is_stale_for_events(2));
+        assert!(tracker.on_start_file(Some(12), 2));
+        assert!(!tracker.is_stale_for_events(2));
+        assert_eq!(tracker.active_ipc_load_gen, 2);
+
+        // Tracker recovery after mpv restart/reconnect at gen=5
+        let reconnected = MpvIpcLoadTracker::new(5);
+        assert!(!reconnected.is_stale_for_events(5));
+        assert_eq!(reconnected.active_ipc_load_gen, 5);
+    }
+
+    #[test]
+    fn ipc_load_tracker_never_binds_ambiguous_entry_when_playlist_entry_id_missing() {
+        // Case 1: B start-file(20) buffered before B reply (no ID), then C issued & C reply also has no ID
+        let mut tracker = MpvIpcLoadTracker::new(0);
+        // B (gen=1) issued, start-file(20) arrives before reply
+        assert!(!tracker.on_start_file(Some(20), 1));
+        // C (gen=2) issued before B reply resolves
+        tracker.on_loadfile_reply(1, 2, None, true);
+        assert!(tracker.is_stale_for_events(2));
+        // C reply arrives also without playlist_entry_id -> fails closed (ambiguous_unidentified)
+        tracker.on_loadfile_reply(2, 2, None, true);
+        assert!(tracker.awaiting_start_file);
+        assert!(tracker.ambiguous_unidentified);
+        assert_ne!(tracker.active_playlist_entry_id, Some(20));
+
+        // While ambiguous without IDs on B and C replies, unidentifiable start-file(30) must NOT mark C loaded
+        assert!(!tracker.on_start_file(Some(30), 2));
+        assert!(tracker.is_stale_for_events(2));
+        assert_ne!(tracker.active_playlist_entry_id, Some(30));
+
+        // Subsequent unambiguous load D(gen=3, entry=40) recovers normally
+        tracker.on_loadfile_reply(3, 3, Some(&json!({"playlist_entry_id": 40})), true);
+        assert!(!tracker.ambiguous_unidentified);
+        assert!(tracker.on_start_file(Some(40), 3));
+        assert!(!tracker.is_stale_for_events(3));
+        assert_eq!(tracker.active_ipc_load_gen, 3);
+        assert_eq!(tracker.active_playlist_entry_id, Some(40));
+
+        // Case 2: B reply has no ID, but C reply has valid ID (30) while B's start-file(20) was buffered
+        let mut tracker2 = MpvIpcLoadTracker::new(0);
+        assert!(!tracker2.on_start_file(Some(20), 1));
+        tracker2.on_loadfile_reply(1, 2, None, true);
+        tracker2.on_loadfile_reply(2, 2, Some(&json!({"playlist_entry_id": 30})), true);
+        assert!(tracker2.awaiting_start_file);
+        assert!(!tracker2.on_start_file(Some(20), 2));
+        assert!(tracker2.on_start_file(Some(30), 2));
+        assert_eq!(tracker2.active_ipc_load_gen, 2);
+        assert_eq!(tracker2.active_playlist_entry_id, Some(30));
+
+        // Case 3: Defect A — B(20) & C issued, B's reply had 20 (or 20 was cleared on ambiguity),
+        // C's reply has no ID, then B's late start-file(20) arrives -> must be REJECTED for C
+        let mut tracker3 = MpvIpcLoadTracker::new(0);
+        tracker3.on_loadfile_reply(1, 2, Some(&json!({"playlist_entry_id": 20})), true);
+        tracker3.on_loadfile_reply(2, 2, None, true);
+        assert!(tracker3.awaiting_start_file);
+        assert!(!tracker3.on_start_file(Some(20), 2));
+        assert!(tracker3.awaiting_start_file);
+        assert!(tracker3.on_start_file(Some(30), 2));
+        assert_eq!(tracker3.active_playlist_entry_id, Some(30));
+
+        // Case 4: Defect B — single clean load C issued, C's start-file(30) arrives BEFORE
+        // C's no-ID reply -> reconciled cleanly without wedging
+        let mut tracker4 = MpvIpcLoadTracker::new(0);
+        assert!(!tracker4.on_start_file(Some(30), 1));
+        tracker4.on_loadfile_reply(1, 1, None, true);
+        assert!(!tracker4.awaiting_start_file);
+        assert!(!tracker4.is_stale_for_events(1));
+        assert_eq!(tracker4.active_ipc_load_gen, 1);
+        assert_eq!(tracker4.active_playlist_entry_id, Some(30));
+
+        // Case 5: Multiple consecutive no-ID replies -> fail closed (ambiguous_unidentified),
+        // do NOT mark C loaded on unidentifiable start-file, then recover with D(40).
+        let mut tracker5 = MpvIpcLoadTracker::new(0);
+        tracker5.on_loadfile_reply(1, 2, None, true);
+        tracker5.on_loadfile_reply(2, 2, None, true);
+        assert!(tracker5.ambiguous_unidentified);
+        assert!(tracker5.is_stale_for_events(2));
+        assert!(!tracker5.on_start_file(Some(35), 2));
+        assert!(tracker5.is_stale_for_events(2));
+        assert_ne!(tracker5.active_playlist_entry_id, Some(35));
+        // D(gen=3, entry=40) supersedes ambiguous C -> clears ambiguity, rejects late 35, accepts 40
+        tracker5.on_loadfile_reply(3, 3, Some(&json!({"playlist_entry_id": 40})), true);
+        assert!(!tracker5.ambiguous_unidentified);
+        assert!(!tracker5.on_start_file(Some(35), 3));
+        assert!(tracker5.on_start_file(Some(40), 3));
+        assert!(!tracker5.is_stale_for_events(3));
+        assert!(!tracker5.accepts_end_file(Some(35), 3));
+        assert!(tracker5.accepts_end_file(Some(40), 3));
+    }
+
+    #[test]
+    fn ipc_load_tracker_marks_pending_awaiting_start_file_superseded_on_c_replacement() {
+        // Case A: B settles at 1 == 1 with no ID (awaiting_start_file = true), then C(2 == 2) no-ID arrives,
+        // then late B start-file(20) arrives -> must fail closed (ambiguous_unidentified) and reject 20.
+        let mut t_a = MpvIpcLoadTracker::new(0);
+        t_a.on_loadfile_reply(1, 1, None, true);
+        assert!(t_a.awaiting_start_file);
+        t_a.on_loadfile_reply(2, 2, None, true);
+        assert!(t_a.ambiguous_unidentified);
+        assert!(!t_a.on_start_file(Some(20), 2));
+        assert!(t_a.is_stale_for_events(2));
+        assert_ne!(t_a.active_playlist_entry_id, Some(20));
+
+        // Case B: B settles at 1 == 1 with playlist_entry_id = 20 (start-file still pending),
+        // then C(2 == 2) no-ID arrives -> B's 20 must be recorded in superseded_entry_ids and rejected.
+        let mut t_b = MpvIpcLoadTracker::new(0);
+        t_b.on_loadfile_reply(1, 1, Some(&json!({"playlist_entry_id": 20})), true);
+        assert!(t_b.awaiting_start_file);
+        t_b.on_loadfile_reply(2, 2, None, true);
+        assert!(!t_b.on_start_file(Some(20), 2));
+        assert!(t_b.is_stale_for_events(2));
+        // C's own start-file(30) activates cleanly
+        assert!(t_b.on_start_file(Some(30), 2));
+        assert_eq!(t_b.active_ipc_load_gen, 2);
+        assert_eq!(t_b.active_playlist_entry_id, Some(30));
+
+        // Delayed B end-file(20) / start-file(20) after C(30) is active are rejected
+        assert!(!t_b.accepts_end_file(Some(20), 2));
+        assert!(!t_b.on_start_file(Some(20), 2));
+        assert!(t_b.accepts_end_file(Some(30), 2));
+    }
+
+    #[test]
+    fn accepts_end_file_rejects_missing_id_after_supersession_and_deferred_metadata_lifecycle() {
+        // 1. Single clean load with missing IDs -> accepted
+        let mut single = MpvIpcLoadTracker::new(0);
+        single.on_loadfile_reply(1, 1, None, true);
+        assert!(single.on_start_file(None, 1));
+        assert!(single.accepts_end_file(None, 1));
+
+        // 2. B(20) superseded by C(30): B end-file(None) and B end-file(20) both rejected; C(30) accepted
+        let mut t = MpvIpcLoadTracker::new(0);
+        t.on_loadfile_reply(1, 1, Some(&json!({"playlist_entry_id": 20})), true);
+        assert!(t.on_start_file(Some(20), 1));
+        t.on_loadfile_reply(2, 2, Some(&json!({"playlist_entry_id": 30})), true);
+        assert!(t.on_start_file(Some(30), 2));
+        assert!(!t.accepts_end_file(None, 2));
+        assert!(!t.accepts_end_file(Some(20), 2));
+        assert!(t.accepts_end_file(Some(30), 2));
+
+        // 3. Missing IDs on both old (B) and current (C) loads -> fails closed
+        let mut both_no_id = MpvIpcLoadTracker::new(0);
+        both_no_id.on_loadfile_reply(1, 2, None, true);
+        both_no_id.on_loadfile_reply(2, 2, None, true);
+        assert!(!both_no_id.accepts_end_file(None, 2));
+
+        // 4. DeferredLoadMetadata: stale B metadata discarded; C metadata before file-loaded deferred & flushed
+        let mut meta = DeferredLoadMetadata::default();
+        let b_tracks = vec![MpvTrack {
+            id: 1,
+            kind: "audio".into(),
+            lang: Some("jpn".into()),
+            title: None,
+            codec: None,
+            selected: true,
+            external: false,
+            is_default: true,
+            forced: false,
+            ff_index: None,
+            external_filename: None,
+        }];
+        let b_chapters = vec![MpvChapter {
+            title: Some("OP".into()),
+            time: 0.0,
+        }];
+        assert!(meta.on_tracks(b_tracks.clone(), true, true).is_none());
+        assert!(meta.on_chapters(b_chapters.clone(), true, true).is_none());
+        assert_eq!(meta.take_on_file_loaded(), (None, None));
+
+        // C metadata arriving after start-file(C) while loading_media=true is deferred until file-loaded
+        assert!(meta.on_tracks(b_tracks.clone(), false, true).is_none());
+        assert!(meta.on_chapters(b_chapters.clone(), false, true).is_none());
+        let (flushed_t, flushed_c) = meta.take_on_file_loaded();
+        assert_eq!(flushed_t.as_ref().map(|v| v.len()), Some(1));
+        assert_eq!(flushed_c.as_ref().map(|v| v.len()), Some(1));
+
+        // Deferred metadata cleared on failed load / stop_and_clear / stale supersession
+        assert!(meta.on_tracks(b_tracks, false, true).is_none());
+        meta.clear();
+        assert_eq!(meta.take_on_file_loaded(), (None, None));
+    }
+
+    #[test]
+    fn ambiguous_state_persists_across_failed_replacement_until_valid_id_recovery() {
+        let mut t = MpvIpcLoadTracker::new(0);
+        // 1. Ambiguous no-ID loads (gen=1, gen=2)
+        t.on_loadfile_reply(1, 2, None, true);
+        t.on_loadfile_reply(2, 2, None, true);
+        assert!(t.ambiguous_unidentified);
+        assert!(t.is_stale_for_events(2));
+
+        // 2. Failed replacement (gen=3) MUST NOT erase ambiguity or allow ID-less end-file
+        t.on_loadfile_reply(3, 3, None, false);
+        assert!(t.ambiguous_unidentified);
+        assert!(t.is_stale_for_events(3));
+        assert!(!t.accepts_end_file(None, 3));
+
+        // 3. Fresh reliably identified load D(gen=4, entry=40) recovers cleanly
+        t.on_loadfile_reply(4, 4, Some(&json!({"playlist_entry_id": 40})), true);
+        assert!(!t.ambiguous_unidentified);
+        assert!(t.on_start_file(Some(40), 4));
+        assert!(!t.is_stale_for_events(4));
+        assert!(t.accepts_end_file(Some(40), 4));
     }
 }

@@ -2,7 +2,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { createSerialQueue } from "./asyncGuard";
 import { isAutoSyncStage, type AutoSyncStage } from "./autoSyncSummary";
 import { isDesktop, safeInvoke } from "./bridge";
-import { nextClientSeekSeq } from "./seekCoalesce";
+import { confirmClientSeekSeq, nextClientSeekSeq } from "./seekCoalesce";
+import {
+  getCachedCleanFreezeFrame,
+  setCachedCleanFreezeFrame,
+} from "./freezeFrameLifecycle";
 
 export const enqueueMpvLifecycle = createSerialQueue();
 
@@ -155,18 +159,21 @@ export interface MpvBackdropFrame {
 }
 
 let lastCapturedBackdropFrame: MpvBackdropFrame | null = null;
-let lastCleanFreezeFrame: MpvBackdropFrame | null = null;
 
 export function getLastCapturedBackdropFrame(): MpvBackdropFrame | null {
   return lastCapturedBackdropFrame;
 }
 
+function setLastCleanFreezeFrame(next: MpvBackdropFrame | null): void {
+  setCachedCleanFreezeFrame(next);
+}
+
 export function getLastCleanFreezeFrame(): MpvBackdropFrame | null {
-  return lastCleanFreezeFrame;
+  return getCachedCleanFreezeFrame<MpvBackdropFrame>();
 }
 
 export function clearLastCleanFreezeFrame(): void {
-  lastCleanFreezeFrame = null;
+  setLastCleanFreezeFrame(null);
 }
 
 function decodePackedRgbaResponse(raw: unknown): MpvBackdropFrame | null {
@@ -240,7 +247,7 @@ export async function mpvCaptureFreezeFrame(
     height: Math.max(1, Math.round(bitmap.height * scale)),
     bitmap,
   };
-  lastCleanFreezeFrame = frame;
+  setLastCleanFreezeFrame(frame);
   return frame;
 }
 
@@ -248,28 +255,30 @@ export async function captureCleanFrozenFrame(
   maxWidth = 1280,
   maxHeight = 720,
 ): Promise<MpvBackdropFrame | null> {
-  if (!isDesktop()) return lastCleanFreezeFrame;
+  if (!isDesktop()) return getLastCleanFreezeFrame();
   try {
     const snap = await mpvCaptureFreezeFrame(maxWidth, maxHeight);
     if (snap) return snap;
   } catch {
     // Fall back only to the latest clean freeze cache (never PrintWindow chrome snapshots).
   }
-  return lastCleanFreezeFrame;
+  return getLastCleanFreezeFrame();
 }
 
 export const captureFrozenBackdropFrame = captureCleanFrozenFrame;
 
-export async function mpvLoad(path: string): Promise<void> {
+export async function mpvLoad(path: string, frontendGen?: number): Promise<number> {
   lastCapturedBackdropFrame = null;
-  lastCleanFreezeFrame = null;
-  await safeInvoke("mpv_load", { path });
+  setLastCleanFreezeFrame(null);
+  if (!isDesktop()) return 1;
+  return safeInvoke<number>("mpv_load", { path, frontendGen });
 }
 
-export async function mpvLoadStreamUrl(url: string): Promise<void> {
+export async function mpvLoadStreamUrl(url: string, frontendGen?: number): Promise<number> {
   lastCapturedBackdropFrame = null;
-  lastCleanFreezeFrame = null;
-  await safeInvoke("mpv_load_stream_url", { url });
+  setLastCleanFreezeFrame(null);
+  if (!isDesktop()) return 1;
+  return safeInvoke<number>("mpv_load_stream_url", { url, frontendGen });
 }
 
 export function deriveStreamDisplayName(rawUrl: string): string {
@@ -293,18 +302,19 @@ export interface MpvSeekOptions {
 }
 
 export async function mpvSeek(seconds: number, options?: MpvSeekOptions): Promise<void> {
-  lastCleanFreezeFrame = null;
+  setLastCleanFreezeFrame(null);
   const clientSeekSeq = options?.clientSeekSeq ?? nextClientSeekSeq();
   await safeInvoke("mpv_seek", {
     seconds,
     preview: options?.preview ?? false,
     clientSeekSeq,
   });
+  confirmClientSeekSeq(clientSeekSeq);
 }
 
 export async function mpvStop(): Promise<void> {
   lastCapturedBackdropFrame = null;
-  lastCleanFreezeFrame = null;
+  setLastCleanFreezeFrame(null);
   await safeInvoke("mpv_stop");
 }
 
@@ -648,11 +658,16 @@ function noopUnlisten(): UnlistenFn {
 }
 
 export async function onMpvTime(
-  cb: (position: number, clientSeekSeq?: number) => void,
+  cb: (position: number, clientSeekSeq?: number, loadGen?: number, frontendGen?: number) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ position: number; clientSeekSeq?: number }>("mpv://time", (e) =>
-    cb(e.payload.position, e.payload.clientSeekSeq),
+  return listen<{
+    position: number;
+    clientSeekSeq?: number;
+    loadGen?: number;
+    frontendGen?: number;
+  }>("mpv://time", (e) =>
+    cb(e.payload.position, e.payload.clientSeekSeq, e.payload.loadGen, e.payload.frontendGen),
   );
 }
 
@@ -661,36 +676,83 @@ export async function onMpvSeekSettled(cb: () => void): Promise<UnlistenFn> {
   return listen("mpv://seek-settled", () => cb());
 }
 
-export async function onMpvDuration(cb: (duration: number) => void): Promise<UnlistenFn> {
+export async function onMpvDuration(
+  cb: (duration: number, loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ duration: number }>("mpv://duration", (e) => cb(e.payload.duration));
+  return listen<{ duration: number; loadGen?: number; frontendGen?: number }>(
+    "mpv://duration",
+    (e) => cb(e.payload.duration, e.payload.loadGen, e.payload.frontendGen),
+  );
 }
 
-export async function onMpvPaused(cb: (paused: boolean) => void): Promise<UnlistenFn> {
+export async function onMpvPaused(
+  cb: (paused: boolean, loadGen?: number, frontendGen?: number, source?: string) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ paused: boolean }>("mpv://paused", (e) => cb(e.payload.paused));
+  return listen<{
+    paused: boolean;
+    loadGen?: number;
+    frontendGen?: number;
+    source?: string;
+  }>("mpv://paused", (e) =>
+    cb(e.payload.paused, e.payload.loadGen, e.payload.frontendGen, e.payload.source),
+  );
 }
 
-export async function onMpvFileLoaded(cb: () => void): Promise<UnlistenFn> {
+export async function onMpvFileLoaded(
+  cb: (loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen("mpv://file-loaded", () => cb());
+  return listen<{ loadGen?: number; frontendGen?: number } | null>("mpv://file-loaded", (e) =>
+    cb(e.payload?.loadGen, e.payload?.frontendGen),
+  );
 }
 
 export async function onMpvEnded(
-  cb: (payload: { reason: string; error?: string | null }) => void,
+  cb: (payload: {
+    reason: string;
+    error?: string | null;
+    loadGen?: number;
+    frontendGen?: number;
+  }) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ reason: string; error?: string | null }>("mpv://ended", (e) => cb(e.payload));
+  return listen<{
+    reason: string;
+    error?: string | null;
+    loadGen?: number;
+    frontendGen?: number;
+  }>("mpv://ended", (e) => cb(e.payload));
 }
 
-export async function onMpvTracks(cb: (tracks: MpvTrack[]) => void): Promise<UnlistenFn> {
+export async function onMpvTracks(
+  cb: (tracks: MpvTrack[], loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<RawMpvTrack[]>("mpv://tracks", (e) => cb(normalizeMpvTracks(e.payload)));
+  return listen<{ tracks?: RawMpvTrack[]; loadGen?: number; frontendGen?: number } | RawMpvTrack[]>(
+    "mpv://tracks",
+    (e) => {
+      if (Array.isArray(e.payload)) {
+        cb(normalizeMpvTracks(e.payload), undefined, undefined);
+      } else {
+        cb(
+          normalizeMpvTracks(e.payload?.tracks ?? []),
+          e.payload?.loadGen,
+          e.payload?.frontendGen,
+        );
+      }
+    },
+  );
 }
 
-export async function onMpvError(cb: (message: string) => void): Promise<UnlistenFn> {
+export async function onMpvError(
+  cb: (message: string, loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ message: string }>("mpv://error", (e) => cb(e.payload.message));
+  return listen<{ message: string; loadGen?: number; frontendGen?: number }>("mpv://error", (e) =>
+    cb(e.payload.message, e.payload.loadGen, e.payload.frontendGen),
+  );
 }
 
 export async function onMpvSurfaceState(cb: (state: MpvSurfaceState) => void): Promise<UnlistenFn> {
@@ -796,20 +858,32 @@ export async function introCancelDetect(): Promise<void> {
 }
 
 export async function onMpvChapters(
-  cb: (chapters: MpvChapter[]) => void
+  cb: (chapters: MpvChapter[], loadGen?: number, frontendGen?: number) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<MpvChapter[]>("mpv://chapters", (e) => {
-    const raw = Array.isArray(e.payload) ? e.payload : [];
-    cb(
-      raw.filter(
-        (c): c is MpvChapter =>
-          typeof c === "object" &&
-          c !== null &&
-          typeof c.time === "number" &&
-          Number.isFinite(c.time) &&
-          c.time >= 0
-      )
-    );
-  });
+  return listen<{ chapters?: MpvChapter[]; loadGen?: number; frontendGen?: number } | MpvChapter[]>(
+    "mpv://chapters",
+    (e) => {
+      const payload = e.payload;
+      const raw = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.chapters)
+          ? payload.chapters
+          : [];
+      const loadGen = Array.isArray(payload) ? undefined : payload?.loadGen;
+      const frontendGen = Array.isArray(payload) ? undefined : payload?.frontendGen;
+      cb(
+        raw.filter(
+          (c): c is MpvChapter =>
+            typeof c === "object" &&
+            c !== null &&
+            typeof c.time === "number" &&
+            Number.isFinite(c.time) &&
+            c.time >= 0,
+        ),
+        loadGen,
+        frontendGen,
+      );
+    },
+  );
 }

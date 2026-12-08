@@ -1110,7 +1110,7 @@ export const TransportBar = memo(function TransportBar({
         title={loaded ? "Toggle Ready status (R)" : "Load a local video first"}
         className={`ep-bar-icon-btn ${
           barLayout.showTextLabels ? "h-7.5 w-auto pl-[7.5px] pr-2.5" : iconBtnSize
-        } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:pointer-events-none ${
+        } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
           !loaded
             ? "text-secondary hover:text-white"
             : localReady
@@ -1584,7 +1584,7 @@ export const TransportBar = memo(function TransportBar({
           }
           className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${skipEpSize} ${
             isMini ? "" : "mr-0.5"
-          } rounded-full flex items-center justify-center text-white/62 hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer`}
+          } rounded-full flex items-center justify-center text-white/62 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer`}
         >
           <PlayerSkipEpisodeIcon direction="prev" size={isMini ? 16 : 18} />
         </button>
@@ -1609,7 +1609,7 @@ export const TransportBar = memo(function TransportBar({
         onClick={() => handleSeekRelative(-10)}
         aria-label="Seek back 10 seconds"
         title="Seek -10s (J)"
-        className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer`}
+        className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer`}
       >
         <PlayerSeekIcon direction="back" size={isMini ? 21 : 24} />
       </button>
@@ -1662,7 +1662,7 @@ export const TransportBar = memo(function TransportBar({
         onClick={() => handleSeekRelative(10)}
         aria-label="Seek forward 10 seconds"
         title="Seek +10s (L)"
-        className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer`}
+        className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer`}
       >
         <PlayerSeekIcon direction="forward" size={isMini ? 21 : 24} />
       </button>
@@ -1693,7 +1693,7 @@ export const TransportBar = memo(function TransportBar({
           }
           className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${skipEpSize} ${
             isMini ? "" : "ml-0.5"
-          } rounded-full flex items-center justify-center text-white/62 hover:text-white disabled:opacity-30 disabled:pointer-events-none cursor-pointer`}
+          } rounded-full flex items-center justify-center text-white/62 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer`}
         >
           <PlayerSkipEpisodeIcon direction="next" size={isMini ? 16 : 18} />
         </button>
@@ -1958,7 +1958,11 @@ export const TransportBar = memo(function TransportBar({
           >
             <div
               ref={leftCellRef}
-              className={`flex items-center min-w-0 max-w-full overflow-x-clip overflow-y-visible justify-self-start ${
+              className={`flex items-center min-w-0 max-w-full ${
+                barLayout.volumeSliderWidth === "none"
+                  ? "overflow-visible"
+                  : "overflow-x-clip overflow-y-visible"
+              } justify-self-start ${
                 isCompactGap ? "gap-0.5" : "gap-1.5"
               }`}
             >

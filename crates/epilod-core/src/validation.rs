@@ -45,6 +45,26 @@ pub fn has_unsafe_unicode(s: &str) -> bool {
     })
 }
 
+/// Allows ZWNJ (`U+200C`) and ZWJ (`U+200D`) used in legitimate Persian/Arabic/emoji filenames
+/// while rejecting control characters, bidi overrides/isolates, and zero-width spoofing chars.
+fn has_unsafe_local_path_unicode(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{200B}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
 pub fn strip_unsafe_unicode(s: &str) -> String {
     s.chars()
         .filter(|c| {
@@ -190,12 +210,20 @@ pub fn validate_local_path_syntax(raw: &str) -> Result<String, ValidationError> 
     validate_local_path_syntax_with_options(raw, LocalPathOptions::default())
 }
 
+fn is_valid_unc_share(rest: &str) -> bool {
+    let mut parts = rest.split(['\\', '/']).filter(|s| !s.is_empty());
+    if let (Some(srv), Some(shr), Some(_)) = (parts.next(), parts.next(), parts.next()) {
+        return srv != "." && srv != "?" && !shr.contains(':');
+    }
+    false
+}
+
 pub fn validate_local_path_syntax_with_options(
     raw: &str,
     opts: LocalPathOptions,
 ) -> Result<String, ValidationError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 4096 || has_unsafe_unicode(trimmed) {
+    if trimmed.is_empty() || trimmed.len() > 4096 || has_unsafe_local_path_unicode(trimmed) {
         return Err(ValidationError::UnsafeLocalPath);
     }
 
@@ -218,8 +246,11 @@ pub fn validate_local_path_syntax_with_options(
 
     // Handle extended-length paths (`\\?\...`)
     if let Some(after_prefix) = trimmed.strip_prefix(r"\\?\") {
-        // Explicitly reject \\?\UNC\...
+        // Extended-length UNC (`\\?\UNC\server\share\file`) follows `allow_network_shares`
         if after_prefix.len() >= 4 && after_prefix[..4].eq_ignore_ascii_case("UNC\\") {
+            if opts.allow_network_shares && is_valid_unc_share(&after_prefix[4..]) {
+                return Ok(trimmed.to_string());
+            }
             return Err(ValidationError::UnsafeLocalPath);
         }
         let bytes = after_prefix.as_bytes();
@@ -239,14 +270,8 @@ pub fn validate_local_path_syntax_with_options(
             return Err(ValidationError::UnsafeLocalPath);
         }
         let rest = trimmed.trim_start_matches(['\\', '/']);
-        let mut parts = rest.split(['\\', '/']).filter(|s| !s.is_empty());
-        let server = parts.next();
-        let share = parts.next();
-        let item = parts.next();
-        if let (Some(srv), Some(shr), Some(_)) = (server, share, item) {
-            if srv != "." && srv != "?" && !shr.contains(':') {
-                return Ok(trimmed.to_string());
-            }
+        if is_valid_unc_share(rest) {
+            return Ok(trimmed.to_string());
         }
         return Err(ValidationError::UnsafeLocalPath);
     }
@@ -434,10 +459,29 @@ mod tests {
             validate_local_path_syntax_with_options(r"\\nas\media\movie.mkv", opts).unwrap(),
             r"\\nas\media\movie.mkv"
         );
+        assert_eq!(
+            validate_local_path_syntax_with_options(r"\\?\UNC\nas\media\movie.mkv", opts).unwrap(),
+            r"\\?\UNC\nas\media\movie.mkv"
+        );
+        assert!(validate_local_path_syntax_with_options(r"\\?\UNC\nas\onlyshare", opts).is_err());
+        assert!(
+            validate_local_path_syntax_with_options(r"\\?\UNC\.\share\file.mkv", opts).is_err()
+        );
         // Device paths and internet schemes remain blocked even when NAS shares are enabled
         assert!(validate_local_path_syntax_with_options(r"\\.\pipe\mpv", opts).is_err());
         assert!(validate_local_path_syntax_with_options("https://nas/movie.mkv", opts).is_err());
         assert!(validate_local_path_syntax_with_options(r"\\nas\onlyshare", opts).is_err());
+    }
+
+    #[test]
+    fn test_validate_local_path_allows_zwnj_zwj_and_rejects_bidi_controls() {
+        // Legitimate Persian/Arabic ZWNJ and emoji ZWJ filenames
+        assert!(validate_local_path_syntax("C:\\Videos\\فیلم\u{200C}جدید.mkv").is_ok());
+        assert!(validate_local_path_syntax("C:\\Videos\\👨\u{200D}👩\u{200D}👧.mkv").is_ok());
+        // Bidi overrides & isolates remain blocked
+        assert!(validate_local_path_syntax("C:\\Videos\\\u{202E}evil.mkv").is_err());
+        assert!(validate_local_path_syntax("C:\\Videos\\\u{2066}evil\u{2069}.mkv").is_err());
+        assert!(validate_local_path_syntax("C:\\Videos\\\u{200E}lrm.mkv").is_err());
     }
 
     #[test]

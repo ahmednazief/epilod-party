@@ -884,6 +884,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               </span>
                             )}
 
+                            {meta.peerVoiceBlocked && (
+                              <span
+                                title={
+                                  meta.voiceEntry?.transport === "unavailable"
+                                    ? "Reconnecting voice route"
+                                    : "Voice route blocked (no direct/relay path)"
+                                }
+                                className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-warn/15 text-warn text-[9.5px] font-medium pointer-events-none"
+                              >
+                                {meta.voiceEntry?.transport === "unavailable"
+                                  ? "Reconnecting"
+                                  : "Blocked"}
+                              </span>
+                            )}
+
                             {isTileMuted && (
                               <span
                                 title={meta.voiceEntry?.deafened ? "Deafened" : "Muted"}
@@ -984,7 +999,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               ? "Mic muted"
                               : "Mic live"
                           : "Check audio device"
-                        : meta.peerLocallyMuted
+                        : meta.peerVoiceBlocked
+                          ? meta.voiceEntry?.transport === "unavailable"
+                            ? "Reconnecting · no route"
+                            : "Audio blocked · no route"
+                          : meta.peerLocallyMuted
                           ? "Muted by you"
                           : meta.voiceEntry?.deafened
                             ? "Deafened"

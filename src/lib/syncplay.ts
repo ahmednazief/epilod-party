@@ -198,15 +198,16 @@ export interface ChatImageDataEventPayload {
 }
 
 export type SyncStatusPayload =
-  | { state: "disconnected" }
-  | { state: "connecting"; endpoint: string; attempt: number }
-  | { state: "connected"; endpoint: string; tls: boolean; username: string }
+  | { state: "disconnected"; sessionGen?: number }
+  | { state: "connecting"; endpoint: string; attempt: number; sessionGen?: number }
+  | { state: "connected"; endpoint: string; tls: boolean; username: string; sessionGen?: number }
   | {
       state: "reconnecting";
       endpoint: string;
       attempt: number;
       retryInSecs: number;
       suggestBackup: boolean;
+      sessionGen?: number;
     }
   | {
       state: "error";
@@ -214,6 +215,7 @@ export type SyncStatusPayload =
       message: string;
       suggestBackup: boolean;
       circuitOpen: boolean;
+      sessionGen?: number;
     };
 
 export const enqueueSyncLifecycle = createSerialQueue();
@@ -228,8 +230,8 @@ export interface SyncConnectParams {
   claimEmpty?: boolean;
 }
 
-export async function syncConnect(params: SyncConnectParams): Promise<void> {
-  await safeInvoke("sync_connect", {
+export async function syncConnect(params: SyncConnectParams): Promise<number> {
+  return safeInvoke<number>("sync_connect", {
     endpoint: params.endpoint,
     username: params.username,
     roomCode: params.roomCode,
@@ -248,8 +250,8 @@ export async function syncPrewarm(endpoint: string, roomCode?: string): Promise<
   }
 }
 
-export async function syncReconnect(): Promise<void> {
-  await safeInvoke("sync_reconnect");
+export async function syncReconnect(): Promise<number> {
+  return safeInvoke<number>("sync_reconnect");
 }
 
 export async function syncForceResync(): Promise<void> {
@@ -465,10 +467,12 @@ export async function onSyncStatus(cb: (status: SyncStatusPayload) => void): Pro
 }
 
 export async function onSyncRoomRerolled(
-  cb: (payload: { roomCode: string }) => void,
+  cb: (payload: { roomCode: string; sessionGen?: number }) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ roomCode: string }>("sync://room-rerolled", (e) => cb(e.payload));
+  return listen<{ roomCode: string; sessionGen?: number }>("sync://room-rerolled", (e) =>
+    cb(e.payload),
+  );
 }
 
 export async function onSyncParticipants(cb: (list: Participant[]) => void): Promise<UnlistenFn> {

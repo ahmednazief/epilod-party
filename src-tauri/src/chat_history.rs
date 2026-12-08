@@ -43,10 +43,7 @@ pub fn room_hash_for_id(room_id: &str) -> String {
 }
 
 pub fn is_valid_room_hash(hash: &str) -> bool {
-    hash.len() == 16
-        && hash
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -180,8 +177,8 @@ fn load_index_map(root: &Path) -> HashMap<String, ChatRoomIndexEntry> {
 
 fn save_index_map(root: &Path, map: &HashMap<String, ChatRoomIndexEntry>) -> Result<(), String> {
     let path = index_path_in(root);
-    let json = serde_json::to_string(map)
-        .map_err(|e| format!("Failed serializing chat index: {e}"))?;
+    let json =
+        serde_json::to_string(map).map_err(|e| format!("Failed serializing chat index: {e}"))?;
     crate::storage::write_atomic(&path, json.as_bytes())
 }
 
@@ -295,7 +292,10 @@ fn replay_room_file(path: &Path) -> Result<ReplayOutcome, String> {
                     if let Some(Some(msg)) = slots.get_mut(idx) {
                         let list = msg.reactions.entry(emoji.clone()).or_default();
                         if added {
-                            if !list.iter().any(|u| u.trim().to_ascii_lowercase() == user_lower) {
+                            if !list
+                                .iter()
+                                .any(|u| u.trim().to_ascii_lowercase() == user_lower)
+                            {
                                 list.push(clean_user.to_string());
                             }
                         } else {
@@ -396,8 +396,8 @@ pub fn append_event_in(
         }
     }
 
-    let serialized = serde_json::to_string(&event)
-        .map_err(|e| format!("Failed serializing chat event: {e}"))?;
+    let serialized =
+        serde_json::to_string(&event).map_err(|e| format!("Failed serializing chat event: {e}"))?;
     if serialized.contains('\n') || serialized.contains('\r') {
         return Err("Serialized chat event must be single-line".to_string());
     }
@@ -408,8 +408,7 @@ pub fn append_event_in(
             .append(true)
             .open(&jsonl_path)
             .map_err(|e| format!("Failed opening chat file for append: {e}"))?;
-        writeln!(file, "{serialized}")
-            .map_err(|e| format!("Failed writing chat event: {e}"))?;
+        writeln!(file, "{serialized}").map_err(|e| format!("Failed writing chat event: {e}"))?;
     }
 
     let event_ts = match &event {
@@ -526,8 +525,7 @@ pub fn list_rooms_in(root: &Path) -> Result<Vec<ChatRoomStorageDto>, String> {
     }
 
     let index = load_index_map(root);
-    let entries = fs::read_dir(&dir)
-        .map_err(|e| format!("Failed reading chats directory: {e}"))?;
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed reading chats directory: {e}"))?;
 
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -605,8 +603,7 @@ pub fn delete_room_in(root: &Path, room_hash: &str) -> Result<u64, String> {
     let mut freed = 0u64;
     if path.is_file() {
         freed = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed deleting room chat history: {e}"))?;
+        fs::remove_file(&path).map_err(|e| format!("Failed deleting room chat history: {e}"))?;
     }
 
     let mut index = load_index_map(root);
@@ -657,8 +654,7 @@ pub fn clear_all_in(root: &Path) -> Result<u64, String> {
     }
 
     let mut freed = 0u64;
-    let entries = fs::read_dir(&dir)
-        .map_err(|e| format!("Failed listing chats directory: {e}"))?;
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed listing chats directory: {e}"))?;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -798,8 +794,18 @@ mod tests {
     fn edit_delete_and_reactions_replay_cleanly() {
         let root = temp_test_dir("replay");
         let rid = "wss://sync.epilod.app::654321::0";
-        append_event_in(&root, meta(rid, "654321", None), msg_event("m1", "First", 100, "Me")).unwrap();
-        append_event_in(&root, meta(rid, "654321", None), msg_event("m2", "Second", 200, "Ali")).unwrap();
+        append_event_in(
+            &root,
+            meta(rid, "654321", None),
+            msg_event("m1", "First", 100, "Me"),
+        )
+        .unwrap();
+        append_event_in(
+            &root,
+            meta(rid, "654321", None),
+            msg_event("m2", "Second", 200, "Ali"),
+        )
+        .unwrap();
         append_event_in(
             &root,
             meta(rid, "654321", None),
@@ -861,14 +867,24 @@ mod tests {
     fn skips_corrupted_jsonl_lines() {
         let root = temp_test_dir("corrupt");
         let rid = "wss://sync.epilod.app::777777::0";
-        append_event_in(&root, meta(rid, "777777", None), msg_event("m1", "Good 1", 100, "Me")).unwrap();
+        append_event_in(
+            &root,
+            meta(rid, "777777", None),
+            msg_event("m1", "Good 1", 100, "Me"),
+        )
+        .unwrap();
         let path = chats_dir_in(&root).join(format!("{}.jsonl", room_hash_for_id(rid)));
         {
             let mut file = OpenOptions::new().append(true).open(&path).unwrap();
             writeln!(file, "{{broken truncated json").unwrap();
             writeln!(file).unwrap();
         }
-        append_event_in(&root, meta(rid, "777777", None), msg_event("m2", "Good 2", 200, "Ali")).unwrap();
+        append_event_in(
+            &root,
+            meta(rid, "777777", None),
+            msg_event("m2", "Good 2", 200, "Ali"),
+        )
+        .unwrap();
 
         let page = load_page_in(&root, rid, None, 80).unwrap();
         assert_eq!(page.messages.len(), 2);
@@ -893,18 +909,32 @@ mod tests {
         let root = temp_test_dir("list_delete");
         let small_rid = "wss://sync.epilod.app::111111::0";
         let big_rid = "wss://sync.epilod.app::222222::0";
-        append_event_in(&root, meta(small_rid, "111111", Some("Small")), msg_event("m1", "hi", 100, "Me")).unwrap();
+        append_event_in(
+            &root,
+            meta(small_rid, "111111", Some("Small")),
+            msg_event("m1", "hi", 100, "Me"),
+        )
+        .unwrap();
         for i in 0..8 {
             append_event_in(
                 &root,
                 meta(big_rid, "222222", Some("Big")),
-                msg_event(&format!("b{i}"), "A much longer message payload for sorting", 100 + i, "Me"),
+                msg_event(
+                    &format!("b{i}"),
+                    "A much longer message payload for sorting",
+                    100 + i,
+                    "Me",
+                ),
             )
             .unwrap();
         }
         // Add an orphan jsonl to ensure orphan listing works too
         let orphan_hash = "deadbeef00112233";
-        fs::write(chats_dir_in(&root).join(format!("{orphan_hash}.jsonl")), b"{}\n").unwrap();
+        fs::write(
+            chats_dir_in(&root).join(format!("{orphan_hash}.jsonl")),
+            b"{}\n",
+        )
+        .unwrap();
 
         let rooms = list_rooms_in(&root).unwrap();
         assert_eq!(rooms.len(), 3);
@@ -915,10 +945,7 @@ mod tests {
 
         let (total_bytes, room_count) = compute_chat_history_bytes_in(&root);
         assert_eq!(room_count, 3);
-        assert_eq!(
-            total_bytes,
-            rooms.iter().map(|r| r.size_bytes).sum::<u64>()
-        );
+        assert_eq!(total_bytes, rooms.iter().map(|r| r.size_bytes).sum::<u64>());
 
         let freed = delete_room_in(&root, &rooms[0].room_hash).unwrap();
         assert!(freed > 0);

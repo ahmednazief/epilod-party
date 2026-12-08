@@ -1,6 +1,7 @@
 param(
     [switch]$SkipMpvFetch,
-    [switch]$SkipFrontendBuild
+    [switch]$SkipFrontendBuild,
+    [switch]$AllowUnsignedUpdates
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,8 +62,11 @@ try {
     Write-Host "==> Compiling release Epilod Party binary (frontend embedded via custom-protocol)..."
     if (-not [string]::IsNullOrWhiteSpace($env:EPILOD_UPDATE_PUBKEY)) {
         cargo build --release -p epilod-party --features custom-protocol --features require-signed-updates
-    } else {
+    } elseif ($AllowUnsignedUpdates) {
+        Write-Warning "EPILOD_UPDATE_PUBKEY is unset; building WITHOUT require-signed-updates (-AllowUnsignedUpdates)."
         cargo build --release -p epilod-party --features custom-protocol
+    } else {
+        throw "EPILOD_UPDATE_PUBKEY is required for release builds to enforce signed updates (pass -AllowUnsignedUpdates only for local unsigned dev builds)."
     }
     if ($LASTEXITCODE -ne 0) { throw "cargo build epilod-party failed" }
 

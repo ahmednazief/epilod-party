@@ -19,6 +19,7 @@ interface GlassHoverTipProps {
   showDot?: boolean;
   labelClassName?: string;
   placement?: "top" | "bottom";
+  allowFlip?: boolean;
   delayMs?: number;
   disabled?: boolean;
   className?: string;
@@ -54,6 +55,7 @@ export function GlassHoverTip({
   showDot = true,
   labelClassName = "text-white/95",
   placement = "top",
+  allowFlip = true,
   delayMs = 115,
   disabled = false,
   className = "inline-flex items-center",
@@ -105,8 +107,9 @@ export function GlassHoverTip({
       if (!el) return;
       const r = el.getBoundingClientRect();
       const vh = window.innerHeight || 720;
-      const resolvedPlacement =
-        placement === "top"
+      const resolvedPlacement = !allowFlip
+        ? placement
+        : placement === "top"
           ? r.top < 54 && vh - r.bottom > r.top
             ? "bottom"
             : "top"
@@ -130,7 +133,7 @@ export function GlassHoverTip({
       window.removeEventListener("scroll", update, true);
       window.removeEventListener("resize", update);
     };
-  }, [open, placement]);
+  }, [open, placement, allowFlip]);
 
   const payload = usePresencePayload(open && !disabled && coords ? coords : null, 165);
 

@@ -68,17 +68,83 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
   });
 }
 
-// Per-IP edge rate limit (Workers Rate Limiting binding). Fails open if the binding is
-// unavailable so a limiter outage can never take rooms down.
+// Per-IP edge rate limit (Workers Rate Limiting binding) with bounded in-isolate fallback
+// if the binding is unavailable or errors, preventing silent unlimited fail-open.
+const FALLBACK_RL_CFG = {
+  ws: { max: 120, windowMs: 60_000 },
+  peek: { max: 60, windowMs: 60_000 },
+};
+const FALLBACK_RL_MAP = new Map();
+const MAX_FALLBACK_RL_KEYS = 2048;
+let lastRlErrorLogAt = 0;
+
+function checkFallbackRateLimit(key, kind, nowMs = Date.now()) {
+  const cfg = FALLBACK_RL_CFG[kind] || FALLBACK_RL_CFG.peek;
+  if (FALLBACK_RL_MAP.size >= MAX_FALLBACK_RL_KEYS) {
+    for (const [k, entry] of FALLBACK_RL_MAP) {
+      if (nowMs - entry.windowStart >= cfg.windowMs) {
+        FALLBACK_RL_MAP.delete(k);
+      }
+      if (FALLBACK_RL_MAP.size < MAX_FALLBACK_RL_KEYS) break;
+    }
+    if (FALLBACK_RL_MAP.size >= MAX_FALLBACK_RL_KEYS) {
+      const oldest = FALLBACK_RL_MAP.keys().next().value;
+      if (oldest) FALLBACK_RL_MAP.delete(oldest);
+    }
+  }
+  const mapKey = `${kind}:${key}`;
+  let entry = FALLBACK_RL_MAP.get(mapKey);
+  if (!entry || nowMs - entry.windowStart >= cfg.windowMs) {
+    entry = { windowStart: nowMs, count: 0 };
+    FALLBACK_RL_MAP.set(mapKey, entry);
+  }
+  if (entry.count >= cfg.max) {
+    return true;
+  }
+  entry.count += 1;
+  return false;
+}
+
+function isAllowedWsOrigin(request) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true; // Native desktop / non-browser clients send no Origin header
+  const low = origin.trim().toLowerCase();
+  return (
+    low === "tauri://localhost" ||
+    low === "https://tauri.localhost" ||
+    low === "http://tauri.localhost" ||
+    low === "http://localhost:1420" ||
+    low === "http://127.0.0.1:1420"
+  );
+}
+
 async function isRateLimited(request, env, kind) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const ipKey = await hashClientIp(ip);
   const limiter = kind === "ws" && env.RL_WS ? env.RL_WS : env.RL;
-  if (!limiter) return false;
+  if (!limiter) {
+    return checkFallbackRateLimit(ipKey, kind);
+  }
   try {
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     const { success } = await limiter.limit({ key: kind + ":" + ip });
     return !success;
-  } catch {
-    return false;
+  } catch (err) {
+    const nowMs = Date.now();
+    if (nowMs - lastRlErrorLogAt >= 30_000) {
+      lastRlErrorLogAt = nowMs;
+      try {
+        console.log(
+          JSON.stringify({
+            level: "warn",
+            event: "rate_limiter.fallback",
+            kind,
+            error: String(err?.name || "Error"),
+            ts: nowMs,
+          }),
+        );
+      } catch {}
+    }
+    return checkFallbackRateLimit(ipKey, kind, nowMs);
   }
 }
 
@@ -194,6 +260,9 @@ export default {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return jsonResponse({ ok: false, error: "WebSocket upgrade required" }, 426);
       }
+      if (!isAllowedWsOrigin(request)) {
+        return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
+      }
       if (url.searchParams.get("v") !== "1") {
         return jsonResponse({ ok: false, error: "Unsupported protocol version" }, 400);
       }
@@ -211,6 +280,9 @@ export default {
     if (url.pathname === "/ws" || url.pathname === "/watch") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return jsonResponse({ ok: false, error: "WebSocket upgrade required" }, 426);
+      }
+      if (!isAllowedWsOrigin(request)) {
+        return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
       }
       const version = url.searchParams.get("v");
       if (version !== "1") {

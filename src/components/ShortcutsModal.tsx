@@ -1,7 +1,8 @@
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { AppCloseIcon } from "./ui/AppIcons";
 import { PLAYER_SHORTCUTS, SHORTCUT_CATEGORIES } from "../lib/shortcuts";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 
 const MODIFIER_KEYS = new Set(["Shift", "Ctrl", "Control", "Alt", "Meta", "Cmd"]);
 
@@ -12,6 +13,8 @@ interface ShortcutsModalProps {
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   const { mounted, exiting } = useAnimatedPresence(open, 200);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open && !exiting, sheetRef);
 
   useEffect(() => {
     if (!open || exiting) return;
@@ -45,9 +48,11 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         } fixed inset-0`}
       />
       <div
+        ref={sheetRef}
+        tabIndex={-1}
         className={`ep-glass-sheet ${
           exiting ? "anim-modal-out" : "anim-modal-in"
-        } relative z-10 w-full max-w-3xl rounded-[26px] overflow-hidden`}
+        } relative z-10 w-full max-w-3xl rounded-[26px] overflow-hidden focus:outline-none`}
       >
         <div className="flex items-center justify-between px-6 py-4">
           <h2 className="text-sm font-semibold tracking-tight text-white">

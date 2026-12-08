@@ -98,7 +98,15 @@ export function isParticipantSpeaking(
     return isLocalVoiceSpeaking(v);
   }
   const entry = v.roster.find((r) => r.username.trim().toLowerCase() === key);
-  if (!entry?.inVoice || entry.muted || entry.deafened) return false;
+  if (
+    !entry?.inVoice ||
+    entry.muted ||
+    entry.deafened ||
+    entry.transport === "blocked" ||
+    entry.transport === "unavailable"
+  ) {
+    return false;
+  }
   if (v.peerOverrides[key]?.muted) return false;
   return v.speakingPeers.some((s) => s.trim().toLowerCase() === key);
 }
@@ -118,7 +126,16 @@ export function getActiveVoiceSpeakerNames(
     if (!key || key === selfKey) continue;
     if (v.peerOverrides[key]?.muted) continue;
     const entry = v.roster.find((r) => r.username.trim().toLowerCase() === key);
-    if (entry && (!entry.inVoice || entry.muted || entry.deafened)) continue;
+    if (
+      entry &&
+      (!entry.inVoice ||
+        entry.muted ||
+        entry.deafened ||
+        entry.transport === "blocked" ||
+        entry.transport === "unavailable")
+    ) {
+      continue;
+    }
     names.push(peerName);
   }
   return names;

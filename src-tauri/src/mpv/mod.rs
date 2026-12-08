@@ -5,7 +5,8 @@ pub mod ipc;
 pub mod process;
 
 use epilod_core::mpv_ipc::{
-    screenshot_to_file_cmd, seek_absolute_cmd, seek_keyframes_cmd, PendingSeekTracker,
+    screenshot_to_file_cmd, seek_absolute_cmd, seek_keyframes_cmd, set_pause_cmd,
+    PendingSeekTracker,
 };
 use epilod_core::syncplay::PlayerSnapshot;
 use hwnd::{
@@ -25,6 +26,19 @@ use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 static MPV_PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncLoadIdentity {
+    pub load_gen: u64,
+    pub frontend_gen: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncPauseApplyResult {
+    StaleRejected,
+    Deferred,
+    Sent,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +68,55 @@ pub struct DeferredLoadState {
 
 type VolumeReassertCallback = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
+fn should_recycle_runtime(
+    exited: bool,
+    window_alive: bool,
+    tx_closed: bool,
+    same_parent: bool,
+) -> bool {
+    exited || !window_alive || tx_closed || !same_parent
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reset_session_transient_fields(
+    loading_media: &AtomicBool,
+    deferred_load: &Mutex<DeferredLoadState>,
+    has_media: &AtomicBool,
+    buffering: &AtomicBool,
+    vo_nudge_pending: &AtomicBool,
+    vo_nudge_in_flight: &AtomicBool,
+    last_seek_at: &Mutex<Option<Instant>>,
+    pending_seek: &Mutex<PendingSeekTracker>,
+    pending_replies: &ipc::PendingReplyMap,
+    pending_load_acks: &Mutex<std::collections::VecDeque<(u64, u64)>>,
+    load_gen: &AtomicU64,
+    bump_load_gen: bool,
+) {
+    {
+        let mut def = deferred_load.lock().unwrap_or_else(|e| e.into_inner());
+        *def = DeferredLoadState::default();
+        loading_media.store(false, Ordering::SeqCst);
+    }
+    has_media.store(false, Ordering::SeqCst);
+    buffering.store(false, Ordering::Release);
+    vo_nudge_pending.store(false, Ordering::SeqCst);
+    vo_nudge_in_flight.store(false, Ordering::SeqCst);
+    *last_seek_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    pending_seek
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    pending_replies
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let mut acks = pending_load_acks.lock().unwrap_or_else(|e| e.into_inner());
+    acks.clear();
+    if bump_load_gen {
+        load_gen.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 pub struct MpvController {
     runtime: Arc<Mutex<Option<MpvRuntime>>>,
     snapshot: Arc<Mutex<PlayerSnapshot>>,
@@ -64,8 +127,12 @@ pub struct MpvController {
     client_seek_seq: Arc<AtomicU64>,
     pending_resize: Arc<PendingResize>,
     lifecycle_lock: AsyncMutex<()>,
-    next_req_id: AtomicU64,
+    load_lock: AsyncMutex<()>,
+    next_req_id: Arc<AtomicU64>,
     next_session_id: AtomicU64,
+    load_gen: Arc<AtomicU64>,
+    pending_load_acks: Arc<Mutex<std::collections::VecDeque<(u64, u64)>>>,
+    load_frontend_gens: Arc<Mutex<HashMap<u64, u64>>>,
     shutting_down: Arc<AtomicBool>,
     has_media: Arc<AtomicBool>,
     ui_visible: Arc<AtomicBool>,
@@ -98,8 +165,12 @@ impl MpvController {
             client_seek_seq: Arc::new(AtomicU64::new(0)),
             pending_resize: Arc::new(PendingResize::default()),
             lifecycle_lock: AsyncMutex::new(()),
-            next_req_id: AtomicU64::new(100),
+            load_lock: AsyncMutex::new(()),
+            next_req_id: Arc::new(AtomicU64::new(100)),
             next_session_id: AtomicU64::new(1),
+            load_gen: Arc::new(AtomicU64::new(0)),
+            pending_load_acks: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            load_frontend_gens: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             has_media: Arc::new(AtomicBool::new(false)),
             ui_visible: Arc::new(AtomicBool::new(true)),
@@ -113,6 +184,10 @@ impl MpvController {
             last_seek_at: Arc::new(Mutex::new(None)),
             volume_reassert_cb: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub async fn acquire_load_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.load_lock.lock().await
     }
 
     pub fn set_volume_reassert_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
@@ -172,7 +247,141 @@ impl MpvController {
         *self.snapshot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn current_load_gen(&self) -> u64 {
+        self.load_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn current_load_identity(&self) -> SyncLoadIdentity {
+        let _acks = self
+            .pending_load_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let load_gen = self.load_gen.load(Ordering::SeqCst);
+        let frontend_gen = self
+            .load_frontend_gens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&load_gen)
+            .copied();
+        SyncLoadIdentity {
+            load_gen,
+            frontend_gen,
+        }
+    }
+
+    pub fn try_note_or_queue_sync_pause(
+        &self,
+        paused: bool,
+        origin: SyncLoadIdentity,
+    ) -> SyncPauseApplyResult {
+        let _acks = self
+            .pending_load_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.load_gen.load(Ordering::SeqCst) != origin.load_gen {
+            return SyncPauseApplyResult::StaleRejected;
+        }
+        {
+            let mut def = self.deferred_load.lock().unwrap_or_else(|e| e.into_inner());
+            if def.loading {
+                def.pause = Some(paused);
+                return SyncPauseApplyResult::Deferred;
+            }
+        }
+        let req = self.next_request_id();
+        if self.send_command(set_pause_cmd(req, paused)).is_err() {
+            return SyncPauseApplyResult::StaleRejected;
+        }
+        SyncPauseApplyResult::Sent
+    }
+
+    pub fn apply_sync_pause_for_identity(
+        &self,
+        app: &AppHandle,
+        paused: bool,
+        origin: SyncLoadIdentity,
+    ) -> bool {
+        match self.try_note_or_queue_sync_pause(paused, origin) {
+            SyncPauseApplyResult::StaleRejected => false,
+            SyncPauseApplyResult::Deferred => true,
+            SyncPauseApplyResult::Sent => {
+                let _ = app.emit(
+                    "mpv://paused",
+                    serde_json::json!({
+                        "paused": paused,
+                        "source": "sync",
+                        "loadGen": origin.load_gen,
+                        "frontendGen": origin.frontend_gen,
+                    }),
+                );
+                true
+            }
+        }
+    }
+
+    pub fn emit_sync_paused_for_identity(
+        &self,
+        app: &AppHandle,
+        paused: bool,
+        origin: SyncLoadIdentity,
+    ) -> bool {
+        if self.load_gen.load(Ordering::SeqCst) != origin.load_gen {
+            return false;
+        }
+        let _ = app.emit(
+            "mpv://paused",
+            serde_json::json!({
+                "paused": paused,
+                "source": "sync",
+                "loadGen": origin.load_gen,
+                "frontendGen": origin.frontend_gen,
+            }),
+        );
+        true
+    }
+
+    pub fn emit_sync_paused(&self, app: &AppHandle, paused: bool) {
+        let origin = self.current_load_identity();
+        let _ = self.emit_sync_paused_for_identity(app, paused, origin);
+    }
+
     pub fn prepare_for_load(&self) {
+        let _ = self.prepare_for_load_with_req(None);
+    }
+
+    pub fn prepare_for_load_with_req(&self, load_req_id: Option<u64>) -> u64 {
+        self.prepare_for_load_with_req_and_frontend_gen(load_req_id, None)
+    }
+
+    pub fn prepare_for_load_with_req_and_frontend_gen(
+        &self,
+        load_req_id: Option<u64>,
+        frontend_gen: Option<u64>,
+    ) -> u64 {
+        let gen = {
+            let mut acks = self
+                .pending_load_acks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let gen = self.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(req_id) = load_req_id {
+                acks.push_back((req_id, gen));
+            }
+            if let Some(fg) = frontend_gen {
+                let mut fgs = self
+                    .load_frontend_gens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if fgs.len() >= 64 {
+                    let min_key = fgs.keys().copied().min();
+                    if let Some(k) = min_key {
+                        fgs.remove(&k);
+                    }
+                }
+                fgs.insert(gen, fg);
+            }
+            gen
+        };
         self.vo_nudge_pending.store(true, Ordering::SeqCst);
         {
             let mut def = self.deferred_load.lock().unwrap_or_else(|e| e.into_inner());
@@ -195,6 +404,14 @@ impl MpvController {
             position: 0.0,
             paused: true,
         };
+        gen
+    }
+
+    pub fn cancel_pending_load_req(&self, load_req_id: u64) {
+        self.pending_load_acks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(id, _)| *id != load_req_id);
     }
 
     pub fn clear_loading_flag(&self) {
@@ -259,9 +476,6 @@ impl MpvController {
         preview: bool,
         client_seek_seq: Option<u64>,
     ) -> Result<(), String> {
-        if let Some(seq) = client_seek_seq {
-            self.client_seek_seq.fetch_max(seq, Ordering::SeqCst);
-        }
         let safe = if target_secs.is_finite() && target_secs >= 0.0 {
             target_secs
         } else {
@@ -276,6 +490,9 @@ impl MpvController {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .position = safe;
+                }
+                if let Some(seq) = client_seek_seq {
+                    self.client_seek_seq.fetch_max(seq, Ordering::SeqCst);
                 }
                 return Ok(());
             }
@@ -303,6 +520,9 @@ impl MpvController {
                 .unwrap_or_else(|e| e.into_inner())
                 .on_reply_error(req);
             return Err(err);
+        }
+        if let Some(seq) = client_seek_seq {
+            self.client_seek_seq.fetch_max(seq, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -343,7 +563,12 @@ impl MpvController {
                 Some(rt) => {
                     let exited = matches!(rt.child.try_wait(), Ok(Some(_)));
                     let alive = is_child_window_alive(rt.hwnd);
-                    exited || !alive || rt.parent_hwnd != parent_hwnd
+                    should_recycle_runtime(
+                        exited,
+                        alive,
+                        rt.tx.is_closed(),
+                        rt.parent_hwnd == parent_hwnd,
+                    )
                 }
                 None => false,
             };
@@ -375,17 +600,21 @@ impl MpvController {
         }
 
         self.shutting_down.store(false, Ordering::SeqCst);
-        self.clear_loading_flag();
-        self.has_media.store(false, Ordering::SeqCst);
         self.pending_resize.cancel();
-        self.pending_seek
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.pending_replies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        reset_session_transient_fields(
+            &self.loading_media,
+            &self.deferred_load,
+            &self.has_media,
+            &self.buffering,
+            &self.vo_nudge_pending,
+            &self.vo_nudge_in_flight,
+            &self.last_seek_at,
+            &self.pending_seek,
+            &self.pending_replies,
+            &self.pending_load_acks,
+            &self.load_gen,
+            true,
+        );
 
         let app_for_paths = app.clone();
         let (mpv_exe, fonts_dir) = tokio::task::spawn_blocking(move || {
@@ -672,8 +901,21 @@ impl MpvController {
             });
         });
         let buffering_for_ipc = Arc::clone(&self.buffering);
+        let buffering_for_exit = Arc::clone(&self.buffering);
+        let vo_nudge_pending_for_exit = Arc::clone(&self.vo_nudge_pending);
+        let vo_nudge_in_flight_for_exit = Arc::clone(&self.vo_nudge_in_flight);
         let seek_lead_for_ipc = Arc::clone(&self.seek_lead_ms);
         let last_seek_for_ipc = Arc::clone(&self.last_seek_at);
+        let last_seek_for_exit = Arc::clone(&self.last_seek_at);
+        let next_req_id_for_ipc = Arc::clone(&self.next_req_id);
+        let load_gen_for_ipc = Arc::clone(&self.load_gen);
+        let load_gen_for_exit = Arc::clone(&self.load_gen);
+        let pending_load_acks_for_ipc = Arc::clone(&self.pending_load_acks);
+        let pending_load_acks_for_exit = Arc::clone(&self.pending_load_acks);
+        let deferred_load_for_exit = Arc::clone(&self.deferred_load);
+        let pending_replies_for_exit = Arc::clone(&self.pending_replies);
+        let load_frontend_gens_for_ipc = Arc::clone(&self.load_frontend_gens);
+        let load_frontend_gens_for_exit = Arc::clone(&self.load_frontend_gens);
         tokio::spawn(async move {
             let reason = ipc::connect_and_run_ipc(
                 pipe_name,
@@ -686,6 +928,10 @@ impl MpvController {
                 Arc::clone(&pending_seek_clone),
                 Arc::clone(&pending_replies_clone),
                 Arc::clone(&client_seek_seq_clone),
+                next_req_id_for_ipc,
+                load_gen_for_ipc,
+                pending_load_acks_for_ipc,
+                load_frontend_gens_for_ipc,
                 Arc::clone(&volume_reassert_clone),
                 file_loaded_cb,
                 vo_ready_cb,
@@ -731,12 +977,20 @@ impl MpvController {
                     let _ = rt.child.start_kill();
                     let _ = tokio::time::timeout(Duration::from_millis(250), rt.child.wait()).await;
                     destroy_child_hwnd(&rt.app, rt.hwnd);
-                    has_media_clone.store(false, Ordering::SeqCst);
-                    loading_clone.store(false, Ordering::SeqCst);
-                    pending_seek_clone
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
+                    reset_session_transient_fields(
+                        &loading_clone,
+                        &deferred_load_for_exit,
+                        &has_media_clone,
+                        &buffering_for_exit,
+                        &vo_nudge_pending_for_exit,
+                        &vo_nudge_in_flight_for_exit,
+                        &last_seek_for_exit,
+                        &pending_seek_clone,
+                        &pending_replies_for_exit,
+                        &pending_load_acks_for_exit,
+                        &load_gen_for_exit,
+                        false,
+                    );
                     *snap_clone.lock().unwrap_or_else(|e| e.into_inner()) =
                         PlayerSnapshot::default();
                     let _ = app_clone.emit(
@@ -757,8 +1011,20 @@ impl MpvController {
                     if let Some(stderr_info) = stderr_tail.summary() {
                         full_msg = format!("{full_msg} — {stderr_info}");
                     }
-                    let _ =
-                        app_clone.emit("mpv://error", serde_json::json!({ "message": full_msg }));
+                    let exit_load_gen = load_gen_for_exit.load(Ordering::SeqCst);
+                    let exit_frontend_gen = load_frontend_gens_for_exit
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&exit_load_gen)
+                        .copied();
+                    let _ = app_clone.emit(
+                        "mpv://error",
+                        serde_json::json!({
+                            "message": full_msg,
+                            "loadGen": exit_load_gen,
+                            "frontendGen": exit_frontend_gen,
+                        }),
+                    );
                 }
             }
         });
@@ -872,17 +1138,21 @@ impl MpvController {
     pub async fn stop_and_clear(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.shutting_down.store(true, Ordering::SeqCst);
-        self.clear_loading_flag();
-        self.has_media.store(false, Ordering::SeqCst);
         self.pending_resize.cancel();
-        self.pending_seek
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.pending_replies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        reset_session_transient_fields(
+            &self.loading_media,
+            &self.deferred_load,
+            &self.has_media,
+            &self.buffering,
+            &self.vo_nudge_pending,
+            &self.vo_nudge_in_flight,
+            &self.last_seek_at,
+            &self.pending_seek,
+            &self.pending_replies,
+            &self.pending_load_acks,
+            &self.load_gen,
+            true,
+        );
         let taken = self
             .runtime
             .lock()
@@ -1084,5 +1354,318 @@ mod tests {
         assert!(!def.loading);
         assert_eq!(def.seek_secs, None);
         assert_eq!(def.pause, None);
+    }
+
+    #[tokio::test]
+    async fn dispatch_seek_does_not_advance_client_seek_seq_on_send_failure() {
+        let ctrl = MpvController::new();
+        // mpv runtime is absent, so send_command fails -> client_seek_seq must stay 0
+        let err = ctrl.dispatch_seek(42.0, false, Some(7));
+        assert!(err.is_err());
+        assert_eq!(ctrl.client_seek_seq.load(Ordering::SeqCst), 0);
+
+        // During deferred load, seek is queued cleanly and advances client_seek_seq
+        ctrl.prepare_for_load();
+        assert!(ctrl.dispatch_seek(42.0, false, Some(7)).is_ok());
+        assert_eq!(ctrl.client_seek_seq.load(Ordering::SeqCst), 7);
+    }
+
+    #[tokio::test]
+    async fn stop_and_clear_resets_buffering_and_nudge_flags() {
+        let ctrl = MpvController::new();
+        ctrl.buffering.store(true, Ordering::Release);
+        ctrl.vo_nudge_pending.store(true, Ordering::SeqCst);
+        ctrl.vo_nudge_in_flight.store(true, Ordering::SeqCst);
+        *ctrl.last_seek_at.lock().unwrap() = Some(Instant::now());
+
+        ctrl.stop_and_clear().await;
+
+        assert!(!ctrl.is_buffering());
+        assert!(!ctrl.vo_nudge_pending.load(Ordering::SeqCst));
+        assert!(!ctrl.vo_nudge_in_flight.load(Ordering::SeqCst));
+        assert!(ctrl.last_seek_at.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn load_generation_ack_correlation_filters_stale_loads() {
+        let ctrl = MpvController::new();
+        let req_a = ctrl.next_request_id();
+        let gen_a = ctrl.prepare_for_load_with_req(Some(req_a));
+        let req_b = ctrl.next_request_id();
+        let gen_b = ctrl.prepare_for_load_with_req(Some(req_b));
+        assert_eq!(gen_a, 1);
+        assert_eq!(gen_b, 2);
+        assert_eq!(ctrl.current_load_gen(), 2);
+
+        // When A's reply arrives, active_ipc_load_gen (1) < latest_load_gen (2), so A's events stay gated
+        let acked_a = ipc::consume_load_ack(&ctrl.pending_load_acks, req_a);
+        assert_eq!(acked_a, Some(1));
+        assert!(acked_a.unwrap() < ctrl.current_load_gen());
+
+        // When B's reply arrives, active_ipc_load_gen reaches 2 == latest_load_gen (2)
+        let acked_b = ipc::consume_load_ack(&ctrl.pending_load_acks, req_b);
+        assert_eq!(acked_b, Some(2));
+        assert_eq!(acked_b.unwrap(), ctrl.current_load_gen());
+
+        // Cancelled load removes pending ACK cleanly
+        let req_c = ctrl.next_request_id();
+        let _gen_c = ctrl.prepare_for_load_with_req(Some(req_c));
+        ctrl.cancel_pending_load_req(req_c);
+        assert!(ipc::consume_load_ack(&ctrl.pending_load_acks, req_c).is_none());
+    }
+
+    #[tokio::test]
+    async fn cold_start_init_load_tracker_is_atomic_with_concurrent_load_registration() {
+        use std::sync::Barrier;
+
+        // 1. Barrier-synchronized race between `prepare_for_load_with_req` and `init_load_tracker`
+        for _ in 0..100 {
+            let ctrl = MpvController::new();
+            let req = ctrl.next_request_id();
+            let barrier = Barrier::new(2);
+            let (gen, mut tracker) = std::thread::scope(|s| {
+                let h1 = s.spawn(|| {
+                    barrier.wait();
+                    ctrl.prepare_for_load_with_req(Some(req))
+                });
+                let h2 = s.spawn(|| {
+                    barrier.wait();
+                    ipc::init_load_tracker(&ctrl.load_gen, &ctrl.pending_load_acks)
+                });
+                (h1.join().unwrap(), h2.join().unwrap())
+            });
+            // Regardless of which thread won the mutex, `tracker.latest_acked_gen` must NEVER
+            // equal `gen` while `req` is unacked: early `start-file` before reply must buffer.
+            assert!(tracker.is_stale_for_events(gen));
+            assert!(!tracker.on_start_file(Some(10), gen));
+            let acked = ipc::consume_load_ack(&ctrl.pending_load_acks, req).expect("pending ack");
+            tracker.on_loadfile_reply(
+                acked,
+                ctrl.current_load_gen(),
+                Some(&serde_json::json!({"playlist_entry_id": 10})),
+                true,
+            );
+            assert!(!tracker.is_stale_for_events(gen));
+            assert_eq!(tracker.active_ipc_load_gen, gen);
+            assert_eq!(tracker.active_playlist_entry_id, Some(10));
+        }
+
+        // 2. Multiple queued loads (B, C) before IPC connection + load queued after init
+        let ctrl = MpvController::new();
+        let req_b = ctrl.next_request_id();
+        let gen_b = ctrl.prepare_for_load_with_req(Some(req_b));
+        let req_c = ctrl.next_request_id();
+        let gen_c = ctrl.prepare_for_load_with_req(Some(req_c));
+        let mut tracker = ipc::init_load_tracker(&ctrl.load_gen, &ctrl.pending_load_acks);
+        assert!(tracker.is_stale_for_events(gen_c));
+        assert!(!tracker.on_start_file(Some(20), gen_c));
+        assert!(!tracker.on_start_file(Some(30), gen_c));
+        let ack_b = ipc::consume_load_ack(&ctrl.pending_load_acks, req_b).unwrap();
+        tracker.on_loadfile_reply(
+            ack_b,
+            ctrl.current_load_gen(),
+            Some(&serde_json::json!({"playlist_entry_id": 20})),
+            true,
+        );
+        assert!(tracker.is_stale_for_events(gen_c));
+        let ack_c = ipc::consume_load_ack(&ctrl.pending_load_acks, req_c).unwrap();
+        tracker.on_loadfile_reply(
+            ack_c,
+            ctrl.current_load_gen(),
+            Some(&serde_json::json!({"playlist_entry_id": 30})),
+            true,
+        );
+        assert!(!tracker.is_stale_for_events(gen_c));
+        assert_eq!(tracker.active_ipc_load_gen, gen_c);
+        assert_eq!(tracker.active_playlist_entry_id, Some(30));
+        let _ = gen_b;
+
+        // 3. Load queued immediately after tracker initialization
+        let req_d = ctrl.next_request_id();
+        let gen_d = ctrl.prepare_for_load_with_req(Some(req_d));
+        assert!(tracker.is_stale_for_events(gen_d));
+        assert!(!tracker.on_start_file(Some(40), gen_d));
+        let ack_d = ipc::consume_load_ack(&ctrl.pending_load_acks, req_d).unwrap();
+        tracker.on_loadfile_reply(
+            ack_d,
+            ctrl.current_load_gen(),
+            Some(&serde_json::json!({"playlist_entry_id": 40})),
+            true,
+        );
+        assert!(!tracker.is_stale_for_events(gen_d));
+        assert_eq!(tracker.active_playlist_entry_id, Some(40));
+
+        // 4. Restart (`stop_and_clear`) clears old pending acks and accepts new load cleanly
+        let stale_req = ctrl.next_request_id();
+        let _stale_gen = ctrl.prepare_for_load_with_req(Some(stale_req));
+        ctrl.stop_and_clear().await;
+        assert!(ipc::consume_load_ack(&ctrl.pending_load_acks, stale_req).is_none());
+        let new_req = ctrl.next_request_id();
+        let new_gen = ctrl.prepare_for_load_with_req(Some(new_req));
+        let mut restarted = ipc::init_load_tracker(&ctrl.load_gen, &ctrl.pending_load_acks);
+        assert!(restarted.is_stale_for_events(new_gen));
+        assert!(!restarted.on_start_file(Some(50), new_gen));
+        let new_ack = ipc::consume_load_ack(&ctrl.pending_load_acks, new_req).unwrap();
+        restarted.on_loadfile_reply(
+            new_ack,
+            ctrl.current_load_gen(),
+            Some(&serde_json::json!({"playlist_entry_id": 50})),
+            true,
+        );
+        assert!(!restarted.is_stale_for_events(new_gen));
+        assert_eq!(restarted.active_ipc_load_gen, new_gen);
+        assert_eq!(restarted.active_playlist_entry_id, Some(50));
+    }
+
+    #[tokio::test]
+    async fn ambiguity_followed_by_stop_clear_and_reconnect_recovers_with_fresh_load() {
+        let ctrl = MpvController::new();
+        let req_b = ctrl.next_request_id();
+        let _gen_b = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_b), Some(1));
+        let req_c = ctrl.next_request_id();
+        let gen_c = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_c), Some(2));
+
+        let mut tracker = ipc::init_load_tracker(&ctrl.load_gen, &ctrl.pending_load_acks);
+        let ack_b = ipc::consume_load_ack(&ctrl.pending_load_acks, req_b).unwrap();
+        tracker.on_loadfile_reply(ack_b, ctrl.current_load_gen(), None, true);
+        let ack_c = ipc::consume_load_ack(&ctrl.pending_load_acks, req_c).unwrap();
+        tracker.on_loadfile_reply(ack_c, ctrl.current_load_gen(), None, true);
+        assert!(tracker.ambiguous_unidentified);
+        assert!(tracker.is_stale_for_events(gen_c));
+
+        // Stop/clear + IPC reconnect resets pending acks and creates a fresh non-ambiguous tracker
+        ctrl.stop_and_clear().await;
+        let req_d = ctrl.next_request_id();
+        let gen_d = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_d), Some(3));
+        let mut reconnected = ipc::init_load_tracker(&ctrl.load_gen, &ctrl.pending_load_acks);
+        assert!(!reconnected.ambiguous_unidentified);
+        let ack_d = ipc::consume_load_ack(&ctrl.pending_load_acks, req_d).unwrap();
+        reconnected.on_loadfile_reply(
+            ack_d,
+            ctrl.current_load_gen(),
+            Some(&serde_json::json!({"playlist_entry_id": 77})),
+            true,
+        );
+        assert!(reconnected.on_start_file(Some(77), gen_d));
+        assert!(!reconnected.is_stale_for_events(gen_d));
+        assert_eq!(reconnected.active_ipc_load_gen, gen_d);
+        assert_eq!(
+            ctrl.load_frontend_gens.lock().unwrap().get(&gen_d).copied(),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn sync_pause_origin_identity_discards_delayed_pause_after_media_switch() {
+        let ctrl = MpvController::new();
+        let req_b = ctrl.next_request_id();
+        let gen_b = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_b), Some(10));
+        let origin_b = ctrl.current_load_identity();
+        assert_eq!(origin_b.load_gen, gen_b);
+        assert_eq!(origin_b.frontend_gen, Some(10));
+
+        // Media switches to C before B's sync pause emits -> origin_b is now stale
+        let req_c = ctrl.next_request_id();
+        let gen_c = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_c), Some(11));
+        let origin_c = ctrl.current_load_identity();
+        assert_eq!(origin_c.load_gen, gen_c);
+        assert_eq!(origin_c.frontend_gen, Some(11));
+        assert_ne!(origin_b.load_gen, ctrl.current_load_gen());
+        assert_eq!(origin_c.load_gen, ctrl.current_load_gen());
+
+        // Stale B pause is rejected atomically without mutating C's deferred_load.pause
+        assert_eq!(
+            ctrl.try_note_or_queue_sync_pause(false, origin_b),
+            SyncPauseApplyResult::StaleRejected
+        );
+        assert_eq!(ctrl.deferred_load.lock().unwrap().pause, None);
+
+        // Current C pause succeeds (Deferred while C is loading)
+        assert_eq!(
+            ctrl.try_note_or_queue_sync_pause(false, origin_c),
+            SyncPauseApplyResult::Deferred
+        );
+        assert_eq!(ctrl.deferred_load.lock().unwrap().pause, Some(false));
+    }
+
+    #[test]
+    fn sync_pause_concurrent_race_with_mpv_load_never_mutates_new_load() {
+        use std::sync::Barrier;
+
+        for _ in 0..100 {
+            let ctrl = MpvController::new();
+            let req_b = ctrl.next_request_id();
+            let _gen_b = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_b), Some(1));
+            ctrl.clear_loading_flag();
+            let origin_b = ctrl.current_load_identity();
+            let req_c = ctrl.next_request_id();
+            let barrier = Barrier::new(2);
+
+            let (pause_res, _gen_c) = std::thread::scope(|s| {
+                let h1 = s.spawn(|| {
+                    barrier.wait();
+                    ctrl.try_note_or_queue_sync_pause(false, origin_b)
+                });
+                let h2 = s.spawn(|| {
+                    barrier.wait();
+                    ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req_c), Some(2))
+                });
+                (h1.join().unwrap(), h2.join().unwrap())
+            });
+
+            // Regardless of thread scheduling, C's deferred_load.pause must NEVER be polluted by B
+            assert!(matches!(
+                pause_res,
+                SyncPauseApplyResult::StaleRejected | SyncPauseApplyResult::Sent
+            ));
+            assert_eq!(ctrl.deferred_load.lock().unwrap().pause, None);
+        }
+    }
+
+    #[test]
+    fn crash_cleanup_resets_deferred_load_buffering_and_pending_acks() {
+        let ctrl = MpvController::new();
+        let req = ctrl.next_request_id();
+        let _gen = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req), Some(7));
+        ctrl.buffering.store(true, Ordering::Release);
+        ctrl.has_media.store(true, Ordering::SeqCst);
+        ctrl.vo_nudge_pending.store(true, Ordering::SeqCst);
+        ctrl.vo_nudge_in_flight.store(true, Ordering::SeqCst);
+        *ctrl.last_seek_at.lock().unwrap() = Some(Instant::now());
+
+        reset_session_transient_fields(
+            &ctrl.loading_media,
+            &ctrl.deferred_load,
+            &ctrl.has_media,
+            &ctrl.buffering,
+            &ctrl.vo_nudge_pending,
+            &ctrl.vo_nudge_in_flight,
+            &ctrl.last_seek_at,
+            &ctrl.pending_seek,
+            &ctrl.pending_replies,
+            &ctrl.pending_load_acks,
+            &ctrl.load_gen,
+            false,
+        );
+
+        assert!(!ctrl.is_loading_media());
+        assert!(!ctrl.deferred_load.lock().unwrap().loading);
+        assert!(!ctrl.is_buffering());
+        assert!(!ctrl.has_media.load(Ordering::SeqCst));
+        assert!(!ctrl.vo_nudge_pending.load(Ordering::SeqCst));
+        assert!(!ctrl.vo_nudge_in_flight.load(Ordering::SeqCst));
+        assert!(ctrl.last_seek_at.lock().unwrap().is_none());
+        assert!(ctrl.pending_load_acks.lock().unwrap().is_empty());
+        // Subsequent pause/seek no longer defers into dead state
+        assert!(!ctrl.note_paused(true));
+    }
+
+    #[test]
+    fn should_recycle_runtime_detects_closed_writer_channel() {
+        assert!(!should_recycle_runtime(false, true, false, true));
+        assert!(should_recycle_runtime(false, true, true, true));
+        assert!(should_recycle_runtime(true, true, false, true));
+        assert!(should_recycle_runtime(false, false, false, true));
+        assert!(should_recycle_runtime(false, true, false, false));
     }
 }

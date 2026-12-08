@@ -1,7 +1,8 @@
+use epilod_core::validation::{validate_local_path_syntax_with_options, LocalPathOptions};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -389,32 +390,152 @@ pub fn clear_storage_cache_with_dirs(
     Ok(freed)
 }
 
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_backup_file_path(raw_path: &str) -> Result<PathBuf, String> {
+    let clean = validate_local_path_syntax_with_options(
+        raw_path,
+        LocalPathOptions {
+            allow_network_shares: false,
+        },
+    )
+    .map_err(|_| "Invalid backup file path.".to_string())?;
+
+    let path = PathBuf::from(&clean);
+    if !path.is_absolute() {
+        return Err("Backup path must be an absolute path.".to_string());
+    }
+
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err("Backup path cannot contain parent directory traversal.".to_string());
+            }
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or_else(|| "Invalid backup file path.".to_string())?;
+                if s.is_empty()
+                    || s.chars()
+                        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+                {
+                    return Err("Backup path contains invalid characters.".to_string());
+                }
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+
+    let has_valid_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("epilodbackup"));
+    let has_stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_valid_ext || !has_stem {
+        return Err("Backup file must use the .epilodbackup extension.".to_string());
+    }
+
+    Ok(path)
+}
+
 pub fn export_backup_file(path: &str, payload_json: &str) -> Result<u64, String> {
     if payload_json.len() > MAX_BACKUP_BYTES {
         return Err("Backup payload exceeds max size limit".to_string());
     }
-    let clean = path.trim();
-    if clean.is_empty() {
-        return Err("Backup export path is empty".to_string());
+    let p = validate_backup_file_path(path)?;
+    if let Some(parent) = p.parent() {
+        if let Ok(parent_meta) = fs::symlink_metadata(parent) {
+            if is_symlink_or_reparse_point(&parent_meta) {
+                return Err("Backup destination folder cannot be a symbolic link.".to_string());
+            }
+            if !parent_meta.is_dir() {
+                return Err("Backup destination parent is not a directory.".to_string());
+            }
+        }
     }
-    write_atomic(Path::new(clean), payload_json.as_bytes())?;
+    if let Ok(dest_meta) = fs::symlink_metadata(&p) {
+        if is_symlink_or_reparse_point(&dest_meta) {
+            return Err("Backup destination cannot be a symbolic link.".to_string());
+        }
+        if !dest_meta.is_file() {
+            return Err("Backup destination is not a regular file.".to_string());
+        }
+    }
+    write_atomic(&p, payload_json.as_bytes())
+        .map_err(|_| "Failed writing backup file.".to_string())?;
     Ok(payload_json.len() as u64)
 }
 
 pub fn import_backup_file(path: &str) -> Result<String, String> {
-    let clean = path.trim();
-    if clean.is_empty() {
-        return Err("Backup import path is empty".to_string());
+    let p = validate_backup_file_path(path)?;
+    if let Some(parent) = p.parent() {
+        if let Ok(parent_meta) = fs::symlink_metadata(parent) {
+            if is_symlink_or_reparse_point(&parent_meta) {
+                return Err("Backup source folder cannot be a symbolic link.".to_string());
+            }
+        }
     }
-    let p = Path::new(clean);
-    if !p.is_file() {
-        return Err("Selected backup file does not exist".to_string());
+    let meta =
+        fs::symlink_metadata(&p).map_err(|_| "Selected backup file does not exist.".to_string())?;
+    if is_symlink_or_reparse_point(&meta) {
+        return Err("Backup file cannot be a symbolic link.".to_string());
     }
-    let meta = fs::metadata(p).map_err(|e| format!("Failed inspecting backup file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected backup path is not a regular file.".to_string());
+    }
     if meta.len() > MAX_BACKUP_BYTES as u64 {
-        return Err("Backup file exceeds max 10 MB size limit".to_string());
+        return Err("Backup file exceeds max 10 MB size limit.".to_string());
     }
-    fs::read_to_string(p).map_err(|e| format!("Failed reading backup file: {e}"))
+
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&p)
+        .map_err(|_| "Failed reading backup file.".to_string())?;
+    let handle_meta = file
+        .metadata()
+        .map_err(|_| "Failed inspecting backup file.".to_string())?;
+    if is_symlink_or_reparse_point(&handle_meta) {
+        return Err("Backup file cannot be a symbolic link.".to_string());
+    }
+    if !handle_meta.is_file() {
+        return Err("Selected backup path is not a regular file.".to_string());
+    }
+    if handle_meta.len() > MAX_BACKUP_BYTES as u64 {
+        return Err("Backup file exceeds max 10 MB size limit.".to_string());
+    }
+    let mut out = String::new();
+    file.read_to_string(&mut out)
+        .map_err(|_| "Failed reading backup file.".to_string())?;
+    Ok(out)
 }
 
 pub fn open_userdata_folder() -> Result<String, String> {
@@ -527,6 +648,99 @@ mod tests {
         assert!(!thumbs.join("a.jpg").exists());
         assert!(subs.join("a.srt").exists());
         assert!(userdata.join("library").join("progress.json").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_export_and_import_validates_paths_and_extensions() {
+        let root = temp_test_dir("backup_sec");
+        let valid_path = root.join("my-backup.epilodbackup");
+        let valid_str = valid_path.to_string_lossy().into_owned();
+        let payload = r#"{"format":"epilod-backup-v1","encrypted":true}"#;
+
+        // Valid export + import roundtrip
+        let written = export_backup_file(&valid_str, payload).unwrap();
+        assert_eq!(written, payload.len() as u64);
+        let read_back = import_backup_file(&valid_str).unwrap();
+        assert_eq!(read_back, payload);
+
+        // Existing destination overwrite succeeds for a regular .epilodbackup file
+        let payload2 = r#"{"format":"epilod-backup-v1","v":2}"#;
+        export_backup_file(&valid_str, payload2).unwrap();
+        assert_eq!(import_backup_file(&valid_str).unwrap(), payload2);
+
+        // Existing directory at destination path must be rejected
+        let dir_dest = root.join("folder.epilodbackup");
+        fs::create_dir_all(&dir_dest).unwrap();
+        let dir_str = dir_dest.to_string_lossy().into_owned();
+        assert!(export_backup_file(&dir_str, payload).is_err());
+        assert!(import_backup_file(&dir_str).is_err());
+
+        // Missing extension / bare dotfile / incorrect extensions
+        for bad in [
+            root.join("no_ext"),
+            root.join(".epilodbackup"),
+            root.join("wrong.json"),
+            root.join("wrong.txt"),
+            root.join("wrong.exe"),
+        ] {
+            let s = bad.to_string_lossy().into_owned();
+            assert!(export_backup_file(&s, payload).is_err(), "export should reject {s}");
+            assert!(import_backup_file(&s).is_err(), "import should reject {s}");
+        }
+
+        // Relative paths & parent-directory traversal
+        for rel in [
+            "backup.epilodbackup",
+            "./backup.epilodbackup",
+            "sub/backup.epilodbackup",
+            "../evil.epilodbackup",
+            r"..\evil.epilodbackup",
+            &format!("{}\\..\\evil.epilodbackup", root.display()),
+            r"\rooted-without-drive.epilodbackup",
+        ] {
+            assert!(export_backup_file(rel, payload).is_err(), "export should reject {rel}");
+            assert!(import_backup_file(rel).is_err(), "import should reject {rel}");
+        }
+
+        // UNC paths, device paths, URL schemes, invalid chars, ADS, and bidi unicode
+        for unsafe_path in [
+            "",
+            "   ",
+            r"\\server\share\backup.epilodbackup",
+            "//server/share/backup.epilodbackup",
+            r"\\?\UNC\server\share\backup.epilodbackup",
+            r"\\.\C:\temp\backup.epilodbackup",
+            "file:///C:/temp/backup.epilodbackup",
+            &format!("{}<bad>.epilodbackup", root.join("x").display()),
+            &format!("{}:ads", valid_str),
+            &format!("{}\u{202E}evil.epilodbackup", root.join("x").display()),
+        ] {
+            assert!(
+                export_backup_file(unsafe_path, payload).is_err(),
+                "export should reject {unsafe_path:?}"
+            );
+            assert!(
+                import_backup_file(unsafe_path).is_err(),
+                "import should reject {unsafe_path:?}"
+            );
+        }
+
+        // Symlink / reparse point check (best-effort on Windows if privilege/DevMode is enabled)
+        #[cfg(windows)]
+        {
+            let link_path = root.join("link.epilodbackup");
+            if std::os::windows::fs::symlink_file(&valid_path, &link_path).is_ok() {
+                let link_str = link_path.to_string_lossy().into_owned();
+                assert!(export_backup_file(&link_str, payload).is_err());
+                assert!(import_backup_file(&link_str).is_err());
+            }
+            // Also test directory junction via PowerShell/mklink? Even simpler: verify NTFS ADS/invalid prefix
+            let ext_valid = format!(r"\\?\{}", root.join("ext-valid.epilodbackup").display());
+            assert!(export_backup_file(&ext_valid, payload).is_ok());
+            assert_eq!(import_backup_file(&ext_valid).unwrap(), payload);
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

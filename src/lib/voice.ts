@@ -124,6 +124,9 @@ export interface VoiceDiagnosticsDto {
   gateTransitions: number;
   rxJitterUnderruns: number;
   rxRateLimitedDrops: number;
+  rxAvgTickUs?: number;
+  rxMaxTickUs?: number;
+  rxDeadlineMisses?: number;
 }
 
 export interface DiagnosticCaptureResultDto {

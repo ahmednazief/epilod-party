@@ -24,6 +24,7 @@ export interface WatcherIdentity {
   secret: string;
   inviteCap: string;
   friendTag: string;
+  pubkeyHex?: string;
 }
 
 export interface PresencePeekEntry {
@@ -153,6 +154,7 @@ const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
 const HEX32_RE = /^[0-9a-f]{32}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 const HEX6_RE = /^[0-9a-f]{6}$/i;
+const FRIEND_TAG_RE = /^(?:[0-9a-f]{6}|[0-9a-f]{32})$/i;
 
 const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CROCKFORD_LOOKUP: Record<string, number> = (() => {
@@ -175,7 +177,7 @@ export function isValidInviteCap(raw: string | null | undefined): boolean {
 }
 
 export function isValidFriendTag(raw: string | null | undefined): boolean {
-  return typeof raw === "string" && HEX6_RE.test(raw.trim());
+  return typeof raw === "string" && FRIEND_TAG_RE.test(raw.trim());
 }
 
 function randomHexBytes(byteCount: number): string {
@@ -291,6 +293,15 @@ interface StoredWatcherIdentity {
   encryptedSecret?: string;
   inviteCap?: string;
   friendTag?: string;
+  pubkeyHex?: string;
+}
+
+interface PublicIdentityDto {
+  watcherId: string;
+  pubkeyHex: string;
+  inviteCap: string;
+  friendTag: string;
+  hasLegacySecret: boolean;
 }
 
 let cachedIdentity: WatcherIdentity | null = null;
@@ -389,50 +400,88 @@ export function getExportableWatcherIdentityJson(): string | null {
   return localStorage.getItem(IDENTITY_STORAGE_KEY);
 }
 
+function persistPublicIdentityToStorage(identity: WatcherIdentity): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const payload: StoredWatcherIdentity = {
+      watcherId: identity.watcherId,
+      inviteCap: identity.inviteCap,
+      friendTag: identity.friendTag,
+      pubkeyHex: identity.pubkeyHex || "",
+    };
+    localStorage.setItem(IDENTITY_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function hasPresenceBootstrapCredentials(
+  identity: Pick<WatcherIdentity, "secret" | "pubkeyHex"> | null | undefined,
+): boolean {
+  return Boolean(identity && (identity.secret || identity.pubkeyHex));
+}
+
 export async function initWatcherIdentity(): Promise<WatcherIdentity> {
-  if (cachedIdentity && HEX64_RE.test(cachedIdentity.secret)) {
+  if (cachedIdentity && (HEX64_RE.test(cachedIdentity.secret) || Boolean(cachedIdentity.pubkeyHex))) {
     return cachedIdentity;
   }
   if (pendingInitPromise) return pendingInitPromise;
 
   pendingInitPromise = (async () => {
     try {
-      if (isDesktop() && typeof localStorage !== "undefined") {
-        try {
-          const raw = localStorage.getItem(IDENTITY_STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw) as StoredWatcherIdentity | null;
-            const watcherId = parsed?.watcherId?.trim().toLowerCase() ?? "";
-            const inviteCap = parsed?.inviteCap?.trim().toLowerCase() ?? "";
-            const rawTag = parsed?.friendTag?.trim().toLowerCase() ?? "";
-            const friendTag = HEX6_RE.test(rawTag) ? rawTag : randomHexBytes(3);
-            const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
-
-            if (WATCHER_ID_RE.test(watcherId) && HEX32_RE.test(inviteCap) && enc) {
-              const plain = (await dpapiUnprotectSecret(enc).catch(() => "")).trim().toLowerCase();
-              if (HEX64_RE.test(plain)) {
-                const unlocked: WatcherIdentity = {
-                  watcherId,
-                  secret: plain,
-                  inviteCap,
-                  friendTag,
-                };
-                cachedIdentity = unlocked;
-                if (!HEX6_RE.test(rawTag)) {
-                  persistIdentityToStorage(unlocked, enc);
-                }
-                return unlocked;
+      if (isDesktop()) {
+        let legId: string | undefined;
+        let legSecret: string | undefined;
+        let legCap: string | undefined;
+        let legTag: string | undefined;
+        if (typeof localStorage !== "undefined") {
+          try {
+            const raw = localStorage.getItem(IDENTITY_STORAGE_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw) as StoredWatcherIdentity | null;
+              legId = parsed?.watcherId?.trim().toLowerCase() || undefined;
+              legCap = parsed?.inviteCap?.trim().toLowerCase() || undefined;
+              legTag = parsed?.friendTag?.trim().toLowerCase() || undefined;
+              const plainSec = parsed?.secret?.trim().toLowerCase() || "";
+              const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
+              if (HEX64_RE.test(plainSec)) {
+                legSecret = plainSec;
+              } else if (enc) {
+                const dec = (await dpapiUnprotectSecret(enc).catch(() => "")).trim().toLowerCase();
+                if (HEX64_RE.test(dec)) legSecret = dec;
               }
             }
+          } catch {
+            // Ignore malformed localStorage
+          }
+        }
+        try {
+          const dto = await safeInvoke<PublicIdentityDto>("identity_get_or_create", {
+            legacyWatcherId: legId ?? null,
+            legacySecret: legSecret ?? null,
+            legacyInviteCap: legCap ?? null,
+            legacyFriendTag: legTag ?? null,
+          });
+          if (dto && WATCHER_ID_RE.test(dto.watcherId)) {
+            const vaultBacked: WatcherIdentity = {
+              watcherId: dto.watcherId,
+              secret: "",
+              inviteCap: dto.inviteCap,
+              friendTag: dto.friendTag,
+              pubkeyHex: dto.pubkeyHex,
+            };
+            cachedIdentity = vaultBacked;
+            // Strip any legacy plaintext/DPAPI secret from localStorage once vaulted in Rust DPAPI.
+            persistPublicIdentityToStorage(vaultBacked);
+            return vaultBacked;
           }
         } catch {
-          // Fall through to synchronous load/create
+          // Fall through if command unavailable in test harness
         }
       }
 
       let id = getOrCreateWatcherIdentity();
       if (!HEX64_RE.test(id.secret)) {
-        // Regenerate cleanly if encryptedSecret came from an incompatible Windows profile
         cachedIdentity = null;
         if (typeof localStorage !== "undefined") {
           localStorage.removeItem(IDENTITY_STORAGE_KEY);
@@ -457,7 +506,23 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
 export async function updateStoredFriendTag(friendTag: string): Promise<WatcherIdentity> {
   const clean = friendTag.trim().toLowerCase();
   const base = await initWatcherIdentity();
-  if (!HEX6_RE.test(clean)) return base;
+  if (!FRIEND_TAG_RE.test(clean)) return base;
+  if (isDesktop() && base.pubkeyHex) {
+    try {
+      const dto = await safeInvoke<PublicIdentityDto>("identity_rotate_friend_tag", {
+        newTag: clean,
+      });
+      const nextVault: WatcherIdentity = {
+        ...base,
+        friendTag: dto.friendTag,
+      };
+      cachedIdentity = nextVault;
+      persistPublicIdentityToStorage(nextVault);
+      return nextVault;
+    } catch {
+      // Fallback below
+    }
+  }
   const next: WatcherIdentity = {
     ...base,
     friendTag: clean,
@@ -473,7 +538,7 @@ export async function updateStoredFriendTag(friendTag: string): Promise<WatcherI
 }
 
 export async function rotateFriendTag(): Promise<WatcherIdentity> {
-  return updateStoredFriendTag(randomHexBytes(3));
+  return updateStoredFriendTag(randomHexBytes(16));
 }
 
 export async function syncSendWatcherCard(
@@ -489,10 +554,32 @@ export async function syncSendWatcherCard(
   });
 }
 
+export async function presenceIssueRoomToken(roomHash: string): Promise<string> {
+  if (!isDesktop()) return "";
+  try {
+    const res = await presenceRpc<{ ok?: boolean; roomToken?: string }>({
+      type: "issueRoomToken",
+      roomHash: roomHash.slice(0, 64),
+    });
+    return res?.ok && typeof res.roomToken === "string" ? res.roomToken : "";
+  } catch {
+    return "";
+  }
+}
+
+export async function presenceRevokeRoomTokens(): Promise<void> {
+  if (!isDesktop()) return;
+  try {
+    await presenceSendEphemeral({ type: "revokeRoomTokens" });
+  } catch {
+    // Ignore when offline
+  }
+}
+
 export async function presenceConfigure(params: {
   endpoint: string;
   watcherId: string;
-  secret: string;
+  secret?: string;
   cap: string;
   friendTag?: string;
   username?: string;
@@ -505,6 +592,11 @@ export async function presenceConfigure(params: {
 }): Promise<void> {
   if (!isDesktop()) return;
   await safeInvoke("presence_configure", params);
+}
+
+export async function presenceReconnect(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke("presence_reconnect");
 }
 
 export async function presenceSetState(

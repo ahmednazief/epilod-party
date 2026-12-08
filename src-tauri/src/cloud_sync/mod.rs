@@ -8,16 +8,17 @@ use crate::syncplay::{
     RoomPeerPreviewDto, SyncCommand,
 };
 use crate::voice::VoiceController;
+use crate::windows_app::AppState;
 use epilod_core::cloud_sync::{
     build_cloud_http_base, build_cloud_peek_path_with_proofs, build_cloud_ws_url,
-    compute_echo_suppression_ms, compute_playback_action, compute_welcome_playback_action,
-    decode_http_response_body, default_peek_secret, hash_room_password, peek_proof_for_room,
-    sha256_hex, should_apply_welcome_state, ClockSyncEstimator, CloudClientMsg, CloudParticipant,
-    CloudPeekResponse, CloudPlaybackState, CloudResumeHint, CloudRoomControl, CloudServerMsg,
-    DriftAction, DriftController,
+    compute_echo_suppression_ms, compute_hold_aware_playback_plan, decode_http_response_body,
+    default_peek_secret, evaluate_cloud_hold_state, hash_room_password, peek_proof_for_room,
+    sha256_hex, should_apply_welcome_state, should_suppress_remote_state_in_cloud_echo,
+    ClockSyncEstimator, CloudClientMsg, CloudParticipant, CloudPeekResponse, CloudPlaybackState,
+    CloudResumeHint, CloudRoomControl, CloudServerMsg, DriftAction, DriftController,
 };
 use epilod_core::matching::analyze_files;
-use epilod_core::mpv_ipc::{set_pause_cmd, set_speed_cmd};
+use epilod_core::mpv_ipc::set_speed_cmd;
 use epilod_core::p2p::{ChatFallbackPacket, ChatReactFallbackPacket, ReactionFallbackPacket};
 use epilod_core::room_code::resolve_syncplay_room;
 use epilod_core::room_control::RoomControlSummary;
@@ -32,6 +33,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -46,6 +48,175 @@ const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(8);
 const PING_RETRY_AFTER: Duration = Duration::from_secs(3);
 const PONG_DEADLINE: Duration = Duration::from_secs(6);
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_CLOUD_QUOTA_AUTO_RETRIES: u32 = 4;
+const MAX_HEALTH_PROBE_RESTARTS: u32 = 3;
+
+fn next_quota_retry_delay_secs(quota_attempts: u32) -> Option<u64> {
+    if quota_attempts >= MAX_CLOUD_QUOTA_AUTO_RETRIES {
+        return None;
+    }
+    Some(10u64.saturating_mul(1u64 << quota_attempts.min(4)))
+}
+
+fn next_health_probe_interval_secs(restarts: u32) -> u64 {
+    6u64.saturating_mul(1u64 << restarts.min(4))
+}
+
+fn encode_cloud_client_frame(msg: &CloudClientMsg) -> Option<Message> {
+    serde_json::to_string(msg).ok().map(Message::Text)
+}
+
+async fn close_ws_bounded_with_timeout<S>(ws_tx: &mut S, timeout: Duration)
+where
+    S: SinkExt<Message> + Unpin,
+{
+    let _ = tokio::time::timeout(timeout, ws_tx.send(Message::Close(None))).await;
+}
+
+async fn close_ws_bounded<S>(ws_tx: &mut S)
+where
+    S: SinkExt<Message> + Unpin,
+{
+    close_ws_bounded_with_timeout(ws_tx, WS_CLOSE_TIMEOUT).await;
+}
+
+async fn drain_outbox_non_playback_with_sink<S, FP2p>(
+    ws_tx: &mut S,
+    outbox: &mut CloudOutbox,
+    last_sent_file_none: &mut bool,
+    last_sent_ready: &mut Option<(bool, bool)>,
+    now_ms: f64,
+    mut send_p2p: FP2p,
+) -> Result<(), String>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    FP2p: FnMut(P2pControlCmd),
+{
+    if let Some(meta_opt) = outbox.file.as_ref() {
+        if !(meta_opt.is_none() && *last_sent_file_none) {
+            let wire = meta_opt.as_ref().map(to_wire_file);
+            if let Some(frame) = encode_cloud_client_frame(&CloudClientMsg::File { file: wire }) {
+                send_ws_bounded(ws_tx, frame).await?;
+            }
+            *last_sent_file_none = meta_opt.is_none();
+        }
+        outbox.file = None;
+    }
+    if let Some((is_ready, manual)) = outbox.ready {
+        if *last_sent_ready != Some((is_ready, manual)) {
+            if let Some(frame) =
+                encode_cloud_client_frame(&CloudClientMsg::Ready { is_ready, manual })
+            {
+                send_ws_bounded(ws_tx, frame).await?;
+            }
+            *last_sent_ready = Some((is_ready, manual));
+        }
+        outbox.ready = None;
+    }
+    while let Some(chat_cmd) = outbox.chats.front() {
+        match chat_cmd {
+            SyncCommand::SendRatingVote {
+                key,
+                score,
+                avatar_id,
+                hearted,
+            } => {
+                if let Some(encoded) =
+                    epilod_core::p2p::encode_epv_rating(&epilod_core::p2p::RatingVotePacket {
+                        key: key.clone(),
+                        score: *score,
+                        avatar_id: avatar_id.clone(),
+                        hearted: *hearted,
+                    })
+                {
+                    let msg_id = format!("epv-{}-{}-{}", key, score, u8::from(*hearted));
+                    if let Some(frame) = encode_cloud_client_frame(&CloudClientMsg::Chat {
+                        id: msg_id,
+                        text: encoded,
+                        avatar_id: avatar_id.clone(),
+                        reply_to_id: None,
+                    }) {
+                        send_ws_bounded(ws_tx, frame).await?;
+                    }
+                }
+            }
+            SyncCommand::SendRoomName { room_name } => {
+                let encoded = epilod_core::p2p::encode_epn_room_name(room_name);
+                let msg_id = format!("rn-{}", now_ms);
+                if let Some(frame) = encode_cloud_client_frame(&CloudClientMsg::Chat {
+                    id: msg_id,
+                    text: encoded,
+                    avatar_id: String::new(),
+                    reply_to_id: None,
+                }) {
+                    send_ws_bounded(ws_tx, frame).await?;
+                }
+            }
+            _ => {}
+        }
+        let Some(chat_cmd) = outbox.chats.pop_front() else {
+            break;
+        };
+        match chat_cmd {
+            SyncCommand::SendReaction {
+                emoji,
+                avatar_id,
+                count,
+            } => send_p2p(P2pControlCmd::SendReaction {
+                emoji,
+                avatar_id,
+                count,
+            }),
+            SyncCommand::SendChat {
+                id,
+                text,
+                avatar_id,
+                reply_to_id,
+            } => send_p2p(P2pControlCmd::SendChat {
+                id,
+                text,
+                avatar_id,
+                reply_to_id,
+            }),
+            SyncCommand::SendChatEdit {
+                target_msg_id,
+                text,
+            } => send_p2p(P2pControlCmd::SendChatEdit {
+                target_msg_id,
+                text,
+            }),
+            SyncCommand::SendChatDelete { target_msg_id } => {
+                send_p2p(P2pControlCmd::SendChatDelete { target_msg_id })
+            }
+            SyncCommand::SendChatReact {
+                target_msg_id,
+                emoji,
+            } => send_p2p(P2pControlCmd::SendChatReact {
+                target_msg_id,
+                emoji,
+            }),
+            SyncCommand::SendChatSeen { last_msg_id } => {
+                send_p2p(P2pControlCmd::SendChatSeen { last_msg_id })
+            }
+            SyncCommand::SendSubtitleShare {
+                id,
+                file_name,
+                ext,
+                lang,
+                content,
+            } => send_p2p(P2pControlCmd::SendSubtitleShare {
+                id,
+                file_name,
+                ext,
+                lang,
+                content,
+            }),
+            _ => {}
+        }
+    }
+    Ok(())
+}
 const STALL_RECOVERY_THRESHOLD: Duration = Duration::from_secs(4);
 const FAST_CLOCK_CALIBRATION_INTERVAL: Duration = Duration::from_secs(15);
 const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(20);
@@ -93,14 +264,36 @@ struct CloudOutbox {
 impl CloudOutbox {
     fn push(&mut self, cmd: SyncCommand) {
         match cmd {
-            SyncCommand::SetFile(meta) => self.file = Some(meta),
+            SyncCommand::SetFile(meta) => {
+                if meta.is_none() {
+                    self.ready = Some((false, false));
+                    self.playback = None;
+                    self.latest_seek = None;
+                }
+                self.file = Some(meta);
+            }
             SyncCommand::SetReady { is_ready, manual } => self.ready = Some((is_ready, manual)),
-            SyncCommand::UserPlay(p) => self.playback = Some(OutboxPlayback::Play(p)),
-            SyncCommand::UserPause(p) => self.playback = Some(OutboxPlayback::Pause(p)),
+            SyncCommand::UserPlay(p) => {
+                self.playback = Some(OutboxPlayback::Play(p));
+                self.latest_seek = None;
+            }
+            SyncCommand::UserPause(p) => {
+                self.playback = Some(OutboxPlayback::Pause(p));
+                self.latest_seek = None;
+            }
             SyncCommand::UserSeek(p) => {
                 self.latest_seek = Some(p);
-                if self.playback.is_none() {
-                    self.playback = Some(OutboxPlayback::Seek(p));
+                match &mut self.playback {
+                    Some(
+                        OutboxPlayback::Play(pos)
+                        | OutboxPlayback::Pause(pos)
+                        | OutboxPlayback::Seek(pos),
+                    ) => {
+                        *pos = p;
+                    }
+                    None => {
+                        self.playback = Some(OutboxPlayback::Seek(p));
+                    }
                 }
             }
             SyncCommand::ResetForNewFile => {
@@ -133,6 +326,46 @@ impl CloudOutbox {
             && self.file.is_none()
             && self.ready.is_none()
             && self.chats.is_empty()
+    }
+
+    /// Builds the ordered `CloudClientMsg` frames for `Welcome` reconnect without removing
+    /// the queued playback intent until `send_ws_bounded` succeeds (`commit_playback_messages`).
+    fn peek_playback_messages(
+        &self,
+        tx: TimelineTransform,
+        segs: &[TimelineSegment],
+        hint_room: Option<f64>,
+        srv_now: Option<f64>,
+    ) -> Vec<CloudClientMsg> {
+        let mut out = Vec::new();
+        if let Some(ref intent) = self.playback {
+            let msg = match *intent {
+                OutboxPlayback::Play(p) => CloudClientMsg::Play {
+                    position: map_local_to_room_piecewise(p, tx, segs, hint_room),
+                    client_server_ms: srv_now,
+                },
+                OutboxPlayback::Pause(p) => CloudClientMsg::Pause {
+                    position: map_local_to_room_piecewise(p, tx, segs, hint_room),
+                    client_server_ms: srv_now,
+                },
+                OutboxPlayback::Seek(p) => CloudClientMsg::Seek {
+                    position: map_local_to_room_piecewise(p, tx, segs, hint_room),
+                    client_server_ms: srv_now,
+                },
+            };
+            out.push(msg);
+        } else if let Some(sk_pos) = self.latest_seek {
+            out.push(CloudClientMsg::Seek {
+                position: map_local_to_room_piecewise(sk_pos, tx, segs, hint_room),
+                client_server_ms: srv_now,
+            });
+        }
+        out
+    }
+
+    fn commit_playback_messages(&mut self) {
+        self.latest_seek = None;
+        self.playback = None;
     }
 }
 
@@ -335,10 +568,15 @@ where
 }
 
 fn now_epoch_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+    static ANCHOR: std::sync::OnceLock<(Instant, f64)> = std::sync::OnceLock::new();
+    let (base_instant, base_epoch_ms) = *ANCHOR.get_or_init(|| {
+        let epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        (Instant::now(), epoch_ms)
+    });
+    base_epoch_ms + base_instant.elapsed().as_secs_f64() * 1000.0
 }
 
 fn to_wire_file(meta: &LocalFileMeta) -> WireFileInfo {
@@ -429,6 +667,17 @@ fn emit_cloud_participants(
     let _ = app.emit("sync://participants", list);
 }
 
+fn should_emit_disconnected_on_exit(emitted_terminal_error: bool) -> bool {
+    !emitted_terminal_error
+}
+
+fn derive_p2p_room_psk_opt(wire: &str, password: Option<&str>) -> Option<[u8; 32]> {
+    password
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| epilod_core::p2p::derive_p2p_room_psk(wire, p))
+}
+
 pub(crate) enum CloudSessionExit {
     Clean,
     RoomFull,
@@ -449,6 +698,7 @@ pub(crate) enum CloudSessionExit {
 pub async fn run_cloud_sync_loop(
     app: AppHandle,
     mpv: Arc<MpvController>,
+    session_gen: u64,
     endpoint: String,
     username: String,
     client_id: String,
@@ -480,6 +730,9 @@ pub async fn run_cloud_sync_loop(
     let mut clock = ClockSyncEstimator::new();
     let mut outbox = CloudOutbox::default();
     let mut reconnects: u32 = 0;
+    let mut quota_attempts: u32 = 0;
+    let mut health_probe_restarts: u32 = 0;
+    let mut emitted_terminal_error = false;
 
     // Hoist P2P engine outside the WS reconnect loop so voice & direct channels survive blips (T2.2).
     let (p2p_beacon_tx, mut p2p_beacon_rx) = mpsc::channel::<String>(16);
@@ -489,18 +742,26 @@ pub async fn run_cloud_sync_loop(
     let (p2p_chat_fallback_tx, mut p2p_chat_fallback_rx) = mpsc::channel::<ChatFallbackPacket>(32);
     let (p2p_chat_react_fallback_tx, mut p2p_chat_react_fallback_rx) =
         mpsc::channel::<ChatReactFallbackPacket>(32);
-    let room_psk_for_wire = |wire: &str| {
-        password
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(|p| epilod_core::p2p::derive_p2p_room_psk(wire, p))
-    };
-    let mut p2p = P2pSessionHandle::spawn(
+    let room_psk_for_wire = |wire: &str| derive_p2p_room_psk_opt(wire, password.as_deref());
+    let local_ed25519_seed = crate::presence::export_dpapi_identity_for_backup()
+        .ok()
+        .flatten()
+        .and_then(|v| epilod_core::ed25519::decode_hex_fixed::<32>(&v.ed25519_seed_hex).ok());
+    let trusted_friends = app
+        .try_state::<AppState>()
+        .map(|s| s.presence.trusted_friends_map());
+    let mut p2p_gen: u64 = 1;
+    let active_p2p_gen = Arc::new(std::sync::atomic::AtomicU64::new(p2p_gen));
+    let mut p2p = P2pSessionHandle::spawn_with_gen(
         app.clone(),
         username.clone(),
+        current_wire_room.clone(),
         room_psk_for_wire(&current_wire_room),
+        local_ed25519_seed,
+        trusted_friends.clone(),
         network_opts,
+        p2p_gen,
+        Arc::clone(&active_p2p_gen),
         p2p_beacon_tx.clone(),
         p2p_align_tx.clone(),
         p2p_reaction_fallback_tx.clone(),
@@ -521,12 +782,14 @@ pub async fn run_cloud_sync_loop(
                 "state": "connecting",
                 "endpoint": endpoint,
                 "attempt": attempt,
+                "sessionGen": session_gen,
             }),
         );
 
         let exit = run_single_cloud_session(
             &app,
             &mpv,
+            session_gen,
             &endpoint,
             &username,
             &client_id,
@@ -562,6 +825,7 @@ pub async fn run_cloud_sync_loop(
             CloudSessionExit::Clean => break,
             CloudSessionExit::RoomFull => {
                 let msg = "This room is full (16/16).".to_string();
+                let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
                 let _ = app.emit("sync://error", serde_json::json!({ "message": msg }));
                 let _ = app.emit(
                     "sync://status",
@@ -571,8 +835,10 @@ pub async fn run_cloud_sync_loop(
                         "message": msg,
                         "suggestBackup": false,
                         "circuitOpen": false,
+                        "sessionGen": session_gen,
                     }),
                 );
+                emitted_terminal_error = true;
                 break;
             }
             CloudSessionExit::RoomOccupiedCollision => {
@@ -587,28 +853,34 @@ pub async fn run_cloud_sync_loop(
                         if let Ok(mut guard) = shared_wire_room.lock() {
                             *guard = new_wire.clone();
                         }
-                        if let Some(new_psk) = room_psk_for_wire(&new_wire) {
-                            p2p.try_send(P2pControlCmd::Shutdown);
-                            p2p = P2pSessionHandle::spawn(
-                                app.clone(),
-                                username.clone(),
-                                Some(new_psk),
-                                network_opts,
-                                p2p_beacon_tx.clone(),
-                                p2p_align_tx.clone(),
-                                p2p_reaction_fallback_tx.clone(),
-                                p2p_chat_fallback_tx.clone(),
-                                p2p_chat_react_fallback_tx.clone(),
-                            );
-                            if let Ok(guard) = voice.lock() {
-                                if let Some(ref vc) = *guard {
-                                    vc.attach_p2p(Arc::clone(&p2p.voice));
-                                }
+                        p2p_gen = p2p_gen.wrapping_add(1).max(1);
+                        active_p2p_gen.store(p2p_gen, std::sync::atomic::Ordering::Release);
+                        p2p.shutdown_and_wait().await;
+                        p2p = P2pSessionHandle::spawn_with_gen(
+                            app.clone(),
+                            username.clone(),
+                            new_wire.clone(),
+                            room_psk_for_wire(&new_wire),
+                            local_ed25519_seed,
+                            trusted_friends.clone(),
+                            network_opts,
+                            p2p_gen,
+                            Arc::clone(&active_p2p_gen),
+                            p2p_beacon_tx.clone(),
+                            p2p_align_tx.clone(),
+                            p2p_reaction_fallback_tx.clone(),
+                            p2p_chat_fallback_tx.clone(),
+                            p2p_chat_react_fallback_tx.clone(),
+                        );
+                        if let Ok(guard) = voice.lock() {
+                            if let Some(ref vc) = *guard {
+                                vc.attach_p2p(Arc::clone(&p2p.voice));
                             }
                         }
                         continue;
                     }
                 }
+                let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
                 let _ = app.emit(
                     "sync://status",
                     serde_json::json!({
@@ -617,11 +889,14 @@ pub async fn run_cloud_sync_loop(
                         "message": "Could not find an empty 6-digit room code. Please try again.",
                         "suggestBackup": false,
                         "circuitOpen": true,
+                        "sessionGen": session_gen,
                     }),
                 );
+                emitted_terminal_error = true;
                 break;
             }
             CloudSessionExit::QuotaExceeded { message } => {
+                let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
                 let _ = app.emit("sync://error", serde_json::json!({ "message": message }));
                 let _ = app.emit(
                     "sync://status",
@@ -631,27 +906,46 @@ pub async fn run_cloud_sync_loop(
                         "message": message,
                         "suggestBackup": true,
                         "circuitOpen": true,
+                        "sessionGen": session_gen,
                     }),
                 );
                 let mut retry = false;
-                let auto_retry_sleep = tokio::time::sleep(Duration::from_secs(10));
-                tokio::pin!(auto_retry_sleep);
-                loop {
-                    tokio::select! {
-                        _ = &mut auto_retry_sleep => {
-                            retry = true;
-                            break;
-                        }
-                        cmd = rx.recv() => {
-                            match cmd {
-                                None => break,
-                                Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
-                                    policy.manual_retry();
-                                    retry = true;
-                                    break;
-                                }
-                                Some(other) => outbox.push(other),
+                if let Some(wait_secs) = next_quota_retry_delay_secs(quota_attempts) {
+                    quota_attempts = quota_attempts.saturating_add(1);
+                    let auto_retry_sleep = tokio::time::sleep(Duration::from_secs(wait_secs));
+                    tokio::pin!(auto_retry_sleep);
+                    loop {
+                        tokio::select! {
+                            _ = &mut auto_retry_sleep => {
+                                retry = true;
+                                break;
                             }
+                            cmd = rx.recv() => {
+                                match cmd {
+                                    None => break,
+                                    Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                                        quota_attempts = 0;
+                                        health_probe_restarts = 0;
+                                        policy.manual_retry();
+                                        retry = true;
+                                        break;
+                                    }
+                                    Some(other) => outbox.push(other),
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    while let Some(cmd) = rx.recv().await {
+                        match cmd {
+                            SyncCommand::ManualRetry | SyncCommand::ForceResync => {
+                                quota_attempts = 0;
+                                health_probe_restarts = 0;
+                                policy.manual_retry();
+                                retry = true;
+                                break;
+                            }
+                            other => outbox.push(other),
                         }
                     }
                 }
@@ -660,6 +954,7 @@ pub async fn run_cloud_sync_loop(
                 }
             }
             CloudSessionExit::FatalAuth { message } => {
+                let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
                 let _ = app.emit("sync://error", serde_json::json!({ "message": message }));
                 let _ = app.emit(
                     "sync://status",
@@ -669,8 +964,10 @@ pub async fn run_cloud_sync_loop(
                         "message": message,
                         "suggestBackup": false,
                         "circuitOpen": true,
+                        "sessionGen": session_gen,
                     }),
                 );
+                emitted_terminal_error = true;
                 break;
             }
             CloudSessionExit::Error {
@@ -679,12 +976,15 @@ pub async fn run_cloud_sync_loop(
             } => {
                 reconnects = reconnects.saturating_add(1);
                 if was_connected {
+                    quota_attempts = 0;
+                    health_probe_restarts = 0;
                     policy.on_connected();
                     claim_empty = false;
                     rerolled_code_to_emit = None;
                 }
                 let Some(wait_ms) = policy.next_delay_millis() else {
                     let clean_msg = sanitize_cloud_error_message(&message);
+                    let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
                     let _ = app.emit(
                         "sync://status",
                         serde_json::json!({
@@ -693,31 +993,53 @@ pub async fn run_cloud_sync_loop(
                             "message": clean_msg,
                             "suggestBackup": true,
                             "circuitOpen": true,
+                            "sessionGen": session_gen,
                         }),
                     );
-                    let mut health_probe = tokio::time::interval(Duration::from_secs(6));
-                    health_probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    health_probe.tick().await;
                     let mut retry = false;
-                    loop {
-                        tokio::select! {
-                            _ = health_probe.tick() => {
-                                if fetch_cloud_health(&endpoint).await {
-                                    policy.manual_retry();
-                                    retry = true;
-                                    break;
-                                }
-                            }
-                            cmd = rx.recv() => {
-                                match cmd {
-                                    None => break,
-                                    Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                    if health_probe_restarts < MAX_HEALTH_PROBE_RESTARTS {
+                        let probe_secs = next_health_probe_interval_secs(health_probe_restarts);
+                        let mut health_probe =
+                            tokio::time::interval(Duration::from_secs(probe_secs));
+                        health_probe
+                            .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        health_probe.tick().await;
+                        loop {
+                            tokio::select! {
+                                _ = health_probe.tick() => {
+                                    if fetch_cloud_health(&endpoint).await {
+                                        health_probe_restarts = health_probe_restarts.saturating_add(1);
                                         policy.manual_retry();
                                         retry = true;
                                         break;
                                     }
-                                    Some(other) => outbox.push(other),
                                 }
+                                cmd = rx.recv() => {
+                                    match cmd {
+                                        None => break,
+                                        Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                                            quota_attempts = 0;
+                                            health_probe_restarts = 0;
+                                            policy.manual_retry();
+                                            retry = true;
+                                            break;
+                                        }
+                                        Some(other) => outbox.push(other),
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        while let Some(cmd) = rx.recv().await {
+                            match cmd {
+                                SyncCommand::ManualRetry | SyncCommand::ForceResync => {
+                                    quota_attempts = 0;
+                                    health_probe_restarts = 0;
+                                    policy.manual_retry();
+                                    retry = true;
+                                    break;
+                                }
+                                other => outbox.push(other),
                             }
                         }
                     }
@@ -737,6 +1059,7 @@ pub async fn run_cloud_sync_loop(
                         "attempt": policy.attempt,
                         "retryInSecs": wait_secs_rounded,
                         "suggestBackup": suggest_backup,
+                        "sessionGen": session_gen,
                     }),
                 );
 
@@ -750,6 +1073,8 @@ pub async fn run_cloud_sync_loop(
                             match cmd {
                                 None => { should_exit = true; break; }
                                 Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                                    quota_attempts = 0;
+                                    health_probe_restarts = 0;
                                     policy.manual_retry();
                                     break;
                                 }
@@ -765,17 +1090,24 @@ pub async fn run_cloud_sync_loop(
         }
     }
 
-    p2p.try_send(P2pControlCmd::Shutdown);
-    let _ = app.emit(
-        "sync://status",
-        serde_json::json!({ "state": "disconnected" }),
-    );
+    active_p2p_gen.store(0, std::sync::atomic::Ordering::Release);
+    p2p.shutdown_and_wait().await;
+    if should_emit_disconnected_on_exit(emitted_terminal_error) {
+        let _ = app.emit(
+            "sync://status",
+            serde_json::json!({
+                "state": "disconnected",
+                "sessionGen": session_gen,
+            }),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_single_cloud_session(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
+    session_gen: u64,
     endpoint: &str,
     username: &str,
     client_id: &str,
@@ -896,6 +1228,7 @@ async fn run_single_cloud_session(
     };
     let mut is_scrubbing = false;
     let mut scrubbing_started_at: Option<Instant> = None;
+    let mut waiting_hold = false;
     let mut soft_speed_active = false;
     let mut last_speed: f64 = 1.0;
     let mut last_applied_mpv_speed: f64 = 1.0;
@@ -996,6 +1329,8 @@ async fn run_single_cloud_session(
                             &drift_ctrl,
                             timeline_transform,
                             timeline_segments,
+                            local_media_duration(local_file),
+                            &mut waiting_hold,
                         )
                     {
                         let now_inst = Instant::now();
@@ -1079,6 +1414,8 @@ async fn run_single_cloud_session(
                         clock,
                         timeline_transform,
                         timeline_segments,
+                        local_media_duration(local_file),
+                        &mut waiting_hold,
                         reconnects > 0,
                     );
                     if did_seek {
@@ -1096,27 +1433,64 @@ async fn run_single_cloud_session(
                     continue;
                 }
                 awaiting_self_echo = false;
+                let tick_load_origin = mpv.current_load_identity();
                 let tx = timeline_transform.lock().ok().map(|g| *g).unwrap_or_default();
                 let segs = timeline_segments.lock().ok().map(|g| g.clone()).unwrap_or_default();
-                let target_local = map_room_to_local_piecewise(room_pos, tx, &segs);
+                let local_dur = local_file
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|f| f.duration_secs))
+                    .filter(|d| *d > 0.0);
+                let hold_eval =
+                    evaluate_cloud_hold_state(room_pos, st.paused, tx, &segs, local_dur);
+                let target_local = hold_eval.target_local;
                 let snap = mpv.snapshot();
 
-                // T3.2: Reconcile paused/playing state continuously if mismatched for 2 consecutive ticks.
+                if hold_eval.is_hold {
+                    seek_breach_ticks = 0;
+                    drift_breach_ticks = 0;
+                    pause_mismatch_ticks = 0;
+                    let base_speed = tx.effective_speed(1.0);
+                    if soft_speed_active || (last_applied_mpv_speed - base_speed).abs() > 0.0005 {
+                        soft_speed_active = false;
+                        last_speed = 1.0;
+                        last_applied_mpv_speed = base_speed;
+                        let req = mpv.next_request_id();
+                        let _ = mpv.send_command(set_speed_cmd(req, base_speed));
+                    }
+                    if !snap.paused {
+                        let _ = mpv.apply_sync_pause_for_identity(app, true, tick_load_origin);
+                    }
+                    if !waiting_hold && (target_local - snap.position).abs() > 0.25 {
+                        last_seek_dispatched_at = Some(Instant::now());
+                        let _ = mpv.dispatch_seek(target_local.max(0.0), false, None);
+                    }
+                    waiting_hold = true;
+                    continue;
+                }
+                let exited_hold = waiting_hold;
+                waiting_hold = false;
+
+                // T3.2: Reconcile paused/playing state continuously if mismatched for 2 consecutive ticks
+                // (or immediately when exiting a cut-hold/preroll/postroll wait).
                 if snap.paused != st.paused {
                     pause_mismatch_ticks = pause_mismatch_ticks.saturating_add(1);
-                    if pause_mismatch_ticks >= 2 {
+                    if exited_hold || pause_mismatch_ticks >= 2 {
                         pause_mismatch_ticks = 0;
-                        if !mpv.note_paused(st.paused) {
-                            let req = mpv.next_request_id();
-                            let _ = mpv.send_command(set_pause_cmd(req, st.paused));
-                            let _ = app.emit(
-                                "mpv://paused",
-                                serde_json::json!({ "paused": st.paused }),
-                            );
-                        }
+                        let _ = mpv.apply_sync_pause_for_identity(
+                            app,
+                            st.paused,
+                            tick_load_origin,
+                        );
                     }
                 } else {
                     pause_mismatch_ticks = 0;
+                }
+                if exited_hold && (target_local - snap.position).abs() > 0.25 {
+                    last_seek_dispatched_at = Some(Instant::now());
+                    let lead = if st.paused { 0.0 } else { mpv.seek_lead_secs() };
+                    let _ = mpv.dispatch_seek((target_local + lead).max(0.0), false, None);
+                    continue;
                 }
 
                 let drift = target_local - snap.position;
@@ -1366,6 +1740,7 @@ async fn run_single_cloud_session(
                         }),
                     );
                     let in_align_mode = align_mode.lock().ok().map(|g| *g).unwrap_or(false);
+                    waiting_hold = false;
                     if !in_align_mode && !is_scrubbing {
                         let base_speed = next_tx.effective_speed(1.0);
                         soft_speed_active = false;
@@ -1384,6 +1759,8 @@ async fn run_single_cloud_session(
                                 &drift_ctrl,
                                 timeline_transform,
                                 timeline_segments,
+                                local_media_duration(local_file),
+                                &mut waiting_hold,
                             ) {
                                 last_seek_dispatched_at = Some(Instant::now());
                             }
@@ -1561,7 +1938,10 @@ async fn run_single_cloud_session(
                                 if let Some(code) = rerolled_code {
                                     let _ = app.emit(
                                         "sync://room-rerolled",
-                                        serde_json::json!({ "roomCode": code }),
+                                        serde_json::json!({
+                                            "roomCode": code,
+                                            "sessionGen": session_gen,
+                                        }),
                                     );
                                 }
                                 let _ = app.emit(
@@ -1571,6 +1951,7 @@ async fn run_single_cloud_session(
                                         "endpoint": endpoint,
                                         "tls": tls_active,
                                         "username": active_username,
+                                        "sessionGen": session_gen,
                                     }),
                                 );
                                 let _ = app.emit(
@@ -1622,6 +2003,8 @@ async fn run_single_cloud_session(
                                             clock,
                                             timeline_transform,
                                             timeline_segments,
+                                            local_media_duration(local_file),
+                                            &mut waiting_hold,
                                             reconnects > 0,
                                         ) {
                                             last_seek_dispatched_at = Some(Instant::now());
@@ -1660,96 +2043,24 @@ async fn run_single_cloud_session(
 
                                 // T2.1: Drain any queued offline commands in order: file -> ready -> chats -> playback.
                                 if !outbox.is_empty() {
-                                    if let Some(meta_opt) = outbox.file.take() {
-                                        if !(meta_opt.is_none() && last_sent_file_none) {
-                                            let wire = meta_opt.as_ref().map(to_wire_file);
-                                            if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
-                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
-                                            }
-                                            last_sent_file_none = meta_opt.is_none();
-                                        }
-                                    }
-                                    if let Some((is_ready, manual)) = outbox.ready.take() {
-                                        if last_sent_ready != Some((is_ready, manual)) {
-                                            if let Some(frame) = send_msg(&CloudClientMsg::Ready { is_ready, manual }) {
-                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
-                                            }
-                                            last_sent_ready = Some((is_ready, manual));
-                                        }
-                                    }
-                                    // Route queued chats/reactions through P2P (ordered after UpdateParticipants
-                                    // above); `p2p` automatically emits fallback packets for non-direct peers.
-                                    while let Some(chat_cmd) = outbox.chats.pop_front() {
-                                        match chat_cmd {
-                                            SyncCommand::SendReaction { emoji, avatar_id, count } => {
-                                                p2p.try_send(P2pControlCmd::SendReaction { emoji, avatar_id, count });
-                                            }
-                                            SyncCommand::SendRatingVote { key, score, avatar_id, hearted } => {
-                                                if let Some(encoded) = epilod_core::p2p::encode_epv_rating(&epilod_core::p2p::RatingVotePacket {
-                                                    key: key.clone(),
-                                                    score,
-                                                    avatar_id: avatar_id.clone(),
-                                                    hearted,
-                                                }) {
-                                                    let msg_id = format!("epv-{}-{}-{}", key, score, u8::from(hearted));
-                                                    if let Some(frame) = send_msg(&CloudClientMsg::Chat {
-                                                        id: msg_id,
-                                                        text: encoded,
-                                                        avatar_id,
-                                                        reply_to_id: None,
-                                                    }) {
-                                                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
-                                                    }
-                                                }
-                                            }
-                                            SyncCommand::SendRoomName { room_name } => {
-                                                let encoded = epilod_core::p2p::encode_epn_room_name(&room_name);
-                                                let msg_id = format!("rn-{}", now_epoch_ms());
-                                                if let Some(frame) = send_msg(&CloudClientMsg::Chat {
-                                                    id: msg_id,
-                                                    text: encoded,
-                                                    avatar_id: String::new(),
-                                                    reply_to_id: None,
-                                                }) {
-                                                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
-                                                }
-                                            }
-                                            SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
-                                                p2p.try_send(P2pControlCmd::SendChat { id, text, avatar_id, reply_to_id });
-                                            }
-                                            SyncCommand::SendChatEdit { target_msg_id, text } => {
-                                                p2p.try_send(P2pControlCmd::SendChatEdit { target_msg_id, text });
-                                            }
-                                            SyncCommand::SendChatDelete { target_msg_id } => {
-                                                p2p.try_send(P2pControlCmd::SendChatDelete { target_msg_id });
-                                            }
-                                            SyncCommand::SendChatReact { target_msg_id, emoji } => {
-                                                p2p.try_send(P2pControlCmd::SendChatReact { target_msg_id, emoji });
-                                            }
-                                            SyncCommand::SendChatSeen { last_msg_id } => {
-                                                p2p.try_send(P2pControlCmd::SendChatSeen { last_msg_id });
-                                            }
-                                            SyncCommand::SendSubtitleShare { id, file_name, ext, lang, content } => {
-                                                p2p.try_send(P2pControlCmd::SendSubtitleShare {
-                                                    id,
-                                                    file_name,
-                                                    ext,
-                                                    lang,
-                                                    content,
-                                                });
-                                            }
-                                            _ => {}
-                                        }
+                                    if let Err(message) = drain_outbox_non_playback_with_sink(
+                                        &mut ws_tx,
+                                        &mut *outbox,
+                                        &mut last_sent_file_none,
+                                        &mut last_sent_ready,
+                                        now_epoch_ms(),
+                                        |cmd| p2p.try_send(cmd),
+                                    )
+                                    .await
+                                    {
+                                        break CloudSessionExit::Error {
+                                            message,
+                                            was_connected,
+                                        };
                                     }
                                     let can_control = !current_control.host_control_active
                                         || current_control.local_is_host
                                         || current_control.local_is_admin;
-                                    let seek_override = outbox.latest_seek.take();
-                                    let pb = outbox.playback.take();
-                                    if can_control && (seek_override.is_some() || pb.is_some()) {
-                                        awaiting_self_echo = true;
-                                        last_local_action_at = Some(Instant::now());
-                                    }
                                     if can_control {
                                         let tx = timeline_transform.lock().ok().map(|g| *g).unwrap_or_default();
                                         let segs = timeline_segments.lock().ok().map(|g| g.clone()).unwrap_or_default();
@@ -1757,37 +2068,29 @@ async fn run_single_cloud_session(
                                         let hint_room = last_state
                                             .as_ref()
                                             .map(|s| s.projected_position(clock.estimated_server_ms(now_epoch_ms())));
-                                        if let Some(sk_pos) = seek_override {
-                                            if !matches!(pb, Some(OutboxPlayback::Seek(_))) {
-                                                let room_pos =
-                                                    map_local_to_room_piecewise(sk_pos, tx, &segs, hint_room);
-                                                if let Some(frame) = send_msg(&CloudClientMsg::Seek {
-                                                    position: room_pos,
-                                                    client_server_ms: srv_now,
-                                                }) {
-                                                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                                        let drained = outbox.peek_playback_messages(tx, &segs, hint_room, srv_now);
+                                        if !drained.is_empty() {
+                                            awaiting_self_echo = true;
+                                            last_local_action_at = Some(Instant::now());
+                                            let mut send_err: Option<String> = None;
+                                            for msg in drained {
+                                                if let Some(frame) = send_msg(&msg) {
+                                                    if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
+                                                        send_err = Some(message);
+                                                        break;
+                                                    }
                                                 }
                                             }
-                                        }
-                                        if let Some(intent) = pb {
-                                            let msg = match intent {
-                                                OutboxPlayback::Play(p) => CloudClientMsg::Play {
-                                                    position: map_local_to_room_piecewise(p, tx, &segs, hint_room),
-                                                    client_server_ms: srv_now,
-                                                },
-                                                OutboxPlayback::Pause(p) => CloudClientMsg::Pause {
-                                                    position: map_local_to_room_piecewise(p, tx, &segs, hint_room),
-                                                    client_server_ms: srv_now,
-                                                },
-                                                OutboxPlayback::Seek(p) => CloudClientMsg::Seek {
-                                                    position: map_local_to_room_piecewise(p, tx, &segs, hint_room),
-                                                    client_server_ms: srv_now,
-                                                },
-                                            };
-                                            if let Some(frame) = send_msg(&msg) {
-                                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                                            if let Some(message) = send_err {
+                                                break CloudSessionExit::Error {
+                                                    message,
+                                                    was_connected,
+                                                };
                                             }
+                                            outbox.commit_playback_messages();
                                         }
+                                    } else {
+                                        outbox.commit_playback_messages();
                                     }
                                 }
                             }
@@ -1824,6 +2127,7 @@ async fn run_single_cloud_session(
                                     .is_some_and(|u| u.eq_ignore_ascii_case(&active_username));
                                 let seq_skipped = seq > prev_seq.saturating_add(1);
                                 let prev_pos = last_state.as_ref().map(|s| s.position).unwrap_or(position);
+                                let prev_paused = last_state.as_ref().map(|s| s.paused);
                                 let next_state = CloudPlaybackState {
                                     position,
                                     paused,
@@ -1840,11 +2144,26 @@ async fn run_single_cloud_session(
                                 );
 
                                 let in_align_mode = align_mode.lock().ok().map(|g| *g).unwrap_or(false);
-                                if is_self {
+                                let echo_ms = compute_echo_suppression_ms(
+                                    clock.last_rtt_ms().or_else(|| clock.best_rtt_ms()),
+                                    awaiting_self_echo,
+                                );
+                                let in_echo_window = last_local_action_at
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(echo_ms));
+                                let suppress_remote = should_suppress_remote_state_in_cloud_echo(
+                                    is_self,
+                                    in_echo_window,
+                                    do_seek,
+                                    paused,
+                                    prev_paused,
+                                    forced_snap,
+                                    seq_skipped,
+                                );
+                                if is_self || !suppress_remote {
                                     awaiting_self_echo = false;
-                                } else {
-                                    awaiting_self_echo = false;
-                                    last_local_action_at = None;
+                                    if !is_self {
+                                        last_local_action_at = None;
+                                    }
                                 }
                                 let self_desynced = if is_self
                                     && !is_scrubbing
@@ -1872,7 +2191,7 @@ async fn run_single_cloud_session(
                                     false
                                 };
 
-                                if !is_self || forced_snap || seq_skipped || self_desynced {
+                                if (!is_self && !suppress_remote) || forced_snap || seq_skipped || self_desynced {
                                     if do_seek && !is_self {
                                         if let Some(ref actor) = set_by {
                                             let _ = app.emit(
@@ -1916,9 +2235,18 @@ async fn run_single_cloud_session(
                                                 &drift_ctrl,
                                                 timeline_transform,
                                                 timeline_segments,
+                                                local_media_duration(local_file),
+                                                &mut waiting_hold,
                                             ) {
                                                 let now_inst = Instant::now();
                                                 last_seek_dispatched_at = Some(now_inst);
+                                                soft_speed_active = false;
+                                                last_speed = 1.0;
+                                                last_applied_mpv_speed = timeline_transform
+                                                    .lock()
+                                                    .ok()
+                                                    .map(|g| g.effective_speed(1.0))
+                                                    .unwrap_or(1.0);
                                                 if do_seek {
                                                     last_remote_seek_applied_at = Some(now_inst);
                                                 }
@@ -1928,14 +2256,15 @@ async fn run_single_cloud_session(
                                 }
                             }
                             CloudServerMsg::PlayBlocked { usernames } => {
+                                let msg_load_origin = mpv.current_load_identity();
                                 awaiting_self_echo = false;
                                 force_snap_next_state = true;
                                 last_local_action_at = None;
-                                if !mpv.note_paused(true) {
-                                    let req = mpv.next_request_id();
-                                    let _ = mpv.send_command(set_pause_cmd(req, true));
-                                    let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
-                                }
+                                let _ = mpv.apply_sync_pause_for_identity(
+                                    app,
+                                    true,
+                                    msg_load_origin,
+                                );
                                 let _ = app.emit(
                                     "sync://play-blocked",
                                     serde_json::json!({ "usernames": usernames }),
@@ -2321,6 +2650,14 @@ async fn run_single_cloud_session(
                             local_media_path,
                             has_user_alignment,
                         )));
+                        if meta.is_none() {
+                            needs_initial_media_sync = false;
+                            pending_remote_state = None;
+                            pending_remote_deadline = None;
+                            waiting_hold = false;
+                            outbox.playback = None;
+                            outbox.latest_seek = None;
+                        }
                         if let Some(ref m) = meta {
                             if m.duration_secs > 0.0 {
                                 let in_align_mode =
@@ -2337,6 +2674,9 @@ async fn run_single_cloud_session(
                                     };
                                     is_peer_file_compatible_for_sync(local_id.as_ref(), pf)
                                 });
+                                if should_clear_initial_sync_on_set_file(has_compatible_active_peer) {
+                                    needs_initial_media_sync = false;
+                                }
                                 if !is_scrubbing
                                     && !in_align_mode
                                     && !awaiting_self_echo
@@ -2357,6 +2697,8 @@ async fn run_single_cloud_session(
                                             clock,
                                             timeline_transform,
                                             timeline_segments,
+                                            local_media_duration(local_file),
+                                            &mut waiting_hold,
                                             false,
                                         ) {
                                             last_seek_dispatched_at = Some(Instant::now());
@@ -2393,13 +2735,14 @@ async fn run_single_cloud_session(
                                     &drift_ctrl,
                                     timeline_transform,
                                     timeline_segments,
+                                    local_media_duration(local_file),
+                                    &mut waiting_hold,
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
-                            } else if !mpv.note_paused(true) {
-                                let req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(req, true));
-                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
+                            } else {
+                                let cmd_load_origin = mpv.current_load_identity();
+                                let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                             }
                             continue;
                         }
@@ -2418,25 +2761,20 @@ async fn run_single_cloud_session(
                             .map(|p| p.username.clone())
                             .collect();
                         if !blocked_users.is_empty() {
-                            if !mpv.note_paused(true) {
-                                let req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(req, true));
-                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
-                            }
+                            let cmd_load_origin = mpv.current_load_identity();
+                            let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                             let _ = app.emit(
                                 "sync://play-blocked",
                                 serde_json::json!({ "usernames": blocked_users }),
                             );
                             continue;
                         }
+                        let cmd_load_origin = mpv.current_load_identity();
                         if let Ok(mut guard) = local_ready.lock() {
                             *guard = true;
                         }
-                        if !mpv.note_paused(false) {
-                            let req = mpv.next_request_id();
-                            let _ = mpv.send_command(set_pause_cmd(req, false));
-                            let _ = app.emit("mpv://paused", serde_json::json!({ "paused": false }));
-                        }
+                        let _ = mpv.apply_sync_pause_for_identity(app, false, cmd_load_origin);
+                        waiting_hold = false;
                         awaiting_self_echo = true;
                         last_local_action_at = Some(Instant::now());
                         pending_seek_pos = None;
@@ -2475,6 +2813,7 @@ async fn run_single_cloud_session(
                     SyncCommand::UserPause(local_pos) => {
                         is_scrubbing = false;
                         scrubbing_started_at = None;
+                        waiting_hold = false;
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -2488,21 +2827,20 @@ async fn run_single_cloud_session(
                                     &drift_ctrl,
                                     timeline_transform,
                                     timeline_segments,
+                                    local_media_duration(local_file),
+                                    &mut waiting_hold,
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
-                            } else if !mpv.note_paused(true) {
-                                let req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(req, true));
-                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
+                            } else {
+                                let cmd_load_origin = mpv.current_load_identity();
+                                let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                             }
                             continue;
                         }
-                        if !mpv.note_paused(true) {
-                            let req = mpv.next_request_id();
-                            let _ = mpv.send_command(set_pause_cmd(req, true));
-                            let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
-                        }
+                        let cmd_load_origin = mpv.current_load_identity();
+                        let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
+                        waiting_hold = false;
                         awaiting_self_echo = true;
                         last_local_action_at = Some(Instant::now());
                         pending_seek_pos = None;
@@ -2526,8 +2864,7 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::UserSeek(local_pos) => {
-                        is_scrubbing = false;
-                        scrubbing_started_at = None;
+                        waiting_hold = false;
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -2541,13 +2878,14 @@ async fn run_single_cloud_session(
                                     &drift_ctrl,
                                     timeline_transform,
                                     timeline_segments,
+                                    local_media_duration(local_file),
+                                    &mut waiting_hold,
                                 ) {
                                     last_seek_dispatched_at = Some(Instant::now());
                                 }
-                            } else if !mpv.note_paused(true) {
-                                let req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(req, true));
-                                let _ = app.emit("mpv://paused", serde_json::json!({ "paused": true }));
+                            } else {
+                                let cmd_load_origin = mpv.current_load_identity();
+                                let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                             }
                             continue;
                         }
@@ -2587,6 +2925,7 @@ async fn run_single_cloud_session(
                     SyncCommand::ResetForNewFile => {
                         is_scrubbing = false;
                         scrubbing_started_at = None;
+                        waiting_hold = false;
                         pending_seek_pos = None;
                         pending_seek_deadline = None;
                         pending_remote_state = None;
@@ -2632,6 +2971,7 @@ async fn run_single_cloud_session(
                     SyncCommand::ForceResync => {
                         is_scrubbing = false;
                         scrubbing_started_at = None;
+                        waiting_hold = false;
                         if let Ok(mut g) = align_mode.lock() {
                             *g = false;
                         }
@@ -2661,6 +3001,7 @@ async fn run_single_cloud_session(
                         scrubbing_started_at = s.then(Instant::now);
                     }
                     SyncCommand::SetTimelineTransform(tx) => {
+                        waiting_hold = false;
                         let next_tx = tx.sanitized();
                         if let Ok(mut g) = timeline_transform.lock() {
                             *g = next_tx;
@@ -2697,6 +3038,8 @@ async fn run_single_cloud_session(
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
+                                        local_media_duration(local_file),
+                                        &mut waiting_hold,
                                     ) {
                                         last_seek_dispatched_at = Some(Instant::now());
                                     }
@@ -2705,6 +3048,7 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::NudgeTimelineOffset(delta) => {
+                        waiting_hold = false;
                         let next_tx = if let Ok(mut g) = timeline_transform.lock() {
                             g.offset_secs += delta;
                             *g = g.sanitized();
@@ -2745,6 +3089,8 @@ async fn run_single_cloud_session(
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
+                                        local_media_duration(local_file),
+                                        &mut waiting_hold,
                                     ) {
                                         last_seek_dispatched_at = Some(Instant::now());
                                     }
@@ -2767,6 +3113,7 @@ async fn run_single_cloud_session(
                                 );
                             }
                         } else {
+                            waiting_hold = false;
                             let tx = timeline_transform.lock().ok().map(|g| *g).unwrap_or_default();
                             let base_speed = tx.effective_speed(1.0);
                             soft_speed_active = false;
@@ -2786,6 +3133,8 @@ async fn run_single_cloud_session(
                                         &drift_ctrl,
                                         timeline_transform,
                                         timeline_segments,
+                                        local_media_duration(local_file),
+                                        &mut waiting_hold,
                                     ) {
                                         last_seek_dispatched_at = Some(Instant::now());
                                     }
@@ -2794,6 +3143,7 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::AlignSceneHere { local_pos_secs, reply } => {
+                        waiting_hold = false;
                         let local_pos = local_pos_secs.unwrap_or_else(|| mpv.snapshot().position);
                         let room_pos = last_state
                             .as_ref()
@@ -2839,6 +3189,8 @@ async fn run_single_cloud_session(
                                 &drift_ctrl,
                                 timeline_transform,
                                 timeline_segments,
+                                local_media_duration(local_file),
+                                &mut waiting_hold,
                             ) {
                                 last_seek_dispatched_at = Some(Instant::now());
                             }
@@ -3011,10 +3363,23 @@ async fn run_single_cloud_session(
         }
     };
 
-    let _ = ws_tx.send(Message::Close(None)).await;
+    close_ws_bounded(&mut ws_tx).await;
     exit_reason
 }
 
+fn should_clear_initial_sync_on_set_file(has_compatible_active_peer: bool) -> bool {
+    !has_compatible_active_peer
+}
+
+fn local_media_duration(local_file: &Arc<Mutex<Option<LocalFileMeta>>>) -> Option<f64> {
+    local_file
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|f| f.duration_secs))
+        .filter(|d| d.is_finite() && *d > 0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_remote_playback_state(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
@@ -3023,7 +3388,10 @@ fn apply_remote_playback_state(
     drift_ctrl: &DriftController,
     timeline_transform: &Arc<Mutex<TimelineTransform>>,
     timeline_segments: &Arc<Mutex<Vec<TimelineSegment>>>,
+    local_duration: Option<f64>,
+    waiting_hold: &mut bool,
 ) -> bool {
+    let apply_load_origin = mpv.current_load_identity();
     let server_now = clock.estimated_server_ms(now_epoch_ms());
     let room_pos = state.projected_position(server_now);
     let tx = timeline_transform
@@ -3036,22 +3404,34 @@ fn apply_remote_playback_state(
         .ok()
         .map(|g| g.clone())
         .unwrap_or_default();
-    let target_local = map_room_to_local_piecewise(room_pos, tx, &segs);
-
     let snap = mpv.snapshot();
     let seek_thr = drift_ctrl.seek_threshold_secs(clock.jitter_ms() / 1000.0);
-    let action = compute_playback_action(state, target_local, snap.position, snap.paused, seek_thr);
+    let plan = compute_hold_aware_playback_plan(
+        state,
+        room_pos,
+        tx,
+        &segs,
+        local_duration,
+        snap.position,
+        snap.paused,
+        seek_thr,
+        false,
+        false,
+    );
+    *waiting_hold = plan.is_hold;
 
-    if let Some(paused) = action.set_pause {
-        if !mpv.note_paused(paused) {
+    if let Some(paused) = plan.action.set_pause {
+        if paused {
             let req = mpv.next_request_id();
-            let _ = mpv.send_command(set_pause_cmd(req, paused));
-            let _ = app.emit("mpv://paused", serde_json::json!({ "paused": paused }));
+            let _ = mpv.send_command(set_speed_cmd(req, plan.base_speed));
         }
+        let _ = mpv.apply_sync_pause_for_identity(app, paused, apply_load_origin);
     }
 
-    if let Some(seek_base) = action.seek_to {
-        let lead = if state.paused {
+    if let Some(seek_base) = plan.action.seek_to {
+        let req = mpv.next_request_id();
+        let _ = mpv.send_command(set_speed_cmd(req, plan.base_speed));
+        let lead = if plan.effective_paused {
             0.0
         } else {
             mpv.seek_lead_secs()
@@ -3062,6 +3442,7 @@ fn apply_remote_playback_state(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_welcome_playback_state(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
@@ -3069,8 +3450,11 @@ fn apply_welcome_playback_state(
     clock: &ClockSyncEstimator,
     timeline_transform: &Arc<Mutex<TimelineTransform>>,
     timeline_segments: &Arc<Mutex<Vec<TimelineSegment>>>,
+    local_duration: Option<f64>,
+    waiting_hold: &mut bool,
     is_reconnect: bool,
 ) -> bool {
+    let apply_load_origin = mpv.current_load_identity();
     let server_now = clock.estimated_server_ms(now_epoch_ms());
     let room_pos = state.projected_position(server_now);
     let tx = timeline_transform
@@ -3083,27 +3467,33 @@ fn apply_welcome_playback_state(
         .ok()
         .map(|g| g.clone())
         .unwrap_or_default();
-    let target_local = map_room_to_local_piecewise(room_pos, tx, &segs);
-
     let snap = mpv.snapshot();
-    let action = compute_welcome_playback_action(
+    let plan = compute_hold_aware_playback_plan(
         state,
-        target_local,
+        room_pos,
+        tx,
+        &segs,
+        local_duration,
         snap.position,
         snap.paused,
+        0.0,
+        true,
         is_reconnect,
     );
+    *waiting_hold = plan.is_hold;
 
-    if let Some(paused) = action.set_pause {
-        if !mpv.note_paused(paused) {
+    if let Some(paused) = plan.action.set_pause {
+        if paused {
             let req = mpv.next_request_id();
-            let _ = mpv.send_command(set_pause_cmd(req, paused));
-            let _ = app.emit("mpv://paused", serde_json::json!({ "paused": paused }));
+            let _ = mpv.send_command(set_speed_cmd(req, plan.base_speed));
         }
+        let _ = mpv.apply_sync_pause_for_identity(app, paused, apply_load_origin);
     }
 
-    if let Some(seek_base) = action.seek_to {
-        let lead = if state.paused {
+    if let Some(seek_base) = plan.action.seek_to {
+        let req = mpv.next_request_id();
+        let _ = mpv.send_command(set_speed_cmd(req, plan.base_speed));
+        let lead = if plan.effective_paused {
             0.0
         } else {
             mpv.seek_lead_secs()
@@ -3115,11 +3505,7 @@ fn apply_welcome_playback_state(
 }
 
 /// Fast batched HTTPS `/peek` for Cloudflare endpoints (replaces `__ep_peek_` ghost TCP joins).
-pub fn build_cloud_watch_url(
-    endpoint: &str,
-    wire_room: &str,
-    peek_secret: &str,
-) -> Option<String> {
+pub fn build_cloud_watch_url(endpoint: &str, wire_room: &str, peek_secret: &str) -> Option<String> {
     let base = endpoint.trim().trim_end_matches('/');
     if !base.starts_with("ws://") && !base.starts_with("wss://") {
         return None;
@@ -3275,7 +3661,7 @@ mod tests {
         ob.push(SyncCommand::UserSeek(25.0));
         ob.push(SyncCommand::UserPause(26.0));
         assert!(matches!(ob.playback, Some(OutboxPlayback::Pause(p)) if (p - 26.0).abs() < 1e-6));
-        assert_eq!(ob.latest_seek, Some(25.0));
+        assert_eq!(ob.latest_seek, None);
 
         for i in 0..25 {
             ob.push(SyncCommand::SendChat {
@@ -3286,5 +3672,346 @@ mod tests {
             });
         }
         assert_eq!(ob.chats.len(), 20);
+    }
+
+    #[test]
+    fn reroll_p2p_config_handles_passwordless_and_password_protected_rooms() {
+        let initial_code = "482915";
+        let (new_code, new_wire) =
+            crate::syncplay::reroll_distinct_six_digit_code(Some(initial_code)).unwrap();
+        assert_ne!(new_code, initial_code);
+        assert!(new_wire.starts_with("ep-"));
+
+        // Passwordless room: PSK is None, but P2P still must respawn on new_wire
+        let psk_none = derive_p2p_room_psk_opt(&new_wire, None);
+        assert!(psk_none.is_none());
+        let psk_blank = derive_p2p_room_psk_opt(&new_wire, Some("   "));
+        assert!(psk_blank.is_none());
+
+        // Password-protected room: PSK is derived for the new wire room (not the old one)
+        let old_wire = epilod_core::room_code::resolve_syncplay_room(initial_code, false).unwrap();
+        let psk_new = derive_p2p_room_psk_opt(&new_wire, Some("secret123")).unwrap();
+        let psk_old = derive_p2p_room_psk_opt(&old_wire, Some("secret123")).unwrap();
+        assert_ne!(psk_new, psk_old);
+        assert_eq!(
+            psk_new,
+            epilod_core::p2p::derive_p2p_room_psk(&new_wire, "secret123")
+        );
+    }
+
+    #[test]
+    fn terminal_error_exit_is_not_overwritten_by_disconnected() {
+        assert!(!should_emit_disconnected_on_exit(true));
+        assert!(should_emit_disconnected_on_exit(false));
+    }
+
+    #[test]
+    fn cloud_outbox_preserves_latest_seek_position_across_play_and_pause() {
+        let tx = TimelineTransform::default();
+
+        // 1. Seek(50) -> Play(55) drains ONLY Play(55)
+        let mut ob1 = CloudOutbox::default();
+        ob1.push(SyncCommand::UserSeek(50.0));
+        ob1.push(SyncCommand::UserPlay(55.0));
+        let d1 = ob1.peek_playback_messages(tx, &[], None, None);
+        ob1.commit_playback_messages();
+        assert_eq!(d1.len(), 1);
+        assert!(
+            matches!(d1[0], CloudClientMsg::Play { position, .. } if (position - 55.0).abs() < 1e-6)
+        );
+
+        // 2. Play(10) -> Seek(50) drains ONLY Play(50)
+        let mut ob2 = CloudOutbox::default();
+        ob2.push(SyncCommand::UserPlay(10.0));
+        ob2.push(SyncCommand::UserSeek(50.0));
+        let d2 = ob2.peek_playback_messages(tx, &[], None, None);
+        ob2.commit_playback_messages();
+        assert_eq!(d2.len(), 1);
+        assert!(
+            matches!(d2[0], CloudClientMsg::Play { position, .. } if (position - 50.0).abs() < 1e-6)
+        );
+
+        // 3. Play(10) -> Seek(50) -> Pause(60) drains ONLY Pause(60)
+        let mut ob3 = CloudOutbox::default();
+        ob3.push(SyncCommand::UserPlay(10.0));
+        ob3.push(SyncCommand::UserSeek(50.0));
+        ob3.push(SyncCommand::UserPause(60.0));
+        let d3 = ob3.peek_playback_messages(tx, &[], None, None);
+        ob3.commit_playback_messages();
+        assert_eq!(d3.len(), 1);
+        assert!(
+            matches!(d3[0], CloudClientMsg::Pause { position, .. } if (position - 60.0).abs() < 1e-6)
+        );
+
+        // 4. Pause(20) -> Seek(50) -> Play(55) drains ONLY Play(55)
+        let mut ob4 = CloudOutbox::default();
+        ob4.push(SyncCommand::UserPause(20.0));
+        ob4.push(SyncCommand::UserSeek(50.0));
+        ob4.push(SyncCommand::UserPlay(55.0));
+        let d4 = ob4.peek_playback_messages(tx, &[], None, None);
+        ob4.commit_playback_messages();
+        assert_eq!(d4.len(), 1);
+        assert!(
+            matches!(d4[0], CloudClientMsg::Play { position, .. } if (position - 55.0).abs() < 1e-6)
+        );
+
+        // 5. Seek(50) -> Seek(70) drains ONLY Seek(70)
+        let mut ob5 = CloudOutbox::default();
+        ob5.push(SyncCommand::UserSeek(50.0));
+        ob5.push(SyncCommand::UserSeek(70.0));
+        let d5 = ob5.peek_playback_messages(tx, &[], None, None);
+        ob5.commit_playback_messages();
+        assert_eq!(d5.len(), 1);
+        assert!(
+            matches!(d5[0], CloudClientMsg::Seek { position, .. } if (position - 70.0).abs() < 1e-6)
+        );
+    }
+
+    #[test]
+    fn cloud_outbox_non_destructive_peek_preserves_intent_on_send_failure_and_respects_newer_actions(
+    ) {
+        let tx = TimelineTransform::default();
+        let mut ob = CloudOutbox::default();
+        ob.push(SyncCommand::UserPlay(42.0));
+
+        // Simulate Welcome drain peeking, then send_ws_bounded failing before commit.
+        let peek1 = ob.peek_playback_messages(tx, &[], None, None);
+        assert_eq!(peek1.len(), 1);
+        assert!(
+            matches!(peek1[0], CloudClientMsg::Play { position, .. } if (position - 42.0).abs() < 1e-6)
+        );
+
+        // Without commit, intent is still preserved for the next Welcome retry.
+        let peek2 = ob.peek_playback_messages(tx, &[], None, None);
+        assert_eq!(peek2.len(), 1);
+        assert!(
+            matches!(peek2[0], CloudClientMsg::Play { position, .. } if (position - 42.0).abs() < 1e-6)
+        );
+
+        // A newer user action while disconnected supersedes without losing intent, and commit clears it.
+        ob.push(SyncCommand::UserPause(44.0));
+        let peek3 = ob.peek_playback_messages(tx, &[], None, None);
+        assert_eq!(peek3.len(), 1);
+        assert!(
+            matches!(peek3[0], CloudClientMsg::Pause { position, .. } if (position - 44.0).abs() < 1e-6)
+        );
+
+        ob.commit_playback_messages();
+        assert!(ob.peek_playback_messages(tx, &[], None, None).is_empty());
+    }
+
+    #[test]
+    fn now_epoch_ms_is_monotonic() {
+        let t1 = now_epoch_ms();
+        std::thread::sleep(Duration::from_millis(2));
+        let t2 = now_epoch_ms();
+        assert!(t2 >= t1);
+    }
+
+    #[tokio::test]
+    async fn net06_close_ws_bounded_times_out_on_stalled_sink() {
+        struct StalledSink;
+        impl futures_util::Sink<Message> for StalledSink {
+            type Error = tokio_tungstenite::tungstenite::Error;
+            fn poll_ready(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Pending
+            }
+            fn start_send(
+                self: std::pin::Pin<&mut Self>,
+                _item: Message,
+            ) -> Result<(), Self::Error> {
+                Ok(())
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Pending
+            }
+            fn poll_close(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Pending
+            }
+        }
+
+        let mut sink = StalledSink;
+        let start = tokio::time::Instant::now();
+        close_ws_bounded_with_timeout(&mut sink, Duration::from_millis(25)).await;
+        assert!(start.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn net07_quota_retry_and_health_probe_backoff_are_bounded() {
+        assert_eq!(next_quota_retry_delay_secs(0), Some(10));
+        assert_eq!(next_quota_retry_delay_secs(1), Some(20));
+        assert_eq!(next_quota_retry_delay_secs(2), Some(40));
+        assert_eq!(next_quota_retry_delay_secs(3), Some(80));
+        assert_eq!(next_quota_retry_delay_secs(4), None);
+        assert_eq!(next_quota_retry_delay_secs(5), None);
+
+        assert_eq!(next_health_probe_interval_secs(0), 6);
+        assert_eq!(next_health_probe_interval_secs(1), 12);
+        assert_eq!(next_health_probe_interval_secs(2), 24);
+        assert_eq!(next_health_probe_interval_secs(3), 48);
+    }
+
+    #[tokio::test]
+    async fn net08_drain_outbox_non_playback_preserves_undelivered_items_on_send_failure() {
+        let mut outbox = CloudOutbox::default();
+        outbox.push(SyncCommand::SetFile(Some(LocalFileMeta {
+            name: "movie.mkv".into(),
+            size_bytes: Some(1234),
+            duration_secs: 120.0,
+            hash_identity: true,
+        })));
+        outbox.push(SyncCommand::SetReady {
+            is_ready: true,
+            manual: false,
+        });
+        outbox.push(SyncCommand::SendRoomName {
+            room_name: "Night".into(),
+        });
+        outbox.push(SyncCommand::SendRatingVote {
+            key: "k1".into(),
+            score: 9.0,
+            avatar_id: "a1".into(),
+            hearted: true,
+        });
+        outbox.push(SyncCommand::SendChat {
+            id: "c1".into(),
+            text: "hi".into(),
+            avatar_id: "a1".into(),
+            reply_to_id: None,
+        });
+
+        struct MockWsSink {
+            fail_on_call: Option<usize>,
+            calls: usize,
+            sent: Vec<Message>,
+        }
+        impl futures_util::Sink<Message> for MockWsSink {
+            type Error = tokio_tungstenite::tungstenite::Error;
+            fn poll_ready(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn start_send(
+                mut self: std::pin::Pin<&mut Self>,
+                item: Message,
+            ) -> Result<(), Self::Error> {
+                self.calls += 1;
+                if self.fail_on_call == Some(self.calls) {
+                    return Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed);
+                }
+                self.sent.push(item);
+                Ok(())
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_close(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let mut last_file_none = false;
+        let mut last_ready = None;
+        let mut p2p_cmds = Vec::new();
+
+        // Fail on the 2nd WS frame (SetReady). File (1st) is consumed; Ready + 3 chats remain.
+        let mut sink1 = MockWsSink {
+            fail_on_call: Some(2),
+            calls: 0,
+            sent: Vec::new(),
+        };
+        let res = drain_outbox_non_playback_with_sink(
+            &mut sink1,
+            &mut outbox,
+            &mut last_file_none,
+            &mut last_ready,
+            1000.0,
+            |cmd| p2p_cmds.push(cmd),
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(outbox.file.is_none());
+        assert_eq!(outbox.ready, Some((true, false)));
+        assert_eq!(outbox.chats.len(), 3);
+        assert!(p2p_cmds.is_empty());
+
+        // Retry: Ready + SendRoomName succeed, SendRatingVote (3rd frame in this pass) fails.
+        let mut sink2 = MockWsSink {
+            fail_on_call: Some(3),
+            calls: 0,
+            sent: Vec::new(),
+        };
+        let res2 = drain_outbox_non_playback_with_sink(
+            &mut sink2,
+            &mut outbox,
+            &mut last_file_none,
+            &mut last_ready,
+            1001.0,
+            |cmd| p2p_cmds.push(cmd),
+        )
+        .await;
+        assert!(res2.is_err());
+        assert!(outbox.ready.is_none());
+        assert_eq!(outbox.chats.len(), 2);
+        assert!(matches!(
+            outbox.chats.front(),
+            Some(SyncCommand::SendRatingVote { .. })
+        ));
+
+        // Final retry: remaining rating vote and P2P chat drain cleanly.
+        let mut sink3 = MockWsSink {
+            fail_on_call: None,
+            calls: 0,
+            sent: Vec::new(),
+        };
+        let res3 = drain_outbox_non_playback_with_sink(
+            &mut sink3,
+            &mut outbox,
+            &mut last_file_none,
+            &mut last_ready,
+            1002.0,
+            |cmd| p2p_cmds.push(cmd),
+        )
+        .await;
+        assert!(res3.is_ok());
+        assert!(outbox.is_empty());
+        assert_eq!(p2p_cmds.len(), 1);
+    }
+
+    #[test]
+    fn media_lifecycle_close_clears_outbox_playback_and_unmatched_set_file_clears_initial_sync() {
+        let mut outbox = CloudOutbox::default();
+        outbox.push(SyncCommand::UserPlay(420.0));
+        outbox.push(SyncCommand::UserSeek(500.0));
+        assert!(outbox.playback.is_some());
+        assert_eq!(outbox.latest_seek, Some(500.0));
+
+        // Closing media offline must discard stale playback/seek intents from the closed file
+        outbox.push(SyncCommand::SetFile(None));
+        assert!(outbox.playback.is_none());
+        assert!(outbox.latest_seek.is_none());
+        assert_eq!(outbox.ready, Some((false, false)));
+        assert!(matches!(outbox.file, Some(None)));
+
+        // Switching to a new file without a compatible peer must clear pending initial-sync snap
+        assert!(should_clear_initial_sync_on_set_file(false));
+        assert!(!should_clear_initial_sync_on_set_file(true));
     }
 }

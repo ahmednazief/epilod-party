@@ -1,0 +1,647 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+
+function bytesToHex(bytes) {
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function generateEd25519Identity() {
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const pubRaw = await crypto.subtle.exportKey("raw", kp.publicKey);
+  return {
+    privateKey: kp.privateKey,
+    pubkeyHex: bytesToHex(pubRaw),
+  };
+}
+
+async function signChallenge(privateKey, watcherId, nonce, issuedAt) {
+  const msg = new TextEncoder().encode(`epilod-presence-auth-v1:${watcherId}:${nonce}:${issuedAt}`);
+  const sig = await crypto.subtle.sign("Ed25519", privateKey, msg);
+  return bytesToHex(sig);
+}
+
+let nextIpOctet = 20;
+async function connectPresenceWs(id) {
+  const ip = `198.51.100.${(nextIpOctet++ % 220) + 10}`;
+  const resp = await SELF.fetch(`https://epilod.test/presence?v=1&id=${encodeURIComponent(id)}`, {
+    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip },
+  });
+  expect(resp.status).toBe(101);
+  const ws = resp.webSocket;
+  const queue = [];
+  const waiters = [];
+  ws.addEventListener("message", (ev) => {
+    let data;
+    try {
+      data = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+    } catch {
+      return;
+    }
+    const idx = waiters.findIndex((w) => !w.type || w.type === data.type);
+    if (idx !== -1) {
+      const w = waiters.splice(idx, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(data);
+    } else {
+      queue.push(data);
+    }
+  });
+  ws.accept();
+  return {
+    ws,
+    send: (obj) => ws.send(JSON.stringify(obj)),
+    close: () => ws.close(),
+    nextMsg: (type = null, timeoutMs = 2000) => {
+      const idx = queue.findIndex((m) => !type || m.type === type);
+      if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+          if (wIdx !== -1) waiters.splice(wIdx, 1);
+          reject(new Error(`Timed out waiting for presence ${type || "any"}`));
+        }, timeoutMs);
+        waiters.push({ type, resolve, reject, timer });
+      });
+    },
+  };
+}
+
+async function authPresenceClient(id, ed, deviceId, username, extra = {}) {
+  const client = await connectPresenceWs(id);
+  const ch = await client.nextMsg("challenge");
+  client.send({
+    type: "hello",
+    pubkey: ed.pubkeyHex,
+    signature: await signChallenge(ed.privateKey, id, ch.nonce, ch.issuedAt),
+    nonce: ch.nonce,
+    cap: "a".repeat(32),
+    friendTag: "b".repeat(32),
+    deviceId,
+    username,
+    ...extra,
+  });
+  const ready = await client.nextMsg("ready");
+  return { client, ready };
+}
+
+async function connectRoomWs(room, path = "/ws") {
+  const ip = `203.0.113.${(nextIpOctet++ % 220) + 10}`;
+  const resp = await SELF.fetch(`https://epilod.test${path}?v=1&room=${encodeURIComponent(room)}`, {
+    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip },
+  });
+  if (resp.status !== 101) {
+    return { status: resp.status, resp };
+  }
+  const ws = resp.webSocket;
+  const queue = [];
+  const waiters = [];
+  let closeCode = null;
+  ws.addEventListener("close", (ev) => {
+    closeCode = ev.code;
+  });
+  ws.addEventListener("message", (ev) => {
+    let data;
+    try {
+      data = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+    } catch {
+      return;
+    }
+    const idx = waiters.findIndex((w) => !w.type || w.type === (data.type || data.t));
+    if (idx !== -1) {
+      const w = waiters.splice(idx, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(data);
+    } else {
+      queue.push(data);
+    }
+  });
+  ws.accept();
+  return {
+    status: 101,
+    ws,
+    send: (obj) => ws.send(JSON.stringify(obj)),
+    close: () => ws.close(),
+    getCloseCode: () => closeCode,
+    drain: () => queue.splice(0, queue.length),
+    nextMsg: (type = null, timeoutMs = 2000) => {
+      const idx = queue.findIndex((m) => !type || (m.type || m.t) === type);
+      if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const wIdx = waiters.findIndex((w) => w.resolve === resolve);
+          if (wIdx !== -1) waiters.splice(wIdx, 1);
+          reject(new Error(`Timed out waiting for room ${type || "any"}`));
+        }, timeoutMs);
+        waiters.push({ type, resolve, reject, timer });
+      });
+    },
+  };
+}
+
+describe("Worker Presence & RoomDO Network Reliability", () => {
+  it("NET-02 & NET-03: handles multi-socket close, subPack hibernation migration, concurrent close, and fast-reconnect subscriber retention", async () => {
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+    const aliceId = "w_" + "a1".repeat(12);
+    const bobId = "w_" + "b2".repeat(12);
+
+    const { client: a1 } = await authPresenceClient(aliceId, aliceEd, "dev_a1", "Alice", { inRoom: true });
+    const { client: a2 } = await authPresenceClient(aliceId, aliceEd, "dev_a2", "Alice", { inRoom: false });
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev_b1", "Bob");
+
+    bob.send({ type: "sendFriendRequest", reqId: "r1", targetId: aliceId, friendTag: "b".repeat(32) });
+    await a1.nextMsg("friendRequest");
+    a1.send({ type: "respondFriendRequest", reqId: "r2", fromWatcherId: bobId, action: "accept" });
+    await a1.nextMsg("respondFriendResult");
+    await bob.nextMsg("friendAccepted");
+
+    // Issue a room token on a1
+    a1.send({ type: "issueRoomToken", reqId: "rt1", roomHash: "h".repeat(64) });
+    const tokRes = await a1.nextMsg("roomTokenIssued");
+    expect(tokRes.ok).toBe(true);
+
+    // NET-03: Closing primary authed[0] while a2 remains must migrate subPack and survive hibernation
+    a1.close();
+    const afterA1Close = await bob.nextMsg("friendPresence");
+    expect(afterA1Close.online).toBe(true);
+    expect(afterA1Close.inRoom).toBe(false);
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    await runInDurableObject(aliceStub, async (instance) => {
+      // Room token must have been revoked when last inRoom socket closed
+      const valid = await instance.hasValidRoomToken(tokRes.roomToken, null);
+      expect(valid).toBe(false);
+
+      // Simulate DO hibernation: wipe in-memory subscriber set and rehydrate from surviving a2's subPack
+      instance.subscribersLoaded = false;
+      instance.onlineSubscribers.clear();
+      instance.ensureSubscribersHydrated();
+      expect(instance.onlineSubscribers.has(bobId)).toBe(true);
+    });
+
+    // Sequential third socket -> close a2 -> close a3 concurrently
+    const { client: a3 } = await authPresenceClient(aliceId, aliceEd, "dev_a3", "Alice");
+    a2.close();
+    await new Promise((r) => setTimeout(r, 40));
+    while (await bob.nextMsg("friendPresence", 50).catch(() => null)) {
+      // drain earlier online:true updates before testing concurrent close -> offline
+    }
+
+    // Verify a3 still holds subscriber state after hibernation
+    await runInDurableObject(aliceStub, (instance) => {
+      instance.subscribersLoaded = false;
+      instance.onlineSubscribers.clear();
+      instance.ensureSubscribersHydrated();
+      expect(instance.onlineSubscribers.has(bobId)).toBe(true);
+    });
+
+    // Concurrent close of remaining sockets -> offline published cleanly
+    const bobSeesOffline = bob.nextMsg("friendPresence");
+    await runInDurableObject(aliceStub, async (instance) => {
+      const socks = instance.getAuthedSockets().map((s) => s.ws);
+      await Promise.all(socks.map((ws) => instance.webSocketClose(ws)));
+      expect(instance.getAuthedSockets().length).toBe(0);
+    });
+    const offMsg = await bobSeesOffline;
+    expect(offMsg.online).toBe(false);
+
+    // Fast reconnect while webSocketClose awaits pushStateToOnlineSubscribers must not wipe new subscribers
+    const { client: a4 } = await authPresenceClient(aliceId, aliceEd, "dev_a4", "Alice");
+    await runInDurableObject(aliceStub, async (instance) => {
+      const [sock] = instance.getAuthedSockets();
+      const origPush = instance.pushStateToOnlineSubscribers.bind(instance);
+      let releasePush;
+      const pushStarted = new Promise((r) => (releasePush = r));
+      let unblockPush;
+      const pushGate = new Promise((r) => (unblockPush = r));
+      instance.pushStateToOnlineSubscribers = async (snap, force) => {
+        releasePush();
+        await pushGate;
+        return origPush(snap, force);
+      };
+      const closeProm = instance.webSocketClose(sock.ws);
+      await pushStarted;
+      // Simulate fast reconnect populating onlineSubscribers before close finishes
+      const fakeNewWs = { serializeAttachment: () => {}, close: () => {} };
+      instance.saveAttachment(fakeNewWs, { authed: true, selfId: aliceId, deviceId: "dev_fast" });
+      instance.ctx.getWebSockets = () => [fakeNewWs];
+      instance.onlineSubscribers.add(bobId);
+      unblockPush();
+      await closeProm;
+      expect(instance.onlineSubscribers.has(bobId)).toBe(true);
+    });
+
+    a3.close();
+    a4.close();
+    bob.close();
+  });
+
+  it("NET-04: bounds alarm() backoff when countActiveFriends() >= MAX_FRIENDS without 100ms spin", async () => {
+    const id = "w_" + "c4".repeat(12);
+    const stub = env.PRESENCE.getByName(id);
+    const nowMs = Date.now();
+
+    await runInDurableObject(stub, async (instance) => {
+      // Seed 61 (> MAX_FRIENDS=60) active friends
+      for (let i = 0; i < 61; i++) {
+        const fid = `w_${String(i).padStart(24, "0")}`;
+        instance.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+           VALUES (?, ?, '', '', 'friend', ?, ?)`,
+          fid,
+          `Friend${i}`,
+          nowMs,
+          nowMs,
+        );
+      }
+      const pendingPeer = "w_" + "f5".repeat(12);
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, retry_count, next_retry_at, created_at, updated_at)
+         VALUES (?, 'Pending', '', 'accepting', 0, ?, ?, ?)`,
+        pendingPeer,
+        nowMs - 1000,
+        nowMs - 5000,
+        nowMs - 1000,
+      );
+
+      await instance.alarm();
+      const row = instance.ctx.storage.sql
+        .exec("SELECT retry_count, next_retry_at FROM friend_requests WHERE from_id = ?", pendingPeer)
+        .toArray()[0];
+      expect(Number(row.retry_count)).toBe(1);
+      expect(Number(row.next_retry_at)).toBeGreaterThanOrEqual(nowMs + 5000);
+      const nextAlarm = await instance.ctx.storage.getAlarm();
+      expect(nextAlarm).toBeGreaterThanOrEqual(nowMs + 5000);
+
+      // Expired request past REQUEST_TTL_MS is purged cleanly
+      const oldPeer = "w_" + "e6".repeat(12);
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, retry_count, next_retry_at, created_at, updated_at)
+         VALUES (?, 'Old', '', 'accepting', 2, ?, ?, ?)`,
+        oldPeer,
+        nowMs + 60_000,
+        nowMs - 31 * 86_400_000,
+        nowMs - 31 * 86_400_000,
+      );
+      await instance.alarm();
+      const gone = instance.ctx.storage.sql
+        .exec("SELECT 1 FROM friend_requests WHERE from_id = ?", oldPeer)
+        .toArray();
+      expect(gone.length).toBe(0);
+    });
+  });
+
+  it("NET-11: evicted Presence sockets are immediately excluded from live snapshots and room_tokens", async () => {
+    const ed = await generateEd25519Identity();
+    const id = "w_" + "d7".repeat(12);
+    const { client: c1 } = await authPresenceClient(id, ed, "dev_same", "Alice", { inRoom: true });
+    c1.send({ type: "issueRoomToken", reqId: "rt-ev", roomHash: "r".repeat(64) });
+    const tok = await c1.nextMsg("roomTokenIssued");
+    expect(tok.ok).toBe(true);
+
+    const stub = env.PRESENCE.getByName(id);
+    await runInDurableObject(stub, async (instance) => {
+      const [sock1] = instance.getAuthedSockets();
+      expect(instance.buildLiveSnapshot().inRoom).toBe(true);
+      instance.evictPresenceSocket(sock1.ws, 4002, "Duplicate device session");
+      // Immediately excluded even before close handshake completes
+      expect(instance.getAuthedSockets().length).toBe(0);
+      expect(instance.buildLiveSnapshot().online).toBe(false);
+      expect(instance.buildLiveSnapshot().inRoom).toBe(false);
+    });
+    c1.close();
+  });
+
+  it("NET-12: RoomDO prevents concurrent hello race across sha256Hex and clears helloInFlight on failure", async () => {
+    const room = `test-net12-${Math.random().toString(36).slice(2)}`;
+    const c1 = await connectRoomWs(room);
+    // Two back-to-back hellos on one socket -> only one welcome, no 4009 close, no host overwrite
+    c1.send({ type: "hello", username: "Host", claimEmpty: true, hostOnly: true });
+    c1.send({ type: "hello", username: "Host", claimEmpty: true, hostOnly: true });
+
+    const w1 = await c1.nextMsg("welcome");
+    expect(w1.roomControl.localIsHost).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c1.getCloseCode()).toBeNull();
+    const leftover = c1.drain().filter((m) => m.type === "welcome" || m.type === "error");
+    expect(leftover.length).toBe(0);
+
+    // Failed helloInner must clear helloInFlight so a subsequent hello succeeds
+    const pwRoom = `test-net12-pw-${Math.random().toString(36).slice(2)}`;
+    const g = await connectRoomWs(pwRoom);
+    const roomStub = env.ROOMS.get(env.ROOMS.idFromName(pwRoom));
+    await runInDurableObject(roomStub, async (instance) => {
+      const [ws] = instance.ctx.getWebSockets();
+      const att = instance.getAttachment(ws);
+      const origInner = instance.handleHelloInner.bind(instance);
+      instance.handleHelloInner = async () => {
+        throw new Error("transient failure");
+      };
+      await expect(instance.handleHello(ws, att, { type: "hello", username: "G" })).rejects.toThrow(
+        "transient failure",
+      );
+      expect(instance.getAttachment(ws)?.helloInFlight).toBe(false);
+      instance.handleHelloInner = origInner;
+    });
+    g.send({ type: "hello", username: "G", claimEmpty: true });
+    const gw = await g.nextMsg("welcome");
+    expect(gw.username).toBe("G");
+
+    c1.close();
+    g.close();
+  });
+
+  it("NET-13: PresenceDO reaps expired unauthed sockets without disconnecting authed idle users; RoomDO FIFO-evicts /watch at MAX_WATCHERS", async () => {
+    // 1. PresenceDO: unauthed expired vs authed idle
+    const ed = await generateEd25519Identity();
+    const id = "w_" + "e8".repeat(12);
+    const { client: authedClient } = await authPresenceClient(id, ed, "dev_idle", "IdleUser");
+    const unauthedClient = await connectPresenceWs(id);
+    await unauthedClient.nextMsg("challenge");
+
+    let unauthedClosed = false;
+    unauthedClient.ws.addEventListener("close", () => {
+      unauthedClosed = true;
+    });
+    let authedClosed = false;
+    authedClient.ws.addEventListener("close", () => {
+      authedClosed = true;
+    });
+
+    const stub = env.PRESENCE.getByName(id);
+    await runInDurableObject(stub, async (instance) => {
+      for (const ws of instance.ctx.getWebSockets()) {
+        const att = instance.getAttachment(ws);
+        if (att && !att.authed) {
+          att.challengeIssuedAt = Date.now() - 35_000;
+          instance.saveAttachment(ws, att);
+        }
+      }
+      await instance.alarm();
+      expect(instance.getAuthedSockets().length).toBe(1);
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(unauthedClosed).toBe(true);
+    expect(authedClosed).toBe(false);
+    authedClient.close();
+
+    // 2. RoomDO /watch FIFO eviction at MAX_WATCHERS (32) without disturbing joined participant
+    const room = `test-net13-watch-${Math.random().toString(36).slice(2)}`;
+    const host = await connectRoomWs(room);
+    host.send({ type: "hello", username: "Host", claimEmpty: true });
+    await host.nextMsg("welcome");
+
+    const watchers = [];
+    for (let i = 0; i < 32; i++) {
+      const w = await connectRoomWs(room, "/watch");
+      expect(w.status).toBe(101);
+      await w.nextMsg("occupancy");
+      watchers.push(w);
+    }
+    const w33 = await connectRoomWs(room, "/watch");
+    expect(w33.status).toBe(101);
+    await w33.nextMsg("occupancy");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(watchers[0].getCloseCode()).toBe(4008);
+    expect(host.getCloseCode()).toBeNull();
+
+    for (const w of watchers) {
+      try { w.close(); } catch {}
+    }
+    w33.close();
+    host.close();
+  });
+
+  it("NET-14: pushFriendPresence enforces lastSeenAt ordering and pushStateToOnlineSubscribers bounds stalled RPCs", async () => {
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+    const aliceId = "w_" + "f9".repeat(12);
+    const bobId = "w_" + "0a".repeat(12);
+
+    const { client: alice } = await authPresenceClient(aliceId, aliceEd, "dev_1", "Alice");
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev_2", "Bob");
+
+    bob.send({ type: "sendFriendRequest", reqId: "r1", targetId: aliceId, friendTag: "b".repeat(32) });
+    await alice.nextMsg("friendRequest");
+    alice.send({ type: "respondFriendRequest", reqId: "r2", fromWatcherId: bobId, action: "accept" });
+    await alice.nextMsg("respondFriendResult");
+    await bob.nextMsg("friendAccepted");
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    await runInDurableObject(aliceStub, async (instance) => {
+      const tNew = Date.now() + 5000;
+      const tOld = tNew - 2000;
+      // Newer online=true followed by older online=false -> older is ignored
+      await instance.pushFriendPresence({
+        watcherId: bobId,
+        username: "Bob",
+        avatarId: "",
+        online: true,
+        inRoom: true,
+        mediaLabel: "M1",
+        lastSeenAt: tNew,
+      });
+      expect(instance.onlineSubscribers.has(bobId)).toBe(true);
+
+      const staleRes = await instance.pushFriendPresence({
+        watcherId: bobId,
+        username: "Bob",
+        avatarId: "",
+        online: false,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: tOld,
+      });
+      expect(staleRes.online).toBe(true);
+      expect(instance.onlineSubscribers.has(bobId)).toBe(true);
+
+      // Newer offline followed by older online -> older is ignored
+      const tNewerOff = tNew + 1000;
+      await instance.pushFriendPresence({
+        watcherId: bobId,
+        username: "Bob",
+        avatarId: "",
+        online: false,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: tNewerOff,
+      });
+      expect(instance.onlineSubscribers.has(bobId)).toBe(false);
+
+      const staleOnline = await instance.pushFriendPresence({
+        watcherId: bobId,
+        username: "Bob",
+        avatarId: "",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: tNew,
+      });
+      expect(staleOnline.online).toBe(false);
+      expect(instance.onlineSubscribers.has(bobId)).toBe(false);
+
+      // Stalled cross-DO RPC in pushStateToOnlineSubscribers does not hang or drop healthy deliveries
+      const stalledPeer = "w_" + "9b".repeat(12);
+      const healthyPeer = "w_" + "8c".repeat(12);
+      instance.onlineSubscribers.add(stalledPeer);
+      instance.onlineSubscribers.add(healthyPeer);
+      const origGetByName = instance.env.PRESENCE.getByName.bind(instance.env.PRESENCE);
+      const delivered = [];
+      instance.env.PRESENCE.getByName = (peerId) => {
+        if (peerId === stalledPeer) {
+          return { pushFriendPresence: () => new Promise(() => {}) };
+        }
+        if (peerId === healthyPeer) {
+          return {
+            pushFriendPresence: async () => {
+              delivered.push(peerId);
+              return { online: true };
+            },
+          };
+        }
+        return origGetByName(peerId);
+      };
+      const t0 = Date.now();
+      await instance.pushStateToOnlineSubscribers(
+        { watcherId: aliceId, username: "Alice", online: true, lastSeenAt: Date.now() },
+        true,
+      );
+      expect(Date.now() - t0).toBeLessThan(4000);
+      expect(delivered).toEqual([healthyPeer]);
+      expect(instance.onlineSubscribers.has(stalledPeer)).toBe(true);
+    });
+
+    alice.close();
+    bob.close();
+  });
+
+  it("NET-04 capacity recovery: reconciles exhausted accepting requests on friend removal while continuously online without exceeding MAX_FRIENDS", async () => {
+    const aliceEd = await generateEd25519Identity();
+    const aliceId = "w_" + "ab".repeat(12);
+    const { client: alice } = await authPresenceClient(aliceId, aliceEd, "dev_cap", "Alice");
+
+    const peer1Ed = await generateEd25519Identity();
+    const peer1Id = "w_" + "cd".repeat(12);
+    const { client: peer1 } = await authPresenceClient(peer1Id, peer1Ed, "dev_p1", "PeerOne");
+
+    const peer2Ed = await generateEd25519Identity();
+    const peer2Id = "w_" + "ef".repeat(12);
+    const { client: peer2 } = await authPresenceClient(peer2Id, peer2Ed, "dev_p2", "PeerTwo");
+
+    // Seed outbound requests on peer1 and peer2 so finalizeFriendAccept succeeds cleanly
+    peer1.send({ type: "sendFriendRequest", reqId: "r-p1", targetId: aliceId, friendTag: "b".repeat(32) });
+    await alice.nextMsg("friendRequest");
+    peer2.send({ type: "sendFriendRequest", reqId: "r-p2", targetId: aliceId, friendTag: "b".repeat(32) });
+    await alice.nextMsg("friendRequest");
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    const nowMs = Date.now();
+    const expiredPeer = "w_" + "99".repeat(12);
+    const failingPeer = "w_" + "88".repeat(12);
+
+    await runInDurableObject(aliceStub, async (instance) => {
+      // Fill Alice to MAX_FRIENDS (60)
+      for (let i = 0; i < 60; i++) {
+        const fid = `w_${String(i).padStart(24, "0")}`;
+        instance.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
+           VALUES (?, ?, '', '', 'friend', ?, ?)`,
+          fid,
+          `Friend${i}`,
+          nowMs,
+          nowMs,
+        );
+      }
+      // Mark peer1, peer2, and an expired peer as 'accepting' with exhausted retries (retry_count = 8)
+      instance.ctx.storage.sql.exec(
+        "UPDATE friend_requests SET status = 'accepting', retry_count = 8, next_retry_at = ?, updated_at = ? WHERE from_id = ?",
+        nowMs - 1000,
+        nowMs - 2000,
+        peer1Id,
+      );
+      instance.ctx.storage.sql.exec(
+        "UPDATE friend_requests SET status = 'accepting', retry_count = 8, next_retry_at = ?, updated_at = ? WHERE from_id = ?",
+        nowMs - 1000,
+        nowMs - 1000,
+        peer2Id,
+      );
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, retry_count, next_retry_at, created_at, updated_at)
+         VALUES (?, 'Expired', '', 'accepting', 8, ?, ?, ?)`,
+        expiredPeer,
+        nowMs - 1000,
+        nowMs - 31 * 86_400_000,
+        nowMs - 31 * 86_400_000,
+      );
+      expect(instance.countActiveFriends()).toBe(60);
+    });
+
+    // 1. Remove one friend via WS while Alice stays continuously online -> peer1 (oldest updated_at) is reconciled and accepted
+    alice.send({ type: "removeFriend", reqId: "rem-1", targetId: `w_${"0".padStart(24, "0")}` });
+    const remRes = await alice.nextMsg("removeFriendResult");
+    expect(remRes.ok).toBe(true);
+    const acc1 = await alice.nextMsg("friendAccepted");
+    expect(acc1.friend.watcherId).toBe(peer1Id);
+    const p1Acc = await peer1.nextMsg("friendAccepted");
+    expect(p1Acc.friend.watcherId).toBe(aliceId);
+
+    await runInDurableObject(aliceStub, (instance) => {
+      expect(instance.countActiveFriends()).toBe(60);
+      // Expired peer was NOT accepted, and peer2 remains pending because capacity is full again
+      const remReqs = instance.ctx.storage.sql
+        .exec("SELECT from_id, status FROM friend_requests ORDER BY updated_at ASC")
+        .toArray();
+      expect(remReqs.some((r) => r.from_id === peer2Id && r.status === "accepting")).toBe(true);
+      expect(
+        instance.ctx.storage.sql
+          .exec("SELECT 1 FROM friends WHERE peer_id = ?", expiredPeer)
+          .toArray().length,
+      ).toBe(0);
+    });
+
+    // 2. Concurrent removal + reconciliation cannot duplicate acceptance or exceed MAX_FRIENDS
+    await runInDurableObject(aliceStub, async (instance) => {
+      // Seed a failingPeer as well (will fail finalizeFriendAccept) to verify failed acceptance doesn't spin or lose row
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, retry_count, next_retry_at, created_at, updated_at)
+         VALUES (?, 'Failing', '', 'accepting', 0, ?, ?, ?)`,
+        failingPeer,
+        nowMs - 1000,
+        nowMs,
+        nowMs,
+      );
+      const origGetByName = instance.env.PRESENCE.getByName.bind(instance.env.PRESENCE);
+      instance.env.PRESENCE.getByName = (id) => {
+        if (id === failingPeer) {
+          return { finalizeFriendAccept: async () => null };
+        }
+        return origGetByName(id);
+      };
+
+      await Promise.all([
+        instance.notifyFriendRemoved(`w_${"1".padStart(24, "0")}`),
+        instance.triggerCapacityRecoveryReconcile(Date.now()),
+        instance.triggerCapacityRecoveryReconcile(Date.now()),
+      ]);
+
+      expect(instance.countActiveFriends()).toBe(60);
+      expect(
+        instance.ctx.storage.sql
+          .exec("SELECT 1 FROM friends WHERE peer_id = ? AND status = 'friend'", peer2Id)
+          .toArray().length,
+      ).toBe(1);
+      // failingPeer request is preserved with bounded backoff (no alarm spin)
+      const failRow = instance.ctx.storage.sql
+        .exec("SELECT retry_count, next_retry_at FROM friend_requests WHERE from_id = ?", failingPeer)
+        .toArray()[0];
+      expect(Number(failRow.retry_count)).toBeGreaterThanOrEqual(1);
+      expect(Number(failRow.next_retry_at)).toBeGreaterThan(Date.now() + 5000);
+      const nextAlarm = await instance.ctx.storage.getAlarm();
+      expect(nextAlarm).toBeGreaterThan(Date.now() + 5000);
+    });
+
+    alice.close();
+    peer1.close();
+    peer2.close();
+  });
+});

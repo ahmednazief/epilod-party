@@ -172,6 +172,7 @@ import {
 } from "../lib/playlist";
 import { isTextEntryElement } from "../lib/shortcuts";
 import {
+  createMpvLoadLifecycleGuard,
   nextClientSeekSeq,
   resetSharedRelativeSeek,
   shouldAcceptMpvTimeEvent,
@@ -182,12 +183,20 @@ import {
   findSkippableIntroAt,
 } from "../lib/introActions";
 import {
+  EMPTY_ROOM_CONTROL,
   formatControlNoticeMessage,
   formatControllerLockReason,
   formatControllerOverrideNotice,
   getControllerLockState,
   resolveEffectiveUsername,
 } from "../lib/syncController";
+import { createRoomEventFilter, roomTransitionGuard } from "../lib/roomSessionLogic";
+import {
+  createNetworkWakeRecovery,
+  createRoomRetryController,
+  registerActiveRoomRetryHandler,
+  shouldTriggerRoomWakeRecovery,
+} from "../lib/networkRecovery";
 import { shouldAnnounceFile } from "../lib/syncFileAnnounce";
 import {
   formatPeerNotReadyNotice,
@@ -258,6 +267,7 @@ import {
   syncConnect,
   syncDisconnect,
   syncForceResync,
+  syncReconnect,
   syncSendAvatarPresence,
   syncSendRoomName,
   syncSetFile,
@@ -277,6 +287,8 @@ import { measurePhysicalRect, useViewportRect } from "../lib/useViewportRect";
 import {
   getOrCreateWatcherIdentity,
   onSyncPeerWatcher,
+  presenceIssueRoomToken,
+  presenceRevokeRoomTokens,
   syncSendWatcherCard,
 } from "../lib/presence";
 import { ViewportSyncTracker } from "../lib/viewportSync";
@@ -351,10 +363,12 @@ import {
   onVoiceRoster,
   onVoiceSpeaking,
   onVoiceStatus,
+  voiceGetDiagnostics,
   voiceListDevices,
   voiceSetConfig,
   voiceSetMoviePlaying,
 } from "../lib/voice";
+import { shouldAcceptDiagnosticsRoster } from "../lib/voiceConnectivity";
 import {
   diffVoiceRosterPeers,
   joinVoiceSession,
@@ -388,9 +402,7 @@ import { SubtitlePanel } from "./SubtitlePanel";
 const SettingsModal = lazy(() =>
   import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
-const ShortcutsModal = lazy(() =>
-  import("./ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
-);
+import { ShortcutsModal } from "./ShortcutsModal";
 import { TitleBar } from "./TitleBar";
 import { formatClock, TransportBar } from "./TransportBar";
 import { VideoGlassBackdrop } from "./VideoGlassBackdrop";
@@ -584,23 +596,48 @@ export function WatchRoom() {
   useEffect(() => {
     if (!roomCode || syncPhase !== "connected") {
       lastAvatarIdRef.current = avatarId;
+      if (!roomCode) {
+        void presenceRevokeRoomTokens();
+      }
       return;
     }
+    let cancelled = false;
     const avatarChanged = lastAvatarIdRef.current !== avatarId;
     lastAvatarIdRef.current = avatarId;
     const delayMs = avatarChanged ? 1500 : 500;
     const timer = window.setTimeout(() => {
       void syncSendAvatarPresence(avatarId).catch(() => undefined);
       const identity = getOrCreateWatcherIdentity();
-      void syncSendWatcherCard(identity.watcherId, identity.inviteCap, avatarId).catch(
-        () => undefined,
-      );
+      void (async () => {
+        let roomHash = "";
+        try {
+          if (typeof crypto !== "undefined" && crypto.subtle) {
+            const digest = await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(roomCode),
+            );
+            roomHash = Array.from(new Uint8Array(digest), (b) =>
+              b.toString(16).padStart(2, "0"),
+            ).join("");
+          }
+        } catch {
+          roomHash = "";
+        }
+        if (!roomHash || cancelled) return;
+        const roomToken = await presenceIssueRoomToken(roomHash);
+        if (cancelled || !roomToken) return;
+        void syncSendWatcherCard(identity.watcherId, roomToken, avatarId).catch(() => undefined);
+      })();
     }, delayMs);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [roomCode, syncPhase, participantKey, avatarId]);
 
   const prevRoomParticipantCountRef = useRef(0);
   const pendingCreatedRoomNameRef = useRef<string | null>(null);
+  const diagnosticsReqSeqRef = useRef(0);
   useEffect(() => {
     if (!roomCode || syncPhase !== "connected") {
       prevRoomParticipantCountRef.current = 0;
@@ -765,8 +802,13 @@ export function WatchRoom() {
   const mpvStartPromiseRef = useRef<Promise<void> | null>(null);
   const listenersReadyPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const loadInFlightRef = useRef(false);
+  const activeBackendLoadGenRef = useRef(0);
+  const loadLifecycleGuardRef = useRef(createMpvLoadLifecycleGuard());
   const roomSessionStartedRef = useRef(false);
   const activeBackendRoomRef = useRef<string | null>(null);
+  const roomEventFilterRef = useRef(createRoomEventFilter());
+  const manualDisconnectRef = useRef(false);
+  const pendingClaimEmptyRoomRef = useRef<string | null>(null);
   const panelOpenRef = useRef(false);
   const sideTabRef = useRef<SideTab>(sideTab);
   const contextMenuOpenRef = useRef(false);
@@ -792,6 +834,7 @@ export function WatchRoom() {
   const recentLocalSwitchesRef = useRef<RecentEpisodeSwitch[]>([]);
   const lastManualMediaOpenAtRef = useRef<number | null>(null);
   const lastLocalCloseAtRef = useRef<number | null>(null);
+  const closedFileKeysRef = useRef<Set<string>>(new Set());
   const hadLoadedFileInRoomRef = useRef<boolean>(false);
   const peerFileObservationsRef = useRef<Map<string, PeerFileObservation>>(new Map());
   const handledAutoOpenKeysRef = useRef<Set<string>>(new Set());
@@ -1330,10 +1373,16 @@ export function WatchRoom() {
     ) => {
       const trigger: EpisodeLoadTrigger = options?.trigger ?? "manual";
       const gen = ++loadGenRef.current;
+      const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
       loadInFlightRef.current = true;
       setLoadingMedia(true);
       lastLocalCloseAtRef.current = null;
       const displayName = getFileDisplayName(path);
+      if (trigger === "manual") {
+        closedFileKeysRef.current.clear();
+      } else {
+        closedFileKeysRef.current.delete(displayName.toLowerCase());
+      }
       const prevSelectedPath = useAppStore.getState().selectedFilePath;
       const hadLoadedInRoomBefore = hadLoadedFileInRoomRef.current;
       saveCurrentResumePosition();
@@ -1358,6 +1407,8 @@ export function WatchRoom() {
       setSelectedFile(path, displayName);
       hadLoadedFileInRoomRef.current = true;
       const playerNow = usePlayerStore.getState();
+      playerNow.setLoaded(false);
+      playerNow.setPlayerError(null);
       playerNow.setPositionSecs(0);
       playerNow.setDurationSecs(0);
       playerNow.setEndedAtEof(false);
@@ -1386,11 +1437,26 @@ export function WatchRoom() {
       try {
         await ensureMpvStarted();
         if (loadGenRef.current !== gen || !mountedRef.current) return;
-        await mpvLoad(path);
-        if (loadGenRef.current !== gen) return;
-        usePlayerStore.getState().setLoaded(true);
-        if (!mountedRef.current) return;
-        usePlayerStore.getState().setPlayerError(null);
+        let dispatchedLoad = false;
+        let backendLoadGen = 0;
+        await enqueueMpvLifecycle(async () => {
+          if (loadGenRef.current !== gen || !mountedRef.current) return;
+          dispatchedLoad = true;
+          backendLoadGen = await mpvLoad(path, lifecycleGen);
+        });
+        const loadStatus = dispatchedLoad
+          ? loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen)
+          : { active: false, alreadyErrored: false };
+        if (backendLoadGen > activeBackendLoadGenRef.current) {
+          activeBackendLoadGenRef.current = backendLoadGen;
+        }
+        if (!loadStatus.active || loadGenRef.current !== gen || !mountedRef.current) return;
+        if (loadStatus.alreadyErrored) return;
+        if (!isDesktop()) {
+          loadInFlightRef.current = false;
+          setLoadingMedia(false);
+          usePlayerStore.getState().setLoaded(true);
+        }
         const appNow = useAppStore.getState();
         if (!appNow.roomCode) {
           const shouldAutoPlaySolo = trigger === "autoNext";
@@ -1534,6 +1600,8 @@ export function WatchRoom() {
         usePlayerStore.getState().flashFeedback(`Loaded ${displayName}`);
       } catch (err) {
         if (loadGenRef.current !== gen || !mountedRef.current) return;
+        loadInFlightRef.current = false;
+        setLoadingMedia(false);
         pendingPairedSubRef.current = null;
         if (isMpvNotRunningError(err)) {
           mpvStartedRef.current = false;
@@ -1542,14 +1610,10 @@ export function WatchRoom() {
         }
         usePlayerStore.getState().setEngineSurfaceVisible(false);
         const msg = formatUserError(err, "Failed opening video file.");
+        loadLifecycleGuardRef.current.failPreDispatchLoad(lifecycleGen, msg);
         usePlayerStore.getState().setPlayerError(msg);
         pushNote("error", msg);
         void logFrontendEvent("error", "player.load", msg, "ERR_LOAD");
-      } finally {
-        if (loadGenRef.current === gen) {
-          loadInFlightRef.current = false;
-          setLoadingMedia(false);
-        }
       }
     },
     [ensureMpvStarted, loadSubtitlePath, pushNote, setSelectedFile],
@@ -1728,8 +1792,16 @@ export function WatchRoom() {
 
   const handleCloseMedia = useCallback(async () => {
     loadGenRef.current += 1;
+    loadLifecycleGuardRef.current.closeMedia();
     loadInFlightRef.current = false;
+    setLoadingMedia(false);
+    usePlayerStore.getState().setLoaded(false);
+    usePlayerStore.getState().setPlayerError(null);
     autoLoadedPathRef.current = null;
+    const closedName = useAppStore.getState().selectedFileName;
+    if (closedName?.trim()) {
+      closedFileKeysRef.current.add(getFileDisplayName(closedName).toLowerCase());
+    }
     lastLocalCloseAtRef.current = Date.now();
     handledAutoOpenKeysRef.current.clear();
     lastManualMediaOpenAtRef.current = null;
@@ -1894,26 +1966,29 @@ export function WatchRoom() {
   const connectRoom = useCallback(
     (endpoint: string, password: string) => {
       if (!isDesktop() || !roomCode) return;
+      manualDisconnectRef.current = false;
       void enqueueSyncLifecycle(async () => {
         await listenersReadyPromiseRef.current;
         if (!mountedRef.current) return;
-        const syncState = useSyncStore.getState();
-        syncState.setParticipants([]);
-        syncState.setServerOverrideNotice(null);
-        syncState.setLastError(null);
+        if (useAppStore.getState().roomCode !== roomCode) return;
+        useSyncStore.getState().reset();
+        roomEventFilterRef.current.beginSession(roomCode);
+        const appNow = useAppStore.getState();
+        const claimEmpty =
+          !literalRoom &&
+          /^\d{6}$/.test(roomCode) &&
+          (appNow.creatingRoom || pendingClaimEmptyRoomRef.current === roomCode);
+        if (claimEmpty) {
+          pendingClaimEmptyRoomRef.current = roomCode;
+          pendingCreatedRoomNameRef.current = generateRandomRoomName(
+            useRecentRoomsStore.getState().rooms.map((r) => r.nickname ?? ""),
+          );
+        } else {
+          pendingClaimEmptyRoomRef.current = null;
+          pendingCreatedRoomNameRef.current = null;
+        }
         try {
-          const appNow = useAppStore.getState();
-          const claimEmpty =
-            appNow.creatingRoom && !literalRoom && /^\d{6}$/.test(roomCode);
-          if (claimEmpty) {
-            appNow.setCreatingRoom(false);
-            pendingCreatedRoomNameRef.current = generateRandomRoomName(
-              useRecentRoomsStore.getState().rooms.map((r) => r.nickname ?? ""),
-            );
-          } else {
-            pendingCreatedRoomNameRef.current = null;
-          }
-          await syncConnect({
+          const sessionGen = await syncConnect({
             endpoint,
             username,
             roomCode,
@@ -1922,13 +1997,137 @@ export function WatchRoom() {
             hostOnly: appNow.hostOnlyRoom,
             claimEmpty,
           });
+          if (claimEmpty) {
+            appNow.setCreatingRoom(false);
+            if (pendingClaimEmptyRoomRef.current === roomCode) {
+              pendingClaimEmptyRoomRef.current = null;
+            }
+          }
+          if (typeof sessionGen === "number" && sessionGen > 0) {
+            roomEventFilterRef.current.bindSessionGen(sessionGen);
+          }
         } catch (err) {
-          pushNote("error", formatUserError(err, "Could not connect to Syncplay server."));
+          roomEventFilterRef.current.beginDisconnect();
+          const msg = formatUserError(err, "Could not connect to Syncplay server.");
+          useSyncStore.getState().setStatus({
+            state: "error",
+            endpoint,
+            message: msg,
+            suggestBackup: false,
+            circuitOpen: false,
+          });
+          pushNote("error", msg);
         }
       });
     },
     [literalRoom, pushNote, roomCode, username],
   );
+
+  // NET-09 & NET-10: Shared serialized Retry handler + OS network/wake recovery for active room
+  useEffect(() => {
+    if (!isDesktop() || !roomCode) return;
+    const targetRoomCode = roomCode;
+    const retryController = createRoomRetryController({
+      enqueueSyncLifecycle,
+      isRoomTransitionBusy: () => roomTransitionGuard.isBusy(),
+      isMounted: () => mountedRef.current,
+      getRoomSnapshot: () => {
+        const appNow = useAppStore.getState();
+        const activeCode = appNow.roomCode;
+        const claimEmpty =
+          !appNow.literalRoom &&
+          /^\d{6}$/.test(activeCode) &&
+          (appNow.creatingRoom || pendingClaimEmptyRoomRef.current === activeCode);
+        return {
+          inRoom: appNow.screen === "room" && Boolean(activeCode),
+          roomCode: activeCode,
+          endpoint: appNow.serverEndpoint,
+          username: appNow.username,
+          literalRoom: appNow.literalRoom,
+          password: appNow.serverPassword || null,
+          hostOnly: appNow.hostOnlyRoom,
+          claimEmpty,
+        };
+      },
+      roomEventFilter: roomEventFilterRef.current,
+      syncReconnect,
+      syncConnect,
+      onBeforeFreshConnect: () => {
+        useSyncStore.getState().reset();
+      },
+      onConnectSucceeded: () => {
+        const appNow = useAppStore.getState();
+        if (appNow.creatingRoom) {
+          appNow.setCreatingRoom(false);
+        }
+        if (pendingClaimEmptyRoomRef.current === targetRoomCode) {
+          pendingClaimEmptyRoomRef.current = null;
+        }
+      },
+      onError: (err, endpoint, isFreshConnect) => {
+        const msg = formatUserError(
+          err,
+          isFreshConnect ? "Could not connect to Syncplay server." : "Could not retry connection.",
+        );
+        if (isFreshConnect) {
+          useSyncStore.getState().setStatus({
+            state: "error",
+            endpoint,
+            message: msg,
+            suggestBackup: false,
+            circuitOpen: false,
+          });
+        }
+        pushNote("error", msg);
+      },
+    });
+
+    const unregisterRetry = registerActiveRoomRetryHandler((expectedCode) => {
+      manualDisconnectRef.current = false;
+      return retryController.retry(expectedCode ?? targetRoomCode);
+    });
+
+    const wakeRecovery = createNetworkWakeRecovery({
+      shouldRecoverRoom: () => {
+        const appNow = useAppStore.getState();
+        return shouldTriggerRoomWakeRecovery({
+          inRoom: appNow.screen === "room" && appNow.roomCode === targetRoomCode,
+          roomCode: appNow.roomCode,
+          manualDisconnect: manualDisconnectRef.current,
+          roomTransitionBusy: roomTransitionGuard.isBusy(),
+          syncState: useSyncStore.getState().status.state,
+        });
+      },
+      recoverRoom: () => retryController.retry(targetRoomCode),
+    });
+
+    const onOnline = () => {
+      void wakeRecovery.onOnline();
+    };
+    const onOffline = () => {
+      wakeRecovery.onOffline();
+    };
+    const onVisibility = () => {
+      void wakeRecovery.onVisibilityChange();
+    };
+    const onFocus = () => {
+      void wakeRecovery.onFocus();
+    };
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      unregisterRetry();
+      wakeRecovery.dispose();
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [pushNote, roomCode]);
 
   // Auto-play preselected file or season folder when entering WatchRoom
   useEffect(() => {
@@ -2253,6 +2452,8 @@ export function WatchRoom() {
       }
       roomSessionStartedRef.current = false;
       activeBackendRoomRef.current = null;
+      manualDisconnectRef.current = true;
+      roomEventFilterRef.current.beginDisconnect();
       void enqueueSyncLifecycle(async () => {
         await syncDisconnect();
       });
@@ -2277,6 +2478,8 @@ export function WatchRoom() {
       if (roomSessionStartedRef.current) {
         roomSessionStartedRef.current = false;
         activeBackendRoomRef.current = null;
+        manualDisconnectRef.current = true;
+        roomEventFilterRef.current.beginDisconnect();
         void enqueueSyncLifecycle(async () => {
           await syncDisconnect();
         });
@@ -2398,8 +2601,15 @@ export function WatchRoom() {
     const setup = async () => {
       try {
         const fns = await Promise.all([
-          onMpvTime((position, clientSeekSeq) => {
-            if (!active || !shouldAcceptMpvTimeEvent(clientSeekSeq)) return;
+          onMpvTime((position, clientSeekSeq, loadGen, frontendGen) => {
+            if (
+              !active ||
+              loadInFlightRef.current ||
+              !loadLifecycleGuardRef.current.acceptEvent("other", loadGen, undefined, frontendGen) ||
+              !shouldAcceptMpvTimeEvent(clientSeekSeq)
+            ) {
+              return;
+            }
             const prevPos = lastTimePosRef.current;
             lastTimePosRef.current = position;
             usePlayerStore.getState().setPositionSecs(position);
@@ -2420,8 +2630,13 @@ export function WatchRoom() {
           onMpvSeekSettled(() => {
             if (active) setSeekSettledTick((t) => t + 1);
           }),
-          onMpvDuration((duration) => {
-            if (!active) return;
+          onMpvDuration((duration, loadGen, frontendGen) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent("other", loadGen, undefined, frontendGen)
+            ) {
+              return;
+            }
             const p = usePlayerStore.getState();
             p.setDurationSecs(duration);
             if (duration > 0 && Math.abs(p.audioDelaySecs) < 0.001) {
@@ -2435,11 +2650,35 @@ export function WatchRoom() {
               }
             }
           }),
-          onMpvPaused((paused) => {
-            if (active) usePlayerStore.getState().setPaused(paused);
+          onMpvPaused((paused, loadGen, frontendGen, source) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent(
+                "other",
+                loadGen,
+                undefined,
+                frontendGen,
+                source,
+              )
+            ) {
+              return;
+            }
+            usePlayerStore.getState().setPaused(paused);
           }),
-          onMpvFileLoaded(() => {
-            if (!active) return;
+          onMpvFileLoaded((loadGen, frontendGen) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent(
+                "file-loaded",
+                loadGen,
+                undefined,
+                frontendGen,
+              )
+            ) {
+              return;
+            }
+            loadInFlightRef.current = false;
+            setLoadingMedia(false);
             usePlayerStore.getState().setLoaded(true);
             usePlayerStore.getState().setPlayerError(null);
             viewportTrackerRef.current.markInvalidated();
@@ -2471,8 +2710,19 @@ export function WatchRoom() {
             }
           }),
           onMpvEnded((payload) => {
-            if (!active) return;
             const decision = classifyMpvEnd(payload);
+            const eventKind = decision.kind === "error" ? "ended-error" : "other";
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent(
+                eventKind,
+                payload.loadGen,
+                decision.kind === "error" ? decision.message : undefined,
+                payload.frontendGen,
+              )
+            ) {
+              return;
+            }
             if (decision.kind === "eof") {
               if (usePlayerStore.getState().looping) {
                 lastTimePosRef.current = 0;
@@ -2531,6 +2781,8 @@ export function WatchRoom() {
                 }
               }
             } else if (decision.kind === "error") {
+              loadInFlightRef.current = false;
+              setLoadingMedia(false);
               mpvStartedRef.current = false;
               mpvStartPromiseRef.current = null;
               mpvLifecycleActiveRef.current = false;
@@ -2555,8 +2807,13 @@ export function WatchRoom() {
               });
             }
           }),
-          onMpvTracks((tracks) => {
-            if (!active) return;
+          onMpvTracks((tracks, loadGen, frontendGen) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent("other", loadGen, undefined, frontendGen)
+            ) {
+              return;
+            }
             usePlayerStore.getState().setTracks(tracks);
             autoEnableEmbeddedSubtitle(tracks);
           }),
@@ -2564,15 +2821,27 @@ export function WatchRoom() {
             if (!active) return;
             useSubtitleStore.getState().setAutoSyncStage(stage);
           }),
-          onMpvChapters((chapters) => {
-            if (!active) return;
+          onMpvChapters((chapters, loadGen, frontendGen) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent("other", loadGen, undefined, frontendGen)
+            ) {
+              return;
+            }
             useIntroStore.getState().setChapters(chapters);
           }),
           onMpvCommandWarning((msg) => {
             if (active) pushNote("warn", msg);
           }),
-          onMpvError((msg) => {
-            if (!active) return;
+          onMpvError((msg, loadGen, frontendGen) => {
+            if (
+              !active ||
+              !loadLifecycleGuardRef.current.acceptEvent("error", loadGen, msg, frontendGen)
+            ) {
+              return;
+            }
+            loadInFlightRef.current = false;
+            setLoadingMedia(false);
             mpvStartedRef.current = false;
             mpvStartPromiseRef.current = null;
             mpvLifecycleActiveRef.current = false;
@@ -2615,10 +2884,35 @@ export function WatchRoom() {
           }),
           onSyncStatus((status) => {
             if (!active) return;
+            if (!roomEventFilterRef.current.acceptStatus(status.state, status.sessionGen)) return;
             useSyncStore.getState().setStatus(status);
             if (status.state === "connected") {
               const appNow = useAppStore.getState();
               if (appNow.roomCode) {
+                if (useVoiceStore.getState().joined || useVoiceStore.getState().voiceEnabled) {
+                  const reqSeq = ++diagnosticsReqSeqRef.current;
+                  const reqRosterGen = useVoiceStore.getState().rosterGen;
+                  const reqRoom = appNow.roomCode;
+                  void voiceGetDiagnostics()
+                    .then((diag) => {
+                      if (
+                        diag?.peers &&
+                        shouldAcceptDiagnosticsRoster({
+                          mounted: active,
+                          requestSeq: reqSeq,
+                          latestRequestSeq: diagnosticsReqSeqRef.current,
+                          requestRosterGen: reqRosterGen,
+                          currentRosterGen: useVoiceStore.getState().rosterGen,
+                          requestRoomCode: reqRoom,
+                          currentRoomCode: useAppStore.getState().roomCode,
+                          syncState: useSyncStore.getState().status.state,
+                        })
+                      ) {
+                        useVoiceStore.getState().setRoster(diag.peers);
+                      }
+                    })
+                    .catch(() => undefined);
+                }
                 const createdNickname = pendingCreatedRoomNameRef.current;
                 pendingCreatedRoomNameRef.current = null;
                 useRecentRoomsStore.getState().recordJoin({
@@ -2640,6 +2934,20 @@ export function WatchRoom() {
                 }
               }
             } else {
+              if (status.state === "disconnected" || status.state === "error") {
+                useSyncStore.getState().setParticipants([]);
+                useSyncStore.getState().setRoomControl({
+                  ...EMPTY_ROOM_CONTROL,
+                  adminUsernames: [],
+                });
+              }
+              if (
+                status.state === "disconnected" ||
+                (status.state === "error" && status.circuitOpen)
+              ) {
+                diagnosticsReqSeqRef.current += 1;
+                useVoiceStore.getState().clearRoster();
+              }
               useNotificationStore.getState().dismissByTagPrefix(NOT_READY_TAG_PREFIX);
               for (const pending of pendingPeerLeftTimers.values()) {
                 window.clearTimeout(pending.timerId);
@@ -2651,10 +2959,13 @@ export function WatchRoom() {
               Boolean(useAppStore.getState().roomCode),
             );
           }),
-          onSyncRoomRerolled(({ roomCode: nextCode }) => {
-            if (!active || !nextCode) return;
+          onSyncRoomRerolled(({ roomCode: nextCode, sessionGen }) => {
+            if (!active || !nextCode || !roomEventFilterRef.current.acceptReroll(sessionGen)) {
+              return;
+            }
             if (useAppStore.getState().roomCode === nextCode) return;
             activeBackendRoomRef.current = nextCode;
+            roomEventFilterRef.current.onRerolled(nextCode);
             useAppStore.getState().applyRerolledRoomCode(nextCode);
             try {
               void navigator.clipboard?.writeText(nextCode).catch(() => undefined);
@@ -2669,6 +2980,7 @@ export function WatchRoom() {
           }),
           onSyncParticipants((list) => {
             if (!active) return;
+            if (!roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const prevParticipants = useSyncStore.getState().participants;
             useSyncStore.getState().setParticipants(list);
             const syncState = useSyncStore.getState();
@@ -2772,7 +3084,7 @@ export function WatchRoom() {
             }
           }),
           onSyncPeerNotReady(({ username: peerName, manual }) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const notice = formatPeerNotReadyNotice(peerName);
             pushNote("warn", notice, 5500, peerNotReadyTag(peerName), undefined, peerName);
             const pState = usePlayerStore.getState();
@@ -2815,7 +3127,7 @@ export function WatchRoom() {
             }
           }),
           onSyncPeerLeft(({ username: peerName }) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const cleanPeer = peerName.trim();
             if (!cleanPeer || cleanPeer.startsWith("__ep_peek_")) return;
             const syncNow = useSyncStore.getState();
@@ -2855,7 +3167,7 @@ export function WatchRoom() {
             pendingPeerLeftTimers.set(baseKey, { timerId, peerName: cleanPeer });
           }),
           onSyncPlayBlocked(({ usernames }) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const playerNow = usePlayerStore.getState();
             playerNow.setPaused(true);
             const msg = formatPlayBlockedByNotReadyMessage(usernames);
@@ -2864,7 +3176,7 @@ export function WatchRoom() {
             playerNow.flashFeedback(fb);
           }),
           onSyncError((msg) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const cleanMsg = sanitizeSyncStatusMessage(msg);
             useSyncStore.getState().setLastError(cleanMsg);
             if (/password|auth/i.test(msg)) {
@@ -2881,13 +3193,13 @@ export function WatchRoom() {
             pushNote("error", cleanMsg);
           }),
           onSyncServerOverride((setBy) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const notice = formatControllerOverrideNotice(setBy);
             useSyncStore.getState().setServerOverrideNotice(notice);
             pushNote("info", notice);
           }),
           onSyncTimelineTransform((tx) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const syncStore = useSyncStore.getState();
             syncStore.setTimelineTransform(tx);
             if (syncStore.status.state === "connected") {
@@ -2895,28 +3207,29 @@ export function WatchRoom() {
             }
           }),
           onSyncRoomState(({ position, paused: roomPaused }) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setLiveRoomState(position, roomPaused);
           }),
           onSyncTimelineSegments((segments) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setTimelineSegments(segments);
           }),
           onSyncP2pStatus((p2p) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setP2pStatus(p2p);
           }),
           onSyncAutoAligned((evt) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             usePlayerStore.getState().flashFeedback(evt.summary);
             pushNote("info", evt.summary);
           }),
           onSyncRoomControl((rc) => {
             if (!active) return;
+            if (!roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setRoomControl(rc);
           }),
           onSyncControlNotice((notice) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const formatted = formatControlNoticeMessage(
               notice,
               useSyncStore.getState().roomControl,
@@ -2931,7 +3244,7 @@ export function WatchRoom() {
             }
           }),
           onSyncRatingVote((vote) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             if (vote.avatarId) {
               useAppStore.getState().setPeerAvatar(vote.username, vote.avatarId);
             }
@@ -2970,7 +3283,7 @@ export function WatchRoom() {
             }
           }),
           onSyncReaction((reaction) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             if (reaction.avatarId) {
               useAppStore.getState().setPeerAvatar(reaction.username, reaction.avatarId);
             }
@@ -2985,7 +3298,7 @@ export function WatchRoom() {
             });
           }),
           onSyncChat((chatMsg) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             if (chatMsg.avatarId) {
               useAppStore.getState().setPeerAvatar(chatMsg.username, chatMsg.avatarId);
             }
@@ -3020,7 +3333,7 @@ export function WatchRoom() {
             }
           }),
           onSyncChatEdit((edit) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const editedAtMs = Date.now();
             const ok = useChatStore
               .getState()
@@ -3033,7 +3346,7 @@ export function WatchRoom() {
             }
           }),
           onSyncChatDelete((del) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const ok = useChatStore
               .getState()
               .applyMessageDelete(del.targetMsgId, del.username, { isSelf: false });
@@ -3042,7 +3355,7 @@ export function WatchRoom() {
             }
           }),
           onSyncChatReact((react) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const chatState = useChatStore.getState();
             const actorLower = react.username.trim().toLowerCase();
             const targetMsg = chatState.messages.find(
@@ -3063,34 +3376,34 @@ export function WatchRoom() {
             }
           }),
           onSyncChatTyping((typing) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useChatStore.getState().setPeerTyping(typing.username, typing.isTyping);
           }),
           onSyncChatSeen((seen) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useChatStore.getState().recordPeerSeen(seen.username, seen.lastMsgId);
           }),
           onChatDelivery((delivery) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             import("../lib/chat").then(({ clearChatDeliveryTimer }) => {
               clearChatDeliveryTimer(delivery.id);
             });
             useChatStore.getState().setMessageDeliveryStatus(delivery.id, delivery.status);
           }),
           onSyncIntroSkipVote((vote) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useIntroStore.getState().recordSkipVote(vote.segKey, vote.username);
           }),
           onSyncHealth((health) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setSyncHealth(health);
           }),
           onSyncPeerAvatar((peerAv) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useAppStore.getState().setPeerAvatar(peerAv.username, peerAv.avatarId);
           }),
           onSyncPeerWatcher((peerWatcher) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             if (peerWatcher.avatarId) {
               useAppStore.getState().setPeerAvatar(peerWatcher.username, peerWatcher.avatarId);
             }
@@ -3103,7 +3416,7 @@ export function WatchRoom() {
             });
           }),
           onSyncRoomName((payload) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const appNow = useAppStore.getState();
             const syncNow = useSyncStore.getState();
             const effUserNow = resolveEffectiveUsername(syncNow.status, appNow.username);
@@ -3147,7 +3460,7 @@ export function WatchRoom() {
             }
           }),
           onSyncPollCreate((poll) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             usePollStore.getState().createOrReceivePoll(poll);
             const chatOpenNow = useChatStore.getState().chatOpen;
             const effUserNow = resolveEffectiveUsername(
@@ -3169,11 +3482,11 @@ export function WatchRoom() {
             }
           }),
           onSyncPollVote((pv) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             usePollStore.getState().castOrReceiveVote(pv.pollId, pv.username, pv.optionIdx);
           }),
           onSyncChatImageMeta((meta) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const chatStore = useChatStore.getState();
             const appState = useAppStore.getState();
             const syncState = useSyncStore.getState();
@@ -3213,7 +3526,7 @@ export function WatchRoom() {
             }
           }),
           onSyncChatImageData((imgData) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const appState = useAppStore.getState();
             if (appState.chatImageMode === "off") return;
             try {
@@ -3226,7 +3539,7 @@ export function WatchRoom() {
             }
           }),
           onSyncSubtitleShared((payload) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const added = useSubtitleStore.getState().addSharedSubtitle({
               id: payload.id,
               sender: payload.sender,
@@ -3252,7 +3565,7 @@ export function WatchRoom() {
             }
           }),
           onSyncPeerSeek(({ username, deltaSecs }) => {
-            if (!active) return;
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const rawAbs = Math.abs(deltaSecs);
             if (!Number.isFinite(rawAbs) || rawAbs < 1) return;
             const snapped =
@@ -3375,8 +3688,9 @@ export function WatchRoom() {
           onVoiceLocalState((st) => {
             if (!active) return;
             const prevVoice = useVoiceStore.getState();
-            const changed =
-              prevVoice.muted !== st.muted || prevVoice.deafened !== st.deafened;
+            const deafChanged = prevVoice.deafened !== st.deafened;
+            const muteChanged = prevVoice.muted !== st.muted;
+            const changed = deafChanged || muteChanged;
             prevVoice.applyLocalState(st.muted, st.deafened, st.pttActive);
             if (changed && prevVoice.joined) {
               prevVoice.flashMicCue(st.muted || st.deafened);
@@ -3388,7 +3702,14 @@ export function WatchRoom() {
                     ? "Mic Muted"
                     : "Mic Unmuted",
               );
-              playSoundCue(st.muted || st.deafened ? "micMuted" : "micUnmuted", {
+              const cue = deafChanged
+                ? st.deafened
+                  ? "voiceDeafened"
+                  : "voiceUndeafened"
+                : st.muted
+                  ? "micMuted"
+                  : "micUnmuted";
+              playSoundCue(cue, {
                 moviePlaying: p.loaded && !p.paused,
               });
             }
@@ -3693,6 +4014,7 @@ export function WatchRoom() {
       }
       if (
         e.code === "Escape" &&
+        !e.defaultPrevented &&
         !useAppStore.getState().settingsOpen &&
         !useAppStore.getState().shortcutsOpen
       ) {
@@ -3828,6 +4150,7 @@ export function WatchRoom() {
     syncDisconnectTrackerRef.current.reset();
     peerFileObservationsRef.current.clear();
     handledAutoOpenKeysRef.current.clear();
+    closedFileKeysRef.current.clear();
     lastLocalCloseAtRef.current = null;
     hadLoadedFileInRoomRef.current = false;
     knownPresencePeersRef.current = null;
@@ -3842,6 +4165,7 @@ export function WatchRoom() {
       syncDisconnectTrackerRef.current.reset();
       peerFileObservationsRef.current.clear();
       handledAutoOpenKeysRef.current.clear();
+      closedFileKeysRef.current.clear();
       lastLocalCloseAtRef.current = null;
       hadLoadedFileInRoomRef.current = false;
       knownPresencePeersRef.current = null;
@@ -4171,6 +4495,22 @@ export function WatchRoom() {
         effUserForAuto,
         Date.now(),
       );
+      if (closedFileKeysRef.current.size > 0 && participants.length > 0) {
+        const effBase = effUserForAuto.trim().toLowerCase();
+        const activeRemoteKeys = new Set<string>();
+        for (const p of participants) {
+          if (p.username.trim().toLowerCase() === effBase) continue;
+          const raw = p.fileName?.trim();
+          if (raw) {
+            activeRemoteKeys.add(getFileDisplayName(raw).toLowerCase());
+          }
+        }
+        for (const closedKey of Array.from(closedFileKeysRef.current)) {
+          if (!activeRemoteKeys.has(closedKey)) {
+            closedFileKeysRef.current.delete(closedKey);
+          }
+        }
+      }
     }
     const lockForAuto = getControllerLockState(
       syncConnectedForAuto,
@@ -4179,7 +4519,7 @@ export function WatchRoom() {
       roomControl,
     );
     const manualSwitches = recentLocalSwitchesRef.current.filter(
-      (sw) => sw.trigger !== "follow",
+      (sw) => sw.trigger === "manual",
     );
     const lastSwitchAt =
       manualSwitches.length > 0
@@ -4207,6 +4547,7 @@ export function WatchRoom() {
       handledAutoOpenKeys: handledAutoOpenKeysRef.current,
       lastLocalManualOpenAtMs,
       lastLocalCloseAtMs: lastLocalCloseAtRef.current,
+      closedFileKeys: closedFileKeysRef.current,
     });
   }, [
     fileMismatch.localMatches,
@@ -4222,7 +4563,10 @@ export function WatchRoom() {
 
   useEffect(() => {
     if (syncStatus.state !== "connected") {
-      peerFileObservationsRef.current.clear();
+      if (syncStatus.state === "disconnected") {
+        peerFileObservationsRef.current.clear();
+        closedFileKeysRef.current.clear();
+      }
       return;
     }
     if (autoOpenDecision.action === "openPlaylist") {
@@ -5695,7 +6039,7 @@ export function WatchRoom() {
           }}
           className={`${
             popover.value.tab === "reactions"
-              ? "pointer-events-none fixed z-[44] select-none overflow-visible"
+              ? "pointer-events-none fixed z-[44] flex flex-col justify-end select-none overflow-visible"
               : "ep-glass-capsule ep-capsule-morph fixed z-[44] select-none"
           } ${
             popover.exiting
@@ -5797,9 +6141,17 @@ export function WatchRoom() {
           !(panelOpen && sideTab === "room") &&
           (isFullscreen || chromeIdle)
         }
-        speakers={voiceSpeakingPeers.filter(
-          (name) => !voicePeerOverrides[name.trim().toLowerCase()]?.muted,
-        )}
+        speakers={voiceSpeakingPeers.filter((name) => {
+          const key = name.trim().toLowerCase();
+          if (voicePeerOverrides[key]?.muted) return false;
+          const entry = useVoiceStore
+            .getState()
+            .roster.find((r) => r.username.trim().toLowerCase() === key);
+          if (entry && (entry.transport === "blocked" || entry.transport === "unavailable")) {
+            return false;
+          }
+          return true;
+        })}
         localUsername={effectiveUserNow}
         localAvatarId={avatarId}
         peerAvatars={peerAvatars}
@@ -5949,9 +6301,7 @@ export function WatchRoom() {
         </Suspense>
       )}
       {(shortcutsOpen || shortcutsEverOpened) && (
-        <Suspense fallback={null}>
-          <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
-        </Suspense>
+        <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
       )}
     </div>
   );

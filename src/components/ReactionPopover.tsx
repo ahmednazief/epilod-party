@@ -184,6 +184,22 @@ export const ReactionPopover = memo(function ReactionPopover() {
   }, [pickerOpen]);
 
   useEffect(() => {
+    if (!pickerOpen && !customizing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (customizing) {
+        setCustomizing(false);
+      } else {
+        setPickerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pickerOpen, customizing]);
+
+  useEffect(() => {
     window.dispatchEvent(new Event("ep:glass-layout"));
     const t = window.setTimeout(() => {
       window.dispatchEvent(new Event("ep:glass-layout"));
@@ -363,12 +379,12 @@ export const ReactionPopover = memo(function ReactionPopover() {
   }, [draggingSlot, reorderReactionPresets]);
 
   return (
-    <div className="flex flex-col items-center gap-2.5 select-none pointer-events-none">
+    <div className="flex flex-col items-center justify-end gap-2.5 max-h-full min-h-0 select-none pointer-events-none">
       {/* Upper Expandable Liquid-Glass Emoji Sheet */}
       {sheetPresence.mounted && (
         <div
           data-glass-region="true"
-          className={`ep-glass-reaction-sheet pointer-events-auto w-full rounded-[24px] p-3 space-y-2.5 ${
+          className={`ep-glass-reaction-sheet pointer-events-auto w-full min-h-0 flex flex-col rounded-[24px] p-3 space-y-2.5 ${
             sheetPresence.exiting
               ? "ep-popover-bloom-out pointer-events-none"
               : "ep-popover-bloom"
@@ -569,7 +585,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
           />
 
           <div
-            className={`ep-menu-scroll ep-chat-feed-mask ${
+            className={`ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 ${
               customizing ? "max-h-36" : "max-h-52"
             } overflow-y-auto overflow-x-hidden pr-1 py-0.5`}
           >

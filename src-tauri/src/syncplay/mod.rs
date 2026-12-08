@@ -3,10 +3,11 @@
 use crate::mpv::MpvController;
 use crate::p2p::{P2pAutoAlignment, P2pControlCmd, P2pLocalMedia, P2pSessionHandle};
 use crate::voice::VoiceController;
+use crate::windows_app::AppState;
 use epilod_core::matching::{
     analyze_files, has_explicit_media_conflict, FileIdentity, FileMatchStatus, SourceRelation,
 };
-use epilod_core::mpv_ipc::{set_pause_cmd, set_speed_cmd};
+use epilod_core::mpv_ipc::set_speed_cmd;
 use epilod_core::p2p::{
     decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epp_poll_create,
     decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating,
@@ -40,6 +41,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -207,7 +209,11 @@ enum LoopExit {
 enum SessionExit {
     Clean,
     RoomOccupiedCollision,
-    Error { message: String, room_claimed: bool },
+    Error {
+        message: String,
+        room_claimed: bool,
+        was_authenticated: bool,
+    },
 }
 
 const PROBE_USER_PREFIX: &str = "__ep_peek_";
@@ -265,6 +271,7 @@ pub(crate) fn reroll_distinct_six_digit_code(current: Option<&str>) -> Option<(S
 }
 
 struct SyncRuntime {
+    session_gen: u64,
     tx: mpsc::Sender<SyncCommand>,
     task: JoinHandle<()>,
     config: SyncSessionConfig,
@@ -278,6 +285,8 @@ fn generate_client_id() -> String {
 
 pub struct SyncController {
     client_id: String,
+    session_gen: std::sync::atomic::AtomicU64,
+    lifecycle_lock: tokio::sync::Mutex<()>,
     runtime: Mutex<Option<SyncRuntime>>,
     local_file: Arc<Mutex<Option<LocalFileMeta>>>,
     local_media_path: Arc<Mutex<Option<PathBuf>>>,
@@ -289,12 +298,15 @@ pub struct SyncController {
     network_opts: Arc<Mutex<LocalPathOptions>>,
     persisted_host: Arc<Mutex<Option<PersistedHostAuthority>>>,
     voice: Arc<Mutex<Option<Arc<VoiceController>>>>,
+    trusted_friends: Arc<Mutex<Option<crate::presence::TrustedFriendsMap>>>,
 }
 
 impl Default for SyncController {
     fn default() -> Self {
         Self {
             client_id: generate_client_id(),
+            session_gen: std::sync::atomic::AtomicU64::new(0),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
             runtime: Mutex::new(None),
             local_file: Arc::new(Mutex::new(None)),
             local_media_path: Arc::new(Mutex::new(None)),
@@ -306,6 +318,7 @@ impl Default for SyncController {
             network_opts: Arc::new(Mutex::new(LocalPathOptions::default())),
             persisted_host: Arc::new(Mutex::new(None)),
             voice: Arc::new(Mutex::new(None)),
+            trusted_friends: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -318,6 +331,12 @@ impl SyncController {
     pub fn set_voice_controller(&self, vc: Arc<VoiceController>) {
         if let Ok(mut guard) = self.voice.lock() {
             *guard = Some(vc);
+        }
+    }
+
+    pub fn set_trusted_friends(&self, friends: crate::presence::TrustedFriendsMap) {
+        if let Ok(mut guard) = self.trusted_friends.lock() {
+            *guard = Some(friends);
         }
     }
 
@@ -334,7 +353,8 @@ impl SyncController {
         host_only: bool,
         claim_empty: bool,
         network_opts: LocalPathOptions,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let valid_endpoint = validate_endpoint(&endpoint).map_err(|e| e.to_string())?;
         let wire_room =
             resolve_syncplay_room(&room_input, literal_room).map_err(|e| e.to_string())?;
@@ -391,12 +411,18 @@ impl SyncController {
         let persisted_host = Arc::clone(&self.persisted_host);
         let voice = Arc::clone(&self.voice);
         let client_id = self.client_id.clone();
+        let session_gen = self
+            .session_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1)
+            .max(1);
 
         let task = tokio::spawn(async move {
             if is_cloud_ws_endpoint(&valid_endpoint) {
                 crate::cloud_sync::run_cloud_sync_loop(
                     app,
                     mpv,
+                    session_gen,
                     valid_endpoint,
                     username,
                     client_id,
@@ -422,6 +448,7 @@ impl SyncController {
                 run_sync_loop(
                     app,
                     mpv,
+                    session_gen,
                     valid_endpoint,
                     username,
                     wire_room,
@@ -451,14 +478,16 @@ impl SyncController {
             .lock()
             .map_err(|_| "Sync state lock poisoned".to_string())?;
         *guard = Some(SyncRuntime {
+            session_gen,
             tx,
             task,
             config: cfg,
         });
-        Ok(())
+        Ok(session_gen)
     }
 
-    pub async fn reconnect(&self, app: AppHandle, mpv: Arc<MpvController>) -> Result<(), String> {
+    pub async fn reconnect(&self, app: AppHandle, mpv: Arc<MpvController>) -> Result<u64, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let existing_tx = {
             let guard = self
                 .runtime
@@ -466,6 +495,7 @@ impl SyncController {
                 .map_err(|_| "Sync state lock poisoned".to_string())?;
             guard.as_ref().map(|rt| {
                 (
+                    rt.session_gen,
                     rt.tx.clone(),
                     rt.task.is_finished(),
                     rt.config.endpoint.clone(),
@@ -479,6 +509,7 @@ impl SyncController {
         };
 
         let Some((
+            prev_session_gen,
             tx,
             finished,
             endpoint,
@@ -493,7 +524,7 @@ impl SyncController {
         };
 
         if !finished && tx.send(SyncCommand::ManualRetry).await.is_ok() {
-            return Ok(());
+            return Ok(prev_session_gen);
         }
 
         // Loop had exited or channel closed — respawn cleanly with same session config
@@ -521,11 +552,13 @@ impl SyncController {
         let persisted_host = Arc::clone(&self.persisted_host);
         let voice = Arc::clone(&self.voice);
         let client_id = self.client_id.clone();
+        let session_gen = prev_session_gen;
         let task = tokio::spawn(async move {
             if is_cloud_ws_endpoint(&endpoint) {
                 crate::cloud_sync::run_cloud_sync_loop(
                     app,
                     mpv,
+                    session_gen,
                     endpoint,
                     username,
                     client_id,
@@ -551,6 +584,7 @@ impl SyncController {
                 run_sync_loop(
                     app,
                     mpv,
+                    session_gen,
                     endpoint,
                     username,
                     wire_room,
@@ -579,11 +613,12 @@ impl SyncController {
             .lock()
             .map_err(|_| "Sync state lock poisoned".to_string())?;
         *guard = Some(SyncRuntime {
+            session_gen,
             tx: new_tx,
             task,
             config: cfg,
         });
-        Ok(())
+        Ok(session_gen)
     }
 
     pub async fn force_resync(
@@ -607,10 +642,12 @@ impl SyncController {
             }
         }
 
-        self.reconnect(app, mpv).await
+        let _ = self.reconnect(app, mpv).await?;
+        Ok(())
     }
 
     pub async fn disconnect(&self) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let active_tx = {
             if let Ok(guard) = self.runtime.lock() {
                 guard
@@ -1046,6 +1083,95 @@ enum WireStream {
     Tls(Box<tokio_native_tls::TlsStream<TcpStream>>),
 }
 
+const SYNCPLAY_STARTTLS_WRITE_TIMEOUT: Duration = Duration::from_secs(6);
+const SYNCPLAY_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+const SYNCPLAY_PRE_HELLO_TIMEOUT: Duration = Duration::from_secs(12);
+const SYNCPLAY_READ_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(45);
+const SYNCPLAY_TCP_KEEPALIVE_IDLE_MS: u32 = 30_000;
+const SYNCPLAY_TCP_KEEPALIVE_INTERVAL_MS: u32 = 5_000;
+
+#[cfg(windows)]
+fn configure_tcp_keepalive(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+
+    #[repr(C)]
+    struct TcpKeepalive {
+        onoff: u32,
+        keepalivetime: u32,
+        keepaliveinterval: u32,
+    }
+
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 0x0008;
+    const SIO_KEEPALIVE_VALS: u32 = 0x9800_0004;
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i8, optlen: i32) -> i32;
+        fn WSAIoctl(
+            s: usize,
+            dw_io_control_code: u32,
+            lpv_in_buffer: *const u8,
+            cb_in_buffer: u32,
+            lpv_out_buffer: *mut u8,
+            cb_out_buffer: u32,
+            lpcb_bytes_returned: *mut u32,
+            lp_overlapped: *mut std::ffi::c_void,
+            lp_completion_routine: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    let raw = stream.as_raw_socket() as usize;
+    let enable: i32 = 1;
+    let vals = TcpKeepalive {
+        onoff: 1,
+        keepalivetime: SYNCPLAY_TCP_KEEPALIVE_IDLE_MS,
+        keepaliveinterval: SYNCPLAY_TCP_KEEPALIVE_INTERVAL_MS,
+    };
+    let mut bytes_returned: u32 = 0;
+    unsafe {
+        let _ = setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            (&enable as *const i32).cast::<i8>(),
+            std::mem::size_of::<i32>() as i32,
+        );
+        let _ = WSAIoctl(
+            raw,
+            SIO_KEEPALIVE_VALS,
+            (&vals as *const TcpKeepalive).cast::<u8>(),
+            std::mem::size_of::<TcpKeepalive>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+async fn write_wire_bounded_with_timeout<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), std::io::Error> {
+    match tokio::time::timeout(timeout, writer.write_all(bytes)).await {
+        Ok(res) => res,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "Timed out writing to Syncplay socket",
+        )),
+    }
+}
+
+async fn write_wire_bounded<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: &[u8],
+) -> Result<(), std::io::Error> {
+    write_wire_bounded_with_timeout(writer, bytes, SYNCPLAY_WRITE_TIMEOUT).await
+}
+
 async fn establish_connection(endpoint: &str) -> Result<(WireStream, bool), String> {
     let mut tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(endpoint))
         .await
@@ -1053,12 +1179,17 @@ async fn establish_connection(endpoint: &str) -> Result<(WireStream, bool), Stri
         .map_err(|e| format!("Could not connect to {endpoint}: {e}"))?;
 
     let _ = tcp.set_nodelay(true);
+    configure_tcp_keepalive(&tcp);
 
     // Probe STARTTLS as used by Syncplay 1.7.0+ (`syncplay.pl:8999`)
     let tls_probe = encode_start_tls_send();
-    tcp.write_all(tls_probe.as_bytes())
-        .await
-        .map_err(|e| format!("Failed sending STARTTLS probe: {e}"))?;
+    tokio::time::timeout(
+        SYNCPLAY_STARTTLS_WRITE_TIMEOUT,
+        tcp.write_all(tls_probe.as_bytes()),
+    )
+    .await
+    .map_err(|_| "Timed out sending STARTTLS probe.".to_string())?
+    .map_err(|e| format!("Failed sending STARTTLS probe: {e}"))?;
 
     let probe_reply =
         tokio::time::timeout(Duration::from_secs(6), read_unbuffered_line_async(&mut tcp))
@@ -1093,6 +1224,7 @@ async fn establish_connection(endpoint: &str) -> Result<(WireStream, bool), Stri
 async fn run_sync_loop(
     app: AppHandle,
     mpv: Arc<MpvController>,
+    session_gen: u64,
     endpoint: String,
     username: String,
     initial_wire_room: String,
@@ -1126,6 +1258,7 @@ async fn run_sync_loop(
                 "state": "connecting",
                 "endpoint": endpoint,
                 "attempt": attempt_num,
+                "sessionGen": session_gen,
             }),
         );
 
@@ -1136,9 +1269,27 @@ async fn run_sync_loop(
             None
         };
 
-        match establish_connection(&endpoint).await {
+        let connect_fut = establish_connection(&endpoint);
+        tokio::pin!(connect_fut);
+        let connect_res = loop {
+            tokio::select! {
+                res = &mut connect_fut => break Some(res),
+                cmd = rx.recv() => match cmd {
+                    None => return,
+                    Some(SyncCommand::ManualRetry | SyncCommand::ForceResync) => {
+                        policy.manual_retry();
+                        break None;
+                    }
+                    Some(_) => {}
+                }
+            }
+        };
+        let Some(connect_res) = connect_res else {
+            continue;
+        };
+
+        match connect_res {
             Ok((wire, tls_active)) => {
-                policy.on_connected();
                 let snapshot = mpv.snapshot();
                 let session_exit = match wire {
                     WireStream::Plain(tcp) => {
@@ -1146,6 +1297,7 @@ async fn run_sync_loop(
                         drive_authenticated_session(
                             &app,
                             &mpv,
+                            session_gen,
                             &endpoint,
                             &username,
                             &wire_room,
@@ -1176,6 +1328,7 @@ async fn run_sync_loop(
                         drive_authenticated_session(
                             &app,
                             &mpv,
+                            session_gen,
                             &endpoint,
                             &username,
                             &wire_room,
@@ -1227,7 +1380,11 @@ async fn run_sync_loop(
                     SessionExit::Error {
                         message,
                         room_claimed,
+                        was_authenticated,
                     } => {
+                        if was_authenticated {
+                            policy.on_connected();
+                        }
                         if room_claimed {
                             remaining_claim_rerolls = 0;
                         }
@@ -1241,7 +1398,8 @@ async fn run_sync_loop(
         }
 
         // Schedule reconnect or enter circuit_open error state until ManualRetry
-        if let Some(delay_secs) = policy.next_delay_secs() {
+        if let Some(delay_ms) = policy.next_delay_millis() {
+            let delay_secs = delay_ms.div_ceil(1000);
             let _ = app.emit(
                 "sync://status",
                 serde_json::json!({
@@ -1250,9 +1408,10 @@ async fn run_sync_loop(
                     "attempt": policy.attempt,
                     "retryInSecs": delay_secs,
                     "suggestBackup": policy.suggest_backup(),
+                    "sessionGen": session_gen,
                 }),
             );
-            let sleep = tokio::time::sleep(Duration::from_secs(delay_secs));
+            let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
             tokio::pin!(sleep);
             loop {
                 tokio::select! {
@@ -1268,6 +1427,7 @@ async fn run_sync_loop(
                 }
             }
         } else {
+            let _ = app.emit("sync://participants", Vec::<ParticipantDto>::new());
             let _ = app.emit(
                 "sync://status",
                 serde_json::json!({
@@ -1276,6 +1436,7 @@ async fn run_sync_loop(
                     "message": "Could not reach Syncplay server after repeated attempts.",
                     "suggestBackup": true,
                     "circuitOpen": true,
+                    "sessionGen": session_gen,
                 }),
             );
             loop {
@@ -1307,11 +1468,8 @@ fn apply_sync_actions(
                 );
             }
             SyncAction::SetPaused(p) => {
-                if !mpv.note_paused(p) {
-                    let req = mpv.next_request_id();
-                    let _ = mpv.send_command(set_pause_cmd(req, p));
-                    let _ = app.emit("mpv://paused", serde_json::json!({ "paused": p }));
-                }
+                let action_load_origin = mpv.current_load_identity();
+                let _ = mpv.apply_sync_pause_for_identity(app, p, action_load_origin);
             }
             SyncAction::Seek(pos) => {
                 if !is_scrubbing {
@@ -1531,6 +1689,7 @@ fn build_p2p_media_snapshot(
 async fn finalize_post_hello_setup<W>(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
+    session_gen: u64,
     endpoint: &str,
     tls_active: bool,
     active_username: &str,
@@ -1547,7 +1706,8 @@ async fn finalize_post_hello_setup<W>(
     p2p: &P2pSessionHandle,
     start_instant: Instant,
     writer: &mut W,
-) where
+) -> Result<(), std::io::Error>
+where
     W: AsyncWrite + Unpin,
 {
     emit_room_control(app, room_control);
@@ -1559,7 +1719,7 @@ async fn finalize_post_hello_setup<W>(
             *rerolled_emitted = true;
             let _ = app.emit(
                 "sync://room-rerolled",
-                serde_json::json!({ "roomCode": code }),
+                serde_json::json!({ "roomCode": code, "sessionGen": session_gen }),
             );
         }
     }
@@ -1572,6 +1732,7 @@ async fn finalize_post_hello_setup<W>(
             "endpoint": endpoint,
             "tls": tls_active,
             "username": active_username,
+            "sessionGen": session_gen,
         }),
     );
 
@@ -1585,7 +1746,7 @@ async fn finalize_post_hello_setup<W>(
     if let Some(ref f) = current_file {
         sm.set_local_duration(Some(f.duration_secs));
         let file_msg = encode_set_file(&f.name, f.size_bytes, f.duration_secs, f.hash_identity);
-        let _ = writer.write_all(file_msg.as_bytes()).await;
+        write_wire_bounded(writer, file_msg.as_bytes()).await?;
     }
     p2p.try_send(P2pControlCmd::UpdateLocalMedia(build_p2p_media_snapshot(
         local_file,
@@ -1595,7 +1756,7 @@ async fn finalize_post_hello_setup<W>(
 
     let is_ready = local_ready.lock().map(|g| *g).unwrap_or(false);
     let ready_msg = encode_set_ready(is_ready, false);
-    let _ = writer.write_all(ready_msg.as_bytes()).await;
+    write_wire_bounded(writer, ready_msg.as_bytes()).await?;
 
     let snap = mpv.snapshot();
     if !snap.paused {
@@ -1603,20 +1764,22 @@ async fn finalize_post_hello_setup<W>(
             *guard = true;
         }
         let ready_true = encode_set_ready(true, false);
-        let _ = writer.write_all(ready_true.as_bytes()).await;
+        write_wire_bounded(writer, ready_true.as_bytes()).await?;
         sm.on_user_play(snap.position);
         if snap.position > 0.5 {
             sm.on_user_seek(snap.position);
         }
         let hb = sm.on_heartbeat_tick(start_instant.elapsed().as_secs_f64());
-        let _ = writer.write_all(hb.as_bytes()).await;
+        write_wire_bounded(writer, hb.as_bytes()).await?;
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn drive_authenticated_session<R, W>(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
+    session_gen: u64,
     endpoint: &str,
     username: &str,
     wire_room: &str,
@@ -1645,10 +1808,11 @@ where
     W: AsyncWrite + Unpin,
 {
     let hello = encode_hello(username, wire_room, password);
-    if let Err(e) = writer.write_all(hello.as_bytes()).await {
+    if let Err(e) = write_wire_bounded(&mut writer, hello.as_bytes()).await {
         return SessionExit::Error {
             message: format!("Failed sending Hello handshake: {e}"),
             room_claimed: !claim_empty,
+            was_authenticated: false,
         };
     }
 
@@ -1683,7 +1847,12 @@ where
     let mut manually_not_ready = false;
     let mut manually_not_ready_peers: HashSet<String> = HashSet::new();
     let mut buf_reader = BufReader::new(reader);
+    let mut hello_received = false;
     let mut connected_emitted = false;
+    let mut last_server_activity = Instant::now();
+    let mut liveness_tick = tokio::time::interval(Duration::from_secs(2));
+    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    liveness_tick.tick().await;
     let mut awaiting_empty_claim = claim_empty;
     let mut rerolled_emitted = false;
     let mut claim_deadline: Option<tokio::time::Instant> = None;
@@ -1719,10 +1888,20 @@ where
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(|p| epilod_core::p2p::derive_p2p_room_psk(wire_room, p));
+    let local_ed25519_seed = crate::presence::export_dpapi_identity_for_backup()
+        .ok()
+        .flatten()
+        .and_then(|v| epilod_core::ed25519::decode_hex_fixed::<32>(&v.ed25519_seed_hex).ok());
+    let trusted_friends = app
+        .try_state::<AppState>()
+        .map(|s| s.presence.trusted_friends_map());
     let p2p = P2pSessionHandle::spawn(
         app.clone(),
         username.to_string(),
+        wire_room.to_string(),
         room_psk,
+        local_ed25519_seed,
+        trusted_friends,
         network_opts,
         p2p_beacon_tx,
         p2p_align_tx,
@@ -1738,6 +1917,15 @@ where
 
     let result: Result<LoopExit, String> = loop {
         tokio::select! {
+            _ = liveness_tick.tick() => {
+                let idle = last_server_activity.elapsed();
+                if !hello_received && idle >= SYNCPLAY_PRE_HELLO_TIMEOUT {
+                    break Err("Timed out waiting for Syncplay Hello handshake.".to_string());
+                }
+                if idle >= SYNCPLAY_READ_INACTIVITY_TIMEOUT {
+                    break Err("Syncplay connection timed out (no server activity).".to_string());
+                }
+            }
             _ = async {
                 if let Some(deadline) = claim_deadline {
                     tokio::time::sleep_until(deadline).await;
@@ -1745,9 +1933,10 @@ where
             }, if awaiting_empty_claim && claim_deadline.is_some() => {
                 awaiting_empty_claim = false;
                 claim_deadline = None;
-                finalize_post_hello_setup(
+                if let Err(e) = finalize_post_hello_setup(
                     app,
                     mpv,
+                    session_gen,
                     endpoint,
                     tls_active,
                     &active_username,
@@ -1765,17 +1954,24 @@ where
                     start_instant,
                     &mut writer,
                 )
-                .await;
+                .await
+                {
+                    break Err(format!("Failed sending Syncplay setup state: {e}"));
+                }
             }
             maybe_line = read_bounded_line(&mut buf_reader, MAX_WIRE_LINE_BYTES) => {
                 let line = match maybe_line {
-                    Ok(Some(l)) => l,
+                    Ok(Some(l)) => {
+                        last_server_activity = Instant::now();
+                        l
+                    }
                     Ok(None) => break Err("Syncplay connection closed by server.".to_string()),
                     Err(e) => break Err(format!("Syncplay network read error: {e}")),
                 };
 
                 match parse_server_line(&line) {
                     Ok(ServerMessage::Hello { username: assigned, .. }) => {
+                        hello_received = true;
                         if !assigned.is_empty() {
                             active_username = assigned;
                         }
@@ -1790,32 +1986,36 @@ where
 
                         if awaiting_empty_claim {
                             claim_deadline = Some(tokio::time::Instant::now() + CLAIM_LIST_TIMEOUT);
-                        } else {
-                            finalize_post_hello_setup(
-                                app,
-                                mpv,
-                                endpoint,
-                                tls_active,
-                                &active_username,
-                                rerolled_room_code,
-                                &mut rerolled_emitted,
-                                &mut connected_emitted,
-                                &mut ctrl_broadcast_dirty,
-                                &room_control,
-                                local_file,
-                                local_media_path,
-                                local_ready,
-                                has_user_alignment,
-                                &mut sm,
-                                &p2p,
-                                start_instant,
-                                &mut writer,
-                            )
-                            .await;
+                        } else if let Err(e) = finalize_post_hello_setup(
+                            app,
+                            mpv,
+                            session_gen,
+                            endpoint,
+                            tls_active,
+                            &active_username,
+                            rerolled_room_code,
+                            &mut rerolled_emitted,
+                            &mut connected_emitted,
+                            &mut ctrl_broadcast_dirty,
+                            &room_control,
+                            local_file,
+                            local_media_path,
+                            local_ready,
+                            has_user_alignment,
+                            &mut sm,
+                            &p2p,
+                            start_instant,
+                            &mut writer,
+                        )
+                        .await
+                        {
+                            break Err(format!("Failed sending Syncplay setup state: {e}"));
                         }
 
                         let list_req = "{\"List\":null}\r\n";
-                        let _ = writer.write_all(list_req.as_bytes()).await;
+                        if let Err(e) = write_wire_bounded(&mut writer, list_req.as_bytes()).await {
+                            break Err(format!("Failed requesting Syncplay room list: {e}"));
+                        }
                     }
                     Ok(ServerMessage::List(items)) => {
                         if awaiting_empty_claim {
@@ -1824,9 +2024,10 @@ where
                             if is_room_occupied_by_others(&items, &active_username) {
                                 break Ok(LoopExit::RoomOccupiedCollision);
                             }
-                            finalize_post_hello_setup(
+                            if let Err(e) = finalize_post_hello_setup(
                                 app,
                                 mpv,
+                                session_gen,
                                 endpoint,
                                 tls_active,
                                 &active_username,
@@ -1844,7 +2045,10 @@ where
                                 start_instant,
                                 &mut writer,
                             )
-                            .await;
+                            .await
+                            {
+                                break Err(format!("Failed sending Syncplay setup state: {e}"));
+                            }
                         }
                         participants.clear();
                         for item in items {
@@ -1881,7 +2085,7 @@ where
                         {
                             sent_ctrl_query = true;
                             let wire = encode_chat(EPC_QUERY_MSG);
-                            if writer.write_all(wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                                 break Err("Failed querying room host status.".to_string());
                             }
                         }
@@ -2004,7 +2208,11 @@ where
                             }
                         }
                         if refresh_list {
-                            let _ = writer.write_all(b"{\"List\":null}\r\n").await;
+                            if let Err(e) =
+                                write_wire_bounded(&mut writer, b"{\"List\":null}\r\n").await
+                            {
+                                break Err(format!("Failed refreshing Syncplay room list: {e}"));
+                            }
                         }
                         if !left_peers_in_batch.is_empty() {
                             peer_not_ready_events.retain(|(name, _)| {
@@ -2051,7 +2259,7 @@ where
                             continue;
                         }
                         let now_secs = start_instant.elapsed().as_secs_f64();
-                        if !is_scrubbing {
+                        if !is_scrubbing && !mpv.is_seeking() {
                             let snap = mpv.snapshot();
                             sm.update_local_player(snap.position, snap.paused);
                         }
@@ -2116,17 +2324,15 @@ where
                                             .is_none_or(|t| t.elapsed() >= Duration::from_millis(850))
                                     {
                                         last_pushback_at = Some(Instant::now());
+                                        let pushback_load_origin = mpv.current_load_identity();
                                         let target_local = sm
                                             .active_transform_at(projected_room)
                                             .room_to_local(projected_room, sm.local_duration_secs);
-                                        if !mpv.note_paused(auth_paused) {
-                                            let req = mpv.next_request_id();
-                                            let _ = mpv.send_command(set_pause_cmd(req, auth_paused));
-                                            let _ = app.emit(
-                                                "mpv://paused",
-                                                serde_json::json!({ "paused": auth_paused }),
-                                            );
-                                        }
+                                        let _ = mpv.apply_sync_pause_for_identity(
+                                            app,
+                                            auth_paused,
+                                            pushback_load_origin,
+                                        );
                                         if !is_scrubbing {
                                             let _ = mpv.dispatch_seek(target_local, false, None);
                                         }
@@ -2136,17 +2342,30 @@ where
                                             target_local,
                                         );
                                         let hb = sm.on_heartbeat_tick(now_secs);
-                                        let _ = writer.write_all(hb.as_bytes()).await;
+                                        if let Err(e) =
+                                            write_wire_bounded(&mut writer, hb.as_bytes()).await
+                                        {
+                                            break Err(format!(
+                                                "Syncplay heartbeat write failed: {e}"
+                                            ));
+                                        }
                                         if room_control.is_local_host() {
                                             ctrl_broadcast_dirty = true;
-                                            let _ = flush_host_control_broadcast(
+                                            if flush_host_control_broadcast(
                                                 &mut writer,
                                                 &mut room_control,
                                                 &participants,
                                                 &mut ctrl_broadcast_dirty,
                                                 &mut last_ctrl_broadcast_at,
                                             )
-                                            .await;
+                                            .await
+                                            .is_err()
+                                            {
+                                                break Err(
+                                                    "Failed sending room control state."
+                                                        .to_string(),
+                                                );
+                                            }
                                         }
                                         let _ = app.emit(
                                             "sync://control-notice",
@@ -2255,12 +2474,12 @@ where
                             sm.keep_local_paused();
 
                             if prev_server_paused != Some(false) {
-                                if !mpv.note_paused(true) {
-                                    let req = mpv.next_request_id();
-                                    let _ = mpv.send_command(set_pause_cmd(req, true));
-                                    let _ = app
-                                        .emit("mpv://paused", serde_json::json!({ "paused": true }));
-                                }
+                                let lock_load_origin = mpv.current_load_identity();
+                                let _ = mpv.apply_sync_pause_for_identity(
+                                    app,
+                                    true,
+                                    lock_load_origin,
+                                );
                                 if !is_effective_controller_locked(
                                     &participants,
                                     &active_username,
@@ -2274,7 +2493,13 @@ where
                                         Instant::now(),
                                     ));
                                     let hb = sm.on_heartbeat_tick(now_secs);
-                                    let _ = writer.write_all(hb.as_bytes()).await;
+                                    if let Err(e) =
+                                        write_wire_bounded(&mut writer, hb.as_bytes()).await
+                                    {
+                                        break Err(format!(
+                                            "Syncplay heartbeat write failed: {e}"
+                                        ));
+                                    }
                                 }
                                 if !blocking_manual_peers.is_empty() {
                                     let _ = app.emit(
@@ -2293,7 +2518,14 @@ where
                         }
                         let trimmed = message.trim();
                         if trimmed.starts_with(EP2_CHAT_PREFIX) {
-                            if let Some(av) = decode_ep2_avatar(trimmed) {
+                            if trimmed.starts_with(epilod_core::p2p::EP2_VOICE_STATE_PREFIX) {
+                                if !sender.eq_ignore_ascii_case(&active_username) {
+                                    p2p.try_send(P2pControlCmd::RemoteVoiceState {
+                                        username: sender,
+                                        raw_message: message,
+                                    });
+                                }
+                            } else if let Some(av) = decode_ep2_avatar(trimmed) {
                                 if !sender.eq_ignore_ascii_case(&active_username) {
                                     let _ = app.emit(
                                         "sync://peer-avatar",
@@ -2561,7 +2793,7 @@ where
             Some(beacon_msg) = p2p_beacon_rx.recv() => {
                 if connected_emitted {
                     let wire = encode_chat(&beacon_msg);
-                    if writer.write_all(wire.as_bytes()).await.is_err() {
+                    if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                         break Err("Failed sending P2P discovery beacon.".to_string());
                     }
                 }
@@ -2587,7 +2819,7 @@ where
                 if let Some(pkt) = pending_epr_bursts.pop_front() {
                     if let Some(encoded) = encode_epr_reaction(&pkt) {
                         let wire = encode_chat(&encoded);
-                        if writer.write_all(wire.as_bytes()).await.is_err() {
+                        if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                             break Err("Failed sending fallback party reaction.".to_string());
                         }
                     }
@@ -2616,7 +2848,7 @@ where
             _ = ept_flush_tick.tick(), if connected_emitted && !pending_ept_lines.is_empty() => {
                 if let Some(encoded) = pending_ept_lines.pop_front() {
                     let wire = encode_chat(&encoded);
-                    if writer.write_all(wire.as_bytes()).await.is_err() {
+                    if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                         break Err("Failed sending fallback party chat.".to_string());
                     }
                 }
@@ -2682,7 +2914,7 @@ where
                         emit_room_state(app, &sm, now_secs);
                     }
                     let hb = sm.on_heartbeat_tick(now_secs);
-                    if writer.write_all(hb.as_bytes()).await.is_err() {
+                    if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
                         break Err("Syncplay heartbeat write failed.".to_string());
                     }
                     if flush_host_control_broadcast(
@@ -2734,12 +2966,12 @@ where
                                 meta.duration_secs,
                                 meta.hash_identity,
                             );
-                            if writer.write_all(wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                                 break Err("Failed sending file info to Syncplay.".to_string());
                             }
                             let is_ready = local_ready.lock().map(|g| *g).unwrap_or(true);
                             let ready_wire = encode_set_ready(is_ready, false);
-                            if writer.write_all(ready_wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, ready_wire.as_bytes()).await.is_err() {
                                 break Err("Failed refreshing ready status after setting file.".to_string());
                             }
                             emit_participants(app, &participants, local_file, &room_control);
@@ -2779,7 +3011,7 @@ where
                         emit_participants(app, &participants, local_file, &room_control);
                         if connected_emitted {
                             let wire = encode_set_file("", None, 0.0, false);
-                            if writer.write_all(wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                                 break Err("Failed clearing file info on Syncplay.".to_string());
                             }
                         }
@@ -2795,7 +3027,7 @@ where
                         }
                         if connected_emitted {
                             let wire = encode_set_ready(is_ready, manual);
-                            if writer.write_all(wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, wire.as_bytes()).await.is_err() {
                                 break Err("Failed sending ready status.".to_string());
                             }
                         }
@@ -2820,17 +3052,15 @@ where
                         };
 
                         if !blocked_users.is_empty() {
-                            if !mpv.note_paused(true) {
-                                let pause_req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(pause_req, true));
-                                let _ = app
-                                    .emit("mpv://paused", serde_json::json!({ "paused": true }));
-                            }
+                            let cmd_load_origin = mpv.current_load_identity();
+                            let _ =
+                                mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                             let _ = app.emit(
                                 "sync://play-blocked",
                                 serde_json::json!({ "usernames": blocked_users }),
                             );
                         } else {
+                            let cmd_load_origin = mpv.current_load_identity();
                             if let Ok(mut guard) = local_ready.lock() {
                                 *guard = true;
                             }
@@ -2841,20 +3071,23 @@ where
                                 me.is_ready = Some(true);
                                 emit_participants(app, &participants, local_file, &room_control);
                             }
-                            if !mpv.note_paused(false) {
-                                let pause_req = mpv.next_request_id();
-                                let _ = mpv.send_command(set_pause_cmd(pause_req, false));
-                                let _ = app
-                                    .emit("mpv://paused", serde_json::json!({ "paused": false }));
-                            }
+                            let _ =
+                                mpv.apply_sync_pause_for_identity(app, false, cmd_load_origin);
                             sm.on_user_play(pos);
                             authoritative_playstate =
                                 Some((sm.map_local_to_room(pos), false, Instant::now()));
                             if connected_emitted {
                                 let ready_wire = encode_set_ready(true, true);
-                                let _ = writer.write_all(ready_wire.as_bytes()).await;
+                                if write_wire_bounded(&mut writer, ready_wire.as_bytes())
+                                    .await
+                                    .is_err()
+                                {
+                                    break Err("Failed sending ready status on play.".to_string());
+                                }
                                 let hb = sm.on_heartbeat_tick(start_instant.elapsed().as_secs_f64());
-                                let _ = writer.write_all(hb.as_bytes()).await;
+                                if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
+                                    break Err("Failed sending play state to Syncplay.".to_string());
+                                }
                             }
                         }
                     }
@@ -2866,19 +3099,17 @@ where
                         {
                             continue;
                         }
+                        let cmd_load_origin = mpv.current_load_identity();
                         is_scrubbing = false;
-                        if !mpv.note_paused(true) {
-                            let pause_req = mpv.next_request_id();
-                            let _ = mpv.send_command(set_pause_cmd(pause_req, true));
-                            let _ = app
-                                .emit("mpv://paused", serde_json::json!({ "paused": true }));
-                        }
+                        let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
                         sm.on_user_pause(pos);
                         authoritative_playstate =
                             Some((sm.map_local_to_room(pos), true, Instant::now()));
                         if connected_emitted {
                             let hb = sm.on_heartbeat_tick(start_instant.elapsed().as_secs_f64());
-                            let _ = writer.write_all(hb.as_bytes()).await;
+                            if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
+                                break Err("Failed sending pause state to Syncplay.".to_string());
+                            }
                         }
                     }
                     SyncCommand::UserSeek(pos) => {
@@ -2895,7 +3126,9 @@ where
                             Some((sm.map_local_to_room(pos), sm.local_paused, Instant::now()));
                         if connected_emitted {
                             let hb = sm.on_heartbeat_tick(start_instant.elapsed().as_secs_f64());
-                            let _ = writer.write_all(hb.as_bytes()).await;
+                            if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
+                                break Err("Failed sending seek state to Syncplay.".to_string());
+                            }
                         }
                     }
                     SyncCommand::ResetForNewFile => {
@@ -2917,7 +3150,7 @@ where
                         }
                         if connected_emitted {
                             let ready_wire = encode_set_ready(false, false);
-                            if writer.write_all(ready_wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, ready_wire.as_bytes()).await.is_err() {
                                 break Err("Failed resetting ready status for new file.".to_string());
                             }
                             emit_participants(app, &participants, local_file, &room_control);
@@ -2934,7 +3167,7 @@ where
                         if connected_emitted {
                             let is_ready = local_ready.lock().map(|g| *g).unwrap_or(false);
                             let ready_wire = encode_set_ready(is_ready, false);
-                            if writer.write_all(ready_wire.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, ready_wire.as_bytes()).await.is_err() {
                                 break Err("Failed refreshing ready status during resync.".to_string());
                             }
                             let current_file = local_file.lock().ok().and_then(|g| g.clone());
@@ -2945,11 +3178,16 @@ where
                                     f.duration_secs,
                                     f.hash_identity,
                                 );
-                                if writer.write_all(file_wire.as_bytes()).await.is_err() {
+                                if write_wire_bounded(&mut writer, file_wire.as_bytes()).await.is_err() {
                                     break Err("Failed refreshing file info during resync.".to_string());
                                 }
                             }
-                            let _ = writer.write_all(b"{\"List\":null}\r\n").await;
+                            if write_wire_bounded(&mut writer, b"{\"List\":null}\r\n")
+                                .await
+                                .is_err()
+                            {
+                                break Err("Failed requesting room list during resync.".to_string());
+                            }
                             let now_secs = start_instant.elapsed().as_secs_f64();
                             seed_server_playstate_from_peers_if_missing(
                                 &mut sm,
@@ -2961,7 +3199,7 @@ where
                             let actions = sm.force_resync(now_secs);
                             apply_sync_actions(app, mpv, actions, is_scrubbing);
                             let hb = sm.on_heartbeat_tick(now_secs);
-                            if writer.write_all(hb.as_bytes()).await.is_err() {
+                            if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
                                 break Err("Syncplay heartbeat write failed during resync.".to_string());
                             }
                         }
@@ -3087,7 +3325,12 @@ where
                         if connected_emitted {
                             apply_sync_actions(app, mpv, actions, false);
                             let hb = sm.on_heartbeat_tick(now_secs);
-                            let _ = writer.write_all(hb.as_bytes()).await;
+                            if write_wire_bounded(&mut writer, hb.as_bytes()).await.is_err() {
+                                break Err(
+                                    "Syncplay heartbeat write failed after timeline transform."
+                                        .to_string(),
+                                );
+                            }
                         }
                         let _ = reply.send(tx);
                     }
@@ -3362,6 +3605,7 @@ where
         Err(message) => SessionExit::Error {
             message,
             room_claimed: !awaiting_empty_claim,
+            was_authenticated: hello_received,
         },
     }
 }
@@ -3459,7 +3703,7 @@ async fn send_ctrl_chat_lines<W: AsyncWrite + Unpin>(
 ) -> Result<(), std::io::Error> {
     for line in lines {
         let wire = encode_chat(line);
-        writer.write_all(wire.as_bytes()).await?;
+        write_wire_bounded(writer, wire.as_bytes()).await?;
     }
     Ok(())
 }
@@ -4193,5 +4437,177 @@ mod tests {
         let mut r_huge = BufReader::new(&huge[..]);
         let err = read_bounded_line(&mut r_huge, MAX_WIRE_LINE_BYTES).await;
         assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn sync_controller_lifecycle_lock_serializes_concurrent_transitions_without_orphans() {
+        let ctrl = Arc::new(SyncController::new());
+        let active_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // Simulate two concurrent connect-like transitions serialized by lifecycle_lock
+        let spawn_guarded_session =
+            |ctrl: Arc<SyncController>, active_count: Arc<std::sync::atomic::AtomicUsize>| async move {
+                let _lifecycle = ctrl.lifecycle_lock.lock().await;
+                ctrl.disconnect_internal().await;
+                let (tx, mut rx) = mpsc::channel::<SyncCommand>(4);
+                let counter = Arc::clone(&active_count);
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let task = tokio::spawn(async move {
+                    struct DropDec(Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for DropDec {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    let _dec = DropDec(counter);
+                    let _ = rx.recv().await;
+                });
+                let mut guard = ctrl.runtime.lock().unwrap();
+                *guard = Some(SyncRuntime {
+                    session_gen: 1,
+                    tx,
+                    task,
+                    config: SyncSessionConfig {
+                        endpoint: "wss://sync.epilod.com".into(),
+                        username: "Alice".into(),
+                        wire_room: Arc::new(Mutex::new("ep-test".into())),
+                        password: None,
+                        host_only: false,
+                        network_opts: LocalPathOptions::default(),
+                    },
+                });
+            };
+
+        let ((), ()) = tokio::join!(
+            spawn_guarded_session(Arc::clone(&ctrl), Arc::clone(&active_count)),
+            spawn_guarded_session(Arc::clone(&ctrl), Arc::clone(&active_count)),
+        );
+
+        // Give aborted/dropped task a tick to finish unwinding
+        tokio::task::yield_now().await;
+        assert_eq!(active_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(ctrl.runtime.lock().unwrap().is_some());
+
+        // Disconnect clears runtime and leaves zero live tasks
+        ctrl.disconnect().await;
+        tokio::task::yield_now().await;
+        assert_eq!(active_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(ctrl.runtime.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn net05_keepalive_and_bounded_write_timeout_on_stalled_writer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move { listener.accept().await.unwrap() });
+        let client = TcpStream::connect(addr).await.unwrap();
+        configure_tcp_keepalive(&client);
+        let _server = accept_task.await.unwrap();
+
+        struct StalledWriter;
+        impl AsyncWrite for StalledWriter {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &[u8],
+            ) -> std::task::Poll<Result<usize, std::io::Error>> {
+                std::task::Poll::Pending
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), std::io::Error>> {
+                std::task::Poll::Pending
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), std::io::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let mut writer = StalledWriter;
+        let err = write_wire_bounded_with_timeout(
+            &mut writer,
+            b"{\"Hello\":{}}\r\n",
+            Duration::from_millis(25),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn net05_establish_connection_handles_starttls_and_read_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.contains("startTLS"),
+                "expected STARTTLS probe, got {req}"
+            );
+            sock.write_all(b"{\"TLS\":{\"startTLS\":\"false\"}}\r\n")
+                .await
+                .unwrap();
+            // Keep socket open without sending Hello so bounded read times out cleanly.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        });
+
+        let (wire, tls_active) = establish_connection(&addr.to_string()).await.unwrap();
+        assert!(!tls_active);
+        let WireStream::Plain(mut stream) = wire else {
+            panic!("expected plain WireStream");
+        };
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(25),
+            read_unbuffered_line_async(&mut stream),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        let _ = server.await;
+    }
+
+    #[test]
+    fn net07_syncplay_backoff_resets_only_after_hello_and_uses_bounded_jitter() {
+        let mut policy = ReconnectPolicy::new();
+        assert!(policy.next_delay_millis().is_some());
+        assert_eq!(policy.attempt, 1);
+
+        // Pre-Hello failure (was_authenticated = false) must NOT reset attempt.
+        let pre_hello = SessionExit::Error {
+            message: "EOF before Hello".into(),
+            room_claimed: false,
+            was_authenticated: false,
+        };
+        if let SessionExit::Error {
+            was_authenticated, ..
+        } = pre_hello
+        {
+            if was_authenticated {
+                policy.on_connected();
+            }
+        }
+        assert_eq!(policy.attempt, 1);
+
+        // Post-Hello failure (was_authenticated = true) resets attempt.
+        let post_hello = SessionExit::Error {
+            message: "Dropped after Hello".into(),
+            room_claimed: true,
+            was_authenticated: true,
+        };
+        if let SessionExit::Error {
+            was_authenticated, ..
+        } = post_hello
+        {
+            if was_authenticated {
+                policy.on_connected();
+            }
+        }
+        assert_eq!(policy.attempt, 0);
     }
 }

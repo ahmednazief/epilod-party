@@ -297,7 +297,7 @@ export function FileMismatchBanner({
             {item.localChip && item.peerChip && (
               <div className="flex items-center gap-1.5 text-[10.5px] min-w-0">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-secondary min-w-0 max-w-[46%]">
-                  <span className="text-muted shrink-0">Your PC:</span>
+                  <span className="text-white/70 shrink-0">Your PC:</span>
                   <span
                     className="truncate text-primary/90 font-medium"
                     title={item.localChipTitle ?? undefined}

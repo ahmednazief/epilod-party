@@ -11,15 +11,35 @@ import { buildRatingKey } from "./ratings";
 import { useSubtitleStore } from "../store/useSubtitleStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useIntroStore } from "../store/useIntroStore";
 
-export type ShowcaseScene = "hero" | "episodes" | "reactions" | "preferences" | "rating" | "voice";
+export type ShowcaseScene =
+  | "hero"
+  | "episodes"
+  | "reactions"
+  | "preferences"
+  | "rating"
+  | "voice"
+  | "skip-intro"
+  | "next-episode"
+  | "mismatch";
 
 export interface ShowcaseConfig {
   scene: ShowcaseScene;
   initialTab: "room" | "episodes" | "reactions" | null;
 }
 
-const VALID_SCENES = new Set<string>(["hero", "episodes", "reactions", "preferences", "rating", "voice"]);
+const VALID_SCENES = new Set<string>([
+  "hero",
+  "episodes",
+  "reactions",
+  "preferences",
+  "rating",
+  "voice",
+  "skip-intro",
+  "next-episode",
+  "mismatch",
+]);
 
 export function getActiveShowcaseConfig(): ShowcaseConfig | null {
   if (!import.meta.env.DEV || typeof window === "undefined") return null;
@@ -57,6 +77,12 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
     return {
       scene,
       initialTab: "reactions",
+    };
+  }
+  if (scene === "skip-intro" || scene === "next-episode" || scene === "mismatch") {
+    return {
+      scene,
+      initialTab: null,
     };
   }
   return {
@@ -619,6 +645,71 @@ export function initShowcaseMode(): void {
       rStore.receivePeerVote(ratingKey, "Tariq", "kai", 8);
       rStore.receivePeerVote(ratingKey, "Omar", "fox", 10);
     }
+  }
+
+  if (scene === "skip-intro") {
+    usePlayerStore.setState({
+      loaded: true,
+      paused: false,
+      positionSecs: 48,
+      durationSecs: 2640,
+    });
+    useIntroStore.setState({
+      videoKey: "showcase-skip-intro",
+      segments: [
+        {
+          kind: "intro",
+          startSecs: 30,
+          endSecs: 118,
+          skipTargetSecs: 118,
+          source: "chapter",
+          confidence: "high",
+          similarity: 0.96,
+          matchedEpisodes: 4,
+          label: "Opening Theme",
+        },
+      ],
+      outro: null,
+      manualIntro: null,
+    });
+  }
+
+  if (scene === "next-episode") {
+    usePlayerStore.setState({
+      loaded: true,
+      paused: false,
+      positionSecs: 2630,
+      durationSecs: 2640,
+    });
+  }
+
+  if (scene === "mismatch") {
+    useSyncStore.setState({
+      participants: [
+        {
+          username: "Noor",
+          room: "epilod-482917",
+          position: 2894,
+          fileName: selectedFileName,
+          fileDuration: 6840,
+          isReady: true,
+          isController: true,
+          isHost: true,
+          fileMatch: "matched",
+        },
+        {
+          username: "Maya",
+          room: "epilod-482917",
+          position: 2894,
+          fileName: "Breaking.Bad.S05E05.Dead.Freight.2160p.REMUX.mkv",
+          fileDuration: 6912,
+          isReady: true,
+          isController: true,
+          isAdmin: true,
+          fileMatch: "durationMismatch",
+        },
+      ],
+    });
   }
 
   if (scene === "reactions") {

@@ -166,9 +166,46 @@ export class RoomDO extends DurableObject {
       CREATE TABLE IF NOT EXISTS room_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         json TEXT NOT NULL
-      )
+      );
+      CREATE TABLE IF NOT EXISTS room_rate_limits (
+        bucket TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_room_rl_window ON room_rate_limits(window_start);
     `);
     this.schemaReady = true;
+  }
+
+  getPersistedBadPassword(clientKey, nowMs) {
+    this.ensureSchema();
+    const bucket = `pw:${clientKey}`;
+    const rows = this.ctx.storage.sql
+      .exec("SELECT window_start, count FROM room_rate_limits WHERE bucket = ?", bucket)
+      .toArray();
+    if (rows.length > 0) {
+      const startMs = Number(rows[0].window_start || 0);
+      const count = Number(rows[0].count || 0);
+      if (nowMs - startMs < 60_000) {
+        return { startMs, count };
+      }
+    }
+    return { startMs: nowMs, count: 0 };
+  }
+
+  recordPersistedBadPassword(clientKey, startMs, count) {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO room_rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
+      `pw:${clientKey}`,
+      startMs,
+      count,
+    );
+  }
+
+  clearPersistedBadPassword(clientKey) {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec("DELETE FROM room_rate_limits WHERE bucket = ?", `pw:${clientKey}`);
   }
 
   loadState() {
@@ -552,15 +589,20 @@ export class RoomDO extends DurableObject {
     }
 
     if (url.pathname === "/watch") {
-      const watcherCount = this.ctx.getWebSockets("watcher").length;
-      if (watcherCount >= MAX_WATCHERS) {
-        return new Response(
-          JSON.stringify({ ok: false, error: "TOO_MANY_WATCHERS" }),
-          {
-            status: 429,
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-          }
+      const watchers = this.ctx.getWebSockets("watcher");
+      if (watchers.length >= MAX_WATCHERS) {
+        const sorted = [...watchers].sort(
+          (a, b) => (this.getAttachment(a)?.joinedAt || 0) - (this.getAttachment(b)?.joinedAt || 0),
         );
+        const evictCount = watchers.length - MAX_WATCHERS + 1;
+        for (let i = 0; i < evictCount; i++) {
+          const victim = sorted[i];
+          if (!victim) continue;
+          this.attCache.delete(victim);
+          try {
+            victim.close(4008, "Replaced by newer watcher");
+          } catch {}
+        }
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -686,6 +728,9 @@ export class RoomDO extends DurableObject {
         this.addStrike(ws);
         return;
       }
+      if (att.helloInFlight) {
+        return;
+      }
       await this.handleHello(ws, att, msg, nowMs);
       return;
     }
@@ -756,7 +801,15 @@ export class RoomDO extends DurableObject {
           });
           return;
         }
-        if (msg.type === "play" && hasCap(att, "readygate")) {
+        const isHostOrAdmin =
+          Boolean(state.hostOnly) &&
+          (Boolean(att.isHost && state.hostUsername) ||
+            (Array.isArray(state.admins) &&
+              state.admins.some(
+                (a) => a.toLowerCase() === att.username.toLowerCase()
+              )));
+        const allowReadyOverride = isHostOrAdmin && msg.overrideReadyGate === true;
+        if (msg.type === "play" && !allowReadyOverride) {
           const blockers = this.getActiveSockets()
             .filter(
               ({ ws: otherWs, att: otherAtt }) =>
@@ -777,6 +830,58 @@ export class RoomDO extends DurableObject {
               setBy: state.setBy,
               doSeek: true,
               reason: "readyBlocked",
+            });
+            return;
+          }
+        }
+
+        if (
+          (msg.position !== undefined && !isFiniteNonNeg(msg.position)) ||
+          (msg.type === "seek" && !isFiniteNonNeg(msg.position))
+        ) {
+          this.addStrike(ws);
+          this.sendJson(ws, {
+            type: "error",
+            code: "BAD_POSITION",
+            message: "Invalid playback position.",
+          });
+          this.sendJson(ws, {
+            type: "state",
+            position: this.projectedPosition(state, nowMs),
+            paused: state.paused,
+            seq: state.seq,
+            serverTimeMs: nowMs,
+            setBy: state.setBy,
+            doSeek: true,
+            reason: "invalidPosition",
+          });
+          return;
+        }
+
+        if (msg.baseSeq !== undefined) {
+          if (
+            typeof msg.baseSeq !== "number" ||
+            !Number.isInteger(msg.baseSeq) ||
+            msg.baseSeq < 0
+          ) {
+            this.addStrike(ws);
+            this.sendJson(ws, {
+              type: "error",
+              code: "BAD_SEQ",
+              message: "Invalid baseSeq.",
+            });
+            return;
+          }
+          if (msg.baseSeq < state.seq) {
+            this.sendJson(ws, {
+              type: "state",
+              position: this.projectedPosition(state, nowMs),
+              paused: state.paused,
+              seq: state.seq,
+              serverTimeMs: nowMs,
+              setBy: state.setBy,
+              doSeek: true,
+              reason: "staleSeq",
             });
             return;
           }
@@ -880,7 +985,9 @@ export class RoomDO extends DurableObject {
         const hadFileBefore = Boolean(att.file);
         att.file = sanitizeFile(msg.file);
         this.saveAttachment(ws, att);
+        const canResetSharedState = this.canControlPlayback(att.room, state, att, nowMs);
         if (
+          canResetSharedState &&
           hadFileBefore &&
           !att.file &&
           this.getActiveSockets().every(({ att: a }) => !a.file) &&
@@ -1029,8 +1136,19 @@ export class RoomDO extends DurableObject {
         const avatarId = clampString(msg.avatarId || "", 32);
         const replyToId = msg.replyToId ? clampString(msg.replyToId, 32) : null;
         if (!id || !text) return;
-        if (text.startsWith("~EPN:1:") && text.length <= 256) {
+        if (text.startsWith("~EPN:1:")) {
           const state = this.loadState();
+          if (!this.canControlPlayback(att.room, state, att, Date.now())) {
+            this.sendJson(ws, {
+              type: "roomControl",
+              roomControl: this.buildRoomControlFor(state, att.username, Boolean(att.isHost)),
+              notice: { kind: "guestBlocked", actor: state.hostUsername || att.username },
+            });
+            return;
+          }
+          if (text.length > 256) {
+            return;
+          }
           const body = text.slice("~EPN:1:".length);
           state.roomNamePayload = body.length > 0 ? text : null;
           state.roomNameBy = body.length > 0 ? att.username : null;
@@ -1181,6 +1299,21 @@ export class RoomDO extends DurableObject {
   }
 
   async handleHello(ws, att, msg, recvMs = Date.now()) {
+    if (att.helloInFlight || att.joined) return;
+    att.helloInFlight = true;
+    this.saveAttachment(ws, att);
+    try {
+      return await this.handleHelloInner(ws, att, msg, recvMs);
+    } finally {
+      const cur = this.getAttachment(ws);
+      if (cur && cur.helloInFlight) {
+        cur.helloInFlight = false;
+        this.saveAttachment(ws, cur);
+      }
+    }
+  }
+
+  async handleHelloInner(ws, att, msg, recvMs = Date.now()) {
     // Precompute all async hashes/tokens BEFORE reading active sockets or room state,
     // so the join/claim check and attachment mutation execute without any interleaved awaits.
     const incomingHostTokenHash =
@@ -1194,6 +1327,9 @@ export class RoomDO extends DurableObject {
         ? msg.peekProofHash.toLowerCase()
         : null;
 
+    const latestAtt = this.getAttachment(ws);
+    if (!latestAtt || latestAtt.joined) return;
+
     const nowMs = Date.now();
     const active = this.getActiveSockets();
     const state = this.loadState();
@@ -1204,6 +1340,10 @@ export class RoomDO extends DurableObject {
       nowMs - state.emptySince <= EMPTY_CLEANUP_ALARM_MS;
     const isEmptyReset = active.length === 0 && !withinGrace;
     const retained = active.length === 0 && withinGrace;
+
+    if (!isEmptyReset) {
+      this.expireAbsentHostIfNeeded(att.room, state, nowMs);
+    }
 
     if (msg.claimEmpty && (active.length > 0 || withinGrace)) {
       log("info", "hello.reject", { room: att.room, code: "ROOM_OCCUPIED" });
@@ -1236,6 +1376,8 @@ export class RoomDO extends DurableObject {
       state.passwordHash = incomingPwHash;
       state.peekProofHash = incomingPeekProofHash;
       this.badPasswordMap.clear();
+      this.ensureSchema();
+      this.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
       log("info", "state.reset", { room: att.room });
     } else {
       if (retained) {
@@ -1248,7 +1390,8 @@ export class RoomDO extends DurableObject {
         const clientKey = att.clientKey || "anon";
         let pwWin = this.badPasswordMap.get(clientKey);
         if (!pwWin || nowMs - pwWin.startMs >= 60_000) {
-          pwWin = { startMs: nowMs, count: 0 };
+          pwWin = this.getPersistedBadPassword(clientKey, nowMs);
+          this.badPasswordMap.set(clientKey, pwWin);
         }
         if (pwWin.count >= 10) {
           log("warn", "hello.reject", { room: att.room, code: "RATE_LIMITED" });
@@ -1263,6 +1406,7 @@ export class RoomDO extends DurableObject {
         if (!incomingPwHash || !constantTimeEqualHex(incomingPwHash, state.passwordHash)) {
           pwWin.count += 1;
           this.badPasswordMap.set(clientKey, pwWin);
+          this.recordPersistedBadPassword(clientKey, pwWin.startMs, pwWin.count);
           log("warn", "hello.reject", { room: att.room, code: "BAD_PASSWORD" });
           this.sendJson(ws, {
             type: "error",
@@ -1273,6 +1417,7 @@ export class RoomDO extends DurableObject {
           return;
         }
         this.badPasswordMap.delete(clientKey);
+        this.clearPersistedBadPassword(clientKey);
       }
       if (!state.peekProofHash && incomingPeekProofHash) {
         state.peekProofHash = incomingPeekProofHash;
@@ -1292,6 +1437,7 @@ export class RoomDO extends DurableObject {
         ? msg.clientId.trim().toLowerCase()
         : null;
     if (incomingClientId || clientKeyNow !== "anon") {
+      let evictedStateDirty = false;
       for (const { ws: otherWs, att: otherAtt } of this.getActiveSockets()) {
         if (otherWs === ws) continue;
         const matchesClientId = Boolean(
@@ -1310,13 +1456,35 @@ export class RoomDO extends DurableObject {
             username: otherAtt.username,
             by: matchesClientId ? "clientId" : "ipAndName",
           });
+          const wasEvictedHost = Boolean(
+            otherAtt.isHost &&
+              state.hostOnly &&
+              state.hostUsername &&
+              state.hostUsername.toLowerCase() === (otherAtt.username || "").toLowerCase()
+          );
+          const evictedLower = (otherAtt.username || "").toLowerCase();
           otherAtt.joined = false;
           otherAtt.isHost = false;
           this.saveAttachment(otherWs, otherAtt);
+          if (!isValidHostReconnect && wasEvictedHost) {
+            state.hostDisconnectedAt = nowMs;
+            evictedStateDirty = true;
+          }
+          if (
+            evictedLower &&
+            state.admins.some((a) => a.toLowerCase() === evictedLower) &&
+            (!matchesClientId || rawNameLower !== stripDedupe(otherAtt.username))
+          ) {
+            state.admins = state.admins.filter((a) => a.toLowerCase() !== evictedLower);
+            evictedStateDirty = true;
+          }
           try {
             otherWs.close(1001, "Superseded by reconnect");
           } catch {}
         }
+      }
+      if (evictedStateDirty) {
+        this.saveState(state);
       }
     }
 
@@ -1359,6 +1527,7 @@ export class RoomDO extends DurableObject {
 
     if (
       retained &&
+      (!state.hostOnly || isValidHostReconnect) &&
       state.seq === 0 &&
       state.setBy === null &&
       msg.resume &&
@@ -1540,12 +1709,19 @@ export class RoomDO extends DurableObject {
         this.badPasswordMap.clear();
         this.ensureSchema();
         this.ctx.storage.sql.exec("DELETE FROM room_state");
+        this.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
         await this.ctx.storage.deleteAlarm();
       } else {
         await this.ctx.storage.setAlarm(state.emptySince + EMPTY_CLEANUP_ALARM_MS);
       }
       return;
     }
+
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE window_start < ? LIMIT 100)",
+      nowMs - 60_000,
+    );
 
     const roomName = active[0]?.att?.room || "";
     this.expireAbsentHostIfNeeded(roomName, state, nowMs);

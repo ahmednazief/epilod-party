@@ -383,7 +383,11 @@ mod windows_app {
     }
 
     #[tauri::command]
-    async fn mpv_load(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    async fn mpv_load(
+        state: State<'_, AppState>,
+        path: String,
+        frontend_gen: Option<u64>,
+    ) -> Result<u64, String> {
         let opts = state.network_policy.options();
         let valid_path = tokio::task::spawn_blocking(move || {
             validate_existing_local_file_with_options(&path, opts).map_err(|e| e.to_string())
@@ -392,38 +396,25 @@ mod windows_app {
         .map_err(|e| format!("Failed validating video path: {e}"))??;
         let path_str = valid_path.to_string_lossy().into_owned();
 
-        {
-            let mut rg = state
-                .rate_guard
-                .lock()
-                .map_err(|_| "Rate guard poisoned".to_string())?;
-            if rg.is_duplicate_within(
-                "mpv_load",
-                &path_str,
-                Duration::from_millis(500),
-                Instant::now(),
-            ) {
-                return Ok(());
-            }
-        }
-
         state.autosync.cancel();
         state.intro_detect.cancel();
-        state.mpv.prepare_for_load();
+        let _load_guard = state.mpv.acquire_load_lock().await;
+        let req = state.mpv.next_request_id();
+        let gen = state
+            .mpv
+            .prepare_for_load_with_req_and_frontend_gen(Some(req), frontend_gen);
         state.mpv.set_media_loaded(false);
         let pause_req = state.mpv.next_request_id();
         let _ = state.mpv.send_command(set_pause_cmd(pause_req, true));
 
-        let req = state.mpv.next_request_id();
         if let Err(e) = state.mpv.send_command(loadfile_cmd(req, &path_str)) {
+            state.mpv.cancel_pending_load_req(req);
             state.mpv.set_media_loaded(false);
             state.mpv.clear_loading_flag();
-            if let Ok(mut rg) = state.rate_guard.lock() {
-                rg.clear_dedup_if_matches("mpv_load", &path_str);
-            }
             return Err(e);
         }
         state.sync.reset_for_new_file();
+        state.sync.set_local_file(None);
         state.sync.set_local_media_path(Some(valid_path.clone()));
 
         log_backend(
@@ -439,46 +430,38 @@ mod windows_app {
                     .unwrap_or("video")
             ),
         );
-        Ok(())
+        Ok(gen)
     }
 
     #[tauri::command]
-    async fn mpv_load_stream_url(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    async fn mpv_load_stream_url(
+        state: State<'_, AppState>,
+        url: String,
+        frontend_gen: Option<u64>,
+    ) -> Result<u64, String> {
         let valid_url =
             epilod_core::validation::validate_stream_url(&url).map_err(|e| e.to_string())?;
-        {
-            let mut rg = state
-                .rate_guard
-                .lock()
-                .map_err(|_| "Rate guard poisoned".to_string())?;
-            if rg.is_duplicate_within(
-                "mpv_load_stream",
-                &valid_url,
-                Duration::from_millis(500),
-                Instant::now(),
-            ) {
-                return Ok(());
-            }
-        }
         state.autosync.cancel();
         state.intro_detect.cancel();
-        state.mpv.prepare_for_load();
+        let _load_guard = state.mpv.acquire_load_lock().await;
+        let req = state.mpv.next_request_id();
+        let gen = state
+            .mpv
+            .prepare_for_load_with_req_and_frontend_gen(Some(req), frontend_gen);
         state.mpv.set_media_loaded(false);
         let pause_req = state.mpv.next_request_id();
         let _ = state.mpv.send_command(set_pause_cmd(pause_req, true));
 
-        let req = state.mpv.next_request_id();
         if let Err(e) = state.mpv.send_command(loadfile_cmd(req, &valid_url)) {
+            state.mpv.cancel_pending_load_req(req);
             state.mpv.set_media_loaded(false);
             state.mpv.clear_loading_flag();
-            if let Ok(mut rg) = state.rate_guard.lock() {
-                rg.clear_dedup_if_matches("mpv_load_stream", &valid_url);
-            }
             return Err(e);
         }
         state.sync.reset_for_new_file();
+        state.sync.set_local_file(None);
         state.sync.set_local_media_path(None);
-        Ok(())
+        Ok(gen)
     }
 
     #[tauri::command]
@@ -635,6 +618,108 @@ mod windows_app {
         }
     }
 
+    pub(super) const MAX_SUBTITLE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+    pub(super) const SUBTITLE_TOO_LARGE_MSG: &str = "Subtitle file exceeds the 32 MiB size limit.";
+    pub(super) const SHARED_SUBTITLE_TOO_LARGE_MSG: &str =
+        "Subtitle file is too large to share (max 384 KB).";
+
+    pub(super) fn read_bounded_from_reader<R: std::io::Read>(
+        reader: R,
+        max_bytes: u64,
+        too_large_msg: &str,
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let take_limit = max_bytes.saturating_add(1);
+        let mut buf = Vec::new();
+        reader
+            .take(take_limit)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed reading subtitle file: {e}"))?;
+        if (buf.len() as u64) > max_bytes {
+            return Err(too_large_msg.to_string());
+        }
+        Ok(buf)
+    }
+
+    pub(super) fn read_bounded_subtitle_file(
+        path: &std::path::Path,
+        max_bytes: u64,
+        too_large_msg: &str,
+    ) -> Result<Vec<u8>, String> {
+        let file =
+            std::fs::File::open(path).map_err(|e| format!("Failed reading subtitle file: {e}"))?;
+        read_bounded_from_reader(file, max_bytes, too_large_msg)
+    }
+
+    pub(super) fn prepare_external_subtitle_load(
+        path: &str,
+        opts: epilod_core::validation::LocalPathOptions,
+        hint: SubtitleEncodingHint,
+        display_title: Option<&str>,
+        apply_fix_rtl: bool,
+    ) -> Result<(String, Option<String>), String> {
+        let valid =
+            validate_existing_local_file_with_options(path, opts).map_err(|e| e.to_string())?;
+        let title = derive_external_sub_title(&valid, display_title);
+        let ext = valid.extension().and_then(|e| e.to_str()).unwrap_or("srt");
+        // Bitmap/companion subtitle formats (VobSub .idx/.sub, PGS .sup) must not be
+        // text-transcoded or moved away from their companion files.
+        if ext.eq_ignore_ascii_case("idx") || ext.eq_ignore_ascii_case("sup") {
+            return Ok((valid.to_string_lossy().into_owned(), title));
+        }
+        let bytes =
+            read_bounded_subtitle_file(&valid, MAX_SUBTITLE_FILE_BYTES, SUBTITLE_TOO_LARGE_MSG)?;
+        let utf8_str = std::str::from_utf8(&bytes).ok();
+        if ext.eq_ignore_ascii_case("sub") && utf8_str.is_none() {
+            return Ok((valid.to_string_lossy().into_owned(), title));
+        }
+        let is_srt_or_vtt = ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt");
+        let needs_rtl_fix = apply_fix_rtl && is_srt_or_vtt && utf8_str.is_some_and(contains_arabic);
+        let needs_transcode =
+            hint != SubtitleEncodingHint::Auto || utf8_str.is_none() || needs_rtl_fix;
+        if needs_transcode {
+            let decoded =
+                decode_subtitle_bytes_with_hint(&bytes, hint).map_err(|e| e.to_string())?;
+            let final_text = if apply_fix_rtl && is_srt_or_vtt {
+                fix_rtl_subtitles(&decoded, ext)
+            } else {
+                decoded
+            };
+            let sub_dir = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("EpilodParty")
+                .join("cache")
+                .join("subs");
+            std::fs::create_dir_all(&sub_dir)
+                .map_err(|e| format!("Failed creating temp subtitle dir: {e}"))?;
+            let seq = DECODED_SUB_SEQ.fetch_add(1, Ordering::Relaxed);
+            let out = sub_dir.join(format!("decoded_{}_{seq}.{ext}", std::process::id()));
+            std::fs::write(&out, final_text.as_bytes())
+                .map_err(|e| format!("Failed writing decoded UTF-8 subtitle: {e}"))?;
+            prune_decoded_subs_dir(&sub_dir, 10);
+            Ok((out.to_string_lossy().into_owned(), title))
+        } else {
+            Ok((valid.to_string_lossy().into_owned(), title))
+        }
+    }
+
+    pub(super) fn build_add_subtitle_cmds(
+        sub_req: u64,
+        vis_req: u64,
+        load_path: &str,
+        resolved_title: Option<&str>,
+    ) -> [String; 2] {
+        [
+            sub_add_cmd_with_title(sub_req, load_path, resolved_title),
+            epilod_core::mpv_ipc::set_property_cmd(
+                vis_req,
+                "sub-visibility",
+                serde_json::json!(true),
+            ),
+        ]
+    }
+
     #[tauri::command]
     async fn mpv_add_subtitle(
         state: State<'_, AppState>,
@@ -651,68 +736,23 @@ mod windows_app {
         // Run all filesystem & decoding work off the async executor so UNC/large files never stall IPC.
         let (load_path, resolved_title) =
             tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), String> {
-                let valid = validate_existing_local_file_with_options(&path, opts)
-                    .map_err(|e| e.to_string())?;
-                let title = derive_external_sub_title(&valid, display_title.as_deref());
-                let ext = valid.extension().and_then(|e| e.to_str()).unwrap_or("srt");
-                // Bitmap/companion subtitle formats (VobSub .idx/.sub, PGS .sup) must not be
-                // text-transcoded or moved away from their companion files.
-                if ext.eq_ignore_ascii_case("idx") || ext.eq_ignore_ascii_case("sup") {
-                    return Ok((valid.to_string_lossy().into_owned(), title));
-                }
-                match std::fs::read(&valid) {
-                    Ok(bytes) => {
-                        let utf8_str = std::str::from_utf8(&bytes).ok();
-                        if ext.eq_ignore_ascii_case("sub") && utf8_str.is_none() {
-                            return Ok((valid.to_string_lossy().into_owned(), title));
-                        }
-                        let is_srt_or_vtt =
-                            ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt");
-                        let needs_rtl_fix =
-                            apply_fix_rtl && is_srt_or_vtt && utf8_str.is_some_and(contains_arabic);
-                        let needs_transcode = hint != SubtitleEncodingHint::Auto
-                            || utf8_str.is_none()
-                            || needs_rtl_fix;
-                        if needs_transcode {
-                            let decoded = decode_subtitle_bytes_with_hint(&bytes, hint)
-                                .map_err(|e| e.to_string())?;
-                            let final_text = if apply_fix_rtl && is_srt_or_vtt {
-                                fix_rtl_subtitles(&decoded, ext)
-                            } else {
-                                decoded
-                            };
-                            let sub_dir = std::env::var_os("LOCALAPPDATA")
-                                .map(PathBuf::from)
-                                .unwrap_or_else(std::env::temp_dir)
-                                .join("EpilodParty")
-                                .join("cache")
-                                .join("subs");
-                            std::fs::create_dir_all(&sub_dir)
-                                .map_err(|e| format!("Failed creating temp subtitle dir: {e}"))?;
-                            let seq = DECODED_SUB_SEQ.fetch_add(1, Ordering::Relaxed);
-                            let out =
-                                sub_dir.join(format!("decoded_{}_{seq}.{ext}", std::process::id()));
-                            std::fs::write(&out, final_text.as_bytes()).map_err(|e| {
-                                format!("Failed writing decoded UTF-8 subtitle: {e}")
-                            })?;
-                            prune_decoded_subs_dir(&sub_dir, 10);
-                            Ok((out.to_string_lossy().into_owned(), title))
-                        } else {
-                            Ok((valid.to_string_lossy().into_owned(), title))
-                        }
-                    }
-                    Err(_) => Ok((valid.to_string_lossy().into_owned(), title)),
-                }
+                prepare_external_subtitle_load(
+                    &path,
+                    opts,
+                    hint,
+                    display_title.as_deref(),
+                    apply_fix_rtl,
+                )
             })
             .await
             .map_err(|e| format!("Subtitle processing task failed: {e}"))??;
 
         let req = state.mpv.next_request_id();
-        state.mpv.send_command(sub_add_cmd_with_title(
-            req,
-            &load_path,
-            resolved_title.as_deref(),
-        ))
+        let vis_req = state.mpv.next_request_id();
+        for cmd in build_add_subtitle_cmds(req, vis_req, &load_path, resolved_title.as_deref()) {
+            state.mpv.send_command(cmd)?;
+        }
+        Ok(())
     }
 
     #[tauri::command]
@@ -1114,7 +1154,7 @@ mod windows_app {
         password: Option<String>,
         host_only: Option<bool>,
         claim_empty: Option<bool>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let clean_user = sanitize_username(&username).map_err(|e| e.to_string())?;
         {
             let mut rg = state
@@ -1143,7 +1183,7 @@ mod windows_app {
     }
 
     #[tauri::command]
-    async fn sync_reconnect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    async fn sync_reconnect(app: AppHandle, state: State<'_, AppState>) -> Result<u64, String> {
         state.sync.reconnect(app, Arc::clone(&state.mpv)).await
     }
 
@@ -1291,7 +1331,7 @@ mod windows_app {
                 return Err("Too many backup switch attempts.".to_string());
             }
         }
-        state
+        let _ = state
             .sync
             .connect(
                 app,
@@ -1305,7 +1345,8 @@ mod windows_app {
                 false,
                 state.network_policy.options(),
             )
-            .await
+            .await?;
+        Ok(())
     }
 
     #[tauri::command]
@@ -1541,12 +1582,97 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn identity_get_or_create(
+        legacy_watcher_id: Option<String>,
+        legacy_secret: Option<String>,
+        legacy_invite_cap: Option<String>,
+        legacy_friend_tag: Option<String>,
+    ) -> Result<crate::presence::PublicIdentityDto, String> {
+        tokio::task::spawn_blocking(move || {
+            crate::presence::load_or_create_dpapi_identity(
+                legacy_watcher_id,
+                legacy_secret,
+                legacy_invite_cap,
+                legacy_friend_tag,
+            )
+        })
+        .await
+        .map_err(|_| "Identity task failed.".to_string())?
+    }
+
+    #[tauri::command]
+    async fn identity_rotate_friend_tag(
+        new_tag: Option<String>,
+    ) -> Result<crate::presence::PublicIdentityDto, String> {
+        tokio::task::spawn_blocking(move || crate::presence::rotate_dpapi_friend_tag(new_tag))
+            .await
+            .map_err(|_| "Identity rotate task failed.".to_string())?
+    }
+
+    #[tauri::command]
+    async fn backup_encrypt_envelope(
+        envelope_json: String,
+        passphrase: String,
+        app_version: String,
+        created_at: u64,
+    ) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            let _: serde_json::Value = serde_json::from_str(&envelope_json)
+                .map_err(|_| "Invalid backup envelope JSON.".to_string())?;
+            let combined =
+                if let Ok(Some(vault)) = crate::presence::export_dpapi_identity_for_backup() {
+                    let vault_json = serde_json::to_string(&vault)
+                        .map_err(|_| "Failed to serialize vault identity.".to_string())?;
+                    epilod_core::backup_crypto::insert_top_level_json_field_raw(
+                        &envelope_json,
+                        "vaultIdentity",
+                        &vault_json,
+                    )?
+                } else {
+                    envelope_json
+                };
+            epilod_core::backup_crypto::encrypt_backup_json(
+                &combined,
+                &passphrase,
+                &app_version,
+                created_at,
+            )
+        })
+        .await
+        .map_err(|_| "Backup encryption task failed.".to_string())?
+    }
+
+    #[tauri::command]
+    async fn backup_decrypt_envelope(
+        encrypted_json: String,
+        passphrase: String,
+    ) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            let plain = epilod_core::backup_crypto::decrypt_backup_json(&encrypted_json, &passphrase)?;
+            let val = epilod_core::backup_crypto::validate_decrypted_backup_envelope(&plain)
+                .map_err(|e| format!("{e} Existing identity preserved."))?;
+            if let Some(vault_val) = val.get("vaultIdentity") {
+                if let Ok(vault) =
+                    serde_json::from_value::<crate::presence::VaultWatcherIdentity>(vault_val.clone())
+                {
+                    crate::presence::restore_dpapi_identity_from_backup(vault)?;
+                } else {
+                    return Err("Invalid identity payload in encrypted backup; existing identity preserved.".to_string());
+                }
+            }
+            epilod_core::backup_crypto::remove_top_level_json_field(&plain, "vaultIdentity")
+        })
+        .await
+        .map_err(|_| "Backup decryption task failed.".to_string())?
+    }
+
+    #[tauri::command]
     async fn presence_configure(
         app: AppHandle,
         state: State<'_, AppState>,
         endpoint: String,
         watcher_id: String,
-        secret: String,
+        secret: Option<String>,
         cap: String,
         friend_tag: Option<String>,
         username: Option<String>,
@@ -1562,7 +1688,7 @@ mod windows_app {
             &app,
             endpoint,
             watcher_id,
-            secret,
+            secret.unwrap_or_default(),
             cap,
             friend_tag.unwrap_or_default(),
             username.unwrap_or_default(),
@@ -1573,6 +1699,12 @@ mod windows_app {
             muted,
             dm_muted.unwrap_or(false),
         );
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn presence_reconnect(state: State<'_, AppState>) -> Result<(), String> {
+        state.presence.wake_reconnect();
         Ok(())
     }
 
@@ -1900,19 +2032,18 @@ mod windows_app {
                 let safe_ext = sanitize_shared_subtitle_ext(raw_ext).ok_or_else(|| {
                     "Only text subtitles (.srt, .vtt, .ass, .ssa) can be shared.".to_string()
                 })?;
-                let meta_len = std::fs::metadata(&valid).map(|m| m.len()).unwrap_or(0);
-                if meta_len > (MAX_SHARED_SUBTITLE_BYTES as u64) * 2 {
-                    return Err("Subtitle file is too large to share (max 384 KB).".to_string());
-                }
-                let bytes = std::fs::read(&valid)
-                    .map_err(|e| format!("Failed reading subtitle file: {e}"))?;
+                let bytes = read_bounded_subtitle_file(
+                    &valid,
+                    (MAX_SHARED_SUBTITLE_BYTES as u64) * 2,
+                    SHARED_SUBTITLE_TOO_LARGE_MSG,
+                )?;
                 let decoded =
                     decode_subtitle_bytes_with_hint(&bytes, hint).map_err(|e| e.to_string())?;
                 if decoded.trim().is_empty() {
                     return Err("Subtitle file is empty.".to_string());
                 }
                 if decoded.len() > MAX_SHARED_SUBTITLE_BYTES {
-                    return Err("Subtitle file is too large to share (max 384 KB).".to_string());
+                    return Err(SHARED_SUBTITLE_TOO_LARGE_MSG.to_string());
                 }
                 let fallback_name = valid
                     .file_name()
@@ -2283,6 +2414,25 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn voice_start_diagnostic_capture(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        max_seconds: u32,
+    ) -> Result<(), String> {
+        state.voice.start_diagnostic_capture(app, max_seconds)
+    }
+
+    #[tauri::command]
+    async fn voice_stop_diagnostic_capture(
+        state: State<'_, AppState>,
+    ) -> Result<crate::voice::DiagnosticCaptureResultDto, String> {
+        let voice = Arc::clone(&state.voice);
+        tokio::task::spawn_blocking(move || voice.stop_diagnostic_capture())
+            .await
+            .map_err(|e| format!("Voice diagnostic capture stop failed: {e}"))?
+    }
+
+    #[tauri::command]
     async fn consume_pending_deep_link(
         state: State<'_, AppState>,
     ) -> Result<Option<DeepLinkInvite>, String> {
@@ -2307,7 +2457,12 @@ mod windows_app {
         state: State<'_, AppState>,
         rooms: Vec<ProbeRoomRequest>,
     ) -> Result<Vec<RoomWatchTargetDto>, String> {
-        check_rate(&state, "get_room_watch_targets", 20, Duration::from_secs(20))?;
+        check_rate(
+            &state,
+            "get_room_watch_targets",
+            20,
+            Duration::from_secs(20),
+        )?;
         Ok(build_room_watch_targets_impl(rooms))
     }
 
@@ -2616,8 +2771,8 @@ mod windows_app {
     }
 
     #[tauri::command]
-    async fn chat_history_list_rooms() -> Result<Vec<crate::chat_history::ChatRoomStorageDto>, String>
-    {
+    async fn chat_history_list_rooms(
+    ) -> Result<Vec<crate::chat_history::ChatRoomStorageDto>, String> {
         tokio::task::spawn_blocking(|| {
             let Some(root) = crate::storage::userdata_root_dir() else {
                 return Ok(Vec::new());
@@ -3024,7 +3179,9 @@ mod windows_app {
         let mpv = Arc::new(MpvController::new());
         let voice = Arc::new(VoiceController::new(Arc::clone(&mpv)));
         let sync = Arc::new(SyncController::new());
+        let presence = Arc::new(crate::presence::PresenceHandle::new());
         sync.set_voice_controller(Arc::clone(&voice));
+        sync.set_trusted_friends(presence.trusted_friends_map());
         let voice_for_destroy = Arc::clone(&voice);
         let sync_for_destroy = Arc::clone(&sync);
 
@@ -3035,7 +3192,7 @@ mod windows_app {
             mpv,
             sync,
             voice,
-            presence: Arc::new(crate::presence::PresenceHandle::new()),
+            presence,
             autosync: Arc::new(AutoSyncController::new()),
             intro_detect: Arc::new(IntroDetectController::new()),
             media_library,
@@ -3279,7 +3436,12 @@ mod windows_app {
                 sync_send_poll_vote,
                 sync_send_avatar_presence,
                 sync_send_watcher_card,
+                identity_get_or_create,
+                identity_rotate_friend_tag,
+                backup_encrypt_envelope,
+                backup_decrypt_envelope,
                 presence_configure,
+                presence_reconnect,
                 presence_set_state,
                 presence_peek,
                 presence_send_invite,
@@ -3352,6 +3514,8 @@ mod windows_app {
                 voice_get_diagnostics,
                 voice_start_calibration,
                 voice_get_report,
+                voice_start_diagnostic_capture,
+                voice_stop_diagnostic_capture,
             ])
             .run(tauri::generate_context!())
             .expect("error while running Epilod Party");
@@ -3530,5 +3694,142 @@ mod tests {
         );
         assert_eq!(restored.width, 1536);
         assert_eq!(restored.height, 960);
+    }
+
+    #[test]
+    fn test_prepare_external_subtitle_load_size_limit_errors_and_visibility() {
+        use epilod_core::subtitle_sync::SubtitleEncodingHint;
+        use windows_app::{
+            build_add_subtitle_cmds, prepare_external_subtitle_load, MAX_SUBTITLE_FILE_BYTES,
+        };
+        let dir = std::env::temp_dir().join(format!("epilod_sub_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. Oversized subtitle (> 32 MiB) is rejected before reading
+        let big_path = dir.join("huge.srt");
+        {
+            let f = std::fs::File::create(&big_path).unwrap();
+            f.set_len(MAX_SUBTITLE_FILE_BYTES + 1).unwrap();
+        }
+        let err = prepare_external_subtitle_load(
+            big_path.to_str().unwrap(),
+            epilod_core::validation::LocalPathOptions::default(),
+            SubtitleEncodingHint::Auto,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("32 MiB"));
+
+        // 2. Unreadable / missing subtitle returns explicit error (no silent fallback)
+        let missing_path = dir.join("missing.srt");
+        assert!(prepare_external_subtitle_load(
+            missing_path.to_str().unwrap(),
+            epilod_core::validation::LocalPathOptions::default(),
+            SubtitleEncodingHint::Auto,
+            None,
+            false,
+        )
+        .is_err());
+
+        // 3. Valid UTF-8 subtitle succeeds and build_add_subtitle_cmds restores sub-visibility=true
+        let ok_path = dir.join("valid.srt");
+        std::fs::write(&ok_path, "1\n00:00:01,000 --> 00:00:02,000\nHello\n").unwrap();
+        let (loaded, _title) = prepare_external_subtitle_load(
+            ok_path.to_str().unwrap(),
+            epilod_core::validation::LocalPathOptions::default(),
+            SubtitleEncodingHint::Auto,
+            Some("English"),
+            false,
+        )
+        .unwrap();
+        let cmds = build_add_subtitle_cmds(10, 11, &loaded, Some("English"));
+        assert!(cmds[0].contains("sub-add"));
+        assert!(cmds[1].contains("sub-visibility") && cmds[1].contains("true"));
+
+        // 4. .idx/.sup bypass text transcode and also get sub-visibility=true
+        let idx_path = dir.join("movie.idx");
+        std::fs::write(&idx_path, b"idx").unwrap();
+        let (idx_loaded, _) = prepare_external_subtitle_load(
+            idx_path.to_str().unwrap(),
+            epilod_core::validation::LocalPathOptions::default(),
+            SubtitleEncodingHint::Auto,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(idx_loaded, idx_path.to_string_lossy());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_bounded_subtitle_exact_limit_overflow_growth_and_io_errors() {
+        use std::io::Read;
+        use windows_app::{
+            read_bounded_from_reader, read_bounded_subtitle_file, SHARED_SUBTITLE_TOO_LARGE_MSG,
+            SUBTITLE_TOO_LARGE_MSG,
+        };
+
+        // 1. Exactly at limit is accepted
+        let exact = [b'a'; 16];
+        let out = read_bounded_from_reader(&exact[..], 16, SUBTITLE_TOO_LARGE_MSG).unwrap();
+        assert_eq!(out.len(), 16);
+
+        // 2. One byte above limit is rejected with exact message
+        let over = [b'a'; 17];
+        let err =
+            read_bounded_from_reader(&over[..], 16, SHARED_SUBTITLE_TOO_LARGE_MSG).unwrap_err();
+        assert_eq!(err, SHARED_SUBTITLE_TOO_LARGE_MSG);
+
+        // 3. Simulated post-open growing stream: Read::take stops at max_bytes + 1 without reading unboundedly
+        struct CountingGrowingReader {
+            reads: usize,
+            total_bytes_pulled: usize,
+        }
+        impl Read for CountingGrowingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                let n = buf.len().min(64);
+                buf[..n].fill(b'x');
+                self.total_bytes_pulled += n;
+                Ok(n)
+            }
+        }
+        let mut growing = CountingGrowingReader {
+            reads: 0,
+            total_bytes_pulled: 0,
+        };
+        let err_grow =
+            read_bounded_from_reader(&mut growing, 128, SUBTITLE_TOO_LARGE_MSG).unwrap_err();
+        assert_eq!(err_grow, SUBTITLE_TOO_LARGE_MSG);
+        assert!(growing.total_bytes_pulled <= 129);
+
+        // 4. u64::MAX does not overflow saturating_add(1)
+        let small = b"hi";
+        assert_eq!(
+            read_bounded_from_reader(&small[..], u64::MAX, SUBTITLE_TOO_LARGE_MSG).unwrap(),
+            b"hi"
+        );
+
+        // 5. Read error from reader propagates explicitly
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            }
+        }
+        let err_read =
+            read_bounded_from_reader(FailingReader, 128, SUBTITLE_TOO_LARGE_MSG).unwrap_err();
+        assert!(err_read.contains("Failed reading subtitle file"));
+
+        // 6. File-open error on missing file propagates explicitly
+        let missing = std::env::temp_dir().join("epilod_nonexistent_bounded_sub_12345.srt");
+        let err_open =
+            read_bounded_subtitle_file(&missing, 128, SUBTITLE_TOO_LARGE_MSG).unwrap_err();
+        assert!(err_open.contains("Failed reading subtitle file"));
     }
 }

@@ -798,6 +798,8 @@ pub struct VoiceDenoiser {
     hangover_frames: u8,
     post_gain_smooth: f32,
     prev_sub_rms: f32,
+    last_used_neural: Option<bool>,
+    prev_tail_sample: f32,
 }
 
 impl Default for VoiceDenoiser {
@@ -820,11 +822,22 @@ impl VoiceDenoiser {
         Self::with_options_and_aura_cascade(VoiceDenoiserOptions::default(), true, true)
     }
 
+    /// Returns true if the ONNX neural denoiser engine loaded successfully.
+    pub fn has_neural_engine(&self) -> bool {
+        self.dpdf_engine.is_some()
+    }
+
     /// Always-on ONNX cleaner (`DPDFNet2` in Balanced / `DPDFNet8` in Strong + `Silero VAD`)
     /// for incoming (RX) peer audio so noisy/unupdated friends are cleaned from syllable #1
     /// even when their TX Gate suppresses silent packets.
     pub fn new_aura_rx() -> Self {
         Self::with_options_and_aura_cascade(VoiceDenoiserOptions::default(), true, false)
+    }
+
+    /// Lightweight DSP-only cleaner (WebRTC/Sonora NS + RNN-VAD, zero ONNX sessions) for
+    /// large group calls or CPU-budget fallback so RX mixing never misses its 20 ms deadline.
+    pub fn new_lightweight_rx() -> Self {
+        Self::with_options_and_aura_cascade(VoiceDenoiserOptions::default(), false, false)
     }
 
     pub fn with_options(options: VoiceDenoiserOptions) -> Self {
@@ -893,13 +906,9 @@ impl VoiceDenoiser {
         } else {
             None
         };
-        let has_dpdf = dpdf_engine.is_some();
-
-        let aura_post_ns = if !has_dpdf {
-            Some(Self::build_aura_post_ns(NoiseSuppressionMode::Balanced))
-        } else {
-            None
-        };
+        // Always pre-initialize lightweight Sonora NS before the real-time audio thread starts
+        // so adaptive neural-to-DSP fallback never allocates on the RX mixer thread.
+        let aura_post_ns = Some(Self::build_aura_post_ns(NoiseSuppressionMode::Balanced));
         let rnn_vad = VoiceActivityDetectorWrapper::new(
             sonora_simd::detect_backend(),
             VOICE_SAMPLE_RATE as i32,
@@ -929,6 +938,8 @@ impl VoiceDenoiser {
             hangover_frames: 0,
             post_gain_smooth: 1.0,
             prev_sub_rms: 0.005,
+            last_used_neural: None,
+            prev_tail_sample: 0.0,
         }
     }
 
@@ -981,6 +992,19 @@ impl VoiceDenoiser {
         mode: NoiseSuppressionMode,
         dry: &[f32; VOICE_FRAME_10MS],
         out: &mut [f32; VOICE_FRAME_10MS],
+    ) -> f32 {
+        self.process_10ms_with_budget(mode, dry, out, true)
+    }
+
+    /// Processes a 10 ms 48 kHz mono frame with an explicit `allow_neural` budget flag.
+    /// When `allow_neural` is false (or CPU-throttled), bypasses ONNX inference and falls back
+    /// to lightweight Sonora NS + RNN-VAD so real-time audio deadlines are preserved.
+    pub fn process_10ms_with_budget(
+        &mut self,
+        mode: NoiseSuppressionMode,
+        dry: &[f32; VOICE_FRAME_10MS],
+        out: &mut [f32; VOICE_FRAME_10MS],
+        allow_neural: bool,
     ) -> f32 {
         if mode == NoiseSuppressionMode::Off {
             out.copy_from_slice(dry);
@@ -1106,7 +1130,8 @@ impl VoiceDenoiser {
 
         let mut used_dpdf = false;
         let mut downshift_to_dpdf2 = false;
-        let mut lsnr: f32 = if let Some(ref mut dpdf) = self.dpdf_engine {
+        let mut lsnr: f32 = if allow_neural {
+            if let Some(ref mut dpdf) = self.dpdf_engine {
             let t0 = Instant::now();
             // Run 16 kHz GTCRN dereverb specialist only in Strong mode (echoey rooms);
             // Balanced mode stays pure 48 kHz DPDFNet for crystal vocal clarity and zero +32 ms buffering delay.
@@ -1173,6 +1198,10 @@ impl VoiceDenoiser {
                 self.out_scaled.copy_from_slice(&self.in_scaled);
                 0.0
             }
+            } else {
+                self.out_scaled.copy_from_slice(&self.in_scaled);
+                0.0
+            }
         } else {
             self.out_scaled.copy_from_slice(&self.in_scaled);
             0.0
@@ -1188,6 +1217,9 @@ impl VoiceDenoiser {
             }
         }
         if !used_dpdf {
+            if self.aura_post_ns.is_none() {
+                self.aura_post_ns = Some(Self::build_aura_post_ns(mode));
+            }
             if let Some(ref mut post_ns) = self.aura_post_ns {
                 if post_ns
                     .process_capture_f32(
@@ -1211,6 +1243,18 @@ impl VoiceDenoiser {
             let noise_ref = (self.noise_rms_env * dfn_pre_gain).max(0.0008);
             lsnr = 20.0 * (out_rms.max(1e-6) / noise_ref).log10() - 6.0;
         }
+        // Smooth crossfade on neural <-> lightweight DSP transitions to avoid step discontinuities
+        if let Some(prev_neural) = self.last_used_neural {
+            if prev_neural != used_dpdf {
+                let fade_len = 64.min(VOICE_FRAME_10MS);
+                for (i, s) in self.out_scaled[..fade_len].iter_mut().enumerate() {
+                    let a = (i as f32) / (fade_len as f32);
+                    *s = self.prev_tail_sample * (1.0 - a) + *s * a;
+                }
+            }
+        }
+        self.last_used_neural = Some(used_dpdf);
+        self.prev_tail_sample = self.out_scaled[VOICE_FRAME_10MS - 1];
         let lsnr_prob = if lsnr.is_finite() {
             ((lsnr + 6.0) / 14.0).clamp(0.0, 1.0)
         } else {
@@ -1237,12 +1281,16 @@ impl VoiceDenoiser {
             }
         }
         let rnn_prob = self.rnn_vad.analyze(&self.vad_pcm_buf).clamp(0.0, 1.0);
-        let silero_prob_opt = if let Some(ref mut silero) = self.silero_vad {
-            let mut silero_in = [0.0f32; VOICE_FRAME_10MS];
-            for (dst, &s) in silero_in.iter_mut().zip(self.vad_pcm_buf.iter()) {
-                *dst = s / 32768.0;
+        let silero_prob_opt = if allow_neural {
+            if let Some(ref mut silero) = self.silero_vad {
+                let mut silero_in = [0.0f32; VOICE_FRAME_10MS];
+                for (dst, &s) in silero_in.iter_mut().zip(self.vad_pcm_buf.iter()) {
+                    *dst = s / 32768.0;
+                }
+                Some(silero.process_48k_frame(&silero_in))
+            } else {
+                None
             }
-            Some(silero.process_48k_frame(&silero_in))
         } else {
             None
         };
@@ -2199,6 +2247,10 @@ impl PeerTokenBucket {
         Self::new(48.0, 300.0, now_ms)
     }
 
+    pub fn set_refill_per_sec(&mut self, refill_per_sec: f64) {
+        self.refill_per_sec = refill_per_sec.max(0.0);
+    }
+
     pub fn allow(&mut self, now_ms: u64) -> bool {
         if now_ms > self.last_ms {
             let dt = (now_ms - self.last_ms) as f64 / 1000.0;
@@ -2373,7 +2425,13 @@ impl PeerJitterBuffer {
     }
 
     pub fn push(&mut self, pkt: JitterPacket, arrival_ms: u64) {
+        let _ = self.push_returning_epoch_changed(pkt, arrival_ms);
+    }
+
+    pub fn push_returning_epoch_changed(&mut self, pkt: JitterPacket, arrival_ms: u64) -> bool {
+        let mut epoch_changed = false;
         if self.epoch != Some(pkt.epoch) {
+            epoch_changed = self.epoch.is_some();
             self.flush();
             self.epoch = Some(pkt.epoch);
         }
@@ -2385,7 +2443,7 @@ impl PeerJitterBuffer {
         };
 
         if self.started && ext_seq < self.next_play_seq {
-            return; // Too late; already played past this seq
+            return epoch_changed; // Too late; already played past this seq
         }
 
         if ext_seq > self.highest_ext_seq {
@@ -2426,6 +2484,7 @@ impl PeerJitterBuffer {
         }
         self.in_talkspurt = true;
         self.idle_ticks = 0;
+        epoch_changed
     }
 
     /// Pops one 20 ms step for playback. Caller should decode immediately before the next push.
@@ -4517,5 +4576,92 @@ mod tests {
             let _ = jb.pop_step();
         }
         assert_eq!(jb.loss_pct(), 0.0);
+    }
+
+    #[test]
+    fn rx_denoiser_adaptive_budget_scales_for_1_to_12_simultaneous_speakers() {
+        let mut frame = [0.0f32; VOICE_FRAME_10MS];
+        for (i, s) in frame.iter_mut().enumerate() {
+            *s = ((i as f32) * 0.04).sin() * 0.12;
+        }
+        let mut out = [0.0f32; VOICE_FRAME_10MS];
+
+        for speaker_count in [1usize, 2, 4, 6, 8, 12] {
+            let mut cleaners: Vec<VoiceDenoiser> = (0..speaker_count)
+                .map(|idx| {
+                    if idx < 4 {
+                        VoiceDenoiser::new_aura_rx()
+                    } else {
+                        VoiceDenoiser::new_lightweight_rx()
+                    }
+                })
+                .collect();
+
+            let mut tick_us = Vec::with_capacity(20);
+            let mut budget = 3usize;
+            for _tick in 0..20 {
+                let t0 = std::time::Instant::now();
+                let mut neural_used = 0usize;
+                for cleaner in &mut cleaners {
+                    let allow_neural = neural_used < budget && t0.elapsed().as_micros() < 9_000;
+                    if allow_neural {
+                        neural_used += 1;
+                    }
+                    for _half in 0..2 {
+                        let _ = cleaner.process_10ms_with_budget(
+                            NoiseSuppressionMode::Balanced,
+                            &frame,
+                            &mut out,
+                            allow_neural,
+                        );
+                    }
+                }
+                let elapsed = t0.elapsed().as_micros() as u64;
+                if elapsed > 12_000 {
+                    budget = budget.saturating_sub(1);
+                }
+                tick_us.push(elapsed);
+            }
+            tick_us.sort_unstable();
+            let avg_us = tick_us.iter().sum::<u64>() / (tick_us.len() as u64);
+            let p95_us = tick_us[(tick_us.len() * 95 / 100).min(tick_us.len() - 1)];
+            let p99_us = tick_us[tick_us.len() - 1];
+            eprintln!(
+                "rx_bench speakers={speaker_count}: avg={avg_us}us p95={p95_us}us p99={p99_us}us"
+            );
+            assert!(
+                p95_us < 20_000,
+                "Adaptive RX denoising for {speaker_count} speakers exceeded 20ms deadline: p95={p95_us}us"
+            );
+        }
+    }
+
+    #[test]
+    fn jitter_buffer_push_returning_epoch_changed_signals_transition() {
+        let mut jb = PeerJitterBuffer::new();
+        let pkt1 = JitterPacket {
+            seq: 1,
+            epoch: 1,
+            ts_48k: 960,
+            end_of_talk: false,
+            opus: vec![1, 2, 3],
+        };
+        assert!(!jb.push_returning_epoch_changed(pkt1, 20));
+        let pkt2 = JitterPacket {
+            seq: 2,
+            epoch: 1,
+            ts_48k: 1920,
+            end_of_talk: false,
+            opus: vec![4, 5, 6],
+        };
+        assert!(!jb.push_returning_epoch_changed(pkt2, 40));
+        let pkt_new_epoch = JitterPacket {
+            seq: 1,
+            epoch: 2,
+            ts_48k: 960,
+            end_of_talk: false,
+            opus: vec![7, 8, 9],
+        };
+        assert!(jb.push_returning_epoch_changed(pkt_new_epoch, 60));
     }
 }

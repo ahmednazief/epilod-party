@@ -27,15 +27,14 @@ const WatchRoom = lazyWithRetry(loadWatchRoom);
 const SettingsModal = lazyWithRetry(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
-const ShortcutsModal = lazyWithRetry(() =>
-  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
-);
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { isDesktop } from "./lib/bridge";
 import { bootstrapUserdataStorage, scheduleUserdataSync } from "./lib/dataBackup";
 import { enqueueMpvLifecycle, mpvStop, setAllowNetworkShares } from "./lib/mpv";
 import { subscribeOpenFile } from "./lib/openFile";
 import { subscribeAppDeepLinks } from "./lib/roomJoinHelper";
 import {
+  hasPresenceBootstrapCredentials,
   initWatcherIdentity,
   onPresenceEvent,
   onPresenceInvite,
@@ -43,8 +42,10 @@ import {
   onPresenceStatus,
   onPresenceToastClicked,
   presenceConfigure,
+  presenceReconnect,
   resolvePresenceEndpoint,
 } from "./lib/presence";
+import { createNetworkWakeRecovery } from "./lib/networkRecovery";
 import { isTextEntryElement } from "./lib/shortcuts";
 import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { useAppStore } from "./store/useAppStore";
@@ -340,6 +341,37 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isDesktop() || !presenceListenersReady) return;
+    const wakeRecovery = createNetworkWakeRecovery({
+      shouldRecoverPresence: () => useFriendsStore.getState().presenceConnectionState === "offline",
+      recoverPresence: () => presenceReconnect(),
+    });
+    const onOnline = () => {
+      void wakeRecovery.onOnline();
+    };
+    const onOffline = () => {
+      wakeRecovery.onOffline();
+    };
+    const onVisibility = () => {
+      void wakeRecovery.onVisibilityChange();
+    };
+    const onFocus = () => {
+      void wakeRecovery.onFocus();
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      wakeRecovery.dispose();
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [presenceListenersReady]);
+
   const mediaLabel =
     screen === "room" && selectedFileName
       ? selectedFileName.replace(/\.[^.]+$/, "").trim().slice(0, 80)
@@ -378,7 +410,7 @@ export function App() {
     let active = true;
     void initWatcherIdentity()
       .then((identity) => {
-        if (!active || !identity.secret) return;
+        if (!active || !hasPresenceBootstrapCredentials(identity)) return;
         return presenceConfigure({
           endpoint: presenceEndpoint,
           watcherId: identity.watcherId,
@@ -448,9 +480,7 @@ export function App() {
         </Suspense>
       )}
       {(shortcutsOpen || shortcutsEverOpened) && (
-        <Suspense fallback={null}>
-          <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
-        </Suspense>
+        <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
       )}
     </div>
   );

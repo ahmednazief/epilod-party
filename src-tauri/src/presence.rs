@@ -1,12 +1,16 @@
 #![cfg(windows)]
 
 use epilod_core::cloud_sync::{build_cloud_http_base, decode_http_response_body};
+use epilod_core::ed25519::{
+    decode_hex_fixed, ed25519_public_key_from_seed, ed25519_sign, encode_hex,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -16,6 +20,278 @@ use tokio_tungstenite::tungstenite::Message;
 
 static NEXT_INVITE_REQ: AtomicU64 = AtomicU64::new(1);
 const PRESENCE_WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
+const PRESENCE_PING_INTERVAL: Duration = Duration::from_secs(10);
+const PRESENCE_PONG_DEADLINE: Duration = Duration::from_secs(6);
+const PRESENCE_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn vault_identity_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("EpilodParty").join("identity.v2.dpapi"))
+}
+
+fn load_or_create_device_id() -> String {
+    let Some(path) = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("EpilodParty").join("device_id.txt"))
+    else {
+        return format!("dev_{}", random_hex(12));
+    };
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let clean = existing.trim().to_ascii_lowercase();
+        if clean.starts_with("dev_") && is_valid_hex(&clean[4..], 24) {
+            return clean;
+        }
+    }
+    let created = format!("dev_{}", random_hex(12));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, &created);
+    created
+}
+
+fn random_hex(byte_count: usize) -> String {
+    let mut bytes = vec![0u8; byte_count];
+    epilod_core::p2p::fill_random_bytes(&mut bytes);
+    encode_hex(&bytes)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultWatcherIdentity {
+    pub watcher_id: String,
+    pub ed25519_seed_hex: String,
+    pub pubkey_hex: String,
+    pub invite_cap: String,
+    pub friend_tag: String,
+    #[serde(default)]
+    pub legacy_secret_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicIdentityDto {
+    pub watcher_id: String,
+    pub pubkey_hex: String,
+    pub invite_cap: String,
+    pub friend_tag: String,
+    pub has_legacy_secret: bool,
+}
+
+impl From<&VaultWatcherIdentity> for PublicIdentityDto {
+    fn from(v: &VaultWatcherIdentity) -> Self {
+        Self {
+            watcher_id: v.watcher_id.clone(),
+            pubkey_hex: v.pubkey_hex.clone(),
+            invite_cap: v.invite_cap.clone(),
+            friend_tag: v.friend_tag.clone(),
+            has_legacy_secret: !v.legacy_secret_hex.is_empty(),
+        }
+    }
+}
+
+fn read_vault_identity_from_path(path: &std::path::Path) -> Option<VaultWatcherIdentity> {
+    let tmp_path = path.with_extension("dpapi.tmp");
+    if tmp_path.exists() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    let encoded = std::fs::read_to_string(path).ok()?;
+    let plain = crate::media_library::dpapi_unprotect_secret(encoded.trim()).ok()?;
+    let parsed: VaultWatcherIdentity = serde_json::from_str(&plain).ok()?;
+    if validate_vault_identity(&parsed).is_err() {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn read_vault_identity() -> Option<VaultWatcherIdentity> {
+    let path = vault_identity_path()?;
+    read_vault_identity_from_path(&path)
+}
+
+fn validate_vault_identity(vault: &VaultWatcherIdentity) -> Result<(), String> {
+    if !is_valid_watcher_id(&vault.watcher_id)
+        || !is_valid_hex(&vault.ed25519_seed_hex, 64)
+        || !is_valid_hex(&vault.pubkey_hex, 64)
+        || !is_valid_hex(&vault.invite_cap, 32)
+    {
+        return Err("Invalid identity payload in backup.".to_string());
+    }
+    let seed = decode_hex_fixed::<32>(&vault.ed25519_seed_hex)
+        .map_err(|_| "Invalid Ed25519 seed in identity payload.".to_string())?;
+    let expected_pub = encode_hex(&ed25519_public_key_from_seed(&seed));
+    if expected_pub != vault.pubkey_hex.trim().to_ascii_lowercase() {
+        return Err("Identity public key does not match private seed.".to_string());
+    }
+    Ok(())
+}
+
+fn write_vault_identity_to_path_with_hooks<F1, F2>(
+    path: &std::path::Path,
+    vault: &VaultWatcherIdentity,
+    before_tmp_write: F1,
+    before_commit: F2,
+) -> Result<(), String>
+where
+    F1: FnOnce(&std::path::Path) -> Result<(), String>,
+    F2: FnOnce(&std::path::Path) -> Result<(), String>,
+{
+    use std::io::Write;
+    validate_vault_identity(vault)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "Failed to create identity dir".to_string())?;
+    }
+    let json = serde_json::to_string(vault).map_err(|_| "Serialize identity failed".to_string())?;
+    let protected = crate::media_library::dpapi_protect_secret(&json)?;
+    let tmp_path = path.with_extension("dpapi.tmp");
+
+    before_tmp_write(&tmp_path)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(protected.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Failed to write temporary DPAPI identity vault".to_string());
+    }
+
+    if let Err(e) = before_commit(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if std::fs::rename(&tmp_path, path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Failed to atomically commit DPAPI identity vault".to_string());
+    }
+    Ok(())
+}
+
+fn write_vault_identity_to_path(
+    path: &std::path::Path,
+    vault: &VaultWatcherIdentity,
+) -> Result<(), String> {
+    write_vault_identity_to_path_with_hooks(path, vault, |_| Ok(()), |_| Ok(()))
+}
+
+fn write_vault_identity(vault: &VaultWatcherIdentity) -> Result<(), String> {
+    let path = vault_identity_path().ok_or_else(|| "LOCALAPPDATA unavailable".to_string())?;
+    write_vault_identity_to_path(&path, vault)
+}
+
+pub fn load_or_create_dpapi_identity(
+    legacy_watcher_id: Option<String>,
+    legacy_secret: Option<String>,
+    legacy_invite_cap: Option<String>,
+    legacy_friend_tag: Option<String>,
+) -> Result<PublicIdentityDto, String> {
+    if let Some(existing) = read_vault_identity() {
+        return Ok(PublicIdentityDto::from(&existing));
+    }
+
+    let mut seed = [0u8; 32];
+    epilod_core::p2p::fill_random_bytes(&mut seed);
+    let pubkey = ed25519_public_key_from_seed(&seed);
+    let ed25519_seed_hex = encode_hex(&seed);
+    let pubkey_hex = encode_hex(&pubkey);
+
+    let leg_id = legacy_watcher_id
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let leg_sec = legacy_secret
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let leg_cap = legacy_invite_cap
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let leg_tag = legacy_friend_tag
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+
+    let valid_legacy = is_valid_watcher_id(&leg_id) && is_valid_hex(&leg_sec, 64);
+    let watcher_id = if valid_legacy {
+        leg_id
+    } else {
+        format!("w_{}", random_hex(12))
+    };
+    let invite_cap = if valid_legacy && is_valid_hex(&leg_cap, 32) {
+        leg_cap
+    } else {
+        random_hex(16)
+    };
+    let friend_tag = if is_valid_hex(&leg_tag, 6) || is_valid_hex(&leg_tag, 32) {
+        leg_tag
+    } else {
+        random_hex(16)
+    };
+
+    let vault = VaultWatcherIdentity {
+        watcher_id,
+        ed25519_seed_hex,
+        pubkey_hex,
+        invite_cap,
+        friend_tag,
+        legacy_secret_hex: if valid_legacy { leg_sec } else { String::new() },
+    };
+    write_vault_identity(&vault)?;
+    Ok(PublicIdentityDto::from(&vault))
+}
+
+pub fn rotate_dpapi_friend_tag(new_tag: Option<String>) -> Result<PublicIdentityDto, String> {
+    let mut vault =
+        read_vault_identity().ok_or_else(|| "Identity vault not initialized".to_string())?;
+    let next = match new_tag {
+        Some(t) => {
+            let clean = t.trim().to_ascii_lowercase();
+            if is_valid_hex(&clean, 6) || is_valid_hex(&clean, 32) {
+                clean
+            } else {
+                random_hex(16)
+            }
+        }
+        None => random_hex(16),
+    };
+    vault.friend_tag = next;
+    write_vault_identity(&vault)?;
+    Ok(PublicIdentityDto::from(&vault))
+}
+
+pub fn export_dpapi_identity_for_backup() -> Result<Option<VaultWatcherIdentity>, String> {
+    Ok(read_vault_identity())
+}
+
+pub fn restore_dpapi_identity_from_backup(
+    vault: VaultWatcherIdentity,
+) -> Result<PublicIdentityDto, String> {
+    validate_vault_identity(&vault)?;
+    write_vault_identity(&vault)?;
+    Ok(PublicIdentityDto::from(&vault))
+}
+
+fn clear_legacy_secret_in_vault() {
+    if let Some(mut vault) = read_vault_identity() {
+        if !vault.legacy_secret_hex.is_empty() {
+            vault.legacy_secret_hex.clear();
+            let _ = write_vault_identity(&vault);
+        }
+    }
+}
+
+fn jittered_backoff_duration(base_secs: u64) -> Duration {
+    let mut rand_bytes = [0u8; 2];
+    epilod_core::p2p::fill_random_bytes(&mut rand_bytes);
+    let r = u16::from_le_bytes(rand_bytes) as f64 / 65535.0; // [0.0, 1.0]
+    let factor = 0.75 + r * 0.50; // [0.75, 1.25] (+/- 25% jitter)
+    let ms = ((base_secs as f64) * 1000.0 * factor).round().max(500.0) as u64;
+    Duration::from_millis(ms)
+}
 
 async fn send_ws_bounded<S>(ws_tx: &mut S, frame: Message) -> Result<(), ()>
 where
@@ -114,6 +390,65 @@ enum PresenceCmd {
     Ephemeral {
         payload_json: String,
     },
+    WakeReconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedFriendKey {
+    pub watcher_id: String,
+    pub username: String,
+    pub ed25519_prefix: Option<[u8; 12]>,
+    pub ed25519_pubkey: Option<[u8; 32]>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrustedFriendsStore {
+    pub configured: bool,
+    pub ready: bool,
+    pub by_watcher_id: HashMap<String, TrustedFriendKey>,
+}
+
+pub type TrustedFriendsMap = Arc<std::sync::RwLock<TrustedFriendsStore>>;
+
+fn parse_trusted_friend_entry(val: &serde_json::Value) -> Option<TrustedFriendKey> {
+    let watcher_id = val.get("watcherId")?.as_str()?.trim().to_ascii_lowercase();
+    let username = val.get("username")?.as_str()?.trim().to_ascii_lowercase();
+    if !is_valid_watcher_id(&watcher_id) || username.is_empty() {
+        return None;
+    }
+    let ed25519_prefix = watcher_id
+        .strip_prefix("pk_")
+        .filter(|h| h.len() == 24)
+        .and_then(|h| decode_hex_fixed::<12>(h).ok());
+    let ed25519_pubkey = val
+        .get("pubkeyHex")
+        .or_else(|| val.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| s.len() == 64)
+        .and_then(|h| decode_hex_fixed::<32>(h).ok());
+    Some(TrustedFriendKey {
+        watcher_id,
+        username,
+        ed25519_prefix,
+        ed25519_pubkey,
+    })
+}
+
+fn upsert_trusted_friend(store: &mut TrustedFriendsStore, mut tf: TrustedFriendKey) {
+    if let Some(prev) = store.by_watcher_id.get(&tf.watcher_id) {
+        match (prev.ed25519_pubkey, tf.ed25519_pubkey) {
+            (Some(old_pk), Some(new_pk)) if old_pk != new_pk => {
+                // Reject silent key replacement for an already-known watcher_id.
+                return;
+            }
+            (Some(old_pk), None) => {
+                tf.ed25519_pubkey = Some(old_pk);
+            }
+            _ => {}
+        }
+    }
+    store.by_watcher_id.insert(tf.watcher_id.clone(), tf);
 }
 
 #[derive(Default)]
@@ -121,6 +456,7 @@ pub struct PresenceHandle {
     tx: Mutex<Option<mpsc::UnboundedSender<PresenceCmd>>>,
     muted: Arc<AtomicBool>,
     dm_muted: Arc<AtomicBool>,
+    trusted_friends: TrustedFriendsMap,
 }
 
 impl PresenceHandle {
@@ -129,7 +465,12 @@ impl PresenceHandle {
             tx: Mutex::new(None),
             muted: Arc::new(AtomicBool::new(false)),
             dm_muted: Arc::new(AtomicBool::new(false)),
+            trusted_friends: Arc::new(std::sync::RwLock::new(TrustedFriendsStore::default())),
         }
+    }
+
+    pub fn trusted_friends_map(&self) -> TrustedFriendsMap {
+        Arc::clone(&self.trusted_friends)
     }
 
     fn ensure_sender(&self, app: &AppHandle) -> Option<mpsc::UnboundedSender<PresenceCmd>> {
@@ -143,8 +484,9 @@ impl PresenceHandle {
         let app_clone = app.clone();
         let muted_clone = Arc::clone(&self.muted);
         let dm_muted_clone = Arc::clone(&self.dm_muted);
+        let friends_clone = Arc::clone(&self.trusted_friends);
         tauri::async_runtime::spawn(async move {
-            run_presence_loop(app_clone, rx, muted_clone, dm_muted_clone).await;
+            run_presence_loop(app_clone, rx, muted_clone, dm_muted_clone, friends_clone).await;
         });
         *guard = Some(tx.clone());
         Some(tx)
@@ -169,6 +511,13 @@ impl PresenceHandle {
     ) {
         self.muted.store(muted, Ordering::Release);
         self.dm_muted.store(dm_muted, Ordering::Release);
+        if !watcher_id.trim().is_empty() {
+            let mut guard = self
+                .trusted_friends
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.configured = true;
+        }
         if let Some(tx) = self.ensure_sender(app) {
             let _ = tx.send(PresenceCmd::Configure(PresenceConfig {
                 endpoint,
@@ -182,6 +531,18 @@ impl PresenceHandle {
                 invisible,
                 media_label,
             }));
+        }
+    }
+
+    /// Wakes the presence loop from backoff sleep after an OS network/focus recovery event
+    /// without resetting exponential backoff (backoff resets only on authenticated `ready`).
+    pub fn wake_reconnect(&self) {
+        if let Ok(guard) = self.tx.lock() {
+            if let Some(ref tx) = *guard {
+                if !tx.is_closed() {
+                    let _ = tx.send(PresenceCmd::WakeReconnect);
+                }
+            }
         }
     }
 
@@ -272,9 +633,12 @@ impl PresenceHandle {
         };
 
         let req_id = format!("rpc-{}", NEXT_INVITE_REQ.fetch_add(1, Ordering::Relaxed));
-        obj.insert("reqId".to_string(), serde_json::Value::String(req_id.clone()));
-        let payload_json = serde_json::to_string(&payload)
-            .map_err(|_| "Invalid RPC payload".to_string())?;
+        obj.insert(
+            "reqId".to_string(),
+            serde_json::Value::String(req_id.clone()),
+        );
+        let payload_json =
+            serde_json::to_string(&payload).map_err(|_| "Invalid RPC payload".to_string())?;
         if payload_json.len() > 6144 {
             return Err("Presence RPC payload too large".to_string());
         }
@@ -297,8 +661,8 @@ impl PresenceHandle {
         if !payload.is_object() {
             return Err("Presence payload must be a JSON object".to_string());
         }
-        let payload_json = serde_json::to_string(&payload)
-            .map_err(|_| "Invalid presence payload".to_string())?;
+        let payload_json =
+            serde_json::to_string(&payload).map_err(|_| "Invalid presence payload".to_string())?;
         if payload_json.len() > 4096 {
             return Err("Presence payload too large".to_string());
         }
@@ -442,10 +806,40 @@ fn handle_incoming_presence_message(
     val: &serde_json::Value,
     muted: &Arc<AtomicBool>,
     dm_muted: &Arc<AtomicBool>,
+    trusted_friends: &TrustedFriendsMap,
 ) {
     let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match msg_type {
         "ready" => {
+            if let Some(friends) = val.get("friends").and_then(|v| v.as_array()) {
+                let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                let mut next = TrustedFriendsStore {
+                    configured: true,
+                    ready: true,
+                    by_watcher_id: HashMap::new(),
+                };
+                for f in friends {
+                    if let Some(mut tf) = parse_trusted_friend_entry(f) {
+                        if let Some(prev) = guard.by_watcher_id.get(&tf.watcher_id) {
+                            match (prev.ed25519_pubkey, tf.ed25519_pubkey) {
+                                (Some(old_pk), Some(new_pk)) if old_pk != new_pk => {
+                                    tf.ed25519_pubkey = Some(old_pk);
+                                }
+                                (Some(old_pk), None) => {
+                                    tf.ed25519_pubkey = Some(old_pk);
+                                }
+                                _ => {}
+                            }
+                        }
+                        upsert_trusted_friend(&mut next, tf);
+                    }
+                }
+                *guard = next;
+            } else {
+                let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                guard.configured = true;
+                guard.ready = true;
+            }
             emit_presence_status(app, "connected");
             let _ = app.emit("presence://ready", val);
             if !dm_muted.load(Ordering::Acquire) && window_needs_toast(app) {
@@ -483,6 +877,28 @@ fn handle_incoming_presence_message(
         }
         "friendPresence" | "friendAccepted" | "friendRemoved" | "dmTyping" | "dmRead"
         | "dmReaction" | "dmEdit" | "dmDelete" | "handleUpdated" => {
+            if msg_type == "friendPresence" {
+                if let Some(tf) = parse_trusted_friend_entry(val) {
+                    let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                    upsert_trusted_friend(&mut guard, tf);
+                }
+            } else if msg_type == "friendAccepted" {
+                if let Some(f) = val.get("friend") {
+                    if let Some(tf) = parse_trusted_friend_entry(f) {
+                        let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                        upsert_trusted_friend(&mut guard, tf);
+                    }
+                }
+            } else if msg_type == "friendRemoved" {
+                if let Some(wid) = val.get("watcherId").and_then(|v| v.as_str()) {
+                    let clean = wid.trim().to_ascii_lowercase();
+                    trusted_friends
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .by_watcher_id
+                        .remove(&clean);
+                }
+            }
             let _ = app.emit("presence://event", val);
         }
         "dmKnock" => {
@@ -607,6 +1023,7 @@ async fn run_presence_loop(
     mut rx: mpsc::UnboundedReceiver<PresenceCmd>,
     muted: Arc<AtomicBool>,
     dm_muted: Arc<AtomicBool>,
+    trusted_friends: TrustedFriendsMap,
 ) {
     let mut current_cfg: Option<PresenceConfig> = None;
     let mut backoff_secs: u64 = 2;
@@ -619,7 +1036,9 @@ async fn run_presence_loop(
                     current_cfg = Some(cfg);
                     backoff_secs = 2;
                 }
-                Some(PresenceCmd::SetState { .. }) | Some(PresenceCmd::Ephemeral { .. }) => {
+                Some(PresenceCmd::SetState { .. })
+                | Some(PresenceCmd::Ephemeral { .. })
+                | Some(PresenceCmd::WakeReconnect) => {
                     continue;
                 }
                 Some(PresenceCmd::SendInvite { reply, .. }) => {
@@ -641,10 +1060,15 @@ async fn run_presence_loop(
             current_cfg = None;
             continue;
         };
+        let vault_opt = read_vault_identity().filter(|v| v.watcher_id == cfg.watcher_id);
+        let has_legacy_secret = is_valid_hex(&cfg.secret, 64);
+        let has_ed25519_vault = vault_opt.is_some();
         if !is_valid_watcher_id(&cfg.watcher_id)
-            || !is_valid_hex(&cfg.secret, 64)
+            || (!has_ed25519_vault && !has_legacy_secret)
             || !is_valid_hex(&cfg.cap, 32)
-            || (!cfg.friend_tag.is_empty() && !is_valid_hex(&cfg.friend_tag, 6))
+            || (!cfg.friend_tag.is_empty()
+                && !is_valid_hex(&cfg.friend_tag, 6)
+                && !is_valid_hex(&cfg.friend_tag, 32))
         {
             current_cfg = None;
             continue;
@@ -657,185 +1081,273 @@ async fn run_presence_loop(
         };
 
         let mut reconnect_now = false;
+        let mut quota_limited = false;
         emit_presence_status(&app, "connecting");
-        if let Ok(stream) = crate::cloud_sync::connect_ws_nodelay(&ws_url, ws_config).await {
-            backoff_secs = 2;
-            let (mut ws_tx, mut ws_rx) = stream.split();
-            let hello = serde_json::json!({
-                "type": "hello",
-                "secret": cfg.secret,
-                "cap": cfg.cap,
-                "friendTag": cfg.friend_tag,
-                "watcherId": cfg.watcher_id,
-                "username": cfg.username,
-                "avatarId": cfg.avatar_id,
-                "inRoom": cfg.in_room,
-                "invisible": cfg.invisible,
-                "mediaLabel": cfg.media_label,
-            });
-            if send_ws_bounded(&mut ws_tx, Message::Text(hello.to_string()))
-                .await
-                .is_ok()
-            {
-                let mut ping_tick = tokio::time::interval(Duration::from_secs(25));
-                ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                ping_tick.tick().await;
+        match crate::cloud_sync::connect_ws_nodelay(&ws_url, ws_config).await {
+            Err(crate::cloud_sync::CloudSessionExit::QuotaExceeded { .. }) => {
+                quota_limited = true;
+            }
+            Err(_) => {}
+            Ok(stream) => {
+                let (mut ws_tx, mut ws_rx) = stream.split();
 
-                let mut pending_replies: HashMap<String, oneshot::Sender<PresenceInviteResult>> =
-                    HashMap::new();
-                let mut pending_rpc: HashMap<
-                    String,
-                    oneshot::Sender<Result<serde_json::Value, String>>,
-                > = HashMap::new();
-                let mut awaiting_pong = false;
-                let mut conn_cfg = cfg;
-
-                loop {
-                    tokio::select! {
-                        _ = ping_tick.tick() => {
-                            if awaiting_pong {
-                                break;
-                            }
-                            awaiting_pong = true;
-                            if send_ws_bounded(&mut ws_tx, Message::Text("ping".to_string())).await.is_err() {
-                                break;
-                            }
-                        }
-                        cmd = rx.recv() => {
-                            match cmd {
-                                None => return,
-                                Some(PresenceCmd::Configure(next)) => {
-                                    let needs_reconnect = next.endpoint != conn_cfg.endpoint
-                                        || next.watcher_id != conn_cfg.watcher_id
-                                        || next.secret != conn_cfg.secret
-                                        || next.cap != conn_cfg.cap
-                                        || next.friend_tag != conn_cfg.friend_tag;
-                                    let state_changed = next.in_room != conn_cfg.in_room
-                                        || next.invisible != conn_cfg.invisible
-                                        || next.media_label != conn_cfg.media_label
-                                        || next.username != conn_cfg.username
-                                        || next.avatar_id != conn_cfg.avatar_id;
-                                    conn_cfg = next.clone();
-                                    current_cfg = Some(next);
-                                    if needs_reconnect {
-                                        reconnect_now = true;
-                                        break;
-                                    }
-                                    if state_changed {
-                                        let msg = serde_json::json!({
-                                            "type": "state",
-                                            "inRoom": conn_cfg.in_room,
-                                            "invisible": conn_cfg.invisible,
-                                            "mediaLabel": conn_cfg.media_label,
-                                            "username": conn_cfg.username,
-                                            "avatarId": conn_cfg.avatar_id,
-                                        });
-                                        if send_ws_bounded(&mut ws_tx, Message::Text(msg.to_string())).await.is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                                Some(PresenceCmd::SetState { in_room, invisible, media_label, username, avatar_id }) => {
-                                    let next_invisible = invisible.unwrap_or(conn_cfg.invisible);
-                                    let next_media = media_label.unwrap_or_else(|| conn_cfg.media_label.clone());
-                                    let next_user = username.unwrap_or_else(|| conn_cfg.username.clone());
-                                    let next_av = avatar_id.unwrap_or_else(|| conn_cfg.avatar_id.clone());
-                                    if conn_cfg.in_room != in_room
-                                        || conn_cfg.invisible != next_invisible
-                                        || conn_cfg.media_label != next_media
-                                        || conn_cfg.username != next_user
-                                        || conn_cfg.avatar_id != next_av
-                                    {
-                                        conn_cfg.in_room = in_room;
-                                        conn_cfg.invisible = next_invisible;
-                                        conn_cfg.media_label = next_media;
-                                        conn_cfg.username = next_user;
-                                        conn_cfg.avatar_id = next_av;
-                                        current_cfg = Some(conn_cfg.clone());
-                                        let msg = serde_json::json!({
-                                            "type": "state",
-                                            "inRoom": conn_cfg.in_room,
-                                            "invisible": conn_cfg.invisible,
-                                            "mediaLabel": conn_cfg.media_label,
-                                            "username": conn_cfg.username,
-                                            "avatarId": conn_cfg.avatar_id,
-                                        });
-                                        if send_ws_bounded(&mut ws_tx, Message::Text(msg.to_string())).await.is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                                Some(PresenceCmd::SendInvite { payload_json, req_id, reply }) => {
-                                    pending_replies.retain(|_, tx| !tx.is_closed());
-                                    pending_replies.insert(req_id.clone(), reply);
-                                    if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
-                                        if let Some(tx_reply) = pending_replies.remove(&req_id) {
-                                            let _ = tx_reply.send(PresenceInviteResult {
-                                                delivered: false,
-                                                reason: Some("offline".to_string()),
-                                            });
-                                        }
-                                        break;
-                                    }
-                                }
-                                Some(PresenceCmd::Rpc { payload_json, req_id, reply }) => {
-                                    pending_rpc.retain(|_, tx| !tx.is_closed());
-                                    pending_rpc.insert(req_id.clone(), reply);
-                                    if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
-                                        if let Some(tx_reply) = pending_rpc.remove(&req_id) {
-                                            let _ = tx_reply.send(Err("Presence channel disconnected".to_string()));
-                                        }
-                                        break;
-                                    }
-                                }
-                                Some(PresenceCmd::Ephemeral { payload_json }) => {
-                                    if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        incoming = ws_rx.next() => {
-                            match incoming {
-                                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                                Some(Ok(Message::Text(txt))) => {
-                                    awaiting_pong = false;
-                                    if txt == "pong" {
-                                        continue;
-                                    }
-                                    let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-                                        continue;
-                                    };
-                                    if let Some(req_id) = val.get("reqId").and_then(|v| v.as_str()) {
-                                        if let Some(tx_rpc) = pending_rpc.remove(req_id) {
-                                            let _ = tx_rpc.send(Ok(val.clone()));
-                                            continue;
-                                        }
-                                        if val.get("type").and_then(|v| v.as_str()) == Some("inviteResult") {
-                                            if let Some(tx_reply) = pending_replies.remove(req_id) {
-                                                let delivered = val.get("delivered").and_then(|v| v.as_bool()).unwrap_or(false);
-                                                let reason = val.get("reason").and_then(|v| v.as_str()).map(|s| s.to_string());
-                                                let _ = tx_reply.send(PresenceInviteResult { delivered, reason });
-                                            }
-                                            continue;
-                                        }
-                                    }
-                                    handle_incoming_presence_message(&app, &val, &muted, &dm_muted);
-                                }
-                                _ => {}
+                // Read initial server challenge (Ed25519 challenge-response handshake).
+                let mut challenge_opt: Option<(String, u64)> = None;
+                if let Ok(Some(Ok(Message::Text(first_txt)))) =
+                    tokio::time::timeout(PRESENCE_CHALLENGE_TIMEOUT, ws_rx.next()).await
+                {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&first_txt) {
+                        if val.get("type").and_then(|v| v.as_str()) == Some("challenge") {
+                            let nonce = val
+                                .get("nonce")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_ascii_lowercase();
+                            let issued_at =
+                                val.get("issuedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                            if is_valid_hex(&nonce, 32) && issued_at > 0 {
+                                challenge_opt = Some((nonce, issued_at));
                             }
                         }
                     }
                 }
 
-                for (_, tx_reply) in pending_replies.drain() {
-                    let _ = tx_reply.send(PresenceInviteResult {
-                        delivered: false,
-                        reason: Some("disconnected".to_string()),
-                    });
+                let device_id = load_or_create_device_id();
+                let mut hello = serde_json::json!({
+                    "type": "hello",
+                    "cap": cfg.cap,
+                    "friendTag": cfg.friend_tag,
+                    "watcherId": cfg.watcher_id,
+                    "deviceId": device_id,
+                    "username": cfg.username,
+                    "avatarId": cfg.avatar_id,
+                    "inRoom": cfg.in_room,
+                    "invisible": cfg.invisible,
+                    "mediaLabel": cfg.media_label,
+                });
+
+                let mut handshake_ready = false;
+                if let (Some(ref vault), Some((ref nonce, issued_at))) =
+                    (&vault_opt, &challenge_opt)
+                {
+                    if let Ok(seed) = decode_hex_fixed::<32>(&vault.ed25519_seed_hex) {
+                        let msg = format!(
+                            "epilod-presence-auth-v1:{}:{}:{}",
+                            vault.watcher_id, nonce, issued_at
+                        );
+                        let (pubkey, sig) = ed25519_sign(&seed, msg.as_bytes());
+                        if let Some(obj) = hello.as_object_mut() {
+                            obj.insert(
+                                "pubkey".to_string(),
+                                serde_json::json!(encode_hex(&pubkey)),
+                            );
+                            obj.insert(
+                                "signature".to_string(),
+                                serde_json::json!(encode_hex(&sig)),
+                            );
+                            obj.insert("nonce".to_string(), serde_json::json!(nonce));
+                            if !vault.legacy_secret_hex.is_empty() {
+                                obj.insert(
+                                    "secret".to_string(),
+                                    serde_json::json!(vault.legacy_secret_hex),
+                                );
+                            }
+                        }
+                        handshake_ready = true;
+                    }
+                } else if has_legacy_secret {
+                    if let Some(obj) = hello.as_object_mut() {
+                        obj.insert("secret".to_string(), serde_json::json!(cfg.secret));
+                    }
+                    handshake_ready = true;
                 }
-                for (_, tx_rpc) in pending_rpc.drain() {
-                    let _ = tx_rpc.send(Err("Presence channel disconnected".to_string()));
+
+                if handshake_ready
+                    && send_ws_bounded(&mut ws_tx, Message::Text(hello.to_string()))
+                        .await
+                        .is_ok()
+                {
+                    let mut ping_tick = tokio::time::interval(PRESENCE_PING_INTERVAL);
+                    ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ping_tick.tick().await;
+                    let mut watchdog_tick = tokio::time::interval(Duration::from_secs(2));
+                    watchdog_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    watchdog_tick.tick().await;
+
+                    let mut pending_replies: HashMap<
+                        String,
+                        oneshot::Sender<PresenceInviteResult>,
+                    > = HashMap::new();
+                    let mut pending_rpc: HashMap<
+                        String,
+                        oneshot::Sender<Result<serde_json::Value, String>>,
+                    > = HashMap::new();
+                    let mut awaiting_pong_since: Option<Instant> = None;
+                    let mut conn_cfg = cfg;
+
+                    loop {
+                        tokio::select! {
+                            _ = ping_tick.tick() => {
+                                if awaiting_pong_since.is_none() {
+                                    awaiting_pong_since = Some(Instant::now());
+                                }
+                                if send_ws_bounded(&mut ws_tx, Message::Text("ping".to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ = watchdog_tick.tick() => {
+                                if awaiting_pong_since.is_some_and(|s| s.elapsed() >= PRESENCE_PONG_DEADLINE) {
+                                    break;
+                                }
+                            }
+                            cmd = rx.recv() => {
+                                match cmd {
+                                    None => return,
+                                    Some(PresenceCmd::Configure(next)) => {
+                                        let needs_reconnect = next.endpoint != conn_cfg.endpoint
+                                            || next.watcher_id != conn_cfg.watcher_id
+                                            || next.secret != conn_cfg.secret
+                                            || next.cap != conn_cfg.cap
+                                            || next.friend_tag != conn_cfg.friend_tag;
+                                        let state_changed = next.in_room != conn_cfg.in_room
+                                            || next.invisible != conn_cfg.invisible
+                                            || next.media_label != conn_cfg.media_label
+                                            || next.username != conn_cfg.username
+                                            || next.avatar_id != conn_cfg.avatar_id;
+                                        conn_cfg = next.clone();
+                                        current_cfg = Some(next);
+                                        if needs_reconnect {
+                                            reconnect_now = true;
+                                            break;
+                                        }
+                                        if state_changed {
+                                            let msg = serde_json::json!({
+                                                "type": "state",
+                                                "inRoom": conn_cfg.in_room,
+                                                "invisible": conn_cfg.invisible,
+                                                "mediaLabel": conn_cfg.media_label,
+                                                "username": conn_cfg.username,
+                                                "avatarId": conn_cfg.avatar_id,
+                                            });
+                                            if send_ws_bounded(&mut ws_tx, Message::Text(msg.to_string())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(PresenceCmd::SetState { in_room, invisible, media_label, username, avatar_id }) => {
+                                        let next_invisible = invisible.unwrap_or(conn_cfg.invisible);
+                                        let next_media = media_label.unwrap_or_else(|| conn_cfg.media_label.clone());
+                                        let next_user = username.unwrap_or_else(|| conn_cfg.username.clone());
+                                        let next_av = avatar_id.unwrap_or_else(|| conn_cfg.avatar_id.clone());
+                                        if conn_cfg.in_room != in_room
+                                            || conn_cfg.invisible != next_invisible
+                                            || conn_cfg.media_label != next_media
+                                            || conn_cfg.username != next_user
+                                            || conn_cfg.avatar_id != next_av
+                                        {
+                                            conn_cfg.in_room = in_room;
+                                            conn_cfg.invisible = next_invisible;
+                                            conn_cfg.media_label = next_media;
+                                            conn_cfg.username = next_user;
+                                            conn_cfg.avatar_id = next_av;
+                                            current_cfg = Some(conn_cfg.clone());
+                                            let msg = serde_json::json!({
+                                                "type": "state",
+                                                "inRoom": conn_cfg.in_room,
+                                                "invisible": conn_cfg.invisible,
+                                                "mediaLabel": conn_cfg.media_label,
+                                                "username": conn_cfg.username,
+                                                "avatarId": conn_cfg.avatar_id,
+                                            });
+                                            if send_ws_bounded(&mut ws_tx, Message::Text(msg.to_string())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(PresenceCmd::SendInvite { payload_json, req_id, reply }) => {
+                                        pending_replies.retain(|_, tx| !tx.is_closed());
+                                        pending_replies.insert(req_id.clone(), reply);
+                                        if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
+                                            if let Some(tx_reply) = pending_replies.remove(&req_id) {
+                                                let _ = tx_reply.send(PresenceInviteResult {
+                                                    delivered: false,
+                                                    reason: Some("offline".to_string()),
+                                                });
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    Some(PresenceCmd::Rpc { payload_json, req_id, reply }) => {
+                                        pending_rpc.retain(|_, tx| !tx.is_closed());
+                                        pending_rpc.insert(req_id.clone(), reply);
+                                        if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
+                                            if let Some(tx_reply) = pending_rpc.remove(&req_id) {
+                                                let _ = tx_reply.send(Err("Presence channel disconnected".to_string()));
+                                            }
+                                            break;
+                                        }
+                                    }
+                                    Some(PresenceCmd::Ephemeral { payload_json }) => {
+                                        if send_ws_bounded(&mut ws_tx, Message::Text(payload_json)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(PresenceCmd::WakeReconnect) => {}
+                                }
+                            }
+                            incoming = ws_rx.next() => {
+                                match incoming {
+                                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                                    Some(Ok(Message::Text(txt))) => {
+                                        awaiting_pong_since = None;
+                                        if txt == "pong" {
+                                            continue;
+                                        }
+                                        let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                                            continue;
+                                        };
+                                        if val.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                                            clear_legacy_secret_in_vault();
+                                            backoff_secs = 2;
+                                        }
+                                        if let Some(req_id) = val.get("reqId").and_then(|v| v.as_str()) {
+                                            if let Some(tx_rpc) = pending_rpc.remove(req_id) {
+                                                let _ = tx_rpc.send(Ok(val.clone()));
+                                                continue;
+                                            }
+                                            if val.get("type").and_then(|v| v.as_str()) == Some("inviteResult") {
+                                                if let Some(tx_reply) = pending_replies.remove(req_id) {
+                                                    let delivered = val.get("delivered").and_then(|v| v.as_bool()).unwrap_or(false);
+                                                    let reason = val.get("reason").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                                    let _ = tx_reply.send(PresenceInviteResult { delivered, reason });
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                        handle_incoming_presence_message(
+                                            &app,
+                                            &val,
+                                            &muted,
+                                            &dm_muted,
+                                            &trusted_friends,
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+
+                    for (_, tx_reply) in pending_replies.drain() {
+                        let _ = tx_reply.send(PresenceInviteResult {
+                            delivered: false,
+                            reason: Some("disconnected".to_string()),
+                        });
+                    }
+                    for (_, tx_rpc) in pending_rpc.drain() {
+                        let _ = tx_rpc.send(Err("Presence channel disconnected".to_string()));
+                    }
                 }
             }
         }
@@ -846,8 +1358,14 @@ async fn run_presence_loop(
         }
 
         emit_presence_status(&app, "offline");
-        let wait = Duration::from_secs(backoff_secs);
-        backoff_secs = (backoff_secs * 2).min(30);
+        let base_wait = if quota_limited {
+            backoff_secs.max(10)
+        } else {
+            backoff_secs
+        };
+        let wait = jittered_backoff_duration(base_wait);
+        let max_backoff = if quota_limited { 120 } else { 30 };
+        backoff_secs = (backoff_secs * 2).min(max_backoff);
         let sleep = tokio::time::sleep(wait);
         tokio::pin!(sleep);
         loop {
@@ -871,6 +1389,9 @@ async fn run_presence_loop(
                             }
                         }
                         Some(PresenceCmd::Ephemeral { .. }) => {}
+                        Some(PresenceCmd::WakeReconnect) => {
+                            break;
+                        }
                         Some(PresenceCmd::SendInvite { reply, .. }) => {
                             let _ = reply.send(PresenceInviteResult {
                                 delivered: false,
@@ -884,5 +1405,192 @@ async fn run_presence_loop(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_valid_vault(watcher_id: &str, seed_byte: u8) -> VaultWatcherIdentity {
+        let seed = [seed_byte; 32];
+        let pubkey = ed25519_public_key_from_seed(&seed);
+        VaultWatcherIdentity {
+            watcher_id: watcher_id.to_string(),
+            ed25519_seed_hex: encode_hex(&seed),
+            pubkey_hex: encode_hex(&pubkey),
+            invite_cap: "a".repeat(32),
+            friend_tag: "b".repeat(32),
+            legacy_secret_hex: String::new(),
+        }
+    }
+
+    #[test]
+    fn atomic_vault_restore_preserves_existing_identity_on_all_failures() {
+        let dir = std::env::temp_dir().join(format!("epilod_vault_test_{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_path = dir.join("identity.v2.dpapi");
+
+        let original = make_valid_vault("w_111111111111111111111111", 0x11);
+        write_vault_identity_to_path(&vault_path, &original).expect("write original");
+        assert_eq!(
+            read_vault_identity_from_path(&vault_path)
+                .unwrap()
+                .watcher_id,
+            original.watcher_id
+        );
+
+        // 1. Missing/invalid identity fields or mismatched pubkey rejected before I/O
+        let mut bad_vault = make_valid_vault("w_222222222222222222222222", 0x22);
+        bad_vault.pubkey_hex = "0".repeat(64);
+        assert!(write_vault_identity_to_path(&vault_path, &bad_vault).is_err());
+        assert_eq!(
+            read_vault_identity_from_path(&vault_path)
+                .unwrap()
+                .watcher_id,
+            original.watcher_id
+        );
+
+        // 2. Failure during temporary vault creation preserves original
+        let replacement = make_valid_vault("w_333333333333333333333333", 0x33);
+        let res_tmp_fail = write_vault_identity_to_path_with_hooks(
+            &vault_path,
+            &replacement,
+            |_| Err("simulated tmp creation failure".to_string()),
+            |_| Ok(()),
+        );
+        assert!(res_tmp_fail.is_err());
+        assert_eq!(
+            read_vault_identity_from_path(&vault_path)
+                .unwrap()
+                .watcher_id,
+            original.watcher_id
+        );
+
+        // 3. Failure during final commit preserves original and removes .dpapi.tmp
+        let res_commit_fail = write_vault_identity_to_path_with_hooks(
+            &vault_path,
+            &replacement,
+            |_| Ok(()),
+            |_| Err("simulated commit failure".to_string()),
+        );
+        assert!(res_commit_fail.is_err());
+        assert!(!vault_path.with_extension("dpapi.tmp").exists());
+        assert_eq!(
+            read_vault_identity_from_path(&vault_path)
+                .unwrap()
+                .watcher_id,
+            original.watcher_id
+        );
+
+        // 4. Simulated interruption leaving stale .dpapi.tmp recovers cleanly without losing original
+        std::fs::write(
+            vault_path.with_extension("dpapi.tmp"),
+            "partial-corrupt-tmp",
+        )
+        .unwrap();
+        let recovered = read_vault_identity_from_path(&vault_path).expect("recover original");
+        assert_eq!(recovered.watcher_id, original.watcher_id);
+        assert!(!vault_path.with_extension("dpapi.tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusted_friend_parser_accepts_w_watcher_id_with_pubkey_and_rejects_key_swap() {
+        let pk_a = [0x42u8; 32];
+        let pk_b = [0x99u8; 32];
+        let wid_a = "w_0123456789abcdef01234567";
+        let wid_b = "w_fedcba9876543210fedcba98";
+        let entry = serde_json::json!({
+            "watcherId": wid_a,
+            "username": "FriendAlice",
+            "pubkey": encode_hex(&pk_a),
+        });
+        let tf = parse_trusted_friend_entry(&entry).expect("valid w_ friend");
+        assert_eq!(tf.username, "friendalice");
+        assert_eq!(tf.watcher_id, wid_a);
+        assert_eq!(tf.ed25519_pubkey, Some(pk_a));
+        assert!(tf.ed25519_prefix.is_none());
+
+        let mut store = TrustedFriendsStore::default();
+        upsert_trusted_friend(&mut store, tf);
+
+        // Second friend with IDENTICAL display username must NOT overwrite the first!
+        let dup_entry = serde_json::json!({
+            "watcherId": wid_b,
+            "username": "FriendAlice",
+            "pubkey": encode_hex(&pk_b),
+        });
+        let tf_dup = parse_trusted_friend_entry(&dup_entry).unwrap();
+        upsert_trusted_friend(&mut store, tf_dup);
+        assert_eq!(store.by_watcher_id.len(), 2);
+        assert_eq!(
+            store.by_watcher_id.get(wid_a).unwrap().ed25519_pubkey,
+            Some(pk_a)
+        );
+        assert_eq!(
+            store.by_watcher_id.get(wid_b).unwrap().ed25519_pubkey,
+            Some(pk_b)
+        );
+
+        // Silent key replacement for the same watcherId must be rejected
+        let swap_entry = serde_json::json!({
+            "watcherId": wid_a,
+            "username": "FriendAlice",
+            "pubkey": encode_hex(&pk_b),
+        });
+        let tf_swap = parse_trusted_friend_entry(&swap_entry).unwrap();
+        upsert_trusted_friend(&mut store, tf_swap);
+        assert_eq!(
+            store.by_watcher_id.get(wid_a).unwrap().ed25519_pubkey,
+            Some(pk_a)
+        );
+
+        // Partial presence update without pubkey preserves existing pubkey and updates username
+        let rename_entry = serde_json::json!({
+            "watcherId": wid_a,
+            "username": "FriendAliceRenamed",
+        });
+        let tf_rename = parse_trusted_friend_entry(&rename_entry).unwrap();
+        upsert_trusted_friend(&mut store, tf_rename);
+        assert_eq!(
+            store.by_watcher_id.get(wid_a).unwrap().username,
+            "friendalicerenamed"
+        );
+        assert_eq!(
+            store.by_watcher_id.get(wid_a).unwrap().ed25519_pubkey,
+            Some(pk_a)
+        );
+
+        // Invalid watcherId rejected
+        let bad_id = serde_json::json!({
+            "watcherId": "bad_id",
+            "username": "Mallory",
+            "pubkey": encode_hex(&pk_b),
+        });
+        assert!(parse_trusted_friend_entry(&bad_id).is_none());
+    }
+
+    #[test]
+    fn net07_jittered_backoff_duration_stays_within_bounds() {
+        for base in [2u64, 4, 8, 16, 30, 120] {
+            let d = jittered_backoff_duration(base);
+            assert!(d >= Duration::from_millis(base * 750));
+            assert!(d <= Duration::from_millis(base * 1250));
+        }
+    }
+
+    #[test]
+    fn net10_wake_reconnect_enqueues_without_panicking_when_handle_idle() {
+        let handle = PresenceHandle::new();
+        handle.wake_reconnect();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut guard = handle.tx.lock().unwrap();
+            *guard = Some(tx);
+        }
+        handle.wake_reconnect();
+        assert!(matches!(rx.try_recv(), Ok(PresenceCmd::WakeReconnect)));
     }
 }

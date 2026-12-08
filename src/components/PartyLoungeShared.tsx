@@ -8,6 +8,7 @@ import { formatSignedOffset, isIdentityTransform } from "../lib/sourceAlignment"
 import { captureSceneAnchor, captureSecondDriftAnchor, setSceneAlignMode } from "../lib/timelineActions";
 import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import type { VoicePeerRosterDto } from "../lib/voice";
+import { resolveVoiceConnectivity } from "../lib/voiceConnectivity";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -44,8 +45,9 @@ export function voiceTransportLabel(transport: string | undefined): string {
     case "relayed":
       return "Relayed P2P";
     case "blocked":
+      return "Voice blocked";
     case "unavailable":
-      return "Strict NAT blocked";
+      return "Reconnecting";
     default:
       return "Direct P2P";
   }
@@ -280,6 +282,8 @@ export interface MemberMetaResult {
   canManageAdmin: boolean;
   voiceEntry: VoicePeerRosterDto | null;
   peerInVoice: boolean;
+  peerVoiceBlocked: boolean;
+  peerVoiceUsable: boolean;
   peerSpeaking: boolean;
   peerVolOv: PeerVoiceOverride;
   peerLocallyMuted: boolean;
@@ -349,10 +353,11 @@ export function buildMemberMeta({
         }
       : null
     : voiceRoster.find((r) => normName(r.username) === peerKey) ?? null;
-  const peerInVoice = Boolean(voiceEntry?.inVoice);
+  const { peerInVoice, peerVoiceBlocked, peerVoiceUsable } =
+    resolveVoiceConnectivity(voiceEntry);
   const peerSpeaking = isSelf
     ? localSpeaking
-    : peerInVoice &&
+    : peerVoiceUsable &&
       !voiceEntry?.muted &&
       !voiceEntry?.deafened &&
       voiceSpeakingPeers.some((s) => normName(s) === peerKey);
@@ -376,6 +381,8 @@ export function buildMemberMeta({
     canManageAdmin,
     voiceEntry,
     peerInVoice,
+    peerVoiceBlocked,
+    peerVoiceUsable,
     peerSpeaking,
     peerVolOv,
     peerLocallyMuted,
@@ -490,7 +497,6 @@ export function MemberActionMenuPortal({
   const friendsList = useFriendsStore((s) => s.friends);
   const blockedUsers = useFriendsStore((s) => s.blockedUsers);
   const outgoingPendingIds = useFriendsStore((s) => s.outgoingPendingIds);
-  const sendFriendRequest = useFriendsStore((s) => s.sendFriendRequest);
   const recentWatchers = useRecentWatchersStore((s) => s.watchers);
   const [friendReqSent, setFriendReqSent] = useState(false);
 
@@ -860,17 +866,13 @@ export function MemberActionMenuPortal({
           </button>
         )}
 
-        {!menuMeta.isSelf && matchedWatcher && !isAlreadyFriend && !isBlockedPeer && (
+        {false && !menuMeta.isSelf && matchedWatcher && !isAlreadyFriend && !isBlockedPeer && (
           <button
             type="button"
             role="menuitem"
             disabled={isFriendReqPending}
             onClick={() => {
               setFriendReqSent(true);
-              void sendFriendRequest({
-                watcherId: matchedWatcher.watcherId,
-                inviteCap: matchedWatcher.inviteCap,
-              });
             }}
             className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
           >

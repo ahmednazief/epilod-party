@@ -74,6 +74,7 @@ import {
   type SkipIntroMode,
 } from "../store/useAppStore";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useRecentRoomsStore } from "../store/useRecentRoomsStore";
@@ -322,7 +323,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const autoDownloadUpdates = useAppStore((s) => s.autoDownloadUpdates);
 
-  const setUsername = useAppStore((s) => s.setUsername);
+  const setUsernameDraft = useAppStore((s) => s.setUsernameDraft);
+  const commitUsername = useAppStore((s) => s.commitUsername);
   const setAvatarId = useAppStore((s) => s.setAvatarId);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const setServerEndpoint = useAppStore((s) => s.setServerEndpoint);
@@ -500,6 +502,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     }
   }, [open, tab, refreshStorageStats]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
+  const modalSheetRef = useRef<HTMLDivElement | null>(null);
   const navTrackRef = useRef<HTMLDivElement | null>(null);
   const navButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -516,6 +519,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   });
   const [navMorphing, setNavMorphing] = useState(false);
   const { mounted, exiting } = useAnimatedPresence(open, 200);
+  useModalFocusTrap(open && !exiting, modalSheetRef);
 
   useLayoutEffect(() => {
     const wrap = navTrackRef.current;
@@ -528,14 +532,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       }
       const btn = navButtonRefs.current[tab];
       if (!btn || !wrap) return;
-      const wRect = wrap.getBoundingClientRect();
-      const bRect = btn.getBoundingClientRect();
-      if (bRect.height < 8) {
+      if (btn.offsetHeight < 8) {
         setNavIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
         return;
       }
-      const nextTop = Math.round(bRect.top - wRect.top + wrap.scrollTop);
-      const nextHeight = Math.round(bRect.height);
+      let nextTop = 0;
+      let el: HTMLElement | null = btn;
+      while (el && el !== wrap) {
+        nextTop += el.offsetTop;
+        el = el.offsetParent as HTMLElement | null;
+      }
+      const nextHeight = Math.round(btn.offsetHeight);
+      nextTop = Math.round(nextTop);
       setNavIndicator((prev) =>
         prev.top === nextTop && prev.height === nextHeight && prev.visible
           ? prev
@@ -544,10 +552,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     };
 
     measure();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    const onResize = () => {
+      window.requestAnimationFrame(measure);
+    };
+    window.addEventListener("resize", onResize);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
     ro?.observe(wrap);
-    const timer = window.setTimeout(measure, 260);
+    if (modalSheetRef.current) ro?.observe(modalSheetRef.current);
+    const activeBtn = navButtonRefs.current[tab];
+    if (activeBtn) ro?.observe(activeBtn);
+    const timer = window.setTimeout(measure, 320);
     return () => {
+      window.removeEventListener("resize", onResize);
       ro?.disconnect();
       window.clearTimeout(timer);
     };
@@ -762,6 +778,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     if (!open || exiting || capturingBind) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (useAppStore.getState().shortcutsOpen) return;
       if (document.querySelector('[role="listbox"], [role="menu"]')) return;
       e.preventDefault();
       e.stopPropagation();
@@ -831,9 +848,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
         } fixed inset-0`}
       />
       <div
+        ref={modalSheetRef}
+        tabIndex={-1}
         className={`ep-glass-sheet ep-settings-sheet ${
           exiting ? "anim-modal-out" : "anim-modal-in"
-        } relative z-10 w-full max-w-[696px] h-[548px] max-h-[86vh] rounded-[28px] overflow-hidden grid grid-cols-12`}
+        } relative z-10 w-full max-w-[696px] h-[548px] max-h-[86vh] rounded-[28px] overflow-hidden grid grid-cols-12 focus:outline-none`}
       >
         {/* Left Navigation Rail — clean smoked-obsidian frosted glass pane */}
         <aside className="col-span-4 ep-settings-sidebar flex flex-col min-h-0 min-w-0 overflow-hidden">
@@ -845,11 +864,15 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               const wrap = navTrackRef.current;
               const isCollapsedTab = !advancedOpen && (tab === "server" || tab === "logs");
               if (!btn || !wrap || isCollapsedTab) return;
-              const bRect = btn.getBoundingClientRect();
-              const wRect = wrap.getBoundingClientRect();
-              if (bRect.height >= 8) {
-                const nextTop = Math.round(bRect.top - wRect.top + wrap.scrollTop);
-                const nextHeight = Math.round(bRect.height);
+              if (btn.offsetHeight >= 8) {
+                let nextTop = 0;
+                let el: HTMLElement | null = btn;
+                while (el && el !== wrap) {
+                  nextTop += el.offsetTop;
+                  el = el.offsetParent as HTMLElement | null;
+                }
+                nextTop = Math.round(nextTop);
+                const nextHeight = Math.round(btn.offsetHeight);
                 setNavIndicator((prev) =>
                   prev.top === nextTop && prev.height === nextHeight && prev.visible
                     ? prev
@@ -1005,8 +1028,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         label="Display Name"
                         value={username}
                         maxLength={32}
-                        placeholder="Viewer"
-                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="Enter your name..."
+                        onChange={(e) => setUsernameDraft(e.target.value)}
+                        onBlur={() => commitUsername()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitUsername();
+                          }
+                        }}
                       />
                     </div>
                   </div>
@@ -2532,7 +2561,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 const path = await saveDialog({
                                   title: "Export Epilod Party Backup",
                                   defaultPath: defaultName,
-                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup", "json"] }],
+                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup"] }],
                                 });
                                 if (!path) return;
                                 await storageExportBackup(path, payload);
@@ -2568,7 +2597,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 const selected = await openDialog({
                                   title: "Restore Epilod Party Backup",
                                   multiple: false,
-                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup", "json"] }],
+                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup"] }],
                                 });
                                 if (typeof selected !== "string" || !selected) return;
                                 const raw = await storageImportBackup(selected);
@@ -2593,7 +2622,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           id="ep-restore-backup-file"
                           name="restoreBackupFile"
                           type="file"
-                          accept=".epilodbackup,.json,application/json"
+                          accept=".epilodbackup"
                           className="hidden"
                           onChange={(e) => {
                             const file = e.target.files?.[0];

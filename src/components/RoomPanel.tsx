@@ -25,7 +25,9 @@ import {
   formatReadableMediaName,
 } from "../lib/fileMismatch";
 import { formatDisplayMediaTitle } from "../lib/playlist";
+import { countActiveRoomVoicePeers } from "../lib/voiceConnectivity";
 import { verifyRoomExistsBeforeJoin } from "../lib/roomJoinHelper";
+import { roomTransitionGuard } from "../lib/roomSessionLogic";
 import {
   findMatchingFpsPreset,
   formatSignedOffset,
@@ -36,13 +38,10 @@ import { isTextEntryElement } from "../lib/shortcuts";
 import { playSoundCue } from "../lib/soundEffects";
 import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncController";
 import { computeParticipantDrift } from "../lib/syncHealth";
+import { triggerActiveRoomRetry } from "../lib/networkRecovery";
 import {
-  enqueueSyncLifecycle,
-  onSyncHealth,
   syncPrewarm,
-  syncReconnect,
   syncSetRoomAdmin,
-  type SyncHealthPayload,
 } from "../lib/syncplay";
 import {
   DEFAULT_ENDPOINT,
@@ -316,6 +315,7 @@ export const RoomPanel = memo(function RoomPanel({
     origin: string;
   } | null>(null);
   const verifyTimerRef = useRef<number | null>(null);
+  const verifyCancelRef = useRef<(() => void) | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const copyLinkTimerRef = useRef<number | null>(null);
   const healthCopyTimerRef = useRef<number | null>(null);
@@ -347,7 +347,7 @@ export const RoomPanel = memo(function RoomPanel({
     if (!voiceJoined) setLeaveRoomConfirm(false);
   }, [voiceJoined]);
   const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
-  const [syncHealth, setSyncHealth] = useState<SyncHealthPayload | null>(null);
+  const syncHealth = useSyncStore((s) => s.syncHealth);
   const [healthCopied, setHealthCopied] = useState(false);
   const [draftMidMovieCode, setDraftMidMovieCode] = useState(() => generateRoomCode());
   const prewarmedMidMovieRef = useRef<string | null>(null);
@@ -375,20 +375,6 @@ export const RoomPanel = memo(function RoomPanel({
     return () => window.clearTimeout(timer);
   }, [roomCode, literalRoom, joinCode, serverEndpoint]);
 
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | null = null;
-    void onSyncHealth((payload) => {
-      if (active) setSyncHealth(payload);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
   const voiceCaptureHealthy = isCaptureHealthy(
     voiceStreamStatus,
     voiceStreamError,
@@ -407,7 +393,9 @@ export const RoomPanel = memo(function RoomPanel({
   const voiceControlsPresence = useAnimatedPresence(voiceEnabled && voiceJoined, 180);
 
   const voicePeersInCall = voiceRoster.filter((r) => r.inVoice);
-  const blockedVoicePeers = voicePeersInCall.filter((r) => r.transport === "blocked");
+  const blockedVoicePeers = voicePeersInCall.filter(
+    (r) => r.transport === "blocked" || r.transport === "unavailable",
+  );
   const relayedVoicePeers = voicePeersInCall.filter((r) => r.transport === "relayed");
 
   const toggleMemberMenu = useCallback((peerKey: string) => {
@@ -625,6 +613,8 @@ export const RoomPanel = memo(function RoomPanel({
 
   useEffect(() => {
     return () => {
+      verifyCancelRef.current?.();
+      verifyCancelRef.current = null;
       if (verifyTimerRef.current !== null) {
         window.clearTimeout(verifyTimerRef.current);
       }
@@ -720,12 +710,8 @@ export const RoomPanel = memo(function RoomPanel({
   };
 
   const handleRetryConnect = () => {
-    void enqueueSyncLifecycle(async () => {
-      try {
-        await syncReconnect();
-      } catch (err) {
-        pushNote("error", formatUserError(err, "Could not retry connection."));
-      }
+    void triggerActiveRoomRetry(roomCode).catch((err) => {
+      pushNote("error", formatUserError(err, "Could not retry connection."));
     });
   };
 
@@ -734,37 +720,72 @@ export const RoomPanel = memo(function RoomPanel({
     pushNote("info", "Left Watch Party — continuing solo playback.");
   };
 
-  const handleAutoVerifyOtp = (sixDigits: string) => {
-    if (verifyingJoin) return;
+  const startAutoVerifyOtp = (sixDigits: string, release: () => void) => {
     const cleaned = sixDigits.replace(/\D/g, "").slice(0, 6);
-    if (cleaned.length !== 6) return;
+    if (cleaned.length !== 6) {
+      release();
+      return;
+    }
     setVerifyingJoin(true);
     const p = usePlayerStore.getState();
     playSoundCue("codeCopied", { moviePlaying: p.loaded && !p.paused });
     if (verifyTimerRef.current !== null) {
       window.clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
     }
+    let cancelled = false;
+    verifyCancelRef.current = () => {
+      cancelled = true;
+      if (verifyTimerRef.current !== null) {
+        window.clearTimeout(verifyTimerRef.current);
+        verifyTimerRef.current = null;
+      }
+      setVerifyingJoin(false);
+      release();
+    };
     verifyTimerRef.current = window.setTimeout(() => {
       verifyTimerRef.current = null;
       void (async () => {
-        const check = await verifyRoomExistsBeforeJoin(
-          cleaned,
-          serverEndpoint || DEFAULT_ENDPOINT,
-          false,
-        );
-        setVerifyingJoin(false);
-        if (!check.exists) {
-          pushNote("warn", check.errorMessage ?? "Room not found.");
-          return;
+        try {
+          const check = await verifyRoomExistsBeforeJoin(
+            cleaned,
+            serverEndpoint || DEFAULT_ENDPOINT,
+            false,
+          );
+          if (cancelled) return;
+          if (!check.exists) {
+            pushNote("warn", check.errorMessage ?? "Room not found.");
+            return;
+          }
+          useAppStore.getState().setServerPassword("");
+          useAppStore.getState().setCreatingRoom(false);
+          setHostOnlyRoom(false);
+          setRoomCode(cleaned);
+        } catch (err) {
+          if (!cancelled) {
+            pushNote("warn", formatUserError(err, "Could not verify room."));
+          }
+        } finally {
+          verifyCancelRef.current = null;
+          setVerifyingJoin(false);
+          release();
         }
-        useAppStore.getState().setCreatingRoom(false);
-        setHostOnlyRoom(false);
-        setRoomCode(cleaned);
       })();
     }, 220);
   };
 
+  const handleAutoVerifyOtp = (sixDigits: string) => {
+    const cleaned = sixDigits.replace(/\D/g, "").slice(0, 6);
+    if (cleaned.length !== 6) return;
+    const release = roomTransitionGuard.tryAcquire();
+    if (!release) return;
+    startAutoVerifyOtp(cleaned, release);
+  };
+
   const handlePasteMidMovie = async () => {
+    const release = roomTransitionGuard.tryAcquire();
+    if (!release) return;
+    let transferred = false;
     try {
       const clip = await navigator.clipboard.readText();
       if (!clip) return;
@@ -779,59 +800,69 @@ export const RoomPanel = memo(function RoomPanel({
       }
       setJoinCode(digits);
       if (digits.length === 6) {
-        handleAutoVerifyOtp(digits);
+        transferred = true;
+        startAutoVerifyOtp(digits, release);
       }
     } catch {
       // Clipboard may be unavailable outside user focus
+    } finally {
+      if (!transferred) {
+        release();
+      }
     }
   };
 
   const handleStartPartyMidMovie = () => {
-    const code = draftMidMovieCode;
-    setDraftMidMovieCode(generateRoomCode());
-    try {
-      void navigator.clipboard?.writeText(code).catch(() => undefined);
-    } catch {
-      // ignore
-    }
-    setHostOnlyRoom(hostOnlyMidMovie);
-    useAppStore.getState().setCreatingRoom(!literalRoom);
-    setRoomCode(code);
-    pushNote(
-      "success",
-      hostOnlyMidMovie
-        ? `Host-only Watch Party started — invite code ${formatRoomCodeDisplay(code)}`
-        : `Watch Party started — invite code ${formatRoomCodeDisplay(code)}`,
-    );
+    roomTransitionGuard.runSync(() => {
+      const code = draftMidMovieCode;
+      setDraftMidMovieCode(generateRoomCode());
+      try {
+        void navigator.clipboard?.writeText(code).catch(() => undefined);
+      } catch {
+        // ignore
+      }
+      useAppStore.getState().setServerPassword("");
+      setHostOnlyRoom(hostOnlyMidMovie);
+      useAppStore.getState().setCreatingRoom(!literalRoom);
+      setRoomCode(code);
+      pushNote(
+        "success",
+        hostOnlyMidMovie
+          ? `Host-only Watch Party started — invite code ${formatRoomCodeDisplay(code)}`
+          : `Watch Party started — invite code ${formatRoomCodeDisplay(code)}`,
+      );
+    });
   };
 
   const handleJoinPartyMidMovie = async (e: FormEvent) => {
     e.preventDefault();
-    if (verifyingJoin) return;
     const cleaned = sanitizeRoomCodeInput(joinCode, literalRoom);
     if (cleaned.length < (literalRoom ? 1 : 6)) {
       pushNote("info", "Enter a valid room code to join.");
       return;
     }
-    if (!literalRoom) {
-      setVerifyingJoin(true);
-      try {
-        const check = await verifyRoomExistsBeforeJoin(
-          cleaned,
-          serverEndpoint || DEFAULT_ENDPOINT,
-          false,
-        );
-        if (!check.exists) {
-          pushNote("warn", check.errorMessage ?? "Room not found.");
-          return;
+    await roomTransitionGuard.run(async () => {
+      if (!literalRoom) {
+        setVerifyingJoin(true);
+        try {
+          const check = await verifyRoomExistsBeforeJoin(
+            cleaned,
+            serverEndpoint || DEFAULT_ENDPOINT,
+            false,
+          );
+          if (!check.exists) {
+            pushNote("warn", check.errorMessage ?? "Room not found.");
+            return;
+          }
+        } finally {
+          setVerifyingJoin(false);
         }
-      } finally {
-        setVerifyingJoin(false);
       }
-    }
-    useAppStore.getState().setCreatingRoom(false);
-    setHostOnlyRoom(false);
-    setRoomCode(cleaned);
+      useAppStore.getState().setServerPassword("");
+      useAppStore.getState().setCreatingRoom(false);
+      setHostOnlyRoom(false);
+      setRoomCode(cleaned);
+    });
   };
 
   const handleTogglePeerAdmin = async (peerUsername: string, grant: boolean) => {
@@ -925,13 +956,12 @@ export const RoomPanel = memo(function RoomPanel({
     roster: voiceRoster,
     peerOverrides: voicePeerOverrides,
   });
-  const roomVoiceCount =
-    voiceJoined
-      ? 1 +
-        voicePeersInCall.filter(
-          (r) => r.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase(),
-        ).length
-      : voicePeersInCall.length;
+  const roomVoiceCount = countActiveRoomVoicePeers(
+    voicePeersInCall,
+    participants,
+    effectiveUsername,
+    voiceJoined,
+  );
 
   const getMemberMeta = (p: (typeof participants)[number]) => {
     const normName = (n: string | null | undefined) => (n ?? "").trim().toLowerCase();
@@ -980,9 +1010,13 @@ export const RoomPanel = memo(function RoomPanel({
         : null
       : voiceRoster.find((r) => normName(r.username) === peerKey) ?? null;
     const peerInVoice = Boolean(voiceEntry?.inVoice);
+    const peerVoiceBlocked =
+      peerInVoice &&
+      (voiceEntry?.transport === "blocked" || voiceEntry?.transport === "unavailable");
+    const peerVoiceUsable = peerInVoice && !peerVoiceBlocked;
     const peerSpeaking = isSelf
       ? localSpeaking
-      : peerInVoice &&
+      : peerVoiceUsable &&
         !voiceEntry?.muted &&
         !voiceEntry?.deafened &&
         voiceSpeakingPeers.some((s) => normName(s) === peerKey);
@@ -1860,10 +1894,19 @@ export const RoomPanel = memo(function RoomPanel({
             </button>
           ) : participants.length === 0 ? (
             <div className="px-2 py-2 text-xs text-muted">
-              {syncConnected ? "Syncing participant list…" : "Connecting to room…"}
+              {status.state === "error"
+                ? "Disconnected — roster unavailable"
+                : syncConnected
+                  ? "Syncing participant list…"
+                  : "Connecting to room…"}
             </div>
           ) : (
             <div className="flex flex-col gap-0.5">
+              {status.state === "reconnecting" && (
+                <div className="px-2 py-1 text-[11px] text-amber-300/90">
+                  Reconnecting — member list may be outdated
+                </div>
+              )}
               {participants.map((p) => {
                 const {
                   peerKey,

@@ -18,7 +18,7 @@
   --color-warn: #FBBF24;
   --color-bad: #F87171;
   --font-sans: "Inter", "Segoe UI Variable Display", system-ui, sans-serif;
-  --font-mono: "Inter", "Segoe UI Variable Display", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-arabic: "Noto Sans Arabic", "Inter", system-ui, sans-serif;
   --radius-ui: 10px;
 }
@@ -1042,11 +1042,11 @@ button.ep-glass-pill:active:not(:disabled) {
 .ep-glass-liquid-pill {
   isolation: isolate;
   transform: translateZ(0);
-  background-color: rgba(14, 14, 22, 0.28);
+  background-color: rgba(12, 12, 20, 0.76);
   background-clip: padding-box;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  -webkit-backdrop-filter: blur(18px) saturate(135%) brightness(1.04);
-  backdrop-filter: blur(18px) saturate(135%) brightness(1.04);
+  -webkit-backdrop-filter: blur(18px) saturate(145%) brightness(0.94);
+  backdrop-filter: blur(18px) saturate(145%) brightness(0.94);
   box-shadow:
     inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.28),
     inset 0 -1px 0.5px 0 rgba(255, 255, 255, 0.08),
@@ -1060,7 +1060,7 @@ button.ep-glass-pill:active:not(:disabled) {
 }
 
 .ep-glass-liquid-pill:hover:not(:disabled) {
-  background-color: rgba(24, 22, 36, 0.42);
+  background-color: rgba(22, 20, 34, 0.84);
   border-color: rgba(255, 255, 255, 0.36);
   box-shadow:
     inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.36),
@@ -3309,13 +3309,13 @@ button:hover > .ep-avatar-more-orb {
   transform: translateZ(0);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.11) 0%,
-    rgba(255, 255, 255, 0.03) 34%,
-    rgba(10, 12, 20, 0.54) 100%
+    rgba(18, 18, 28, 0.72) 0%,
+    rgba(12, 12, 20, 0.78) 42%,
+    rgba(8, 9, 16, 0.86) 100%
   );
   border: none;
-  -webkit-backdrop-filter: blur(24px) saturate(165%) brightness(1.06);
-  backdrop-filter: blur(24px) saturate(165%) brightness(1.06);
+  -webkit-backdrop-filter: blur(24px) saturate(160%) brightness(0.92);
+  backdrop-filter: blur(24px) saturate(160%) brightness(0.92);
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.36),
     inset 0 -1px 0 0 rgba(255, 255, 255, 0.08),
@@ -3323,22 +3323,22 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .ep-glass-rating-tray {
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(10, 10, 18, 0.48);
   border: none;
   box-shadow:
-    inset 0 1px 1px 0 rgba(0, 0, 0, 0.28),
-    inset 0 -0.5px 0 0 rgba(255, 255, 255, 0.14);
+    inset 0 1px 1px 0 rgba(0, 0, 0, 0.36),
+    inset 0 -0.5px 0 0 rgba(255, 255, 255, 0.16);
 }
 
 .ep-glass-rating-voter {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.12) 0%,
-    rgba(12, 14, 22, 0.48) 100%
+    rgba(16, 17, 26, 0.72) 0%,
+    rgba(10, 11, 18, 0.84) 100%
   );
   border: none;
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%) brightness(0.94);
+  backdrop-filter: blur(18px) saturate(155%) brightness(0.94);
   box-shadow:
     inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
     0 8px 20px -6px rgba(0, 0, 0, 0.55);
@@ -4883,6 +4883,20 @@ button:hover > .ep-avatar-more-orb {
   .ep-presence-count-pop,
   .ep-live-wave-in,
   .ep-live-wave-outer,
+  .ep-pin-pop,
+  .anim-studio-pop,
+  .ep-profile-card-in,
+  .ep-profile-card-out,
+  .ep-hover-tip-in,
+  .ep-hover-tip-out,
+  .ep-stage-in,
+  .ep-stage-out,
+  .ep-lobby-dock-in,
+  .ep-lobby-dock-out,
+  .ep-idle-hero-in,
+  .ep-idle-hero-out,
+  .ep-pane-in,
+  .ep-pane-out,
   .animate-ping,
   .animate-pulse,
   .animate-spin {
@@ -4898,6 +4912,19 @@ button:hover > .ep-avatar-more-orb {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
   transition-timing-function: var(--ease-calm) !important;
+}
+
+:root[data-low-power="true"] .ep-ambient-orb-purple,
+:root[data-low-power="true"] .ep-ambient-orb-silver {
+  filter: none !important;
+  opacity: 0.35;
+}
+
+:root[data-low-power="true"] .ep-live-beacon::after,
+:root[data-low-power="true"] .ep-live-wave-outer,
+:root[data-low-power="true"] .animate-ping,
+:root[data-low-power="true"] .animate-pulse {
+  animation: none !important;
 }
 
 html[data-app-hidden="true"] *,
@@ -5217,7 +5244,17 @@ html.ep-video-active[data-webgl-glass="active"] .ep-glass-peek-bubble[data-glass
   backdrop-filter: none;
 }
 
-html.ep-video-active[data-webgl-glass="active"] .ep-glass-liquid-pill[data-glass-region="true"],
+html.ep-video-active[data-webgl-glass="active"] .ep-glass-liquid-pill[data-glass-region="true"] {
+  background-color: rgba(12, 12, 20, 0.56);
+  background-image: none;
+  border-color: transparent;
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.14),
+    0 14px 36px -12px rgba(0, 0, 0, 0.68);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-rating-bar[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-reaction-dock[data-glass-region="true"],
 html.ep-video-active[data-webgl-glass="active"] .ep-glass-seek-bubble[data-glass-region="true"],

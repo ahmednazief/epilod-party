@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use audiopus::coder::{Decoder as OpusDecoder, Encoder as OpusEncoder};
+use audiopus::coder::{Decoder as OpusDecoder, Encoder as OpusEncoder, GenericCtl};
 use audiopus::packet::Packet as OpusPacket;
 use audiopus::{Application, Bitrate, Channels, MutSignals, SampleRate, Signal};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -250,6 +250,9 @@ pub struct VoiceDiagnosticsDto {
     pub gate_transitions: u64,
     pub rx_jitter_underruns: u64,
     pub rx_rate_limited_drops: u64,
+    pub rx_avg_tick_us: u64,
+    pub rx_max_tick_us: u64,
+    pub rx_deadline_misses: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -763,8 +766,17 @@ struct SharedVoiceRuntime {
     input_device_dirty: AtomicBool,
     output_device_dirty: AtomicBool,
     loopback_device_dirty: AtomicBool,
-    hotplug_watcher_started: AtomicBool,
-    hotplug_stop: AtomicBool,
+    hotplug_watcher: Mutex<Option<HotplugWatcherHandle>>,
+    hotplug_active_gen: AtomicU64,
+    hotplug_next_gen: AtomicU64,
+    hotplug_live_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    hotplug_test_exit_gate: Mutex<
+        Option<(
+            std::sync::mpsc::SyncSender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     stop_flag: AtomicBool,
     epoch: AtomicU8,
     bitrate_kbps: AtomicU32,
@@ -782,6 +794,7 @@ struct SharedVoiceRuntime {
     capture_backend: RwLock<String>,
     active_input_name: RwLock<Option<String>>,
     active_output_name: RwLock<Option<String>>,
+    latest_render_comm_device: RwLock<Option<String>>,
     stream_error: RwLock<Option<String>>,
     last_in_cb_ms: AtomicU64,
     last_out_cb_ms: AtomicU64,
@@ -799,6 +812,10 @@ struct SharedVoiceRuntime {
     dsp_overrun_frames: AtomicU64,
     gate_transitions: AtomicU64,
     rx_jitter_underruns: AtomicU64,
+    rx_tick_count: AtomicU64,
+    rx_total_tick_us: AtomicU64,
+    rx_max_tick_us: AtomicU64,
+    rx_deadline_misses: AtomicU64,
     diag_capture_active: AtomicBool,
     #[allow(clippy::type_complexity)]
     diag_capture_tx: Mutex<
@@ -826,6 +843,10 @@ impl SharedVoiceRuntime {
         self.dsp_overrun_frames.store(0, Ordering::Relaxed);
         self.gate_transitions.store(0, Ordering::Relaxed);
         self.rx_jitter_underruns.store(0, Ordering::Relaxed);
+        self.rx_tick_count.store(0, Ordering::Relaxed);
+        self.rx_total_tick_us.store(0, Ordering::Relaxed);
+        self.rx_max_tick_us.store(0, Ordering::Relaxed);
+        self.rx_deadline_misses.store(0, Ordering::Relaxed);
     }
 
     fn mark_config_device_changes(&self, input_changed: bool, output_changed: bool) {
@@ -945,6 +966,13 @@ struct WorkerHandles {
     ptt_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+struct HotplugWatcherHandle {
+    gen: u64,
+    stop: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
 impl VoiceController {
     pub fn new(mpv: Arc<MpvController>) -> Self {
         let duck = Arc::new(DuckController::new(Arc::clone(&mpv)));
@@ -969,8 +997,12 @@ impl VoiceController {
             input_device_dirty: AtomicBool::new(false),
             output_device_dirty: AtomicBool::new(false),
             loopback_device_dirty: AtomicBool::new(false),
-            hotplug_watcher_started: AtomicBool::new(false),
-            hotplug_stop: AtomicBool::new(false),
+            hotplug_watcher: Mutex::new(None),
+            hotplug_active_gen: AtomicU64::new(0),
+            hotplug_next_gen: AtomicU64::new(0),
+            hotplug_live_count: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            hotplug_test_exit_gate: Mutex::new(None),
             stop_flag: AtomicBool::new(false),
             epoch: AtomicU8::new(1),
             bitrate_kbps: AtomicU32::new(48),
@@ -988,6 +1020,7 @@ impl VoiceController {
             capture_backend: RwLock::new("none".to_string()),
             active_input_name: RwLock::new(None),
             active_output_name: RwLock::new(None),
+            latest_render_comm_device: RwLock::new(None),
             stream_error: RwLock::new(None),
             last_in_cb_ms: AtomicU64::new(0),
             last_out_cb_ms: AtomicU64::new(0),
@@ -1005,6 +1038,10 @@ impl VoiceController {
             dsp_overrun_frames: AtomicU64::new(0),
             gate_transitions: AtomicU64::new(0),
             rx_jitter_underruns: AtomicU64::new(0),
+            rx_tick_count: AtomicU64::new(0),
+            rx_total_tick_us: AtomicU64::new(0),
+            rx_max_tick_us: AtomicU64::new(0),
+            rx_deadline_misses: AtomicU64::new(0),
             diag_capture_active: AtomicBool::new(false),
             diag_capture_tx: Mutex::new(None),
             diag_capture_worker: Mutex::new(None),
@@ -1082,29 +1119,97 @@ impl VoiceController {
     }
 
     fn ensure_hotplug_watcher(&self) {
-        if self
+        let mut guard = self
             .shared
-            .hotplug_watcher_started
-            .swap(true, Ordering::AcqRel)
-        {
-            return;
+            .hotplug_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref existing) = *guard {
+            if !existing.stop.load(Ordering::Acquire)
+                && self.shared.hotplug_active_gen.load(Ordering::Acquire) == existing.gen
+            {
+                return;
+            }
         }
+        if let Some(prev) = guard.take() {
+            prev.stop.store(true, Ordering::Release);
+            let (lock, cv) = &*prev.wake;
+            if let Ok(mut woken) = lock.lock() {
+                *woken = true;
+                cv.notify_all();
+            }
+        }
+        let my_gen = self
+            .shared
+            .hotplug_next_gen
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+            .max(1);
+        let my_stop = Arc::new(AtomicBool::new(false));
+        let my_wake = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        self.shared
+            .hotplug_active_gen
+            .store(my_gen, Ordering::Release);
+
         let shared = Arc::clone(&self.shared);
-        let _ = std::thread::Builder::new()
+        let thread_stop = Arc::clone(&my_stop);
+        let thread_wake = Arc::clone(&my_wake);
+        self.shared
+            .hotplug_live_count
+            .fetch_add(1, Ordering::AcqRel);
+        let join = std::thread::Builder::new()
             .name("epilod-voice-hotplug".to_string())
             .spawn(move || {
-                let dirty = Arc::new(AtomicBool::new(false));
-                let Some(_reg) = register_wasapi_flag_notifier(Arc::clone(&dirty)) else {
-                    shared
-                        .hotplug_watcher_started
-                        .store(false, Ordering::Release);
-                    return;
+                struct HotplugExitGuard {
+                    shared: Arc<SharedVoiceRuntime>,
+                    gen: u64,
+                }
+                impl Drop for HotplugExitGuard {
+                    fn drop(&mut self) {
+                        self.shared
+                            .hotplug_live_count
+                            .fetch_sub(1, Ordering::AcqRel);
+                        let _ = self.shared.hotplug_active_gen.compare_exchange(
+                            self.gen,
+                            0,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    }
+                }
+                let _exit_guard = HotplugExitGuard {
+                    shared: Arc::clone(&shared),
+                    gen: my_gen,
                 };
-                while !shared.hotplug_stop.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(350));
-                    if shared.hotplug_stop.load(Ordering::Acquire) {
+                let dirty = Arc::new(AtomicBool::new(false));
+                let _reg = register_wasapi_flag_notifier(Arc::clone(&dirty));
+                let mut poll_tick: u32 = 0;
+                while !thread_stop.load(Ordering::Acquire)
+                    && shared.hotplug_active_gen.load(Ordering::Acquire) == my_gen
+                {
+                    if poll_tick.is_multiple_of(4) {
+                        let (comm, _, _) = query_wasapi_metadata(Direction::Render);
+                        if !thread_stop.load(Ordering::Acquire)
+                            && shared.hotplug_active_gen.load(Ordering::Acquire) == my_gen
+                        {
+                            *shared
+                                .latest_render_comm_device
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner()) = comm;
+                        }
+                    }
+                    let (lock, cv) = &*thread_wake;
+                    if let Ok(g) = lock.lock() {
+                        let _ = cv.wait_timeout_while(g, Duration::from_millis(350), |woken| {
+                            !*woken && !thread_stop.load(Ordering::Acquire)
+                        });
+                    }
+                    if thread_stop.load(Ordering::Acquire)
+                        || shared.hotplug_active_gen.load(Ordering::Acquire) != my_gen
+                    {
                         break;
                     }
+                    poll_tick = poll_tick.wrapping_add(1);
                     if dirty.swap(false, Ordering::AcqRel) {
                         shared.mark_config_device_changes(true, true);
                         if let Some(ref app) =
@@ -1114,10 +1219,61 @@ impl VoiceController {
                         }
                     }
                 }
-                shared
-                    .hotplug_watcher_started
-                    .store(false, Ordering::Release);
-            });
+                #[cfg(test)]
+                if let Some((entered_tx, release_rx)) = shared
+                    .hotplug_test_exit_gate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }
+            })
+            .ok();
+        if join.is_none() {
+            self.shared
+                .hotplug_live_count
+                .fetch_sub(1, Ordering::AcqRel);
+            let _ = self.shared.hotplug_active_gen.compare_exchange(
+                my_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return;
+        }
+        *guard = Some(HotplugWatcherHandle {
+            gen: my_gen,
+            stop: my_stop,
+            wake: my_wake,
+            join,
+        });
+    }
+
+    fn stop_hotplug_watcher_async(&self) -> Option<std::thread::JoinHandle<()>> {
+        let prev = self
+            .shared
+            .hotplug_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut h) = prev {
+            h.stop.store(true, Ordering::Release);
+            let _ = self.shared.hotplug_active_gen.compare_exchange(
+                h.gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            let (lock, cv) = &*h.wake;
+            if let Ok(mut woken) = lock.lock() {
+                *woken = true;
+                cv.notify_all();
+            }
+            return h.join.take();
+        }
+        None
     }
 
     pub fn set_config(&self, app: AppHandle, cfg: VoiceConfigDto) {
@@ -1333,6 +1489,8 @@ impl VoiceController {
             };
         let dsp_frames = self.shared.dsp_frame_count.load(Ordering::Relaxed);
         let dsp_total_us = self.shared.dsp_total_frame_us.load(Ordering::Relaxed);
+        let rx_ticks = self.shared.rx_tick_count.load(Ordering::Relaxed);
+        let rx_total_us = self.shared.rx_total_tick_us.load(Ordering::Relaxed);
         VoiceDiagnosticsDto {
             voice_enabled: cfg.voice_enabled,
             in_voice: self.shared.in_voice.load(Ordering::Relaxed),
@@ -1400,6 +1558,9 @@ impl VoiceController {
             rx_rate_limited_drops: tr_opt
                 .as_ref()
                 .map_or(0, |tr| tr.rx_rate_limited_drops.load(Ordering::Relaxed)),
+            rx_avg_tick_us: rx_total_us / rx_ticks.max(1),
+            rx_max_tick_us: self.shared.rx_max_tick_us.load(Ordering::Relaxed),
+            rx_deadline_misses: self.shared.rx_deadline_misses.load(Ordering::Relaxed),
         }
     }
 
@@ -1603,7 +1764,7 @@ impl VoiceController {
     }
 
     pub fn shutdown(&self) {
-        self.shared.hotplug_stop.store(true, Ordering::Release);
+        let hotplug_join = self.stop_hotplug_watcher_async();
         self.shared.in_voice.store(false, Ordering::Release);
         self.shared.mic_monitor.store(false, Ordering::Release);
         self.shared
@@ -1633,6 +1794,9 @@ impl VoiceController {
         self.detach_p2p();
         self.shared.duck.restore_full();
         self.stop_workers();
+        if let Some(j) = hotplug_join {
+            let _ = j.join();
+        }
     }
 
     fn sync_transport_flags(&self) {
@@ -1670,6 +1834,7 @@ impl VoiceController {
             return;
         }
         self.shared.stop_flag.store(false, Ordering::Release);
+        self.ensure_hotplug_watcher();
 
         let (lb_tx, lb_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(32);
         *self
@@ -1731,7 +1896,7 @@ impl VoiceController {
 
 impl Drop for VoiceController {
     fn drop(&mut self) {
-        self.shared.hotplug_stop.store(true, Ordering::Release);
+        let _ = self.stop_hotplug_watcher_async();
     }
 }
 
@@ -2020,7 +2185,7 @@ fn setup_and_run_wasapi_comm_capture(
             err_worker.store(true, Ordering::Release);
             break;
         }
-        let _ = h_event.wait_for_event(100);
+        let _ = h_event.wait_for_event(20);
     }
     let _ = audio_client.stop_stream();
 }
@@ -3390,9 +3555,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             if is_open != was_gate_open {
                 shared.gate_transitions.fetch_add(1, Ordering::Relaxed);
             }
-            let level_due = !eff_muted
-                || shared.mic_monitor.load(Ordering::Relaxed)
-                || calibrator.is_some();
+            let level_due =
+                !eff_muted || shared.mic_monitor.load(Ordering::Relaxed) || calibrator.is_some();
             if is_open != was_gate_open
                 || is_local_speaking != was_local_speaking
                 || (level_due && last_level_emit.elapsed() >= Duration::from_millis(50))
@@ -3666,9 +3830,78 @@ struct PeerDecoderState {
     echo_sup: RxEchoSuppressor,
     rx_cleaner: VoiceDenoiser,
     rx_floor: RxMinFloorTracker,
+    aura_rx_active: bool,
+    aura_rx_requested: bool,
+    rx_upgrade_fade_rem: usize,
     last_audio_at: Option<Instant>,
     last_speaking_at: Option<Instant>,
     is_speaking: bool,
+}
+
+enum RxDenoiserInitResult {
+    Ready {
+        transport_ptr: usize,
+        origin_key: String,
+        denoiser: Box<VoiceDenoiser>,
+    },
+    FailedPermanent,
+}
+
+fn spawn_rx_denoiser_init_worker() -> (
+    std::sync::mpsc::SyncSender<(usize, String)>,
+    std::sync::mpsc::Receiver<RxDenoiserInitResult>,
+) {
+    let (req_tx, req_rx) = std::sync::mpsc::sync_channel::<(usize, String)>(16);
+    let (res_tx, res_rx) = std::sync::mpsc::channel::<RxDenoiserInitResult>();
+    let _ = std::thread::Builder::new()
+        .name("epilod-rx-denoiser-init".to_string())
+        .spawn(move || {
+            while let Ok((transport_ptr, origin_key)) = req_rx.recv() {
+                let denoiser = VoiceDenoiser::new_aura_rx();
+                if !denoiser.has_neural_engine() {
+                    let _ = res_tx.send(RxDenoiserInitResult::FailedPermanent);
+                    break;
+                }
+                if res_tx
+                    .send(RxDenoiserInitResult::Ready {
+                        transport_ptr,
+                        origin_key,
+                        denoiser: Box::new(denoiser),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    (req_tx, res_rx)
+}
+
+fn poll_cached_render_comm_change(
+    cache: &RwLock<Option<String>>,
+    last_comm_out: &mut Option<String>,
+) -> (Option<String>, bool) {
+    let Ok(guard) = cache.try_read() else {
+        return (None, false);
+    };
+    let comm = guard.clone();
+    let changed = last_comm_out.is_some() && comm != *last_comm_out;
+    *last_comm_out = comm.clone();
+    (comm, changed)
+}
+
+fn round_robin_peer_keys(
+    out: &mut Vec<String>,
+    peers: &HashMap<String, PeerDecoderState>,
+    cursor: usize,
+) {
+    out.clear();
+    out.extend(peers.keys().cloned());
+    out.sort();
+    if out.len() > 1 {
+        let rot = cursor % out.len();
+        out.rotate_left(rot);
+    }
 }
 
 fn run_mix_rx_thread(
@@ -3685,6 +3918,8 @@ fn run_mix_rx_thread(
     let mut active_out: Option<(cpal::Stream, ringbuf::HeapProd<f32>, u32)> = None;
     let mut out_resampler: Option<VoiceResamplerState> = None;
     let mut peers: HashMap<String, PeerDecoderState> = HashMap::new();
+    let (rx_init_tx, rx_init_rx) = spawn_rx_denoiser_init_worker();
+    let mut aura_rx_init_failed = false;
     let mut test_delay_queue: VecDeque<Vec<f32>> = VecDeque::with_capacity(24);
     let mut stereo_48k = vec![0.0f32; VOICE_FRAME_20MS * 2];
     let mut decoded_buf = vec![0.0f32; VOICE_FRAME_20MS];
@@ -3698,6 +3933,11 @@ fn run_mix_rx_thread(
     let mut last_comm_out: Option<String> = None;
     let mut last_duck_tick = Instant::now();
     let mut last_rx_notify_seq: u64 = 0;
+    let mut rx_neural_budget: usize = 3;
+    let mut rx_clean_budget_streak: u32 = 0;
+    let mut neural_rr_cursor: usize = 0;
+    let mut own_env_buf: Vec<f32> = Vec::with_capacity(256);
+    let mut peer_keys_order: Vec<String> = Vec::with_capacity(16);
     let sleeper = HighResSleeper::new();
 
     let mut next_tick = Instant::now() + Duration::from_millis(20);
@@ -3713,7 +3953,10 @@ fn run_mix_rx_thread(
         if cfg.output_device == "default" && last_dev_check.elapsed() >= Duration::from_millis(1500)
         {
             last_dev_check = Instant::now();
-            let (comm, _, _) = query_wasapi_metadata(Direction::Render);
+            let (comm, changed) = poll_cached_render_comm_change(
+                &shared.latest_render_comm_device,
+                &mut last_comm_out,
+            );
             if let Some(ref c) = comm {
                 if is_hfp_profile_name(c)
                     && !shared.bluetooth_hfp_dropped.swap(true, Ordering::Relaxed)
@@ -3722,11 +3965,10 @@ fn run_mix_rx_thread(
                     shared.emit_status_snapshot();
                 }
             }
-            if last_comm_out.is_some() && comm != last_comm_out {
+            if changed {
                 err_flag.store(true, Ordering::Release);
                 shared.loopback_device_dirty.store(true, Ordering::Release);
             }
-            last_comm_out = comm;
         }
 
         let latest_out_cb = shared.last_out_cb_ms.load(Ordering::Relaxed);
@@ -3802,6 +4044,28 @@ fn run_mix_rx_thread(
             }
         }
 
+        // Apply any completed background ONNX RX denoiser upgrades without blocking the audio thread.
+        while let Ok(init_res) = rx_init_rx.try_recv() {
+            match init_res {
+                RxDenoiserInitResult::FailedPermanent => {
+                    aura_rx_init_failed = true;
+                }
+                RxDenoiserInitResult::Ready {
+                    transport_ptr,
+                    origin_key,
+                    denoiser,
+                } => {
+                    if transport_ptr == last_transport_ptr {
+                        if let Some(state) = peers.get_mut(&origin_key) {
+                            state.rx_cleaner = *denoiser;
+                            state.aura_rx_active = true;
+                            state.rx_upgrade_fade_rem = 64;
+                        }
+                    }
+                }
+            }
+        }
+
         // Drain incoming network packets from the active P2P transport without consuming ownership
         let transport_opt = shared
             .transport
@@ -3833,6 +4097,16 @@ fn run_mix_rx_thread(
                                 1
                             },
                         );
+                        // Start every new peer on lightweight DSP immediately so the audio mix
+                        // thread never blocks on ONNX initialization; upgrade up to 4 peers async.
+                        let aura_slots_used = peers
+                            .values()
+                            .filter(|p| p.aura_rx_active || p.aura_rx_requested)
+                            .count();
+                        let want_aura_upgrade = !aura_rx_init_failed
+                            && aura_slots_used < 4
+                            && rx_init_tx.try_send((ptr, pkt.origin_key.clone())).is_ok();
+                        let rx_cleaner = VoiceDenoiser::new_lightweight_rx();
                         peers.insert(
                             pkt.origin_key.clone(),
                             PeerDecoderState {
@@ -3841,8 +4115,11 @@ fn run_mix_rx_thread(
                                 decoder,
                                 leveler: PeerRxLeveler::new(),
                                 echo_sup: RxEchoSuppressor::new(),
-                                rx_cleaner: VoiceDenoiser::new_aura_rx(),
+                                rx_cleaner,
                                 rx_floor: RxMinFloorTracker::new(),
+                                aura_rx_active: false,
+                                aura_rx_requested: want_aura_upgrade,
+                                rx_upgrade_fade_rem: 0,
                                 last_audio_at: None,
                                 last_speaking_at: None,
                                 is_speaking: false,
@@ -3850,7 +4127,7 @@ fn run_mix_rx_thread(
                         );
                     }
                     if let Some(entry) = peers.get_mut(&pkt.origin_key) {
-                        entry.jitter.push(
+                        if entry.jitter.push_returning_epoch_changed(
                             JitterPacket {
                                 seq: pkt.seq,
                                 epoch: pkt.epoch,
@@ -3859,7 +4136,16 @@ fn run_mix_rx_thread(
                                 opus: pkt.opus,
                             },
                             pkt.arrival_ms,
-                        );
+                        ) {
+                            let _ = entry.decoder.reset_state();
+                            entry.leveler = PeerRxLeveler::new();
+                            entry.echo_sup = RxEchoSuppressor::new();
+                            entry.rx_cleaner.reset();
+                            entry.rx_floor.reset();
+                            entry.last_audio_at = None;
+                            entry.last_speaking_at = None;
+                            entry.is_speaking = false;
+                        }
                     }
                 });
             } else {
@@ -3922,9 +4208,23 @@ fn run_mix_rx_thread(
             }
         }
 
+        let t_rx0 = Instant::now();
+        let mut neural_used_this_tick: usize = 0;
         let is_aura = cfg.engine_mode == VoiceEngineModeWire::Aura;
         let total_peers = peers.len().max(1);
-        for (idx, (key, state)) in peers.iter_mut().enumerate() {
+        own_env_buf.clear();
+        if !peers.is_empty() && !deafened {
+            let env_guard = shared.own_tx_env.lock().unwrap_or_else(|e| e.into_inner());
+            own_env_buf.extend(env_guard.iter().copied());
+        }
+        round_robin_peer_keys(&mut peer_keys_order, &peers, neural_rr_cursor);
+        if !peer_keys_order.is_empty() {
+            neural_rr_cursor = neural_rr_cursor.wrapping_add(1);
+        }
+        for (idx, key) in peer_keys_order.iter().enumerate() {
+            let Some(state) = peers.get_mut(key) else {
+                continue;
+            };
             state
                 .jitter
                 .set_min_target_frames(if is_aura { 2 } else { 1 });
@@ -3958,14 +4258,7 @@ fn run_mix_rx_thread(
 
             if has_audio && !peer_muted && !deafened {
                 // Remove our own voice coming back from this peer's speakers (works regardless of their app version).
-                let own_env: Vec<f32> = shared
-                    .own_tx_env
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .copied()
-                    .collect();
-                state.echo_sup.process_20ms(&own_env, &mut decoded_buf);
+                state.echo_sup.process_20ms(&own_env_buf, &mut decoded_buf);
                 if is_aura && cfg.noise_mode != NoiseModeWire::Off {
                     let gap_discontinuity = !is_plc_only
                         && state
@@ -3977,6 +4270,9 @@ fn run_mix_rx_thread(
                     let rx_ns_mode = cfg.noise_mode.into_core();
                     let mut f_in = [0.0f32; VOICE_FRAME_10MS];
                     let mut f_out = [0.0f32; VOICE_FRAME_10MS];
+                    let allow_neural_peer = neural_used_this_tick < rx_neural_budget
+                        && t_rx0.elapsed().as_micros() < 9_000;
+                    let mut peer_used_neural = false;
 
                     for half in 0..2 {
                         let range = (half * VOICE_FRAME_10MS)..((half + 1) * VOICE_FRAME_10MS);
@@ -3987,13 +4283,31 @@ fn run_mix_rx_thread(
                                 state.rx_cleaner.flush_discontinuity();
                             }
                             state.rx_floor.was_active = true;
-                            let _ = state.rx_cleaner.process_10ms(rx_ns_mode, &f_in, &mut f_out);
+                            if allow_neural_peer {
+                                peer_used_neural = true;
+                            }
+                            let _ = state.rx_cleaner.process_10ms_with_budget(
+                                rx_ns_mode,
+                                &f_in,
+                                &mut f_out,
+                                allow_neural_peer,
+                            );
                             for (dst, &clean) in decoded_buf[range].iter_mut().zip(f_out.iter()) {
-                                *dst = *dst * (1.0 - wet) + clean * wet;
+                                let target = *dst * (1.0 - wet) + clean * wet;
+                                if state.rx_upgrade_fade_rem > 0 {
+                                    let alpha = (65 - state.rx_upgrade_fade_rem) as f32 / 64.0;
+                                    *dst = *dst * (1.0 - alpha) + target * alpha;
+                                    state.rx_upgrade_fade_rem -= 1;
+                                } else {
+                                    *dst = target;
+                                }
                             }
                         } else {
                             state.rx_floor.was_active = false;
                         }
+                    }
+                    if peer_used_neural {
+                        neural_used_this_tick += 1;
                     }
                 } else if !is_plc_only {
                     state.last_audio_at = Some(Instant::now());
@@ -4041,6 +4355,27 @@ fn run_mix_rx_thread(
         }
 
         if peer_cnt > 0 {
+            let rx_tick_us = t_rx0.elapsed().as_micros() as u64;
+            shared.rx_tick_count.fetch_add(1, Ordering::Relaxed);
+            shared
+                .rx_total_tick_us
+                .fetch_add(rx_tick_us, Ordering::Relaxed);
+            shared
+                .rx_max_tick_us
+                .fetch_max(rx_tick_us, Ordering::Relaxed);
+            if rx_tick_us > 18_000 {
+                shared.rx_deadline_misses.fetch_add(1, Ordering::Relaxed);
+            }
+            if rx_tick_us > 12_000 {
+                rx_neural_budget = rx_neural_budget.saturating_sub(1);
+                rx_clean_budget_streak = 0;
+            } else if rx_tick_us < 6_000 && rx_neural_budget < 3 {
+                rx_clean_budget_streak = rx_clean_budget_streak.saturating_add(1);
+                if rx_clean_budget_streak >= 100 {
+                    rx_clean_budget_streak = 0;
+                    rx_neural_budget += 1;
+                }
+            }
             let avg_loss = loss_sum / (peer_cnt as f32);
             shared
                 .avg_loss_x10
@@ -5194,5 +5529,188 @@ mod tests {
             final_wet >= 0.99,
             "Raw noisy peer should engage RX denoiser cleanly; got wet={final_wet}"
         );
+    }
+
+    #[test]
+    fn rx_denoiser_init_worker_completes_asynchronously() {
+        let (tx, rx) = spawn_rx_denoiser_init_worker();
+        assert!(tx.try_send((0x1234usize, "alice".to_string())).is_ok());
+        // try_recv immediately or wait up to 10s for background ONNX load
+        let res = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker must respond without hanging");
+        match res {
+            RxDenoiserInitResult::Ready {
+                transport_ptr,
+                origin_key,
+                denoiser,
+            } => {
+                assert_eq!(transport_ptr, 0x1234usize);
+                assert_eq!(origin_key, "alice");
+                assert!(denoiser.has_neural_engine());
+            }
+            RxDenoiserInitResult::FailedPermanent => {
+                // Acceptable in headless/minimal environments without ONNX models,
+                // and signals permanent failure so mix thread stops retrying.
+            }
+        }
+    }
+
+    #[test]
+    fn round_robin_peer_keys_fairness_across_eight_speakers_and_epoch_reset() {
+        let mut peers: HashMap<String, PeerDecoderState> = HashMap::new();
+        for i in 0..8 {
+            let key = format!("peer_{i}");
+            let mut jb = PeerJitterBuffer::new();
+            assert!(!jb.push_returning_epoch_changed(
+                JitterPacket {
+                    seq: 1,
+                    epoch: 1,
+                    ts_48k: 960,
+                    end_of_talk: false,
+                    opus: vec![0xAA; 8],
+                },
+                20
+            ));
+            peers.insert(
+                key.clone(),
+                PeerDecoderState {
+                    username: key,
+                    jitter: jb,
+                    decoder: OpusDecoder::new(SampleRate::Hz48000, Channels::Mono).unwrap(),
+                    leveler: PeerRxLeveler::new(),
+                    echo_sup: RxEchoSuppressor::new(),
+                    rx_cleaner: VoiceDenoiser::new_lightweight_rx(),
+                    rx_floor: RxMinFloorTracker::new(),
+                    aura_rx_active: false,
+                    aura_rx_requested: false,
+                    rx_upgrade_fade_rem: 0,
+                    last_audio_at: None,
+                    last_speaking_at: None,
+                    is_speaking: false,
+                },
+            );
+        }
+
+        // Verify round-robin rotation gives all 8 speakers equal turns in the top-3 neural budget
+        let mut neural_hits: HashMap<String, usize> = HashMap::new();
+        let mut order = Vec::new();
+        for tick in 0..8 {
+            round_robin_peer_keys(&mut order, &peers, tick);
+            assert_eq!(order.len(), 8);
+            for k in order.iter().take(3) {
+                *neural_hits.entry(k.clone()).or_insert(0) += 1;
+            }
+        }
+        for i in 0..8 {
+            assert_eq!(
+                neural_hits.get(&format!("peer_{i}")).copied().unwrap_or(0),
+                3,
+                "each of the 8 speakers must receive exactly 3/8 neural turns"
+            );
+        }
+
+        // Verify epoch transition on peer_0 resets peer_0 without affecting peer_1
+        let p0 = peers.get_mut("peer_0").unwrap();
+        let changed = p0.jitter.push_returning_epoch_changed(
+            JitterPacket {
+                seq: 1,
+                epoch: 2,
+                ts_48k: 960,
+                end_of_talk: false,
+                opus: vec![0xBB; 8],
+            },
+            40,
+        );
+        assert!(changed);
+        assert!(p0.decoder.reset_state().is_ok());
+        p0.leveler = PeerRxLeveler::new();
+        p0.echo_sup = RxEchoSuppressor::new();
+        p0.rx_cleaner.reset();
+        p0.rx_floor.reset();
+
+        assert_eq!(peers.get("peer_1").unwrap().jitter.loss_pct(), 0.0);
+    }
+
+    #[test]
+    fn hotplug_cache_try_read_contention_does_not_reopen_and_watcher_restarts() {
+        let cache = RwLock::new(Some("Headphones (Realtek)".to_string()));
+        let mut last_comm = Some("Headphones (Realtek)".to_string());
+
+        // Hold write lock to simulate hotplug thread updating cache concurrently
+        {
+            let _write_guard = cache.write().unwrap();
+            let (comm, changed) = poll_cached_render_comm_change(&cache, &mut last_comm);
+            assert!(comm.is_none());
+            assert!(
+                !changed,
+                "try_read contention must never trigger a spurious device change"
+            );
+            assert_eq!(last_comm.as_deref(), Some("Headphones (Realtek)"));
+        }
+
+        // Real device change after lock is released must be detected
+        *cache.write().unwrap() = Some("USB Audio DAC".to_string());
+        let (comm2, changed2) = poll_cached_render_comm_change(&cache, &mut last_comm);
+        assert_eq!(comm2.as_deref(), Some("USB Audio DAC"));
+        assert!(changed2);
+        assert_eq!(last_comm.as_deref(), Some("USB Audio DAC"));
+
+        // Watcher startup & restart lifecycle without bind_app_handle
+        let ctrl = VoiceController::new(Arc::new(MpvController::new()));
+        ctrl.ensure_hotplug_watcher();
+        std::thread::sleep(Duration::from_millis(60));
+        ctrl.shutdown();
+        ctrl.ensure_hotplug_watcher();
+        assert!(ctrl.shared.hotplug_active_gen.load(Ordering::Acquire) > 0);
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn hotplug_watcher_restart_race_is_deterministic_and_prevents_duplicates() {
+        let ctrl = VoiceController::new(Arc::new(MpvController::new()));
+
+        // 1. Start watcher A and arm deterministic exit gate
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        *ctrl.shared.hotplug_test_exit_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        ctrl.ensure_hotplug_watcher();
+        let gen_a = ctrl.shared.hotplug_active_gen.load(Ordering::Acquire);
+        assert!(gen_a > 0);
+
+        // 2. Request async shutdown of A; wait until A is mid-exit (before its Drop guard runs)
+        let join_a = ctrl.stop_hotplug_watcher_async().expect("join handle A");
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watcher A must reach exit gate promptly");
+
+        // 3. Request restart BEFORE A has finished exiting -> spawns watcher B
+        ctrl.ensure_hotplug_watcher();
+        let gen_b = ctrl.shared.hotplug_active_gen.load(Ordering::Acquire);
+        assert!(gen_b > gen_a);
+
+        // 4. Release A so A's Drop guard runs AFTER B is active
+        release_tx.send(()).unwrap();
+        join_a.join().unwrap();
+
+        // 5 & 6. Watcher B must remain active and A must not have cleared B's active_gen
+        assert_eq!(
+            ctrl.shared.hotplug_active_gen.load(Ordering::Acquire),
+            gen_b
+        );
+        assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 1);
+
+        // 7. Another shutdown terminates B
+        ctrl.shutdown();
+        assert_eq!(ctrl.shared.hotplug_active_gen.load(Ordering::Acquire), 0);
+        assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 0);
+
+        // 8. Repeated start/shutdown cycles never create duplicate watchers
+        for _ in 0..5 {
+            ctrl.ensure_hotplug_watcher();
+            assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 1);
+            ctrl.shutdown();
+            assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 0);
+        }
     }
 }

@@ -4,6 +4,7 @@ import { dpapiProtectSecret, dpapiUnprotectSecret } from "../lib/localLibrary";
 import {
   DEFAULT_AVATAR_ID,
   isValidAvatarId,
+  resolveValidAvatarId,
   type AvatarId,
 } from "../components/ui/ProfileAvatar";
 import {
@@ -26,6 +27,7 @@ import { useRatingStore } from "./useRatingStore";
 import {
   sanitizeRoomCodeInput,
   sanitizeUsername,
+  sanitizeUsernameDraft,
 } from "../lib/webviewHardening";
 import { useNotificationStore } from "./useNotificationStore";
 import { useIntroStore } from "./useIntroStore";
@@ -71,6 +73,12 @@ function writeStorage(key: string, value: string): void {
 function applyReducedMotionAttribute(enabled: boolean): void {
   if (typeof document !== "undefined") {
     document.documentElement.dataset.reducedMotion = enabled ? "true" : "false";
+  }
+}
+
+function applyLowPowerModeAttribute(enabled: boolean): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.lowPower = enabled ? "true" : "false";
   }
 }
 
@@ -197,6 +205,8 @@ interface AppState {
   pendingDeepLinkPasswordRoomId: string | null;
   setPendingDeepLinkPasswordRoomId: (roomId: string | null) => void;
   setUsername: (name: string) => void;
+  setUsernameDraft: (name: string) => void;
+  commitUsername: () => void;
   setAvatarId: (avatarId: AvatarId) => void;
   setPeerAvatar: (username: string, avatarId: string) => void;
   clearPeerAvatars: () => void;
@@ -270,7 +280,20 @@ interface AppState {
   setSelectedFile: (path: string | null, name: string | null) => void;
 }
 
-const initialUsername = sanitizeUsername(readStorage("ep.username", "")) || "Viewer";
+function readInitialUsername(): string {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem("ep.username");
+      if (raw === null) return "Viewer";
+      return sanitizeUsername(raw);
+    }
+  } catch {
+    // Ignore storage read restrictions
+  }
+  return "Viewer";
+}
+
+const initialUsername = readInitialUsername();
 const rawAvatarId = readStorage("ep.avatarId", DEFAULT_AVATAR_ID);
 const initialAvatarId: AvatarId = isValidAvatarId(rawAvatarId) ? rawAvatarId : DEFAULT_AVATAR_ID;
 const initialServer = DEFAULT_ENDPOINT;
@@ -421,6 +444,7 @@ const initialThumbCacheCapMb = (() => {
 const initialOutroRatingEnabled = readStorage("ep.outroRatingEnabled", "true") !== "false";
 
 applyReducedMotionAttribute(initialReducedMotion);
+applyLowPowerModeAttribute(initialLowPowerMode);
 applyPlayBarOpacityVariables(initialPlayBarOpacity);
 
 export const useAppStore = create<AppState>((set) => ({
@@ -493,9 +517,24 @@ export const useAppStore = create<AppState>((set) => ({
     set({ username: clean });
   },
 
+  setUsernameDraft: (name) => {
+    const draft = sanitizeUsernameDraft(name);
+    writeStorage("ep.username", sanitizeUsername(draft));
+    set({ username: draft });
+  },
+
+  commitUsername: () => {
+    set((s) => {
+      const clean = sanitizeUsername(s.username);
+      writeStorage("ep.username", clean);
+      return clean === s.username ? s : { username: clean };
+    });
+  },
+
   setAvatarId: (avatarId) => {
-    writeStorage("ep.avatarId", avatarId);
-    set({ avatarId });
+    const valid = resolveValidAvatarId(avatarId);
+    writeStorage("ep.avatarId", valid);
+    set({ avatarId: valid });
   },
 
   setPeerAvatar: (username, rawAvatarId) => {
@@ -640,6 +679,7 @@ export const useAppStore = create<AppState>((set) => ({
 
   setLowPowerMode: (lowPowerMode) => {
     writeStorage("ep.lowPowerMode", lowPowerMode ? "true" : "false");
+    applyLowPowerModeAttribute(lowPowerMode);
     set({ lowPowerMode });
   },
 
@@ -865,10 +905,12 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => {
       const lit = literalRoom ?? s.literalRoom;
       const cleaned = sanitizeRoomCodeInput(code, lit);
+      const switchingRooms = s.screen === "room" && s.roomCode !== cleaned;
       return {
         screen: "room",
         roomCode: cleaned,
         literalRoom: lit,
+        serverPassword: switchingRooms || creatingRoom ? "" : s.serverPassword,
         hostOnlyRoom: hostOnlyRoom ?? false,
         creatingRoom: Boolean(creatingRoom && !lit && cleaned),
         partySidebarOpen: s.partyDisplayMode === "sidebar",
@@ -900,6 +942,8 @@ export const useAppStore = create<AppState>((set) => ({
     usePollStore.getState().resetSession();
     set({
       roomCode: "",
+      literalRoom: false,
+      serverPassword: "",
       hostOnlyRoom: false,
       creatingRoom: false,
       peerAvatars: {},
@@ -936,6 +980,7 @@ export const useAppStore = create<AppState>((set) => ({
       screen: "home",
       roomCode: "",
       literalRoom: false,
+      serverPassword: "",
       hostOnlyRoom: false,
       creatingRoom: false,
       peerAvatars: {},
