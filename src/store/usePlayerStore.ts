@@ -72,38 +72,66 @@ let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let seekCueSeq = 1;
 let seekCueTimer: ReturnType<typeof setTimeout> | null = null;
 
-function readDialogueBoostStorage(): boolean {
+function readPlayerStorage(key: string): string | null {
   try {
     if (typeof localStorage !== "undefined") {
-      return localStorage.getItem("ep.dialogueBoost") === "true";
+      return localStorage.getItem(key);
     }
   } catch {
     // Ignore storage read restrictions
   }
-  return false;
+  return null;
 }
 
-function writeDialogueBoostStorage(enabled: boolean): void {
+function writePlayerStorage(key: string, value: string): void {
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem("ep.dialogueBoost", enabled ? "true" : "false");
+      localStorage.setItem(key, value);
     }
   } catch {
     // Ignore storage write restrictions
   }
 }
 
+function readPlayerVolumeStorage(): number {
+  const raw = readPlayerStorage("ep.player.volume");
+  if (raw === null) return 100;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 100;
+  return Math.max(0, Math.min(130, Math.round(num)));
+}
+
+function readPlayerMutedStorage(): boolean {
+  return readPlayerStorage("ep.player.muted") === "true";
+}
+
+function readPlayerAspectStorage(): AspectMode {
+  const raw = readPlayerStorage("ep.player.aspectMode");
+  if (raw === "auto" || raw === "16:9" || raw === "4:3" || raw === "fill") {
+    return raw;
+  }
+  return "auto";
+}
+
+function readDialogueBoostStorage(): boolean {
+  return readPlayerStorage("ep.dialogueBoost") === "true";
+}
+
+function writeDialogueBoostStorage(enabled: boolean): void {
+  writePlayerStorage("ep.dialogueBoost", enabled ? "true" : "false");
+}
+
 export const usePlayerStore = create<PlayerState>((set) => ({
   paused: true,
   positionSecs: 0,
   durationSecs: 0,
-  volume: 100,
-  muted: false,
+  volume: readPlayerVolumeStorage(),
+  muted: readPlayerMutedStorage(),
   dialogueBoost: readDialogueBoostStorage(),
   audioDelaySecs: 0,
   speed: 1.0,
   looping: false,
-  aspectMode: "auto",
+  aspectMode: readPlayerAspectStorage(),
   loaded: false,
   engineSurfaceVisible: false,
   frozenFrame: null,
@@ -122,8 +150,15 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     })),
   setPositionSecs: (positionSecs) => set({ positionSecs }),
   setDurationSecs: (durationSecs) => set({ durationSecs }),
-  setVolume: (volume) => set({ volume: Math.max(0, Math.min(130, Math.round(volume))) }),
-  setMuted: (muted) => set({ muted }),
+  setVolume: (volume) => {
+    const clean = Math.max(0, Math.min(130, Math.round(volume)));
+    writePlayerStorage("ep.player.volume", String(clean));
+    set({ volume: clean });
+  },
+  setMuted: (muted) => {
+    writePlayerStorage("ep.player.muted", muted ? "true" : "false");
+    set({ muted });
+  },
   setDialogueBoost: (dialogueBoost) => {
     writeDialogueBoostStorage(dialogueBoost);
     set({ dialogueBoost });
@@ -132,7 +167,10 @@ export const usePlayerStore = create<PlayerState>((set) => ({
     set({ audioDelaySecs: Math.max(-10, Math.min(10, Math.round(audioDelaySecs * 1000) / 1000)) }),
   setSpeed: (speed) => set({ speed }),
   setLooping: (looping) => set({ looping }),
-  setAspectMode: (aspectMode) => set({ aspectMode }),
+  setAspectMode: (aspectMode) => {
+    writePlayerStorage("ep.player.aspectMode", aspectMode);
+    set({ aspectMode });
+  },
   setLoaded: (loaded) => set({ loaded }),
   setEngineSurfaceVisible: (engineSurfaceVisible) => set({ engineSurfaceVisible }),
   setFrozenFrame: (frozenFrame) => set({ frozenFrame }),
@@ -225,7 +263,6 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       audioDelaySecs: 0,
       speed: 1.0,
       looping: false,
-      aspectMode: "auto",
       loaded: false,
       engineSurfaceVisible: false,
       frozenFrame: null,
@@ -250,7 +287,6 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       audioDelaySecs: 0,
       speed: 1.0,
       looping: false,
-      aspectMode: "auto",
       loaded: false,
       engineSurfaceVisible: false,
       frozenFrame: null,

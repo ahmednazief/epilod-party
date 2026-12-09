@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { AppHeadphonesIcon, AppMicIcon, AppVoiceWaveIcon } from "./AppIcons";
-import { PresenceAvatar } from "./PresenceAvatar";
-import { resolvePeerAvatarId, type AvatarId } from "./ProfileAvatar";
+import { ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ProfileAvatar";
 
 interface StageSpeakerOverlayProps {
   enabled: boolean;
@@ -21,7 +20,7 @@ interface AnimatedSpeaker {
   exiting: boolean;
 }
 
-const HOLD_MS = 0;
+const HOLD_MS = 420;
 const EXIT_MS = 160;
 
 /**
@@ -53,7 +52,10 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
   }, []);
 
   useEffect(() => {
-    const activeList = enabled ? speakers.slice(0, 4) : [];
+    const selfKey = localUsername.trim().toLowerCase();
+    const activeList = enabled
+      ? speakers.filter((n) => n.trim().toLowerCase() !== selfKey).slice(0, 4)
+      : [];
     const activeKeys = new Set(activeList.map((n) => n.trim().toLowerCase()));
 
     // Cancel pending hold/exit timers for anyone who resumed speaking
@@ -85,12 +87,15 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       }
       return next.slice(0, 4);
     });
-  }, [enabled, speakers]);
+  }, [enabled, speakers, localUsername]);
 
   // Schedule trailing hold -> exit -> remove for speakers no longer active
   useEffect(() => {
+    const selfKey = localUsername.trim().toLowerCase();
     const activeKeys = new Set(
-      (enabled ? speakers.slice(0, 4) : []).map((n) => n.trim().toLowerCase()),
+      (enabled ? speakers.filter((n) => n.trim().toLowerCase() !== selfKey).slice(0, 4) : []).map(
+        (n) => n.trim().toLowerCase(),
+      ),
     );
     for (const entry of rendered) {
       if (
@@ -112,7 +117,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
         }, delay);
       }
     }
-  }, [rendered, enabled, speakers]);
+  }, [rendered, enabled, speakers, localUsername]);
 
   const showSelfChip =
     enabled && (!localCaptureHealthy || localDeafened || localMuted || localSpeaking);
@@ -127,7 +132,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       {showSelfChip && (
         <div
           data-glass-region="true"
-          className={`ep-glass-liquid-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-1.5 text-xs font-medium anim-pop-in ${
+          className={`ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium anim-pop-in ${
             !localCaptureHealthy
               ? "text-warn"
               : localDeafened || localMuted
@@ -135,34 +140,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
                 : "text-white"
           }`}
         >
-          <PresenceAvatar
-            avatarId={localAvatarId}
-            size={18}
-            speaking={localSpeaking && !localMuted && !localDeafened && localCaptureHealthy}
-            status={
-              !localCaptureHealthy
-                ? "alert"
-                : localDeafened || localMuted
-                  ? "muted"
-                  : "none"
-            }
-          />
-          {localDeafened ? (
-            <AppHeadphonesIcon deafened size={12} className="shrink-0 text-bad" />
-          ) : (
-            <AppMicIcon
-              muted={localMuted}
-              speaking={localSpeaking && !localMuted}
-              size={12}
-              className={`shrink-0 ${
-                !localCaptureHealthy
-                  ? "text-warn"
-                  : localMuted
-                    ? "text-bad"
-                    : "text-white/90"
-              }`}
-            />
-          )}
+          <ProfileAvatar avatarId={localAvatarId} size={22} className="shrink-0" />
           <span className="truncate max-w-[100px]">
             {!localCaptureHealthy
               ? "Mic Alert"
@@ -172,6 +150,15 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
                   ? "Muted"
                   : "You"}
           </span>
+          {!localCaptureHealthy ? (
+            <AppMicIcon muted={localMuted} speaking={false} size={12} className="shrink-0 text-warn" />
+          ) : localDeafened ? (
+            <AppHeadphonesIcon deafened size={12} className="shrink-0 text-bad" />
+          ) : localMuted ? (
+            <AppMicIcon muted size={12} className="shrink-0 text-bad" />
+          ) : (
+            <AppVoiceWaveIcon active speaking={localSpeaking} size={12} className="shrink-0" />
+          )}
         </div>
       )}
       {rendered.map((speaker) => (
@@ -180,15 +167,15 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
           data-glass-region="true"
           className={`${
             speaker.exiting ? "anim-pop-out" : "anim-pop-in"
-          } ep-glass-liquid-pill pl-1 pr-2.5 py-1 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
+          } ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
         >
-          <PresenceAvatar
+          <ProfileAvatar
             avatarId={resolvePeerAvatarId(speaker.name, localUsername, localAvatarId, peerAvatars)}
-            size={18}
-            speaking={!speaker.exiting}
+            size={22}
+            className="shrink-0"
           />
-          <AppVoiceWaveIcon active speaking={!speaker.exiting} size={12} className="shrink-0" />
           <span className="truncate max-w-[120px]">{speaker.name}</span>
+          <AppVoiceWaveIcon active speaking={!speaker.exiting} size={12} className="shrink-0" />
         </div>
       ))}
     </div>

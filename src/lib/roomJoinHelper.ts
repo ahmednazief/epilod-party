@@ -1,4 +1,9 @@
-import { consumePendingDeepLink, onDeepLinkInvite, type DeepLinkInvite } from "./inviteLinks";
+import {
+  consumePendingDeepLink,
+  onDeepLinkInvite,
+  parseFriendDeepLink,
+  type DeepLinkInvite,
+} from "./inviteLinks";
 import { dpapiUnprotectSecret, probePinnedRooms } from "./localLibrary";
 import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
@@ -14,6 +19,7 @@ import {
   formatServerDisplayName,
 } from "./syncStatusDisplay";
 import { useAppStore } from "../store/useAppStore";
+import { useFriendsStore } from "../store/useFriendsStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import {
@@ -111,6 +117,19 @@ async function applyDeepLinkInviteInternal(
   invite: DeepLinkInvite,
   options?: { requireConfirm?: boolean },
 ): Promise<void> {
+  const friendCode = parseFriendDeepLink(invite.uri || "");
+  if (friendCode) {
+    const friendsStore = useFriendsStore.getState();
+    friendsStore.openDrawer(null);
+    const res = await friendsStore.sendFriendRequest({ code: friendCode });
+    if (res.ok) {
+      useNotificationStore
+        .getState()
+        .push("info", `Friend request sent to ${friendCode}.`);
+    }
+    return;
+  }
+
   const app = useAppStore.getState();
   const targetEndpoint = invite.serverHost?.trim() || CLOUD_ENDPOINT;
   const targetId = buildRecentRoomId(invite.roomName, targetEndpoint, invite.literalRoom);

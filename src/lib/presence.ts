@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isDesktop, safeInvoke } from "./bridge";
 import { dpapiProtectSecret, dpapiUnprotectSecret } from "./localLibrary";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
+import type { WatchTogetherCardPayload } from "./watchTogether";
 
 export type PresenceConnectionState = "connecting" | "connected" | "offline";
 
@@ -62,9 +63,12 @@ export interface FriendPresenceRecord {
   watcherId: string;
   username: string;
   avatarId: string;
+  pubkey?: string;
   online: boolean;
   inRoom: boolean;
   mediaLabel: string;
+  availability?: "online" | "dnd" | "idle" | "offline";
+  customStatus?: string;
   lastSeenAt: number;
 }
 
@@ -72,6 +76,13 @@ export interface FriendRequestRecord {
   fromWatcherId: string;
   fromUsername: string;
   fromAvatarId: string;
+  sentAt: number;
+}
+
+export interface OutboundFriendRequestRecord {
+  targetWatcherId: string;
+  targetUsername: string;
+  targetAvatarId: string;
   sentAt: number;
 }
 
@@ -92,8 +103,9 @@ export interface IncomingDirectMessagePayload {
   fromAvatarId?: string;
   text: string;
   replyToId?: string | null;
-  kind?: "text" | "partyInvite";
+  kind?: "text" | "partyInvite" | "watchTogetherCard";
   invite?: DmPartyInviteTicket | null;
+  watchCard?: WatchTogetherCardPayload | null;
   sentAt: number;
 }
 
@@ -103,22 +115,83 @@ export interface BlockedUserRecord {
   blockedAt: number;
 }
 
+export interface OfflineMutationPayload {
+  seq: number;
+  type: "dmEdit" | "dmDelete" | "dmReaction" | "dmRead";
+  fromWatcherId: string;
+  msgId?: string;
+  text?: string;
+  emoji?: string;
+  added?: boolean;
+  sentAt: number;
+}
+
+export interface DirectMediaMeta {
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  spoiler?: boolean;
+  replyToId?: string | null;
+  waveform?: number[];
+}
+
+export interface OfflineMediaPayload {
+  mediaId: string;
+  fromWatcherId: string;
+  fromUsername: string;
+  fromAvatarId?: string;
+  kind: "image" | "voice";
+  mime: string;
+  dataB64: string;
+  meta?: DirectMediaMeta;
+  sentAt: number;
+}
+
 export interface PresenceReadyPayload {
   serverTimeMs: number;
   myHandle?: string;
   friends: FriendPresenceRecord[];
   requests: FriendRequestRecord[];
+  outboundRequests?: OutboundFriendRequestRecord[];
   blocked?: BlockedUserRecord[];
   inbox: IncomingDirectMessagePayload[];
+  mutations?: OfflineMutationPayload[];
+  offlineMedia?: OfflineMediaPayload[];
 }
 
 export type PresenceEventPayload =
   | ({ type: "friendPresence" } & FriendPresenceRecord)
   | ({ type: "friendRequest" } & FriendRequestRecord)
+  | { type: "friendRequestCancelled"; fromWatcherId: string }
+  | { type: "outboundRequestCancelled"; targetWatcherId: string }
   | { type: "friendAccepted"; friend: FriendPresenceRecord }
   | { type: "friendRemoved"; watcherId: string }
   | { type: "handleUpdated"; handle: string }
+  | { type: "keyChanged"; watcherId: string }
   | ({ type: "directMessage" } & IncomingDirectMessagePayload)
+  | {
+      type: "selfDirectMessageEcho";
+      targetId: string;
+      msgId: string;
+      text: string;
+      replyToId?: string | null;
+      kind?: "text" | "partyInvite" | "watchTogetherCard";
+      invite?: DmPartyInviteTicket | null;
+      watchCard?: WatchTogetherCardPayload | null;
+      delivery?: "delivered" | "queued";
+      sentAt: number;
+    }
+  | {
+      type: "selfDmMutationEcho";
+      mutationType: "dmEdit" | "dmDelete" | "dmReaction" | "dmRead";
+      targetId: string;
+      msgId?: string;
+      text?: string;
+      emoji?: string;
+      added?: boolean;
+      upToTs?: number;
+      sentAt: number;
+    }
   | { type: "dmTyping"; fromWatcherId: string; isTyping: boolean; sentAt: number }
   | { type: "dmRead"; fromWatcherId: string; upToTs: number; sentAt: number }
   | {
@@ -146,6 +219,18 @@ export type PresenceEventPayload =
       fromWatcherId: string;
       fromUsername?: string;
       fromAvatarId?: string;
+      sentAt: number;
+    }
+  | ({ type: "directMedia" } & OfflineMediaPayload)
+  | {
+      type: "selfDirectMediaEcho";
+      targetId: string;
+      mediaId: string;
+      kind: "image" | "voice";
+      mime: string;
+      dataB64: string;
+      meta?: DirectMediaMeta;
+      delivery?: "delivered" | "queued";
       sentAt: number;
     };
 
@@ -192,35 +277,8 @@ function randomHexBytes(byteCount: number): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const HANDLE_TAG_RE = /^\d{4}$/;
-
-/**
- * Normalizes a human-friendly Friend Tag (`Ahmed#4821` or `epilod://add/Ahmed#4821`)
- * into lowercase `name#1234` form, or returns null when invalid.
- */
-export function normalizeFriendHandle(raw: string): string | null {
-  if (typeof raw !== "string") return null;
-  let text = raw
-    .replace(
-      /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,
-      "",
-    )
-    .trim();
-  if (!text) return null;
-  const prefix = "epilod://add/";
-  const lowIdx = text.toLowerCase().indexOf(prefix);
-  if (lowIdx >= 0) {
-    text = text.slice(lowIdx + prefix.length).trim();
-  }
-  const hashIdx = text.lastIndexOf("#");
-  if (hashIdx <= 0) return null;
-  const name = text.slice(0, hashIdx).replace(/#/g, "").replace(/\s+/g, " ").trim();
-  const tag = text.slice(hashIdx + 1).trim();
-  if (!name || name.length > 24 || !HANDLE_TAG_RE.test(tag)) {
-    return null;
-  }
-  return `${name.toLowerCase()}#${tag}`;
-}
+export { normalizeFriendHandle } from "./webviewHardening";
+import type { NotificationPreferences } from "./notificationPrefs";
 
 export function encodeFriendCode(watcherId: string, friendTag: string): string {
   const cleanId = watcherId.trim().toLowerCase();
@@ -432,6 +490,7 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
       if (isDesktop()) {
         let legId: string | undefined;
         let legSecret: string | undefined;
+        let legEncSecret: string | undefined;
         let legCap: string | undefined;
         let legTag: string | undefined;
         if (typeof localStorage !== "undefined") {
@@ -444,6 +503,7 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
               legTag = parsed?.friendTag?.trim().toLowerCase() || undefined;
               const plainSec = parsed?.secret?.trim().toLowerCase() || "";
               const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
+              if (enc) legEncSecret = enc;
               if (HEX64_RE.test(plainSec)) {
                 legSecret = plainSec;
               } else if (enc) {
@@ -459,6 +519,7 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
           const dto = await safeInvoke<PublicIdentityDto>("identity_get_or_create", {
             legacyWatcherId: legId ?? null,
             legacySecret: legSecret ?? null,
+            legacyEncryptedSecret: legEncSecret ?? null,
             legacyInviteCap: legCap ?? null,
             legacyFriendTag: legTag ?? null,
           });
@@ -476,7 +537,17 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
             return vaultBacked;
           }
         } catch {
-          // Fall through if command unavailable in test harness
+          // Do not wipe legacy localStorage identity if desktop vault IPC fails transiently.
+          if (legId && WATCHER_ID_RE.test(legId)) {
+            const fallbackId: WatcherIdentity = {
+              watcherId: legId,
+              secret: legSecret || "",
+              inviteCap: legCap || "",
+              friendTag: legTag || "",
+            };
+            cachedIdentity = fallbackId;
+            return fallbackId;
+          }
         }
       }
 
@@ -599,6 +670,24 @@ export async function presenceReconnect(): Promise<void> {
   await safeInvoke("presence_reconnect");
 }
 
+export async function presenceSetNotificationPrefs(
+  prefs: NotificationPreferences,
+): Promise<void> {
+  if (!isDesktop()) return;
+  try {
+    await safeInvoke("presence_set_notification_prefs", {
+      enabled: prefs.enabled,
+      windowsDesktop: prefs.windowsDesktop,
+      directMessages: prefs.directMessages,
+      friendRequests: prefs.friendRequests,
+      partyInvitations: prefs.partyInvitations,
+      hideMessagePreview: prefs.hideMessagePreview,
+    });
+  } catch {
+    // Ignore when presence runtime isn't active
+  }
+}
+
 export async function presenceSetState(
   inRoom: boolean,
   muted: boolean,
@@ -666,6 +755,11 @@ export async function presenceSendEphemeral(
 ): Promise<void> {
   if (!isDesktop()) return;
   await safeInvoke("presence_send_ephemeral", { payload });
+}
+
+export async function presenceAckMedia(mediaIds: string[]): Promise<void> {
+  if (!isDesktop() || mediaIds.length === 0) return;
+  await presenceSendEphemeral({ type: "ackMedia", mediaIds });
 }
 
 function noopUnlisten(): UnlistenFn {

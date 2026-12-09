@@ -522,6 +522,34 @@ export function formatChatClock(timestampMs: number): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+export function isSameCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return true;
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+export function formatChatDayLabel(timestampMs: number, nowMs = Date.now()): string {
+  const d = new Date(timestampMs);
+  if (Number.isNaN(d.getTime())) return "";
+  if (isSameCalendarDay(timestampMs, nowMs)) return "Today";
+  const yesterday = new Date(nowMs);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (isSameCalendarDay(timestampMs, yesterday.getTime())) return "Yesterday";
+  const now = new Date(nowMs);
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleDateString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
 export function formatMediaTimestamp(secs: number): string {
   if (!Number.isFinite(secs) || secs < 0) return "0:00";
   const whole = Math.floor(secs);

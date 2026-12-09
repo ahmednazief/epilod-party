@@ -28,7 +28,6 @@ import {
 import { syncSetReady, syncUserPause, syncUserPlay, syncUserSeek, type SyncStatusPayload } from "./syncplay";
 import {
   canToggleReady,
-  formatPeerDisconnectedFeedback,
   formatPeerDisconnectedNotice,
   getPlayBlockState,
   isPeerStillPresentInRoom,
@@ -707,10 +706,7 @@ export function togglePlayback(options?: { showFeedback?: boolean }): void {
       localUsername: effectiveUsername,
     });
     if (block.blocked && block.message) {
-      useNotificationStore.getState().push("warn", block.message, 5500, PLAY_BLOCKED_TAG);
-      if (block.feedback) {
-        player.flashFeedback(block.feedback);
-      }
+      useNotificationStore.getState().push("warn", block.message, 4500, PLAY_BLOCKED_TAG);
       return;
     }
   }
@@ -883,14 +879,11 @@ export function handlePeerDisconnected(peerName: string): boolean {
   noteStore.push(
     shouldPause ? "warn" : "info",
     formatPeerDisconnectedNotice(cleanName, shouldPause),
-    shouldPause ? 5500 : 4500,
+    shouldPause ? 5000 : 4000,
     peerDisconnectedTag(cleanName),
     undefined,
     cleanName,
   );
-  if (player.loaded) {
-    player.flashFeedback(formatPeerDisconnectedFeedback(cleanName, shouldPause));
-  }
   if (!wasPeerLeftCuePlayedRecently(8000)) {
     playSoundCue("peerLeft", { moviePlaying: player.loaded && !player.paused && !shouldPause });
   }

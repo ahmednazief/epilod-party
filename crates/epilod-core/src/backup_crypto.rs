@@ -111,7 +111,7 @@ pub fn decrypt_backup_json(raw_json: &str, passphrase: &str) -> Result<String, S
     let salt: [u8; 16] = decode_hex_fixed(&env.salt_hex).map_err(|e| e.to_string())?;
     let nonce_bytes: [u8; 12] = decode_hex_fixed(&env.nonce_hex).map_err(|e| e.to_string())?;
     let ct_clean = env.ciphertext_hex.trim();
-    if ct_clean.len() % 2 != 0 || ct_clean.len() < 32 {
+    if !ct_clean.len().is_multiple_of(2) || ct_clean.len() < 32 {
         return Err("Invalid encrypted backup ciphertext.".to_string());
     }
     let mut ciphertext = Vec::with_capacity(ct_clean.len() / 2);

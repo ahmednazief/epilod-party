@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 static NEXT_INVITE_REQ: AtomicU64 = AtomicU64::new(1);
 const PRESENCE_WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
 const PRESENCE_PING_INTERVAL: Duration = Duration::from_secs(10);
-const PRESENCE_PONG_DEADLINE: Duration = Duration::from_secs(6);
+const PRESENCE_PONG_DEADLINE: Duration = Duration::from_secs(12);
 const PRESENCE_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn vault_identity_path() -> Option<PathBuf> {
@@ -185,10 +185,30 @@ fn write_vault_identity(vault: &VaultWatcherIdentity) -> Result<(), String> {
 pub fn load_or_create_dpapi_identity(
     legacy_watcher_id: Option<String>,
     legacy_secret: Option<String>,
+    legacy_encrypted_secret: Option<String>,
     legacy_invite_cap: Option<String>,
     legacy_friend_tag: Option<String>,
 ) -> Result<PublicIdentityDto, String> {
-    if let Some(existing) = read_vault_identity() {
+    let path = vault_identity_path().ok_or_else(|| "LOCALAPPDATA unavailable".to_string())?;
+    load_or_create_dpapi_identity_at_path(
+        &path,
+        legacy_watcher_id,
+        legacy_secret,
+        legacy_encrypted_secret,
+        legacy_invite_cap,
+        legacy_friend_tag,
+    )
+}
+
+fn load_or_create_dpapi_identity_at_path(
+    path: &std::path::Path,
+    legacy_watcher_id: Option<String>,
+    legacy_secret: Option<String>,
+    legacy_encrypted_secret: Option<String>,
+    legacy_invite_cap: Option<String>,
+    legacy_friend_tag: Option<String>,
+) -> Result<PublicIdentityDto, String> {
+    if let Some(existing) = read_vault_identity_from_path(path) {
         return Ok(PublicIdentityDto::from(&existing));
     }
 
@@ -202,10 +222,23 @@ pub fn load_or_create_dpapi_identity(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let leg_sec = legacy_secret
+    let mut leg_sec = legacy_secret
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    if !is_valid_hex(&leg_sec, 64) {
+        if let Some(enc) = legacy_encrypted_secret {
+            let trimmed = enc.trim();
+            if !trimmed.is_empty() {
+                if let Ok(plain) = crate::media_library::dpapi_unprotect_secret(trimmed) {
+                    let dec = plain.trim().to_ascii_lowercase();
+                    if is_valid_hex(&dec, 64) {
+                        leg_sec = dec;
+                    }
+                }
+            }
+        }
+    }
     let leg_cap = legacy_invite_cap
         .unwrap_or_default()
         .trim()
@@ -240,7 +273,7 @@ pub fn load_or_create_dpapi_identity(
         friend_tag,
         legacy_secret_hex: if valid_legacy { leg_sec } else { String::new() },
     };
-    write_vault_identity(&vault)?;
+    write_vault_identity_to_path(path, &vault)?;
     Ok(PublicIdentityDto::from(&vault))
 }
 
@@ -273,6 +306,10 @@ pub fn restore_dpapi_identity_from_backup(
     validate_vault_identity(&vault)?;
     write_vault_identity(&vault)?;
     Ok(PublicIdentityDto::from(&vault))
+}
+
+pub fn export_dpapi_identity_for_cloud() -> Option<VaultWatcherIdentity> {
+    read_vault_identity()
 }
 
 fn clear_legacy_secret_in_vault() {
@@ -435,12 +472,12 @@ fn parse_trusted_friend_entry(val: &serde_json::Value) -> Option<TrustedFriendKe
     })
 }
 
-fn upsert_trusted_friend(store: &mut TrustedFriendsStore, mut tf: TrustedFriendKey) {
+fn upsert_trusted_friend(store: &mut TrustedFriendsStore, mut tf: TrustedFriendKey) -> bool {
     if let Some(prev) = store.by_watcher_id.get(&tf.watcher_id) {
         match (prev.ed25519_pubkey, tf.ed25519_pubkey) {
             (Some(old_pk), Some(new_pk)) if old_pk != new_pk => {
                 // Reject silent key replacement for an already-known watcher_id.
-                return;
+                return false;
             }
             (Some(old_pk), None) => {
                 tf.ed25519_pubkey = Some(old_pk);
@@ -449,6 +486,56 @@ fn upsert_trusted_friend(store: &mut TrustedFriendsStore, mut tf: TrustedFriendK
         }
     }
     store.by_watcher_id.insert(tf.watcher_id.clone(), tf);
+    true
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PresenceNotificationPrefs {
+    pub enabled: bool,
+    pub windows_desktop: bool,
+    pub direct_messages: bool,
+    pub friend_requests: bool,
+    pub party_invites: bool,
+    pub hide_message_preview: bool,
+}
+
+impl Default for PresenceNotificationPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            windows_desktop: true,
+            direct_messages: true,
+            friend_requests: true,
+            party_invites: true,
+            hide_message_preview: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NativeToastCategory {
+    DirectMessage,
+    FriendRequest,
+    PartyInvite,
+}
+
+fn should_show_native_toast(
+    prefs: &Arc<std::sync::RwLock<PresenceNotificationPrefs>>,
+    synced: &Arc<AtomicBool>,
+    category: NativeToastCategory,
+) -> bool {
+    if !synced.load(Ordering::Acquire) {
+        return false;
+    }
+    let p = prefs.read().map(|g| *g).unwrap_or_default();
+    if !p.enabled || !p.windows_desktop {
+        return false;
+    }
+    match category {
+        NativeToastCategory::DirectMessage => p.direct_messages,
+        NativeToastCategory::FriendRequest => p.friend_requests,
+        NativeToastCategory::PartyInvite => p.party_invites,
+    }
 }
 
 #[derive(Default)]
@@ -456,6 +543,8 @@ pub struct PresenceHandle {
     tx: Mutex<Option<mpsc::UnboundedSender<PresenceCmd>>>,
     muted: Arc<AtomicBool>,
     dm_muted: Arc<AtomicBool>,
+    notif_prefs: Arc<std::sync::RwLock<PresenceNotificationPrefs>>,
+    notif_prefs_synced: Arc<AtomicBool>,
     trusted_friends: TrustedFriendsMap,
 }
 
@@ -465,8 +554,17 @@ impl PresenceHandle {
             tx: Mutex::new(None),
             muted: Arc::new(AtomicBool::new(false)),
             dm_muted: Arc::new(AtomicBool::new(false)),
+            notif_prefs: Arc::new(std::sync::RwLock::new(PresenceNotificationPrefs::default())),
+            notif_prefs_synced: Arc::new(AtomicBool::new(false)),
             trusted_friends: Arc::new(std::sync::RwLock::new(TrustedFriendsStore::default())),
         }
+    }
+
+    pub fn set_notification_prefs(&self, next: PresenceNotificationPrefs) {
+        if let Ok(mut guard) = self.notif_prefs.write() {
+            *guard = next;
+        }
+        self.notif_prefs_synced.store(true, Ordering::Release);
     }
 
     pub fn trusted_friends_map(&self) -> TrustedFriendsMap {
@@ -484,9 +582,20 @@ impl PresenceHandle {
         let app_clone = app.clone();
         let muted_clone = Arc::clone(&self.muted);
         let dm_muted_clone = Arc::clone(&self.dm_muted);
+        let notif_prefs_clone = Arc::clone(&self.notif_prefs);
+        let notif_prefs_synced_clone = Arc::clone(&self.notif_prefs_synced);
         let friends_clone = Arc::clone(&self.trusted_friends);
         tauri::async_runtime::spawn(async move {
-            run_presence_loop(app_clone, rx, muted_clone, dm_muted_clone, friends_clone).await;
+            run_presence_loop(
+                app_clone,
+                rx,
+                muted_clone,
+                dm_muted_clone,
+                notif_prefs_clone,
+                notif_prefs_synced_clone,
+                friends_clone,
+            )
+            .await;
         });
         *guard = Some(tx.clone());
         Some(tx)
@@ -546,6 +655,7 @@ impl PresenceHandle {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_state(
         &self,
         in_room: bool,
@@ -806,6 +916,8 @@ fn handle_incoming_presence_message(
     val: &serde_json::Value,
     muted: &Arc<AtomicBool>,
     dm_muted: &Arc<AtomicBool>,
+    notif_prefs: &Arc<std::sync::RwLock<PresenceNotificationPrefs>>,
+    notif_prefs_synced: &Arc<AtomicBool>,
     trusted_friends: &TrustedFriendsMap,
 ) {
     let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -842,7 +954,14 @@ fn handle_incoming_presence_message(
             }
             emit_presence_status(app, "connected");
             let _ = app.emit("presence://ready", val);
-            if !dm_muted.load(Ordering::Acquire) && window_needs_toast(app) {
+            if !dm_muted.load(Ordering::Acquire)
+                && should_show_native_toast(
+                    notif_prefs,
+                    notif_prefs_synced,
+                    NativeToastCategory::DirectMessage,
+                )
+                && window_needs_toast(app)
+            {
                 if let Some(inbox) = val.get("inbox").and_then(|v| v.as_array()) {
                     if let Some(last) = inbox.last() {
                         let count = inbox.len();
@@ -855,20 +974,39 @@ fn handle_incoming_presence_message(
                             .and_then(|v| v.as_str())
                             .unwrap_or("A friend");
                         if !from_id.is_empty() {
+                            let hide_preview = notif_prefs
+                                .read()
+                                .map(|g| g.hide_message_preview)
+                                .unwrap_or(false);
+                            let from_avatar = last
+                                .get("avatarId")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned);
                             let body = if count > 1 {
-                                format!("{count} unread messages from friends · Click to open")
+                                format!("{count} unread messages from friends")
+                            } else if hide_preview {
+                                "New direct message".to_string()
                             } else {
-                                last.get("text")
-                                    .and_then(|v| v.as_str())
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or("Sent you a message")
-                                    .to_string()
+                                let raw_txt = last.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                if raw_txt.starts_with("__EP_E2EE_V1__:") {
+                                    "Encrypted message".to_string()
+                                } else if raw_txt.starts_with("__EP_DM_STICKER__:") {
+                                    "Sent a sticker".to_string()
+                                } else if raw_txt.is_empty() {
+                                    "Sent you a message".to_string()
+                                } else {
+                                    raw_txt.to_string()
+                                }
                             };
-                            crate::win_toast::show_invite_toast(
+                            crate::win_toast::show_rich_toast(
                                 app,
                                 format!("dm:{from_id}"),
-                                format!("{from_user} · Epilod DM"),
+                                from_user.to_string(),
                                 body,
+                                from_avatar,
+                                Some("dm".to_string()),
                             );
                         }
                     }
@@ -876,17 +1014,38 @@ fn handle_incoming_presence_message(
             }
         }
         "friendPresence" | "friendAccepted" | "friendRemoved" | "dmTyping" | "dmRead"
-        | "dmReaction" | "dmEdit" | "dmDelete" | "handleUpdated" => {
+        | "dmReaction" | "dmEdit" | "dmDelete" | "handleUpdated"
+        | "friendRequestCancelled" | "outboundRequestCancelled"
+        | "selfDirectMessageEcho" | "selfDmMutationEcho"
+        | "directMedia" | "selfDirectMediaEcho" => {
             if msg_type == "friendPresence" {
                 if let Some(tf) = parse_trusted_friend_entry(val) {
-                    let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
-                    upsert_trusted_friend(&mut guard, tf);
+                    let wid = tf.watcher_id.clone();
+                    let ok = {
+                        let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                        upsert_trusted_friend(&mut guard, tf)
+                    };
+                    if !ok {
+                        let _ = app.emit(
+                            "presence://event",
+                            serde_json::json!({ "type": "keyChanged", "watcherId": wid }),
+                        );
+                    }
                 }
             } else if msg_type == "friendAccepted" {
                 if let Some(f) = val.get("friend") {
                     if let Some(tf) = parse_trusted_friend_entry(f) {
-                        let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
-                        upsert_trusted_friend(&mut guard, tf);
+                        let wid = tf.watcher_id.clone();
+                        let ok = {
+                            let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                            upsert_trusted_friend(&mut guard, tf)
+                        };
+                        if !ok {
+                            let _ = app.emit(
+                                "presence://event",
+                                serde_json::json!({ "type": "keyChanged", "watcherId": wid }),
+                            );
+                        }
                     }
                 }
             } else if msg_type == "friendRemoved" {
@@ -903,7 +1062,14 @@ fn handle_incoming_presence_message(
         }
         "dmKnock" => {
             let _ = app.emit("presence://event", val);
-            if !dm_muted.load(Ordering::Acquire) && window_needs_toast(app) {
+            if !dm_muted.load(Ordering::Acquire)
+                && should_show_native_toast(
+                    notif_prefs,
+                    notif_prefs_synced,
+                    NativeToastCategory::DirectMessage,
+                )
+                && window_needs_toast(app)
+            {
                 let from_id = val
                     .get("fromWatcherId")
                     .and_then(|v| v.as_str())
@@ -912,19 +1078,32 @@ fn handle_incoming_presence_message(
                     .get("fromUsername")
                     .and_then(|v| v.as_str())
                     .unwrap_or("A friend");
+                let from_avatar = val
+                    .get("fromAvatarId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
                 if !from_id.is_empty() {
-                    crate::win_toast::show_invite_toast(
+                    crate::win_toast::show_rich_toast(
                         app,
                         format!("dm:{from_id}"),
-                        format!("{from_user} · Watch Party"),
-                        "Wants to join your room · Click to open".to_string(),
+                        from_user.to_string(),
+                        "Wants to join your Watch Party".to_string(),
+                        from_avatar,
+                        Some("knock".to_string()),
                     );
                 }
             }
         }
         "friendRequest" => {
             let _ = app.emit("presence://event", val);
-            if !dm_muted.load(Ordering::Acquire) && window_needs_toast(app) {
+            if should_show_native_toast(
+                notif_prefs,
+                notif_prefs_synced,
+                NativeToastCategory::FriendRequest,
+            ) && window_needs_toast(app)
+            {
                 let from_id = val
                     .get("fromWatcherId")
                     .and_then(|v| v.as_str())
@@ -933,19 +1112,34 @@ fn handle_incoming_presence_message(
                     .get("fromUsername")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Someone");
+                let from_avatar = val
+                    .get("fromAvatarId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
                 if !from_id.is_empty() {
-                    crate::win_toast::show_invite_toast(
+                    crate::win_toast::show_rich_toast(
                         app,
                         format!("freq:{from_id}"),
-                        "New Friend Request".to_string(),
-                        format!("{from_user} wants to connect · Click to review"),
+                        from_user.to_string(),
+                        "Sent you a friend request".to_string(),
+                        from_avatar,
+                        Some("friendRequest".to_string()),
                     );
                 }
             }
         }
         "directMessage" => {
             let _ = app.emit("presence://event", val);
-            if !dm_muted.load(Ordering::Acquire) && window_needs_toast(app) {
+            if !dm_muted.load(Ordering::Acquire)
+                && should_show_native_toast(
+                    notif_prefs,
+                    notif_prefs_synced,
+                    NativeToastCategory::DirectMessage,
+                )
+                && window_needs_toast(app)
+            {
                 let from_id = val
                     .get("fromWatcherId")
                     .and_then(|v| v.as_str())
@@ -954,29 +1148,61 @@ fn handle_incoming_presence_message(
                     .get("fromUsername")
                     .and_then(|v| v.as_str())
                     .unwrap_or("A friend");
+                let from_avatar = val
+                    .get("fromAvatarId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
                 let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
                 let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 if !from_id.is_empty() {
-                    let preview = if kind == "partyInvite" {
-                        "Invited you to Watch Party · Click to open".to_string()
+                    let hide_preview = notif_prefs
+                        .read()
+                        .map(|g| g.hide_message_preview)
+                        .unwrap_or(false);
+                    let preview = if hide_preview {
+                        "New direct message".to_string()
+                    } else if kind == "partyInvite" {
+                        "Invited you to Watch Party".to_string()
+                    } else if kind == "watchTogetherCard" {
+                        if text.trim().is_empty() {
+                            "Shared your watch time together".to_string()
+                        } else {
+                            let clipped: String = text.chars().take(110).collect();
+                            clipped
+                        }
+                    } else if text.trim().starts_with("__EP_E2EE_V1__:") {
+                        "Encrypted message".to_string()
+                    } else if text.trim().starts_with("__EP_DM_STICKER__:") {
+                        "Sent a sticker".to_string()
                     } else if text.trim().is_empty() {
-                        "New message · Click to reply".to_string()
+                        "Sent you a message".to_string()
                     } else {
                         let clipped: String = text.chars().take(110).collect();
                         clipped
                     };
-                    crate::win_toast::show_invite_toast(
+                    let toast_kind = if kind == "partyInvite" { "invite" } else { "dm" };
+                    crate::win_toast::flash_main_window_if_unfocused(app);
+                    crate::win_toast::show_rich_toast(
                         app,
                         format!("dm:{from_id}"),
                         from_user.to_string(),
                         preview,
+                        from_avatar,
+                        Some(toast_kind.to_string()),
                     );
                 }
             }
         }
         "invite" if !muted.load(Ordering::Acquire) => {
             let _ = app.emit("presence://invite", val);
-            if window_needs_toast(app) {
+            if should_show_native_toast(
+                notif_prefs,
+                notif_prefs_synced,
+                NativeToastCategory::PartyInvite,
+            ) && window_needs_toast(app)
+            {
                 let invite_id = val
                     .get("inviteId")
                     .and_then(|v| v.as_str())
@@ -997,19 +1223,27 @@ fn handle_incoming_presence_message(
                     .map(str::trim)
                     .unwrap_or("");
                 let room_name = val.get("roomName").and_then(|v| v.as_str()).unwrap_or("");
+                let from_avatar = val
+                    .get("fromAvatarId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
                 let detail = if !media_title.is_empty() {
-                    format!("Watching {media_title} · Click to join")
+                    media_title.to_string()
                 } else if !room_nick.is_empty() {
-                    format!("Room: {room_nick} · Click to join")
+                    room_nick.to_string()
                 } else {
-                    format!("Room {room_name} · Click to join")
+                    format!("Room {room_name}")
                 };
                 if !invite_id.is_empty() {
-                    crate::win_toast::show_invite_toast(
+                    crate::win_toast::show_rich_toast(
                         app,
                         invite_id,
-                        format!("{from_user} invited you to Watch Party"),
+                        format!("{from_user} invited you"),
                         detail,
+                        from_avatar,
+                        Some("invite".to_string()),
                     );
                 }
             }
@@ -1023,6 +1257,8 @@ async fn run_presence_loop(
     mut rx: mpsc::UnboundedReceiver<PresenceCmd>,
     muted: Arc<AtomicBool>,
     dm_muted: Arc<AtomicBool>,
+    notif_prefs: Arc<std::sync::RwLock<PresenceNotificationPrefs>>,
+    notif_prefs_synced: Arc<AtomicBool>,
     trusted_friends: TrustedFriendsMap,
 ) {
     let mut current_cfg: Option<PresenceConfig> = None;
@@ -1330,6 +1566,8 @@ async fn run_presence_loop(
                                             &val,
                                             &muted,
                                             &dm_muted,
+                                            &notif_prefs,
+                                            &notif_prefs_synced,
                                             &trusted_friends,
                                         );
                                     }
@@ -1397,9 +1635,17 @@ async fn run_presence_loop(
                                 delivered: false,
                                 reason: Some("offline".to_string()),
                             });
+                            if !quota_limited {
+                                backoff_secs = 2;
+                                break;
+                            }
                         }
                         Some(PresenceCmd::Rpc { reply, .. }) => {
                             let _ = reply.send(Err("Presence channel is offline".to_string()));
+                            if !quota_limited {
+                                backoff_secs = 2;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1592,5 +1838,140 @@ mod tests {
         }
         handle.wake_reconnect();
         assert!(matches!(rx.try_recv(), Ok(PresenceCmd::WakeReconnect)));
+    }
+
+    #[test]
+    fn legacy_v032_dpapi_encrypted_secret_migrates_without_losing_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "epilod-presence-migrate-test-{}",
+            random_hex(8)
+        ));
+        let path = dir.join("identity.v2.dpapi");
+        let legacy_id = "w_112233445566778899aabbcc";
+        let legacy_secret = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let legacy_cap = "00112233445566778899aabbccddeeff";
+        let legacy_tag = "a1b2c3";
+        let encrypted_secret = crate::media_library::dpapi_protect_secret(legacy_secret)
+            .expect("dpapi_protect_secret");
+
+        // Simulate JS failing to decrypt legacy_secret (passes None) while forwarding legacy_encrypted_secret
+        let dto = load_or_create_dpapi_identity_at_path(
+            &path,
+            Some(legacy_id.to_string()),
+            None,
+            Some(encrypted_secret),
+            Some(legacy_cap.to_string()),
+            Some(legacy_tag.to_string()),
+        )
+        .expect("migrate legacy identity");
+
+        assert_eq!(dto.watcher_id, legacy_id);
+        assert_eq!(dto.invite_cap, legacy_cap);
+        assert_eq!(dto.friend_tag, legacy_tag);
+        assert!(dto.has_legacy_secret);
+
+        let stored = read_vault_identity_from_path(&path).expect("read migrated vault");
+        assert_eq!(stored.watcher_id, legacy_id);
+        assert_eq!(stored.legacy_secret_hex, legacy_secret);
+
+        // Subsequent launch without legacy args preserves the migrated vault
+        let dto2 = load_or_create_dpapi_identity_at_path(&path, None, None, None, None, None)
+            .expect("reload migrated vault");
+        assert_eq!(dto2.watcher_id, legacy_id);
+        assert_eq!(dto2.pubkey_hex, dto.pubkey_hex);
+        assert_eq!(dto2.friend_tag, legacy_tag);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_toast_gating_respects_master_windows_and_category_flags() {
+        let prefs = Arc::new(std::sync::RwLock::new(PresenceNotificationPrefs::default()));
+        let synced = Arc::new(AtomicBool::new(false));
+
+        // Before preferences are synced from frontend, native toasts must fail closed
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+
+        // Once synced, defaults allow all categories
+        synced.store(true, Ordering::Release);
+        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
+        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
+        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+
+        // Master switch off suppresses all native toast categories
+        {
+            let mut g = prefs.write().unwrap();
+            g.enabled = false;
+        }
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+
+        // Re-enable master, disable Windows Desktop channel
+        {
+            let mut g = prefs.write().unwrap();
+            g.enabled = true;
+            g.windows_desktop = false;
+        }
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+
+        // Re-enable Windows Desktop, disable only party_invites
+        {
+            let mut g = prefs.write().unwrap();
+            g.windows_desktop = true;
+            g.party_invites = false;
+        }
+        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
+        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
+        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+    }
+
+    #[test]
+    fn native_toast_startup_sync_and_independent_friend_requests() {
+        let handle = PresenceHandle::new();
+        // Fresh handle starts unsynced -> blocks all categories safely even though default struct has true
+        assert!(!should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(!should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(!should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::PartyInvite
+        ));
+
+        // Apply prefs with Direct Messages OFF, Friend Requests ON, Party Invites ON
+        handle.set_notification_prefs(PresenceNotificationPrefs {
+            enabled: true,
+            windows_desktop: true,
+            direct_messages: false,
+            friend_requests: true,
+            party_invites: true,
+            hide_message_preview: false,
+        });
+        assert!(!should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(should_show_native_toast(
+            &handle.notif_prefs,
+            &handle.notif_prefs_synced,
+            NativeToastCategory::PartyInvite
+        ));
     }
 }

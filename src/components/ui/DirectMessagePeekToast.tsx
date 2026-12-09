@@ -1,6 +1,10 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
+import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
+import { useNotificationPrefsStore } from "../../store/useNotificationPrefsStore";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import {
   AppCheckIcon,
@@ -14,10 +18,12 @@ import { PlayerSendIcon } from "./PlayerIcons";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
 
 const PEEK_TTL_MS = 6000;
+const PARTY_INVITE_PEEK_TTL_MS = 18000;
 
 /**
  * Compact smoked-amethyst Liquid Glass notification pill for incoming DMs,
- * room knocks, and friend requests. Hover freezes auto-dismiss; clicking opens chat.
+ * DM party invites, room knocks, and friend requests inside SocialToastStack.
+ * Hover or open quick-reply freezes auto-dismiss; clicking opens chat or joins.
  */
 export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const activeDmPeek = useFriendsStore((s) => s.activeDmPeek);
@@ -26,6 +32,12 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const respondFriendRequest = useFriendsStore((s) => s.respondFriendRequest);
   const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
   const sendPartyInviteInDm = useFriendsStore((s) => s.sendPartyInviteInDm);
+  const acceptDmPartyInvite = useFriendsStore((s) => s.acceptDmPartyInvite);
+  const toggleDmReaction = useFriendsStore((s) => s.toggleDmReaction);
+  const setDraft = useFriendsStore((s) => s.setDraft);
+  const hideMessagePreview = useNotificationPrefsStore((s) => s.prefs.hideMessagePreview);
+  const screen = useAppStore((s) => s.screen);
+  const roomCode = useAppStore((s) => s.roomCode);
 
   const [hovered, setHovered] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
@@ -38,6 +50,43 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const presence = usePresencePayload(activeDmPeek, 240);
   const peek = presence.value;
 
+  const inviteDisplay =
+    peek?.kind === "partyInvite" && peek.invite
+      ? parseInviteMediaDisplay({
+          mediaTitle: peek.invite.mediaTitle,
+          roomNickname: peek.invite.roomNickname,
+          roomName: peek.invite.roomName,
+          literalRoom: peek.invite.literalRoom,
+        })
+      : null;
+
+  const [posterUrl, setPosterUrl] = useState<string | null>(() => {
+    if (!inviteDisplay?.posterQuery) return null;
+    return getCachedMediaPoster(inviteDisplay.posterQuery, inviteDisplay.posterKind) ?? null;
+  });
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  useEffect(() => {
+    setPosterFailed(false);
+    const query = inviteDisplay?.posterQuery;
+    const kind = inviteDisplay?.posterKind ?? "movie";
+    if (!query) {
+      setPosterUrl(null);
+      return;
+    }
+    const cached = getCachedMediaPoster(query, kind);
+    if (cached !== undefined) {
+      setPosterUrl(cached);
+    }
+    let active = true;
+    void fetchMediaPoster(query, kind).then((url) => {
+      if (active) setPosterUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [inviteDisplay?.posterQuery, inviteDisplay?.posterKind]);
+
   useEffect(() => {
     setReplyOpen(false);
     setReplyText("");
@@ -48,10 +97,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   useEffect(() => {
     if (!activeDmPeek) return;
     if (hovered || replyOpen || sentAck || inviteAck) return;
-    const id = setTimeout(() => {
+    const ttl = activeDmPeek.kind === "partyInvite" ? PARTY_INVITE_PEEK_TTL_MS : PEEK_TTL_MS;
+    const id = window.setTimeout(() => {
       dismissPeek();
-    }, PEEK_TTL_MS);
-    return () => clearTimeout(id);
+    }, ttl);
+    return () => window.clearTimeout(id);
   }, [activeDmPeek, hovered, replyOpen, sentAck, inviteAck, dismissPeek]);
 
   if (!presence.mounted || !peek) return null;
@@ -64,11 +114,16 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     peek.fromAvatarId,
   );
   const accentRgb = resolveAvatarAccentRgb(avatarId);
+  const activePoster = peek.kind === "partyInvite" && posterUrl && !posterFailed ? posterUrl : null;
+  const inAnotherRoom = screen === "room" && Boolean(roomCode);
 
   const handleOpenChat = () => {
     if (peek.kind === "friendRequest") {
       openDrawer();
     } else {
+      if (replyText.trim()) {
+        setDraft(peek.fromWatcherId, replyText);
+      }
       openDrawer(peek.fromWatcherId);
     }
     dismissPeek();
@@ -100,72 +155,174 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     });
   };
 
+  const handleQuickReact = (emoji: string) => {
+    if (peek.kind !== "dm") return;
+    toggleDmReaction(peek.fromWatcherId, peek.id, emoji);
+    setSentAck(true);
+    setTimeout(() => dismissPeek(), 550);
+  };
+
   return (
     <div
-      className="fixed top-[54px] right-4 z-50 pointer-events-auto"
+      style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
+      data-glass-region="true"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      className={`group ep-social-toast-glass relative overflow-hidden w-full rounded-[18px] p-3 ${
+        presence.exiting
+          ? "ep-invite-card-out pointer-events-none"
+          : "ep-invite-card-in pointer-events-auto"
+      }`}
     >
-      <div
-        style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
-        className={`group ep-dm-peek-glass ${
-          presence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-        } w-[342px] max-w-[calc(100vw-2rem)] rounded-2xl px-3 py-2.5`}
-      >
-        <div className="flex items-center gap-2.5">
-          {/* Avatar + click-to-open */}
+      {activePoster && (
+        <div
+          className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
+          aria-hidden="true"
+        >
+          <img
+            src={activePoster}
+            alt=""
+            className="w-full h-full object-cover scale-150 blur-2xl saturate-150"
+          />
+        </div>
+      )}
+
+      <div className="relative z-[1] flex items-center gap-3">
+        {/* Left Visual: Poster + Sender Badge for DM Party Invites, Avatar otherwise */}
+        {activePoster ? (
           <button
             type="button"
             onClick={handleOpenChat}
             className="relative shrink-0 cursor-pointer"
             aria-label={`Open chat with ${peek.fromUsername}`}
           >
-            <ProfileAvatar avatarId={avatarId} size={34} />
-            <span
-              className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#100d1c] ${
-                peek.kind === "knock" ? "bg-accent-bright" : "bg-ok"
-              }`}
+            <img
+              src={activePoster}
+              alt=""
+              onError={() => setPosterFailed(true)}
+              className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
             />
+            <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+              <ProfileAvatar avatarId={avatarId} size={18} />
+            </span>
           </button>
-
-          {/* Name + Preview */}
+        ) : (
           <button
             type="button"
             onClick={handleOpenChat}
-            className="flex-1 min-w-0 text-left cursor-pointer"
+            className="relative shrink-0 cursor-pointer"
+            aria-label={`Open chat with ${peek.fromUsername}`}
           >
-            <div className="flex items-center gap-1.5">
-              <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
-                {peek.fromUsername}
+            <ProfileAvatar avatarId={avatarId} size={36} />
+            {peek.kind === "partyInvite" ? (
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
+              >
+                <AppWatchInviteTicketIcon size={9} />
               </span>
-              {peek.kind === "knock" && (
-                <AppHandWaveKnockIcon size={12} className="text-accent-bright shrink-0" />
-              )}
-              {peek.kind === "friendRequest" && (
-                <AppUserAddIcon size={12} className="text-accent-bright shrink-0" />
+            ) : (
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12111c] ${
+                  peek.kind === "knock" ? "bg-accent-bright" : "bg-ok"
+                }`}
+              />
+            )}
+          </button>
+        )}
+
+        {/* Center 2-Line Hierarchy */}
+        <button
+          type="button"
+          onClick={handleOpenChat}
+          className="flex-1 min-w-0 text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
+              {peek.fromUsername}
+            </span>
+            {peek.kind === "partyInvite" && (
+              <span className="text-[12.5px] font-normal text-white/52 shrink-0">
+                invited you
+              </span>
+            )}
+            {peek.kind === "knock" && (
+              <AppHandWaveKnockIcon size={12} className="text-accent-bright shrink-0" />
+            )}
+            {peek.kind === "friendRequest" && (
+              <AppUserAddIcon size={12} className="text-accent-bright shrink-0" />
+            )}
+          </div>
+          {peek.kind === "partyInvite" && inviteDisplay ? (
+            <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug mt-0.5">
+              {inviteDisplay.mediaTitleClean ? (
+                <>
+                  <span className="font-medium text-white/82 truncate">
+                    {inviteDisplay.mediaTitleClean}
+                  </span>
+                  {inviteDisplay.episodeTag && (
+                    <span className="text-white/46 font-medium num shrink-0">
+                      {` · ${inviteDisplay.episodeTag}`}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-white/58 truncate">{inviteDisplay.roomDisplay}</span>
               )}
             </div>
-            <p dir="auto" className="text-[11.5px] text-secondary truncate leading-snug mt-0.5">
+          ) : (
+            <p dir="auto" className="text-[12px] text-white/62 truncate leading-snug mt-0.5">
               {peek.kind === "friendRequest"
                 ? "Sent a friend request"
                 : peek.kind === "knock"
-                  ? "Wants to join your party"
-                  : peek.preview || "New message"}
+                  ? "Wants to join your Watch Party"
+                  : hideMessagePreview
+                    ? "New message (preview hidden)"
+                    : peek.preview || "New message"}
             </p>
-          </button>
+          )}
+        </button>
 
-          {/* Compact Single-Row Inline Actions */}
-          <div className="flex items-center gap-1 shrink-0">
-            {peek.kind === "dm" && (
-              sentAck ? (
-                <span className="h-7 px-2.5 rounded-full bg-ok/15 text-ok text-[11px] font-medium inline-flex items-center gap-1">
-                  <AppCheckIcon size={11} />
-                  <span>Sent</span>
-                </span>
-              ) : (
+        {/* Right Actions */}
+        <div className="flex items-center gap-1 shrink-0">
+          {peek.kind === "partyInvite" && peek.invite && (
+            <button
+              type="button"
+              onClick={() => {
+                void acceptDmPartyInvite(peek.invite!, peek.msgId);
+                dismissPeek();
+              }}
+              className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
+            >
+              {inAnotherRoom ? "Switch" : "Join"}
+            </button>
+          )}
+
+          {peek.kind === "dm" && (
+            sentAck ? (
+              <span className="h-7 px-2.5 rounded-full bg-ok/15 text-ok text-[11px] font-medium inline-flex items-center gap-1">
+                <AppCheckIcon size={11} />
+                <span>Sent</span>
+              </span>
+            ) : (
+              <div className="flex items-center gap-0.5">
+                {(["👍", "😂", "🍿"] as const).map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => handleQuickReact(em)}
+                    title={`React ${em}`}
+                    className="ep-press h-6 w-6 rounded-full hover:bg-white/[0.12] flex items-center justify-center text-[12px] cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
                 <button
                   type="button"
                   onClick={() => {
+                    if (replyOpen && replyText.trim()) {
+                      setDraft(peek.fromWatcherId, replyText);
+                    }
                     setReplyOpen((v) => !v);
                     setTimeout(() => inputRef.current?.focus(), 40);
                   }}
@@ -178,105 +335,109 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                   <AppQuickReplyIcon size={11} className="text-accent-bright" />
                   <span>Reply</span>
                 </button>
-              )
-            )}
+              </div>
+            )
+          )}
 
-            {peek.kind === "knock" && (
+          {peek.kind === "knock" && (
+            <button
+              type="button"
+              disabled={inviteAck}
+              onClick={handleSendKnockInvite}
+              className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-75"
+            >
+              {inviteAck ? (
+                <>
+                  <AppCheckIcon size={11} />
+                  <span>Invited</span>
+                </>
+              ) : (
+                <>
+                  <AppWatchInviteTicketIcon size={11} />
+                  <span>Invite</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {peek.kind === "friendRequest" && (
+            <>
               <button
                 type="button"
-                disabled={inviteAck}
-                onClick={handleSendKnockInvite}
-                className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-75"
-              >
-                {inviteAck ? (
-                  <>
-                    <AppCheckIcon size={11} />
-                    <span>Invited</span>
-                  </>
-                ) : (
-                  <>
-                    <AppWatchInviteTicketIcon size={11} />
-                    <span>Invite</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {peek.kind === "friendRequest" && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Decline"
-                  onClick={() => {
-                    void respondFriendRequest(peek.fromWatcherId, "decline");
-                    dismissPeek();
-                  }}
-                  className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-                >
-                  <AppCloseIcon size={10} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void respondFriendRequest(peek.fromWatcherId, "accept");
-                    dismissPeek();
-                  }}
-                  className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
-                >
-                  Accept
-                </button>
-              </>
-            )}
-
-            {peek.kind !== "friendRequest" && (
-              <button
-                type="button"
-                onClick={dismissPeek}
-                aria-label="Dismiss notification"
-                className="opacity-0 group-hover:opacity-100 ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer transition-opacity duration-150"
+                aria-label="Decline"
+                onClick={() => {
+                  void respondFriendRequest(peek.fromWatcherId, "decline");
+                  dismissPeek();
+                }}
+                className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer"
               >
                 <AppCloseIcon size={10} />
               </button>
-            )}
-          </div>
-        </div>
-
-        {/* Inline Quick-Reply Composer */}
-        {peek.kind === "dm" && (
-          <AnimatedCollapse open={replyOpen} variant="liquid" durationMs={240}>
-            <div className="pt-2.5 flex items-center gap-1.5">
-              <input
-                ref={inputRef}
-                type="text"
-                dir="auto"
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSendQuickReply();
-                  } else if (e.key === "Escape") {
-                    e.stopPropagation();
-                    setReplyOpen(false);
-                  }
-                }}
-                placeholder={`Reply to ${peek.fromUsername}…`}
-                aria-label={`Quick reply to ${peek.fromUsername}`}
-                className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
-              />
               <button
                 type="button"
-                disabled={!replyText.trim()}
-                onClick={handleSendQuickReply}
-                aria-label="Send quick reply"
-                className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
+                onClick={() => {
+                  void respondFriendRequest(peek.fromWatcherId, "accept");
+                  dismissPeek();
+                }}
+                className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11.5px] font-semibold text-white cursor-pointer"
               >
-                <PlayerSendIcon size={11} />
+                Accept
               </button>
-            </div>
-          </AnimatedCollapse>
-        )}
+            </>
+          )}
+
+          {peek.kind !== "friendRequest" && (
+            <button
+              type="button"
+              onClick={dismissPeek}
+              aria-label="Dismiss notification"
+              className={`${
+                peek.kind === "partyInvite"
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+              } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer`}
+            >
+              <AppCloseIcon size={10.5} />
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Inline Quick-Reply Composer */}
+      {peek.kind === "dm" && (
+        <AnimatedCollapse open={replyOpen} variant="liquid" durationMs={240}>
+          <div className="relative z-[1] pt-2.5 flex items-center gap-1.5">
+            <input
+              ref={inputRef}
+              type="text"
+              dir="auto"
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSendQuickReply();
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setReplyOpen(false);
+                }
+              }}
+              placeholder={`Reply to ${peek.fromUsername}…`}
+              aria-label={`Quick reply to ${peek.fromUsername}`}
+              className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!replyText.trim()}
+              onClick={handleSendQuickReply}
+              aria-label="Send quick reply"
+              className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              <PlayerSendIcon size={11} />
+            </button>
+          </div>
+        </AnimatedCollapse>
+      )}
     </div>
   );
 });

@@ -18,6 +18,7 @@ import {
   setCachedCleanFreezeFrame,
 } from "./freezeFrameLifecycle.ts";
 import { localToRoomSecs, roomToLocalSecs } from "./sourceAlignment.ts";
+import { resolveRatingWindowStart } from "./ratingWindow.ts";
 
 test("MEDIA-02: failed/rate-limited seek never desynchronizes accepted clientSeekSeq", () => {
   resetClientSeekSeqForTest();
@@ -392,4 +393,38 @@ test("MEDIA-11.4: compressImageToWebP rejects pre-invalidated bitmap and survive
     URL.createObjectURL = origCreateObjectURL;
     setCachedCleanFreezeFrame(null);
   }
+});
+
+test("RatingOverlay window aligns with outro start and episode fallback window", () => {
+  // 1. Detected outro: matches NextEpisodeOverlay's (startSecs - 1.0) trigger
+  const withOutro = resolveRatingWindowStart({
+    detectedOutro: { startSecs: 1200, endSecs: 1280, confidence: 0.9, source: "audio" },
+    chapters: [],
+    durationSecs: 1320,
+  });
+  assert.equal(withOutro, 1199);
+
+  // 2. Fallback on 22m episode (1320s): Math.min(40, Math.round(1320 * 0.035)) = 40s tail -> 1280s
+  const ep22m = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 1320,
+  });
+  assert.equal(ep22m, 1280);
+
+  // 3. Fallback on 45m episode (2700s): 40s tail -> 2660s
+  const ep45m = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 2700,
+  });
+  assert.equal(ep45m, 2660);
+
+  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.018) = 130s tail -> 7070s
+  const movie2h = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 7200,
+  });
+  assert.equal(movie2h, 7070);
 });

@@ -77,8 +77,7 @@ export async function applyTimelineTransform(
   try {
     await syncSetTimelineTransform(tx);
     if (notice) {
-      player.flashFeedback(notice);
-      useNotificationStore.getState().push("success", notice);
+      useNotificationStore.getState().push("success", notice, 3200, "timeline-align");
     }
   } catch (err) {
     useNotificationStore
@@ -140,8 +139,9 @@ export async function captureSceneAnchor(): Promise<void> {
     const label = isIdentityTransform(tx)
       ? "Synced at 0.0s"
       : `Aligned (${formatSignedOffset(tx.offsetSecs)})`;
-    player.flashFeedback(label);
-    useNotificationStore.getState().push("success", `${label} — playback matched to party.`);
+    useNotificationStore
+      .getState()
+      .push("success", `${label} — playback matched to party.`, 3200, "timeline-align");
   } catch (err) {
     useNotificationStore
       .getState()

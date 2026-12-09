@@ -58,6 +58,7 @@ import {
 } from "../lib/timelineActions";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { sanitizeRoomCodeInput } from "../lib/webviewHardening";
+import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -1020,7 +1021,11 @@ export const RoomPanel = memo(function RoomPanel({
         !voiceEntry?.muted &&
         !voiceEntry?.deafened &&
         voiceSpeakingPeers.some((s) => normName(s) === peerKey);
-    const peerVolOv = voicePeerOverrides[peerKey] ?? { volume: 1.0, muted: false };
+    const peerVolOv = resolvePeerVoiceOverride(
+      voicePeerOverrides,
+      p.username,
+      useAppStore.getState().peerWatcherIds,
+    );
     const peerLocallyMuted = !isSelf && peerVolOv.muted;
     const hasMemberActions =
       !isSelf &&

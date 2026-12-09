@@ -614,6 +614,64 @@ pub fn delete_room_in(root: &Path, room_hash: &str) -> Result<u64, String> {
     Ok(freed)
 }
 
+pub fn delete_room_by_id_in(root: &Path, room_id: &str) -> Result<u64, String> {
+    let clean_id = room_id.trim();
+    if clean_id.is_empty() {
+        return Ok(0);
+    }
+    let room_hash = room_hash_for_id(clean_id);
+    delete_room_in(root, &room_hash)
+}
+
+pub fn search_room_in(
+    root: &Path,
+    room_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<PersistedChatMessageDto>, String> {
+    let clean_id = room_id.trim();
+    let needle = query.trim().to_lowercase();
+    if clean_id.is_empty() || needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let room_hash = room_hash_for_id(clean_id);
+    if !is_valid_room_hash(&room_hash) {
+        return Err("Invalid computed room hash".to_string());
+    }
+
+    let _guard = CHAT_HISTORY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let jsonl_path = chats_dir_in(root).join(format!("{room_hash}.jsonl"));
+    if !jsonl_path.is_file() {
+        return Ok(Vec::new());
+    }
+
+    let outcome = replay_room_file(&jsonl_path)?;
+    let cap = if limit == 0 { 40 } else { limit.min(100) };
+    let mut matches: Vec<PersistedChatMessageDto> = outcome
+        .messages
+        .into_iter()
+        .rev()
+        .filter(|m| {
+            let searchable = if let Some(rest) = m
+                .text
+                .strip_prefix("__EP_DM_TICKET__:")
+                .or_else(|| m.text.strip_prefix("__EP_DM_WATCH_CARD__:"))
+            {
+                rest
+            } else {
+                m.text.as_str()
+            };
+            searchable.to_lowercase().contains(&needle)
+        })
+        .take(cap)
+        .collect();
+    matches.reverse();
+    Ok(matches)
+}
+
 pub fn update_room_nickname_in(
     root: &Path,
     room_id: &str,

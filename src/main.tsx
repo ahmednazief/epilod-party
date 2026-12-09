@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { DesktopToastWindow } from "./components/ui/DesktopToastWindow";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { logFrontendEvent } from "./lib/logger";
 import { initShowcaseMode } from "./lib/showcaseMode";
@@ -57,10 +58,18 @@ if (typeof window !== "undefined") {
   });
 }
 
+const isToastWindow =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("window") === "toast";
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
+    {isToastWindow ? (
+      <DesktopToastWindow />
+    ) : (
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    )}
   </StrictMode>,
 );

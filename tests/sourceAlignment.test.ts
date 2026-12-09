@@ -278,7 +278,7 @@ test("cloud_sync and WatchRoom guard scrubbing state, immediate SetFile sync, an
   const seekBranch =
     cloudSyncRs.match(/SyncCommand::UserSeek\(local_pos\)\s*=>\s*\{[\s\S]{0,160}/)?.[0] ?? "";
   assert.equal(pauseBranch.includes("is_scrubbing = false;"), true);
-  assert.equal(seekBranch.includes("is_scrubbing = false;"), true);
+  assert.equal(seekBranch.includes("waiting_hold = false;"), true);
   assert.equal(cloudSyncRs.includes("has_compatible_active_peer"), true);
 
   const watchRoomSrc = fs.readFileSync(

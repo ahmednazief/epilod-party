@@ -126,11 +126,10 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
 
   useEffect(() => {
     if (!voiceJoined) {
-      onExpandedChange(false);
       setOpenMemberUser(null);
       setVoiceSetupOpen(false);
     }
-  }, [voiceJoined, onExpandedChange]);
+  }, [voiceJoined]);
 
   const syncConnected = status.state === "connected";
   const effectiveUsername = resolveEffectiveUsername(status, username);

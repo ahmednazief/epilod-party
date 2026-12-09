@@ -17,7 +17,7 @@ export const AlignModePill = memo(function AlignModePill({
   return (
     <div
       data-glass-region="true"
-      className="pointer-events-auto ep-glass-pill anim-pop-in px-3 py-1.5 rounded-full flex items-center gap-2.5 text-[11.5px]"
+      className="pointer-events-auto ep-glass-liquid-pill anim-pop-in px-3 py-1.5 rounded-full flex items-center gap-2.5 text-[11.5px]"
     >
       <span className="text-secondary whitespace-nowrap">
         Aligning locally · Friend{" "}

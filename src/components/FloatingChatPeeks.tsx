@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { shouldShowRoomNotification } from "../lib/notificationPrefs";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore, type ChatPeekItem } from "../store/useChatStore";
+import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 import { AppCloseIcon } from "./ui/AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 
@@ -31,12 +33,15 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   const localAvatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
+  const notifPrefs = useNotificationPrefsStore((s) => s.prefs);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const fullWidthPlayBar = useAppStore((s) => s.fullWidthPlayBar);
 
   const [rendered, setRendered] = useState<AnimatedPeekEntry[]>([]);
+  const [hoveredPeek, setHoveredPeek] = useState(false);
   const exitTimersRef = useRef<Map<string, number>>(new Map());
-  const hidden = !roomCode || chatOpen || popoverOpen;
+  const hidden =
+    !roomCode || chatOpen || popoverOpen || !shouldShowRoomNotification(notifPrefs);
 
   useEffect(() => {
     return () => {
@@ -48,12 +53,12 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   }, []);
 
   useEffect(() => {
-    if (peeks.length === 0) return;
+    if (peeks.length === 0 || hoveredPeek) return;
     const timer = window.setInterval(() => {
       pruneExpiredPeeks();
     }, 300);
     return () => window.clearInterval(timer);
-  }, [peeks.length, pruneExpiredPeeks]);
+  }, [peeks.length, pruneExpiredPeeks, hoveredPeek]);
 
   // Keep exiting items mounted briefly for smooth liquid fade/slide out
   useEffect(() => {
@@ -152,6 +157,8 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
           <div
             key={item.id}
             data-glass-region="true"
+            onMouseEnter={() => setHoveredPeek(true)}
+            onMouseLeave={() => setHoveredPeek(false)}
             className={`group relative pointer-events-auto ep-glass-peek-bubble rounded-[18px] max-w-full ${
               exiting ? "ep-peek-bubble-out pointer-events-none" : "ep-peek-bubble-in"
             } ${item.isMention ? "ring-1 ring-accent-soft/50" : ""}`}
@@ -163,7 +170,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 onOpenChat();
               }}
               title="Open Party Chat"
-              className="w-full text-left pl-2.5 pr-4 group-hover:pr-7 py-2 flex items-center gap-2.5 cursor-pointer transition-[padding] duration-150"
+              className="w-full text-left pl-2.5 pr-7 py-2 flex items-center gap-2.5 cursor-pointer"
             >
               {!hideParticipants && (
                 <ProfileAvatar
@@ -178,7 +185,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                     {hideParticipants ? "Friend" : item.sender}
                   </span>
                   {item.isMention && (
-                    <span className="text-[9.5px] font-medium px-1.5 py-0.2 rounded-full bg-accent/65 text-white leading-tight">
+                    <span className="text-[9.5px] font-medium px-1.5 py-0.5 rounded-full bg-accent/65 text-white leading-tight">
                       @you
                     </span>
                   )}

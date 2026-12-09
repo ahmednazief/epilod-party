@@ -1,5 +1,6 @@
 pub mod autosync;
 pub mod chat_history;
+pub mod dm_extras;
 pub mod job_object;
 
 #[cfg(windows)]
@@ -14,6 +15,7 @@ pub mod mpv;
 pub mod p2p;
 #[cfg(windows)]
 pub mod presence;
+pub mod oauth;
 #[cfg(windows)]
 pub mod sparse_align;
 pub mod storage;
@@ -274,6 +276,7 @@ mod windows_app {
         pub rate_guard: Arc<Mutex<CommandRateGuard>>,
         pub network_policy: Arc<NetworkSharePolicy>,
         pub updater: Arc<crate::updater::UpdaterState>,
+        pub oauth: Arc<crate::oauth::OAuthLoopbackState>,
     }
 
     fn log_backend(state: &AppState, level: LogLevel, target: &str, code: Option<&str>, msg: &str) {
@@ -1585,6 +1588,7 @@ mod windows_app {
     async fn identity_get_or_create(
         legacy_watcher_id: Option<String>,
         legacy_secret: Option<String>,
+        legacy_encrypted_secret: Option<String>,
         legacy_invite_cap: Option<String>,
         legacy_friend_tag: Option<String>,
     ) -> Result<crate::presence::PublicIdentityDto, String> {
@@ -1592,6 +1596,7 @@ mod windows_app {
             crate::presence::load_or_create_dpapi_identity(
                 legacy_watcher_id,
                 legacy_secret,
+                legacy_encrypted_secret,
                 legacy_invite_cap,
                 legacy_friend_tag,
             )
@@ -1643,6 +1648,21 @@ mod windows_app {
     }
 
     #[tauri::command]
+    fn win_toast_ready(app: tauri::AppHandle) {
+        crate::win_toast::emit_latest_to_overlay(&app);
+    }
+
+    #[tauri::command]
+    fn win_toast_click(app: tauri::AppHandle, invite_id: String) {
+        crate::win_toast::handle_overlay_click(&app, &invite_id);
+    }
+
+    #[tauri::command]
+    fn win_toast_dismiss(app: tauri::AppHandle) {
+        crate::win_toast::hide_overlay(&app);
+    }
+
+    #[tauri::command]
     async fn backup_decrypt_envelope(
         encrypted_json: String,
         passphrase: String,
@@ -1667,6 +1687,40 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn oauth_start_loopback(
+        state: State<'_, AppState>,
+        provider: Option<String>,
+    ) -> Result<crate::oauth::OAuthLoopbackStart, String> {
+        state.oauth.start_loopback(provider.as_deref()).await
+    }
+
+    #[tauri::command]
+    async fn oauth_await_loopback_callback(
+        state: State<'_, AppState>,
+        session_id: String,
+    ) -> Result<crate::oauth::OAuthLoopbackCallback, String> {
+        state.oauth.await_callback(&session_id).await
+    }
+
+    #[tauri::command]
+    fn oauth_open_url(url: String) -> Result<(), String> {
+        crate::oauth::open_allowed_oauth_url(&url)
+    }
+
+    #[tauri::command]
+    fn presence_get_exportable_vault_identity() -> Result<Option<crate::presence::VaultWatcherIdentity>, String> {
+        Ok(crate::presence::export_dpapi_identity_for_cloud())
+    }
+
+    #[tauri::command]
+    fn presence_restore_vault_identity(
+        vault: crate::presence::VaultWatcherIdentity,
+    ) -> Result<crate::presence::PublicIdentityDto, String> {
+        crate::presence::restore_dpapi_identity_from_backup(vault)
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     async fn presence_configure(
         app: AppHandle,
         state: State<'_, AppState>,
@@ -1709,6 +1763,30 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn presence_set_notification_prefs(
+        state: State<'_, AppState>,
+        enabled: bool,
+        windows_desktop: bool,
+        direct_messages: bool,
+        friend_requests: bool,
+        party_invites: bool,
+        hide_message_preview: Option<bool>,
+    ) -> Result<(), String> {
+        state
+            .presence
+            .set_notification_prefs(crate::presence::PresenceNotificationPrefs {
+                enabled,
+                windows_desktop,
+                direct_messages,
+                friend_requests,
+                party_invites,
+                hide_message_preview: hide_message_preview.unwrap_or(false),
+            });
+        Ok(())
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     async fn presence_set_state(
         state: State<'_, AppState>,
         in_room: bool,
@@ -2795,6 +2873,77 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn chat_history_delete_by_room_id(room_id: String) -> Result<u64, String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(0);
+            };
+            crate::chat_history::delete_room_by_id_in(&root, &room_id)
+        })
+        .await
+        .map_err(|e| format!("Chat history delete task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn chat_history_search(
+        room_id: String,
+        query: String,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::chat_history::PersistedChatMessageDto>, String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(Vec::new());
+            };
+            crate::chat_history::search_room_in(&root, &room_id, &query, limit.unwrap_or(40))
+        })
+        .await
+        .map_err(|e| format!("Chat history search task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn dm_fetch_link_preview(url: String) -> Result<crate::dm_extras::LinkPreview, String> {
+        crate::dm_extras::fetch_link_preview(url).await
+    }
+
+    #[tauri::command]
+    async fn dm_media_cache_put(
+        media_id: String,
+        mime: String,
+        data_b64: String,
+        created_at_ms: u64,
+    ) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(());
+            };
+            let dir = root.join("dm_media_cache");
+            crate::dm_extras::put_dm_media_cache_in(&dir, &media_id, &mime, &data_b64, created_at_ms)
+        })
+        .await
+        .map_err(|e| format!("DM media cache put failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn dm_media_cache_get(
+        media_id: String,
+    ) -> Result<crate::dm_extras::CachedMediaResult, String> {
+        tokio::task::spawn_blocking(move || {
+            let Some(root) = crate::storage::userdata_root_dir() else {
+                return Ok(crate::dm_extras::CachedMediaResult {
+                    found: false,
+                    expired: true,
+                    mime: String::new(),
+                    data_b64: String::new(),
+                });
+            };
+            let dir = root.join("dm_media_cache");
+            crate::dm_extras::get_dm_media_cache_in(&dir, &media_id)
+        })
+        .await
+        .map_err(|e| format!("DM media cache get failed: {e}"))?
+    }
+
+    #[tauri::command]
     async fn chat_history_clear_all() -> Result<u64, String> {
         tokio::task::spawn_blocking(|| {
             let Some(root) = crate::storage::userdata_root_dir() else {
@@ -3203,6 +3352,7 @@ mod windows_app {
             rate_guard: Arc::new(Mutex::new(CommandRateGuard::new())),
             network_policy: Arc::new(NetworkSharePolicy::new(false)),
             updater: Arc::new(crate::updater::UpdaterState::new()),
+            oauth: Arc::new(crate::oauth::OAuthLoopbackState::new()),
         };
 
         tauri::Builder::default()
@@ -3225,42 +3375,59 @@ mod windows_app {
                     .build(),
             )
             .manage(app_state)
-            .on_window_event(move |window, event| match event {
-                tauri::WindowEvent::Resized(size) => {
-                    if let Some(state) = window.try_state::<AppState>() {
-                        state.mpv.resize_for_window_size(size.width, size.height);
-                    }
-                    if let Ok(fs) = window.is_fullscreen() {
-                        if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
-                            let _ = window.emit(
-                                "window://fullscreen",
-                                serde_json::json!({ "fullscreen": changed }),
-                            );
+            .on_window_event(move |window, event| {
+                if window.label() != "main" {
+                    return;
+                }
+                match event {
+                    tauri::WindowEvent::Resized(size) => {
+                        if let Some(state) = window.try_state::<AppState>() {
+                            state.mpv.resize_for_window_size(size.width, size.height);
+                        }
+                        if let Ok(fs) = window.is_fullscreen() {
+                            if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
+                                let _ = window.emit(
+                                    "window://fullscreen",
+                                    serde_json::json!({ "fullscreen": changed }),
+                                );
+                            }
+                        }
+                        if transitions_for_event.on_resize(size.width, size.height) {
+                            let _ = window.emit("window://restored", ());
                         }
                     }
-                    if transitions_for_event.on_resize(size.width, size.height) {
-                        let _ = window.emit("window://restored", ());
-                    }
-                }
-                tauri::WindowEvent::Focused(true) => {
-                    if let Ok(fs) = window.is_fullscreen() {
-                        if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
-                            let _ = window.emit(
-                                "window://fullscreen",
-                                serde_json::json!({ "fullscreen": changed }),
-                            );
+                    tauri::WindowEvent::Focused(true) => {
+                        if let Ok(fs) = window.is_fullscreen() {
+                            if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
+                                let _ = window.emit(
+                                    "window://fullscreen",
+                                    serde_json::json!({ "fullscreen": changed }),
+                                );
+                            }
                         }
                     }
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        if let Some(toast_win) =
+                            window.app_handle().get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
+                        {
+                            let _ = toast_win.destroy();
+                        }
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        if let Some(toast_win) =
+                            window.app_handle().get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
+                        {
+                            let _ = toast_win.destroy();
+                        }
+                        watchdog_stop_for_event.store(true, Ordering::Release);
+                        voice_for_destroy.shutdown();
+                        let sync_shutdown = Arc::clone(&sync_for_destroy);
+                        tauri::async_runtime::spawn(async move {
+                            sync_shutdown.disconnect().await;
+                        });
+                    }
+                    _ => {}
                 }
-                tauri::WindowEvent::Destroyed => {
-                    watchdog_stop_for_event.store(true, Ordering::Release);
-                    voice_for_destroy.shutdown();
-                    let sync_shutdown = Arc::clone(&sync_for_destroy);
-                    tauri::async_runtime::spawn(async move {
-                        sync_shutdown.disconnect().await;
-                    });
-                }
-                _ => {}
             })
             .setup(move |app| {
                 if let Some(win) = app.get_webview_window("main") {
@@ -3440,13 +3607,22 @@ mod windows_app {
                 identity_rotate_friend_tag,
                 backup_encrypt_envelope,
                 backup_decrypt_envelope,
+                oauth_start_loopback,
+                oauth_await_loopback_callback,
+                oauth_open_url,
+                presence_get_exportable_vault_identity,
+                presence_restore_vault_identity,
                 presence_configure,
                 presence_reconnect,
+                presence_set_notification_prefs,
                 presence_set_state,
                 presence_peek,
                 presence_send_invite,
                 presence_rpc,
                 presence_send_ephemeral,
+                win_toast_ready,
+                win_toast_click,
+                win_toast_dismiss,
                 sync_send_room_name,
                 sync_send_chat,
                 sync_send_chat_edit,
@@ -3485,6 +3661,11 @@ mod windows_app {
                 chat_history_load_page,
                 chat_history_list_rooms,
                 chat_history_delete_room,
+                chat_history_delete_by_room_id,
+                chat_history_search,
+                dm_fetch_link_preview,
+                dm_media_cache_put,
+                dm_media_cache_get,
                 chat_history_clear_all,
                 chat_history_set_nickname,
                 probe_pinned_rooms,

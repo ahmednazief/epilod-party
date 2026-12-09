@@ -1719,7 +1719,7 @@ fn update_smoothed_peer_rtt(
     let mut sorted: Vec<u32> = samples.iter().copied().collect();
     sorted.sort_unstable();
     let median = if sorted.len() == 2 {
-        ((sorted[0] as u64 + sorted[1] as u64 + 1) / 2) as u32
+        (sorted[0] as u64 + sorted[1] as u64).div_ceil(2) as u32
     } else {
         sorted[sorted.len() / 2]
     };
@@ -1841,6 +1841,7 @@ fn score_relay_candidate(peer: &PeerSession) -> (u8, u8, u32) {
     (bat_pen, cap_pen, rtt)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_voice_routing(
     gate: Option<&ActorGate>,
     app: Option<&AppHandle>,
@@ -5257,8 +5258,8 @@ async fn run_p2p_actor_inner(
                         } else {
                             false
                         };
-                        if applied {
-                            if rebuild_voice_routing(
+                        if applied
+                            && rebuild_voice_routing(
                                 Some(&actor_gate),
                                 app.as_ref(),
                                 &local_username,
@@ -5280,7 +5281,6 @@ async fn run_p2p_actor_inner(
                                 )
                                 .await;
                             }
-                        }
                     }
                     #[cfg(test)]
                     P2pControlCmd::TestInjectBeacon {
@@ -6468,8 +6468,7 @@ async fn forward_chat_relay(
                 target_peer.state,
                 LinkTransportState::DirectLan | LinkTransportState::DirectWan
             ) && target_peer.active_addr.is_some()
-            {
-                if send_reliable_payload_paced(
+                && send_reliable_payload_paced(
                     target_peer,
                     &payload,
                     sock_v4,
@@ -6481,7 +6480,6 @@ async fn forward_chat_relay(
                 {
                     forwarded = true;
                 }
-            }
         }
         if !forwarded {
             unavailable.push(target_key);
@@ -11878,7 +11876,7 @@ mod tests {
         let mut a_valid_delivered = 0usize;
         for batch in 0..20 {
             for j in 0..250u64 {
-                let forged = make_forged(a_voice_tag, (batch * 250 + j + 10_000) as u64, 64);
+                let forged = make_forged(a_voice_tag, batch * 250 + j + 10_000, 64);
                 let _ = try_handle_voice_udp(
                     &forged,
                     alice_src,
@@ -11937,7 +11935,7 @@ mod tests {
         let mut a_sustained_delivered = 0usize;
         for batch in 0..20 {
             for j in 0..500u64 {
-                let forged_v = make_forged(a_voice_tag, (batch * 500 + j + 50_000) as u64, 64);
+                let forged_v = make_forged(a_voice_tag, batch * 500 + j + 50_000, 64);
                 let _ = try_handle_voice_udp(
                     &forged_v,
                     alice_src,
@@ -11954,7 +11952,7 @@ mod tests {
                 );
             }
             for j in 0..250u64 {
-                let forged_c = make_forged(a_ctrl_tag, (batch * 250 + j + 50_000) as u64, 64);
+                let forged_c = make_forged(a_ctrl_tag, batch * 250 + j + 50_000, 64);
                 let _ = handle_udp_packet(
                     &mut peers,
                     &forged_c,
@@ -14066,6 +14064,7 @@ mod tests {
     }
 
     #[derive(Clone, Copy, Debug)]
+    #[derive(Default)]
     struct DirImpairment {
         loss_pct: u32,
         base_delay_ms: u64,
@@ -14073,16 +14072,7 @@ mod tests {
         blackout: bool,
     }
 
-    impl Default for DirImpairment {
-        fn default() -> Self {
-            Self {
-                loss_pct: 0,
-                base_delay_ms: 0,
-                jitter_ms: 0,
-                blackout: false,
-            }
-        }
-    }
+    
 
     struct ProxyPolicy {
         a_to_b: DirImpairment,
@@ -15041,7 +15031,7 @@ mod tests {
                         continue;
                     };
                     let ps = &mut self.peers[spk];
-                    let _ = ps.encoder.set_bitrate(Bitrate::BitsPerSecond(cap_bps as i32));
+                    let _ = ps.encoder.set_bitrate(Bitrate::BitsPerSecond(cap_bps));
                     let mut proc_buf = [0.0f32; VOICE_FRAME_20MS];
                     let mut gate_out = [[0.0f32; VOICE_FRAME_10MS]; 3];
                     for half in 0..2 {
@@ -15108,7 +15098,7 @@ mod tests {
                     });
 
                     let mut decoded_peers: Vec<[f32; VOICE_FRAME_20MS]> = Vec::new();
-                    for (_sender, (jb, dec)) in ps.rx_decoders.iter_mut() {
+                    for (jb, dec) in ps.rx_decoders.values_mut() {
                         let prev_underruns = jb.underrun_count();
                         let (step_opus, fec, plc) = jb.pop_step();
                         let cur_underruns = jb.underrun_count();
@@ -15198,14 +15188,14 @@ mod tests {
             .filter_map(|o| o.as_ref().map(|nd| make_test_participant(&nd.username)))
             .collect();
 
-        for i in 0..n {
-            let ni = nodes[i].as_ref().unwrap();
+        for (i, n_opt) in nodes.iter().enumerate().take(n) {
+            let ni = n_opt.as_ref().unwrap();
             let _ = ni.cmd_tx.send(P2pControlCmd::UpdateParticipants(parts.clone())).await;
-            for j in 0..n {
+            for (j, nj_opt) in nodes.iter().enumerate().take(n) {
                 if i == j {
                     continue;
                 }
-                let nj = nodes[j].as_ref().unwrap();
+                let nj = nj_opt.as_ref().unwrap();
                 let mut bc = nj.beacon.clone();
                 bc.candidates = vec![P2pCandidate {
                     kind: P2pCandidateKind::Lan,
@@ -15231,8 +15221,8 @@ mod tests {
         let conv_deadline = Instant::now() + Duration::from_secs(6);
         loop {
             let mut all_ok = true;
-            for i in 0..n {
-                let ni = nodes[i].as_ref().unwrap();
+            for (i, ni_opt) in nodes.iter().enumerate().take(n) {
+                let ni = ni_opt.as_ref().unwrap();
                 for j in 0..n {
                     if i == j {
                         continue;
@@ -15295,10 +15285,8 @@ mod tests {
         mut nodes: Vec<Option<LoopbackNode>>,
         mut proxy: MeshImpairmentProxy,
     ) {
-        for n_opt in nodes.drain(..) {
-            if let Some(nd) = n_opt {
-                let _ = nd.cmd_tx.send(P2pControlCmd::Shutdown).await;
-            }
+        for nd in nodes.drain(..).flatten() {
+            let _ = nd.cmd_tx.send(P2pControlCmd::Shutdown).await;
         }
         proxy.shutdown().await;
     }
@@ -15612,11 +15600,11 @@ mod tests {
                                 .map(|pi| make_test_participant(&format!("Peer{pi}")))
                                 .collect();
                             let _ = fresh.cmd_tx.send(P2pControlCmd::UpdateParticipants(parts_now)).await;
-                            for j in 0..room_n {
+                            for (j, nj_opt) in nodes.iter().enumerate().take(room_n) {
                                 if j == idx {
                                     continue;
                                 }
-                                if let Some(nj) = nodes[j].as_ref() {
+                                if let Some(nj) = nj_opt.as_ref() {
                                     let mut bc_j = nj.beacon.clone();
                                     bc_j.candidates = vec![P2pCandidate {
                                         kind: P2pCandidateKind::Lan,

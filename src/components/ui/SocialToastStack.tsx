@@ -1,0 +1,19 @@
+import { memo } from "react";
+import { DirectMessagePeekToast } from "./DirectMessagePeekToast";
+import { PartyInviteToast } from "./PartyInviteToast";
+
+/**
+ * Unified top-right notification stack (344px, 8px gap) uniting ephemeral
+ * Watch Party invites, DM party invites, knocks, friend requests, and DMs.
+ */
+export const SocialToastStack = memo(function SocialToastStack() {
+  return (
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed top-14 right-4 z-[85] flex flex-col items-end gap-2 w-[344px] max-w-[calc(100vw-24px)]"
+    >
+      <PartyInviteToast />
+      <DirectMessagePeekToast />
+    </div>
+  );
+});

@@ -1604,7 +1604,7 @@ async fn run_single_cloud_session(
                         if let Some(frame) = send_msg(&CloudClientMsg::Status {
                             position: mapped_pos,
                             buffering: cur_buf,
-                            rtt_ms: reported_rtt_ms(&clock),
+                            rtt_ms: reported_rtt_ms(clock),
                         }) {
                             if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                 break CloudSessionExit::Error {
@@ -1634,7 +1634,7 @@ async fn run_single_cloud_session(
                 if was_connected && clock.needs_fast_calibration() {
                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                         client_ms: now_epoch_ms(),
-                        rtt_ms: reported_rtt_ms(&clock),
+                        rtt_ms: reported_rtt_ms(clock),
                     }) {
                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                     }
@@ -1645,7 +1645,7 @@ async fn run_single_cloud_session(
                 if was_connected {
                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                         client_ms: now_epoch_ms(),
-                        rtt_ms: reported_rtt_ms(&clock),
+                        rtt_ms: reported_rtt_ms(clock),
                     }) {
                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                     }
@@ -1690,7 +1690,7 @@ async fn run_single_cloud_session(
                             if let Some(frame) = send_msg(&CloudClientMsg::Status {
                                 position: mapped_pos,
                                 buffering: cur_buf,
-                                rtt_ms: reported_rtt_ms(&clock),
+                                rtt_ms: reported_rtt_ms(clock),
                             }) {
                                 if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                     break CloudSessionExit::Error {
@@ -2100,7 +2100,7 @@ async fn run_single_cloud_session(
                                     extra_pings_left -= 1;
                                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                                         client_ms: now_epoch_ms(),
-                                        rtt_ms: reported_rtt_ms(&clock),
+                                        rtt_ms: reported_rtt_ms(clock),
                                     }) {
                                         let _ = send_ws_bounded(&mut ws_tx, frame).await;
                                     }
@@ -2978,7 +2978,7 @@ async fn run_single_cloud_session(
                         force_snap_next_state = true;
                         if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                             client_ms: now_epoch_ms(),
-                            rtt_ms: reported_rtt_ms(&clock),
+                            rtt_ms: reported_rtt_ms(clock),
                         }) {
                             if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                 break CloudSessionExit::Error {

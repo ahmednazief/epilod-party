@@ -18,7 +18,9 @@ import { resolveEffectiveUsername } from "../lib/syncController";
 import { syncDisconnect } from "../lib/syncplay";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import type { AvatarId } from "../components/ui/ProfileAvatar";
+import { shouldShowInviteNotification } from "../lib/notificationPrefs";
 import { useAppStore } from "./useAppStore";
+import { useNotificationPrefsStore } from "./useNotificationPrefsStore";
 import { useNotificationStore } from "./useNotificationStore";
 import { usePlaylistStore } from "./usePlaylistStore";
 import {
@@ -92,15 +94,6 @@ function writeWatchersToStorage(watchers: RecentWatcherEntry[]): void {
   }
 }
 
-function readMuteInvitesFromStorage(): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    return localStorage.getItem(MUTE_INVITES_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
 function writeMuteInvitesToStorage(muted: boolean): void {
   if (typeof localStorage === "undefined") return;
   try {
@@ -112,6 +105,7 @@ function writeMuteInvitesToStorage(muted: boolean): void {
 
 const sendResetTimers = new Map<string, number>();
 const inviteExpiryTimers = new Map<string, number>();
+const inviteTimerMeta = new Map<string, { remainingMs: number; startedAt: number }>();
 const recentInvitesCache = new Map<string, IncomingPartyInvite>();
 
 function scheduleSendStateReset(watcherId: string, ms: number): void {
@@ -151,6 +145,8 @@ interface RecentWatchersState {
   refreshOnlineStatuses: (endpoint?: string) => Promise<void>;
   sendInviteToWatcher: (watcherId: string, fallbackCap?: string) => Promise<boolean>;
   enqueueIncomingInvite: (invite: IncomingPresenceInvite) => void;
+  pauseInviteExpiry: (inviteId: string) => void;
+  resumeInviteExpiry: (inviteId: string) => void;
   dismissInvite: (inviteId: string) => void;
   acceptInvite: (inviteId: string) => Promise<void>;
 }
@@ -226,7 +222,10 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
   lastPeekedAt: null,
   peeking: false,
   sendStateByWatcher: {},
-  invitesMuted: readMuteInvitesFromStorage(),
+  invitesMuted: (() => {
+    const prefs = useNotificationPrefsStore.getState().prefs;
+    return !(prefs.enabled && prefs.partyInvitations);
+  })(),
   incomingInvites: [],
 
   upsertWatcher: ({ watcherId, inviteCap, username, avatarId, roomCode }) => {
@@ -281,6 +280,9 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
   setInvitesMuted: (muted) => {
     writeMuteInvitesToStorage(muted);
     set({ invitesMuted: muted });
+    if (useNotificationPrefsStore.getState().prefs.partyInvitations !== !muted) {
+      useNotificationPrefsStore.getState().setPref("partyInvitations", !muted);
+    }
     const app = useAppStore.getState();
     void presenceSetState(app.screen === "room" && Boolean(app.roomCode), muted).catch(
       () => undefined,
@@ -395,7 +397,12 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
 
   enqueueIncomingInvite: (raw) => {
     const state = get();
-    if (state.invitesMuted) return;
+    if (
+      state.invitesMuted ||
+      !shouldShowInviteNotification(useNotificationPrefsStore.getState().prefs)
+    ) {
+      return;
+    }
     const inviteId = raw.inviteId?.trim();
     const roomName = raw.roomName?.trim();
     const fromWatcherId = raw.fromWatcherId?.trim().toLowerCase();
@@ -439,8 +446,10 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
     if (typeof window !== "undefined") {
       const existingTimer = inviteExpiryTimers.get(inviteId);
       if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+      inviteTimerMeta.set(inviteId, { remainingMs: INCOMING_INVITE_TTL_MS, startedAt: Date.now() });
       const timer = window.setTimeout(() => {
         inviteExpiryTimers.delete(inviteId);
+        inviteTimerMeta.delete(inviteId);
         useRecentWatchersStore.getState().dismissInvite(inviteId);
       }, INCOMING_INVITE_TTL_MS);
       inviteExpiryTimers.set(inviteId, timer);
@@ -452,12 +461,38 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
     playSoundCue("inviteReceived");
   },
 
+  pauseInviteExpiry: (inviteId) => {
+    const timer = inviteExpiryTimers.get(inviteId);
+    if (timer === undefined || typeof window === "undefined") return;
+    window.clearTimeout(timer);
+    inviteExpiryTimers.delete(inviteId);
+    const meta = inviteTimerMeta.get(inviteId);
+    if (meta) {
+      const elapsed = Date.now() - meta.startedAt;
+      meta.remainingMs = Math.max(2500, meta.remainingMs - elapsed);
+    }
+  },
+
+  resumeInviteExpiry: (inviteId) => {
+    if (typeof window === "undefined" || inviteExpiryTimers.has(inviteId)) return;
+    const meta = inviteTimerMeta.get(inviteId);
+    if (!meta || meta.remainingMs <= 0) return;
+    meta.startedAt = Date.now();
+    const timer = window.setTimeout(() => {
+      inviteExpiryTimers.delete(inviteId);
+      inviteTimerMeta.delete(inviteId);
+      useRecentWatchersStore.getState().dismissInvite(inviteId);
+    }, meta.remainingMs);
+    inviteExpiryTimers.set(inviteId, timer);
+  },
+
   dismissInvite: (inviteId) => {
     const timer = inviteExpiryTimers.get(inviteId);
     if (timer !== undefined && typeof window !== "undefined") {
       window.clearTimeout(timer);
       inviteExpiryTimers.delete(inviteId);
     }
+    inviteTimerMeta.delete(inviteId);
     set((s) => {
       if (!s.incomingInvites.some((i) => i.inviteId === inviteId)) return s;
       return {
@@ -478,3 +513,12 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
     await joinRoomFromInviteDetails(invite);
   },
 }));
+
+// Keep legacy invitesMuted flag synchronized whenever centralized notification preferences change.
+useNotificationPrefsStore.subscribe((state) => {
+  const nextMuted = !(state.prefs.enabled && state.prefs.partyInvitations);
+  writeMuteInvitesToStorage(nextMuted);
+  if (useRecentWatchersStore.getState().invitesMuted !== nextMuted) {
+    useRecentWatchersStore.setState({ invitesMuted: nextMuted });
+  }
+});

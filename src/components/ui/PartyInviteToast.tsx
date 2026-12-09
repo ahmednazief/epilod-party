@@ -1,12 +1,13 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
+import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
+import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
+import { useAppStore } from "../../store/useAppStore";
 import {
-  INCOMING_INVITE_TTL_MS,
   useRecentWatchersStore,
   type IncomingPartyInvite,
 } from "../../store/useRecentWatchersStore";
-import { AppCheckIcon, AppCloseIcon } from "./AppIcons";
-import { EphemeralTimerRing } from "./PlayerIcons";
+import { AppCloseIcon, AppWatchInviteTicketIcon } from "./AppIcons";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
 
 interface RenderedInvite {
@@ -14,20 +15,172 @@ interface RenderedInvite {
   exiting: boolean;
 }
 
-function formatCodeLabel(roomName: string, literalRoom: boolean): string {
-  if (!literalRoom) {
-    const clean = roomName.replace(/[\s-]+/g, "");
-    if (/^\d{6}$/.test(clean)) {
-      return `${clean.slice(0, 3)} ${clean.slice(3, 6)}`;
+const InviteCard = memo(function InviteCard({
+  invite,
+  exiting,
+  inAnotherRoom,
+  onAccept,
+  onDismiss,
+  onPause,
+  onResume,
+}: {
+  invite: IncomingPartyInvite;
+  exiting: boolean;
+  inAnotherRoom: boolean;
+  onAccept: (inviteId: string) => void;
+  onDismiss: (inviteId: string) => void;
+  onPause: (inviteId: string) => void;
+  onResume: (inviteId: string) => void;
+}) {
+  const { roomDisplay, mediaTitleClean, episodeTag, posterQuery, posterKind } =
+    parseInviteMediaDisplay({
+      mediaTitle: invite.mediaTitle,
+      roomNickname: invite.roomNickname,
+      roomName: invite.roomName,
+      literalRoom: invite.literalRoom,
+    });
+
+  const [posterUrl, setPosterUrl] = useState<string | null>(() => {
+    if (!posterQuery) return null;
+    return getCachedMediaPoster(posterQuery, posterKind) ?? null;
+  });
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  useEffect(() => {
+    setPosterFailed(false);
+    if (!posterQuery) {
+      setPosterUrl(null);
+      return;
     }
-  }
-  return roomName;
-}
+    const cached = getCachedMediaPoster(posterQuery, posterKind);
+    if (cached !== undefined) {
+      setPosterUrl(cached);
+    }
+    let active = true;
+    void fetchMediaPoster(posterQuery, posterKind).then((url) => {
+      if (active) setPosterUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [posterQuery, posterKind]);
+
+  const avatarId = resolvePeerAvatarId(
+    invite.fromUsername,
+    undefined,
+    undefined,
+    undefined,
+    invite.fromAvatarId,
+  );
+  const accentRgb = resolveAvatarAccentRgb(avatarId);
+  const activePoster = posterUrl && !posterFailed ? posterUrl : null;
+
+  return (
+    <div
+      role="alertdialog"
+      aria-label={`Watch Party invite from ${invite.fromUsername}`}
+      data-glass-region="true"
+      onMouseEnter={() => onPause(invite.inviteId)}
+      onMouseLeave={() => onResume(invite.inviteId)}
+      style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
+      className={`group ep-social-toast-glass relative overflow-hidden w-full rounded-[18px] p-3 ${
+        exiting
+          ? "ep-invite-card-out pointer-events-none"
+          : "ep-invite-card-in pointer-events-auto"
+      }`}
+    >
+      {activePoster && (
+        <div
+          className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
+          aria-hidden="true"
+        >
+          <img
+            src={activePoster}
+            alt=""
+            className="w-full h-full object-cover scale-150 blur-2xl saturate-150"
+          />
+        </div>
+      )}
+
+      <div className="relative z-[1] flex items-center gap-3">
+        {activePoster ? (
+          <div className="relative shrink-0">
+            <img
+              src={activePoster}
+              alt=""
+              onError={() => setPosterFailed(true)}
+              className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
+            />
+            <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+              <ProfileAvatar avatarId={avatarId} size={18} />
+            </span>
+          </div>
+        ) : (
+          <div className="relative shrink-0">
+            <ProfileAvatar avatarId={avatarId} size={36} />
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
+            >
+              <AppWatchInviteTicketIcon size={9} />
+            </span>
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+          <div className="text-[12.5px] leading-snug truncate">
+            <span dir="auto" className="font-semibold text-white">
+              {invite.fromUsername}
+            </span>
+            <span className="font-normal text-white/52"> invited you</span>
+          </div>
+          <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug">
+            {mediaTitleClean ? (
+              <>
+                <span className="font-medium text-white/82 truncate">{mediaTitleClean}</span>
+                {episodeTag && (
+                  <span className="text-white/46 font-medium num shrink-0">
+                    {` · ${episodeTag}`}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-white/58 truncate">{roomDisplay}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onAccept(invite.inviteId)}
+            className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
+          >
+            {inAnotherRoom ? "Switch" : "Join"}
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss invite"
+            title="Dismiss"
+            onClick={() => onDismiss(invite.inviteId)}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer"
+          >
+            <AppCloseIcon size={10.5} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export const PartyInviteToast = memo(function PartyInviteToast() {
   const incomingInvites = useRecentWatchersStore((s) => s.incomingInvites);
   const dismissInvite = useRecentWatchersStore((s) => s.dismissInvite);
   const acceptInvite = useRecentWatchersStore((s) => s.acceptInvite);
+  const pauseInviteExpiry = useRecentWatchersStore((s) => s.pauseInviteExpiry);
+  const resumeInviteExpiry = useRecentWatchersStore((s) => s.resumeInviteExpiry);
+  const screen = useAppStore((s) => s.screen);
+  const roomCode = useAppStore((s) => s.roomCode);
 
   const [entries, setEntries] = useState<RenderedInvite[]>(() =>
     incomingInvites.map((invite) => ({ invite, exiting: false })),
@@ -97,87 +250,22 @@ export const PartyInviteToast = memo(function PartyInviteToast() {
 
   if (entries.length === 0) return null;
 
+  const inAnotherRoom = screen === "room" && Boolean(roomCode);
+
   return (
-    <div
-      aria-live="polite"
-      className="pointer-events-none fixed top-14 right-4 z-[85] flex flex-col items-end gap-2 w-[332px] max-w-[calc(100vw-24px)]"
-    >
-      {entries.map(({ invite, exiting }) => {
-        const roomDisplay =
-          invite.roomNickname?.trim() || formatCodeLabel(invite.roomName, invite.literalRoom);
-        const ttlMs = Math.max(3000, invite.expiresAt - invite.receivedAt || INCOMING_INVITE_TTL_MS);
-        const avatarId = resolvePeerAvatarId(
-          invite.fromUsername,
-          undefined,
-          undefined,
-          undefined,
-          invite.fromAvatarId,
-        );
-        const accentRgb = resolveAvatarAccentRgb(avatarId);
-        const subtitle = invite.mediaTitle
-          ? `${roomDisplay} · ${invite.mediaTitle}`
-          : `Room: ${roomDisplay}`;
-
-        return (
-          <div
-            key={invite.inviteId}
-            role="alertdialog"
-            aria-label={`Watch Party invite from ${invite.fromUsername}`}
-            data-glass-region="true"
-            style={
-              {
-                "--ep-invite-ttl": `${ttlMs}ms`,
-                "--peek-accent-rgb": accentRgb,
-              } as CSSProperties
-            }
-            className={`ep-dm-peek-glass relative overflow-hidden w-full rounded-2xl px-3 py-2.5 ${
-              exiting
-                ? "ep-invite-card-out pointer-events-none"
-                : "ep-invite-card-in pointer-events-auto"
-            }`}
-          >
-            <div className="flex items-center gap-2.5">
-              <ProfileAvatar avatarId={avatarId} size={34} className="shrink-0" />
-
-              <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] font-semibold text-white truncate">
-                  {invite.fromUsername}{" "}
-                  <span className="font-normal text-secondary">invited you</span>
-                </div>
-                <div dir="auto" className="text-[11.5px] text-secondary truncate mt-0.5">
-                  {subtitle}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void acceptInvite(invite.inviteId)}
-                  className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer"
-                >
-                  <AppCheckIcon size={11} />
-                  <span>Accept</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Dismiss invite"
-                  title="Dismiss"
-                  onClick={() => dismissInvite(invite.inviteId)}
-                  className="ep-bar-icon-btn relative h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-                >
-                  <EphemeralTimerRing
-                    size={26}
-                    receivedAtMs={invite.receivedAt}
-                    expiresAtMs={invite.receivedAt + ttlMs}
-                    className="pointer-events-none absolute inset-0.5 text-accent-bright/80"
-                  />
-                  <AppCloseIcon size={10} />
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })}
-    </div>
+    <>
+      {entries.map(({ invite, exiting }) => (
+        <InviteCard
+          key={invite.inviteId}
+          invite={invite}
+          exiting={exiting}
+          inAnotherRoom={inAnotherRoom}
+          onAccept={(id) => void acceptInvite(id)}
+          onDismiss={dismissInvite}
+          onPause={pauseInviteExpiry}
+          onResume={resumeInviteExpiry}
+        />
+      ))}
+    </>
   );
 });

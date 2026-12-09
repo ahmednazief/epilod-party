@@ -1039,7 +1039,6 @@ impl MpvController {
                     rt.last_rect = None;
                 }
             }
-            return;
         }
     }
 

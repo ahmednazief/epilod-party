@@ -1,6 +1,23 @@
 import { isDesktop, safeInvoke } from "./bridge";
 import { logFrontendEvent } from "./logger";
 import type { DmPartyInviteTicket } from "./presence";
+import {
+  sanitizeWatchTogetherCardPayload,
+  type WatchTogetherCardPayload,
+} from "./watchTogether";
+
+export interface DmMediaMeta {
+  mediaId: string;
+  kind: "image" | "voice";
+  mime: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  spoiler?: boolean;
+  waveform?: number[];
+  expired?: boolean;
+  dataUrl?: string;
+}
 
 export interface DirectMessageEntry {
   id: string;
@@ -12,8 +29,11 @@ export interface DirectMessageEntry {
   timestampMs: number;
   editedAtMs?: number | null;
   reactions: Record<string, string[]>;
-  kind: "text" | "partyInvite";
+  kind: "text" | "partyInvite" | "watchTogetherCard" | "image" | "voice" | "sticker";
   invite?: DmPartyInviteTicket | null;
+  watchCard?: WatchTogetherCardPayload | null;
+  mediaMeta?: DmMediaMeta | null;
+  stickerId?: string | null;
   delivery?: "sending" | "delivered" | "queued" | "read" | "failed";
 }
 
@@ -38,6 +58,9 @@ interface ChatHistoryPageDto {
 }
 
 const DM_TICKET_PREFIX = "__EP_DM_TICKET__:";
+const DM_WATCH_CARD_PREFIX = "__EP_WATCH_CARD__:";
+const DM_MEDIA_PREFIX = "__EP_DM_MEDIA__:";
+const DM_STICKER_PREFIX = "__EP_DM_STICKER__:";
 
 let dmWriteQueue: Promise<void> = Promise.resolve();
 
@@ -87,12 +110,29 @@ function encodeDmStorageText(msg: DirectMessageEntry): string {
     const { roomPassword: _stripPass, ...safeInvite } = msg.invite;
     return `${DM_TICKET_PREFIX}${JSON.stringify(safeInvite)}\n${msg.text || ""}`;
   }
+  if (msg.kind === "watchTogetherCard" && msg.watchCard) {
+    return `${DM_WATCH_CARD_PREFIX}${JSON.stringify(msg.watchCard)}\n${msg.text || ""}`;
+  }
+  if ((msg.kind === "image" || msg.kind === "voice") && msg.mediaMeta) {
+    const { dataUrl: _stripDataUrl, ...metaWithoutBlob } = msg.mediaMeta;
+    return `${DM_MEDIA_PREFIX}${JSON.stringify(metaWithoutBlob)}\n${msg.text || ""}`;
+  }
+  if (msg.kind === "sticker" && msg.stickerId) {
+    return `${DM_STICKER_PREFIX}${msg.stickerId}\n${msg.text || ""}`;
+  }
   return msg.text;
 }
 
 function decodeDmStorageText(
   rawText: string,
-): { text: string; kind: "text" | "partyInvite"; invite: DmPartyInviteTicket | null } {
+): {
+  text: string;
+  kind: "text" | "partyInvite" | "watchTogetherCard" | "image" | "voice" | "sticker";
+  invite: DmPartyInviteTicket | null;
+  watchCard: WatchTogetherCardPayload | null;
+  mediaMeta: DmMediaMeta | null;
+  stickerId: string | null;
+} {
   if (rawText.startsWith(DM_TICKET_PREFIX)) {
     const nl = rawText.indexOf("\n");
     const jsonPart =
@@ -101,13 +141,51 @@ function decodeDmStorageText(
     try {
       const parsed = JSON.parse(jsonPart) as DmPartyInviteTicket;
       if (parsed && typeof parsed.roomName === "string" && parsed.roomName.trim()) {
-        return { text: restText, kind: "partyInvite", invite: parsed };
+        return { text: restText, kind: "partyInvite", invite: parsed, watchCard: null, mediaMeta: null, stickerId: null };
       }
     } catch {
       // Fall through as plain text
     }
   }
-  return { text: rawText, kind: "text", invite: null };
+  if (rawText.startsWith(DM_WATCH_CARD_PREFIX)) {
+    const nl = rawText.indexOf("\n");
+    const jsonPart =
+      nl >= 0
+        ? rawText.slice(DM_WATCH_CARD_PREFIX.length, nl)
+        : rawText.slice(DM_WATCH_CARD_PREFIX.length);
+    const restText = nl >= 0 ? rawText.slice(nl + 1) : "";
+    try {
+      const parsed = sanitizeWatchTogetherCardPayload(JSON.parse(jsonPart));
+      if (parsed) {
+        return { text: restText, kind: "watchTogetherCard", invite: null, watchCard: parsed, mediaMeta: null, stickerId: null };
+      }
+    } catch {
+      // Fall through as plain text
+    }
+  }
+  if (rawText.startsWith(DM_MEDIA_PREFIX)) {
+    const nl = rawText.indexOf("\n");
+    const jsonPart =
+      nl >= 0 ? rawText.slice(DM_MEDIA_PREFIX.length, nl) : rawText.slice(DM_MEDIA_PREFIX.length);
+    const restText = nl >= 0 ? rawText.slice(nl + 1) : "";
+    try {
+      const parsed = JSON.parse(jsonPart) as DmMediaMeta;
+      if (parsed && typeof parsed.mediaId === "string" && (parsed.kind === "image" || parsed.kind === "voice")) {
+        return { text: restText, kind: parsed.kind, invite: null, watchCard: null, mediaMeta: parsed, stickerId: null };
+      }
+    } catch {
+      // Fall through as plain text
+    }
+  }
+  if (rawText.startsWith(DM_STICKER_PREFIX)) {
+    const nl = rawText.indexOf("\n");
+    const stickerId = (nl >= 0 ? rawText.slice(DM_STICKER_PREFIX.length, nl) : rawText.slice(DM_STICKER_PREFIX.length)).trim();
+    const restText = nl >= 0 ? rawText.slice(nl + 1) : "";
+    if (stickerId) {
+      return { text: restText, kind: "sticker", invite: null, watchCard: null, mediaMeta: null, stickerId };
+    }
+  }
+  return { text: rawText, kind: "text", invite: null, watchCard: null, mediaMeta: null, stickerId: null };
 }
 
 export function persistDirectMessage(
@@ -178,6 +256,27 @@ export function persistDirectMessageReaction(
   });
 }
 
+function mapPersistedDtoToDmEntry(dto: PersistedChatMessageDto): DirectMessageEntry {
+  const decoded = decodeDmStorageText(dto.text || "");
+  return {
+    id: dto.id,
+    sender: dto.sender,
+    avatarId: dto.avatarId ?? dto.avatar_id ?? "",
+    text: decoded.text,
+    replyToId: dto.replyToId ?? null,
+    isSelf: dto.isSelf,
+    timestampMs: dto.timestampMs,
+    editedAtMs: dto.editedAtMs ?? null,
+    reactions: dto.reactions ?? {},
+    kind: decoded.kind,
+    invite: decoded.invite,
+    watchCard: decoded.watchCard,
+    mediaMeta: decoded.mediaMeta,
+    stickerId: decoded.stickerId,
+    delivery: dto.isSelf ? "delivered" : undefined,
+  };
+}
+
 export async function loadDmHistoryPage(
   peerWatcherId: string,
   beforeTsMs?: number | null,
@@ -195,23 +294,7 @@ export async function loadDmHistoryPage(
       limit,
     });
     const messages: DirectMessageEntry[] = Array.isArray(res?.messages)
-      ? res.messages.map((dto) => {
-          const decoded = decodeDmStorageText(dto.text || "");
-          return {
-            id: dto.id,
-            sender: dto.sender,
-            avatarId: dto.avatarId ?? dto.avatar_id ?? "",
-            text: decoded.text,
-            replyToId: dto.replyToId ?? null,
-            isSelf: dto.isSelf,
-            timestampMs: dto.timestampMs,
-            editedAtMs: dto.editedAtMs ?? null,
-            reactions: dto.reactions ?? {},
-            kind: decoded.kind,
-            invite: decoded.invite,
-            delivery: dto.isSelf ? "delivered" : undefined,
-          };
-        })
+      ? res.messages.map(mapPersistedDtoToDmEntry)
       : [];
     return {
       messages,
@@ -222,4 +305,40 @@ export async function loadDmHistoryPage(
     void logFrontendEvent("warn", "dmHistory", `Failed loading DM history: ${String(err)}`);
     return { messages: [], hasMore: false, totalCount: 0 };
   }
+}
+
+export async function searchDmHistory(
+  peerWatcherId: string,
+  query: string,
+  limit = 40,
+): Promise<DirectMessageEntry[]> {
+  const cleanPeer = peerWatcherId.trim().toLowerCase();
+  const cleanQuery = query.trim();
+  if (!isDesktop() || !cleanPeer || !cleanQuery) return [];
+  try {
+    await dmWriteQueue;
+    const rows = await safeInvoke<PersistedChatMessageDto[]>("chat_history_search", {
+      roomId: buildDmRoomId(cleanPeer),
+      query: cleanQuery,
+      limit,
+    });
+    return Array.isArray(rows) ? rows.map(mapPersistedDtoToDmEntry) : [];
+  } catch (err) {
+    void logFrontendEvent("warn", "dmHistory", `Failed searching DM history: ${String(err)}`);
+    return [];
+  }
+}
+
+export async function clearDmHistory(peerWatcherId: string): Promise<void> {
+  const cleanPeer = peerWatcherId.trim().toLowerCase();
+  if (!isDesktop() || !cleanPeer) return;
+  enqueueDmWrite(async () => {
+    try {
+      await safeInvoke<number>("chat_history_delete_by_room_id", {
+        roomId: buildDmRoomId(cleanPeer),
+      });
+    } catch (err) {
+      void logFrontendEvent("warn", "dmHistory", `Failed clearing DM history: ${String(err)}`);
+    }
+  });
 }

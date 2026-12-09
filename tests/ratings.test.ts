@@ -156,7 +156,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     null,
   );
 
-  // Detected outro opens exactly 3s before startSecs
+  // Detected outro opens exactly RATING_LEAD_SECS (1s) before startSecs
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: {
@@ -171,10 +171,10 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 1440,
     }),
-    1317,
+    1319,
   );
 
-  // Movie with named End Credits chapter opens 3s before chapter
+  // Movie with named End Credits chapter opens 1s before chapter
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
@@ -184,17 +184,17 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       ],
       durationSecs: 7200,
     }),
-    6597,
+    6599,
   );
 
-  // Adaptive tail (~1.8% clamped 18s..150s) minus 3s for episodes and movies without chapters
+  // Adaptive tail for episodes and movies without chapters
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
       chapters: [],
       durationSecs: 1320,
     }),
-    1320 - 24 - 3,
+    1320 - 40,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -202,7 +202,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 2700,
     }),
-    2700 - 49 - 3,
+    2700 - 40,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -210,7 +210,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 7200,
     }),
-    7200 - 130 - 3,
+    7200 - 130,
   );
   // Unnamed final scene chapter at 85% does NOT trigger early; falls back to adaptive tail
   assert.equal(
@@ -222,7 +222,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       ],
       durationSecs: 7200,
     }),
-    7200 - 130 - 3,
+    7200 - 130,
   );
 });
 

@@ -22,13 +22,14 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["Ctrl", "[", "]"], label: "Audio delay −50ms / +50ms", category: "Playback" },
   { keys: ["V"], label: "Toggle subtitle visibility", category: "Subtitles" },
   { keys: ["S"], label: "Cycle subtitle track", category: "Subtitles" },
-  { keys: ["Z", "X"], label: "Subtitle timing −0.1s / +0.1s", category: "Subtitles" },
+  { keys: ["Z"], label: "Subtitle timing −0.1s (Shift + Z for +0.1s)", category: "Subtitles" },
   { keys: ["F", "Enter"], label: "Toggle fullscreen", category: "Room & Window" },
   { keys: ["Esc"], label: "Exit fullscreen or close dialog", category: "Room & Window" },
   { keys: ["R"], label: "Toggle Ready state in room", category: "Room & Window" },
   { keys: ["C", "P"], label: "Toggle Party Lounge (in room)", category: "Room & Window" },
   { keys: ["E"], label: "Toggle live reaction bar (in party)", category: "Room & Window" },
   { keys: ["1–7"], label: "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)", category: "Room & Window" },
+  { keys: ["1–9", "X", "H"], label: "Rate 1–10 / Heart (in rating bar)", category: "Room & Window" },
   { keys: ["?"], label: "Open keyboard shortcuts", category: "Room & Window" },
 ];
 

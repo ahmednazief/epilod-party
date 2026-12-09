@@ -4,7 +4,35 @@ import { CLOUD_ENDPOINT, DEFAULT_ENDPOINT } from "./syncStatusDisplay";
 import { stripUnsafeUnicode, validateServerEndpointInput } from "./webviewHardening";
 
 export const EPILOD_JOIN_URI_PREFIX = "epilod://join/";
+export const EPILOD_ADD_FRIEND_URI_PREFIX = "epilod://add/";
 const INVITE_CODE_RE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{12}$/;
+
+export function buildFriendDeepLink(handleOrCode: string): string {
+  const clean = stripUnsafeUnicode(handleOrCode).trim();
+  if (!clean) return "";
+  return `${EPILOD_ADD_FRIEND_URI_PREFIX}${encodeURIComponent(clean)}`;
+}
+
+export function parseFriendDeepLink(rawUri: string): string | null {
+  const trimmed = stripUnsafeUnicode(rawUri).trim();
+  if (trimmed.toLowerCase().startsWith(EPILOD_ADD_FRIEND_URI_PREFIX)) {
+    const rest = trimmed.slice(EPILOD_ADD_FRIEND_URI_PREFIX.length).split(/[?#]/)[0];
+    try {
+      return decodeURIComponent(rest).trim() || null;
+    } catch {
+      return rest.trim() || null;
+    }
+  }
+  if (trimmed.toLowerCase().startsWith("epilod://friend/")) {
+    const rest = trimmed.slice("epilod://friend/".length).split(/[?#]/)[0];
+    try {
+      return decodeURIComponent(rest).trim() || null;
+    } catch {
+      return rest.trim() || null;
+    }
+  }
+  return null;
+}
 
 export interface DeepLinkInvite {
   uri: string;

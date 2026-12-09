@@ -16,6 +16,10 @@
       {
         "name": "PRESENCE",
         "class_name": "PresenceDO"
+      },
+      {
+        "name": "SQUAD",
+        "class_name": "SquadDO"
       }
     ]
   },
@@ -39,6 +43,10 @@
     {
       "tag": "v2",
       "new_sqlite_classes": ["PresenceDO"]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["SquadDO"]
     }
   ]
 }

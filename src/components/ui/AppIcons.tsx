@@ -2757,3 +2757,484 @@ export function AppQuickReplyIcon({ size = 14, className = "" }: AppIconProps) {
     </svg>
   );
 }
+
+
+/**
+ * Custom Discord Brand glyph (used in SettingsModal Rich Presence toggle).
+ */
+export function AppDiscordBrandIcon({ size = 16, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+    </svg>
+  );
+}
+
+
+/**
+ * Custom Starred / Bookmark Star glyph.
+ */
+export function AppBookmarkStarIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 3.2L14.65 8.55L20.55 9.42L16.28 13.58L17.28 19.45L12 16.68L6.72 19.45L7.72 13.58L3.45 9.42L9.35 8.55L12 3.2Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom External Link Safe glyph.
+ */
+export function AppExternalLinkSafeIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M14.5 4.5H19.5V9.5M19.2 4.8L11.5 12.5"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M11 5.5H6.8C5.53 5.5 4.5 6.53 4.5 7.8V17.2C4.5 18.47 5.53 19.5 6.8 19.5H16.2C17.47 19.5 18.5 18.47 18.5 17.2V13"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Mark Unread envelope-dot glyph.
+ */
+export function AppMarkUnreadIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect
+        x="3.5"
+        y="5.5"
+        width="17"
+        height="13"
+        rx="3"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.75"
+      />
+      <path d="M4.5 7.5L12 13L19.5 7.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="18.5" cy="6.5" r="2.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Mute Friend bell-slash glyph.
+ */
+export function AppMuteFriendIcon({ size = 14, className = "", muted = true }: AppIconProps & { muted?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M9.5 18.5C10.1 19.45 11 20 12 20C13 20 13.9 19.45 14.5 18.5M6.2 15.5C6.8 14.4 7 13.1 7 11.2C7 8.4 9.1 6.2 12 6.2C14.9 6.2 17 8.4 17 11.2C17 13.1 17.2 14.4 17.8 15.5H6.2Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {muted && <path d="M4.5 4.5L19.5 19.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />}
+    </svg>
+  );
+}
+
+/**
+ * Custom Crystal QR Code glyph.
+ */
+export function AppQrCodeCrystalIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.4" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.7" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.4" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.7" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.4" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M14 14H16.5V16.5H14V14ZM17.5 17.5H20V20H17.5V17.5ZM14 19.5H16M19.5 14V16" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Queued Clock glyph.
+ */
+export function AppQueuedClockIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="8.2" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.75" />
+      <path d="M12 7.8V12.2L15 14" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Circular Retry glyph.
+ */
+export function AppRetryCircularIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M19 12A7 7 0 1 1 16.95 7.05M19 4.5V8.5H15"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Spoiler Blur eye-shield glyph.
+ */
+export function AppSpoilerBlurIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M3.2 12C5.2 8.2 8.4 6.5 12 6.5C15.6 6.5 18.8 8.2 20.8 12C18.8 15.8 15.6 17.5 12 17.5C8.4 17.5 5.2 15.8 3.2 12Z"
+        fill="currentColor"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="12" r="2.6" stroke="currentColor" strokeWidth="1.65" />
+      <path d="M5 19L19 5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Watch Squad Group glyph.
+ */
+export function AppSquadGroupIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="9.5" cy="8.5" r="3" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M4.2 18.5C4.6 15.5 6.8 14 9.5 14C12.2 14 14.4 15.5 14.8 18.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <circle cx="16" cy="9.5" r="2.3" stroke="currentColor" strokeWidth="1.65" />
+      <path d="M16.5 14.2C18.5 14.6 19.8 16 20.2 18.2" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Sticker Spark glyph.
+ */
+export function AppStickerSparkIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 3.5L13.9 9.1L19.5 11L13.9 12.9L12 18.5L10.1 12.9L4.5 11L10.1 9.1L12 3.5Z"
+        fill="currentColor"
+        fillOpacity="0.18"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <circle cx="18.2" cy="17.8" r="1.4" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Undo Arrow glyph.
+ */
+export function AppUndoArrowIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M9 7L4.5 11.2L9 15.4M5 11.2H14.5C17.26 11.2 19.5 13.44 19.5 16.2C19.5 17.5 18.9 18.6 18 19.4"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Voice Note Microphone glyph.
+ */
+export function AppVoiceNoteMicIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="9" y="3.8" width="6" height="10.2" rx="3" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.75" />
+      <path d="M6.2 11.2C6.2 14.4 8.8 17 12 17C15.2 17 17.8 14.4 17.8 11.2M12 17V20.2M9 20.2H15" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Linked Devices glyph.
+ */
+export function AppLinkedDevicesIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="3.5" y="5" width="13" height="10" rx="2" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M7.5 18.5H12.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <rect x="14.5" y="10" width="6" height="9.5" rx="1.5" fill="currentColor" fillOpacity="0.2" stroke="currentColor" strokeWidth="1.7" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Photo Expired frame-slash glyph.
+ */
+export function AppPhotoExpiredIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="4" y="5" width="16" height="14" rx="2.5" fill="currentColor" fillOpacity="0.12" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M6.5 15.5L10 12L13 14.8L15.8 12.2L18 15.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4.5 19.5L19.5 4.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Close Friend Star badge glyph.
+ */
+export function AppCloseFriendStarIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="M12 7.2L13.45 10.15L16.7 10.62L14.35 12.9L14.9 16.15L12 14.62L9.1 16.15L9.65 12.9L7.3 10.62L10.55 10.15L12 7.2Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom E2EE Shield Lock glyph.
+ */
+export function AppE2eeShieldLockIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 3.2L18.8 5.9V11.3C18.8 15.7 15.9 19.2 12 20.8C8.1 19.2 5.2 15.7 5.2 11.3V5.9L12 3.2Z"
+        fill="currentColor"
+        fillOpacity="0.15"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <rect x="9.5" y="11" width="5" height="4.2" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M10.4 11V9.7C10.4 8.8 11.1 8.1 12 8.1C12.9 8.1 13.6 8.8 13.6 9.7V11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Friend Link chain glyph.
+ */
+export function AppFriendLinkIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M10.2 13.8L13.8 10.2M8.8 16.5L7.4 17.9C5.9 19.4 3.5 19.4 2.1 17.9C0.7 16.5 0.7 14.1 2.1 12.6L4.6 10.1C6.1 8.6 8.5 8.6 9.9 10.1M15.2 7.5L16.6 6.1C18.1 4.6 20.5 4.6 21.9 6.1C23.3 7.5 23.3 9.9 21.9 11.4L19.4 13.9C17.9 15.4 15.5 15.4 14.1 13.9"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Safety Number Fingerprint glyph.
+ */
+export function AppSafetyFingerprintIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path d="M12 12V15.5M8.8 10.8C8.8 8.9 10.2 7.4 12 7.4C13.8 7.4 15.2 8.9 15.2 10.8V13.8" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+      <path d="M5.8 12.2C5.8 7.8 8.5 4.5 12 4.5C15.5 4.5 18.2 7.8 18.2 12.2V14.5M7.4 17.2C8.8 18.6 10.3 19.5 12 19.5C14.2 19.5 16 18.4 17.3 16.8" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom Shared Watchlist Film glyph.
+ */
+export function AppWatchlistFilmIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect x="4" y="5.5" width="16" height="13" rx="2.2" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M8.2 5.5V18.5M15.8 5.5V18.5M4 9.5H8.2M4 14.5H8.2M15.8 9.5H20M15.8 14.5H20" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+
+/**
+ * Custom luminous amethyst arc spinner glyph (used by EpilodSpinner).
+ */
+export function AppSpinnerGlyph({ size = 13, className = "" }: AppIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      className={`ep-orbit-spinner shrink-0 ${className}`}
+    >
+      <circle
+        cx="10"
+        cy="10"
+        r="7.25"
+        stroke="currentColor"
+        strokeOpacity="0.18"
+        strokeWidth="2.2"
+      />
+      <path
+        d="M10 2.75A7.25 7.25 0 0 1 17.25 10"
+        stroke="url(#ep-spinner-grad)"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+      <circle cx="17.25" cy="10" r="1.4" fill="#ddd6fe" />
+      <defs>
+        <linearGradient id="ep-spinner-grad" x1="10" y1="2.75" x2="17.25" y2="10" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#8b5cf6" stopOpacity="0.2" />
+          <stop offset="1" stopColor="#ddd6fe" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
+
+/**
+ * Custom deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps).
+ */
+export function AppDeterministicQrMatrix({ seed }: { seed: string }) {
+  const size = 15;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const cells: boolean[] = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const inTopLeft = r < 4 && c < 4;
+      const inTopRight = r < 4 && c >= size - 4;
+      const inBottomLeft = r >= size - 4 && c < 4;
+      if (inTopLeft || inTopRight || inBottomLeft) {
+        const lr = r < 4 ? r : r - (size - 4);
+        const lc = c < 4 ? c : c - (size - 4);
+        cells.push(lr === 0 || lr === 3 || lc === 0 || lc === 3 || (lr === 1 && lc === 1) || (lr === 2 && lc === 2));
+      } else {
+        hash ^= (r * 31 + c * 17) & 0xff;
+        hash = Math.imul(hash, 16777619);
+        cells.push(((hash >>> 16) & 1) === 1);
+      }
+    }
+  }
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} className="w-28 h-28 rounded-xl bg-white p-2 shadow-inner" aria-hidden="true">
+      {cells.map((on, idx) => {
+        if (!on) return null;
+        const x = idx % size;
+        const y = Math.floor(idx / size);
+        return <rect key={idx} x={x} y={y} width="0.92" height="0.92" rx="0.18" fill="#0d0818" />;
+      })}
+    </svg>
+  );
+}
+
+
+/**
+ * Custom 10-petal scalloped rosette verification seal (used by VerifiedBadge).
+ */
+export function AppVerifiedSealIcon({
+  size = 15,
+  gradId,
+  className = "",
+}: AppIconProps & { gradId: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#C4B5FD" />
+          <stop offset="48%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#6366F1" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 1.65L14.12 3.31L16.78 2.86L17.83 5.34L20.38 6.18L20.13 8.87L21.95 10.85L20.52 13.13L21.22 15.73L18.87 17.02L18.27 19.65L15.58 19.65L13.78 21.65L12 20.43L10.22 21.65L8.42 19.65L5.73 19.65L5.13 17.02L2.78 15.73L3.48 13.13L2.05 10.85L3.87 8.87L3.62 6.18L6.17 5.34L7.22 2.86L9.88 3.31L12 1.65Z"
+        fill={`url(#${gradId})`}
+      />
+      <path
+        d="M8.65 12.25L10.95 14.55L15.65 9.55"
+        stroke="#FFFFFF"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Duo high-five hand glyph (used by WatchTogetherCard).
+ */
+export function AppDuoHandIcon({ size = 18, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M8.5 13.5V6.2a1.4 1.4 0 1 1 2.8 0v4.3m0-4.3V4.4a1.4 1.4 0 1 1 2.8 0v6.1m0-4.8a1.4 1.4 0 1 1 2.8 0v6.3m0-3.5a1.35 1.35 0 1 1 2.7 0v6.2c0 3.5-2.7 6.3-6.2 6.3-2.6 0-4.7-1.4-5.7-3.6l-1.9-3.9a1.4 1.4 0 0 1 2.3-1.5l1.4 1.4z"
+        fill="#FDE68A"
+        stroke="#F59E0B"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Duo high-five spark glyph (used by WatchTogetherCard).
+ */
+export function AppDuoSparkIcon({ size = 22, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 2.5L13.9 8.2L19.5 6.8L15.4 11.1L20.5 14.4L14.6 14.9L15.8 20.8L12 16.2L8.2 20.8L9.4 14.9L3.5 14.4L8.6 11.1L4.5 6.8L10.1 8.2L12 2.5Z"
+        fill="url(#epDuoSparkGrad)"
+      />
+      <defs>
+        <linearGradient id="epDuoSparkGrad" x1="4" y1="3" x2="20" y2="20">
+          <stop stopColor="#FDE68A" />
+          <stop offset="0.55" stopColor="#F472B6" />
+          <stop offset="1" stopColor="#A78BFA" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}

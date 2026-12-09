@@ -307,7 +307,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
               title={`View Epilod Party v${availableRelease.version} release details`}
               className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-ok animate-pulse shrink-0" />
+              <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgba(34,197,94,0.7)] shrink-0" />
               <span className="whitespace-nowrap">
                 <span className="hidden sm:inline">Update Ready · </span>v{availableRelease.version}
               </span>

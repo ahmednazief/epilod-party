@@ -1,3 +1,10 @@
+/**
+ * Unified display-name and friend-handle codepoint limit so visible names
+ * always match their `Name#1234` handle without splitting emoji surrogate pairs.
+ */
+export const MAX_DISPLAY_NAME_LENGTH = 24;
+const LEGACY_STORED_USERNAME_LIMIT = 32;
+
 const BIDI_AND_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 export function stripUnsafeUnicode(input: string): string {
@@ -5,23 +12,65 @@ export function stripUnsafeUnicode(input: string): string {
 }
 
 export function sanitizeUsernameDraft(raw: string): string {
-  const clean = stripUnsafeUnicode(raw).replace(/^\s+/, "");
+  const clean = stripUnsafeUnicode(raw).replace(/#/g, "").replace(/^\s+/, "");
   if (!clean) {
     return "";
   }
-  return Array.from(clean).slice(0, 32).join("");
+  return Array.from(clean).slice(0, MAX_DISPLAY_NAME_LENGTH).join("");
 }
 
 export function sanitizeUsername(raw: string): string {
+  const clean = stripUnsafeUnicode(raw).replace(/#/g, "").trim();
+  if (!clean) {
+    return "";
+  }
+  return Array.from(clean).slice(0, MAX_DISPLAY_NAME_LENGTH).join("");
+}
+
+/**
+ * Safely reads previously stored display names (up to legacy 32 codepoints) on startup
+ * without silently rewriting or corrupting existing users' localStorage data.
+ */
+export function sanitizeStoredUsername(raw: string): string {
   const clean = stripUnsafeUnicode(raw).trim();
   if (!clean) {
     return "";
   }
-  return Array.from(clean).slice(0, 32).join("");
+  return Array.from(clean).slice(0, LEGACY_STORED_USERNAME_LIMIT).join("");
 }
 
 export function resolveDisplayNameLabel(username: string, fallback = "Set name"): string {
   return sanitizeUsername(username) || fallback;
+}
+
+const HANDLE_TAG_RE = /^\d{4}$/;
+
+/**
+ * Normalizes a human-friendly Friend Tag (`Ahmed#4821` or `epilod://add/Ahmed#4821`)
+ * into lowercase `name#1234` form, or returns null when invalid.
+ */
+export function normalizeFriendHandle(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  let text = raw
+    .replace(
+      /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,
+      "",
+    )
+    .trim();
+  if (!text) return null;
+  const prefix = "epilod://add/";
+  const lowIdx = text.toLowerCase().indexOf(prefix);
+  if (lowIdx >= 0) {
+    text = text.slice(lowIdx + prefix.length).trim();
+  }
+  const hashIdx = text.lastIndexOf("#");
+  if (hashIdx <= 0) return null;
+  const name = text.slice(0, hashIdx).replace(/#/g, "").replace(/\s+/g, " ").trim();
+  const tag = text.slice(hashIdx + 1).trim();
+  if (!name || Array.from(name).length > MAX_DISPLAY_NAME_LENGTH || !HANDLE_TAG_RE.test(tag)) {
+    return null;
+  }
+  return `${name.toLowerCase()}#${tag}`;
 }
 
 export function sanitizeRoomCodeInput(raw: string, literalRoom = false): string {

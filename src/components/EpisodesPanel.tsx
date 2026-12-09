@@ -221,7 +221,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   }, [currentIndex]);
 
   useEffect(() => {
-    activeItemRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    activeItemRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [currentIndex]);
 
   return (

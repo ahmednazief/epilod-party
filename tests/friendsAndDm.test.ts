@@ -46,6 +46,7 @@ async function loadBundle() {
       stdin: {
         contents: `
           export * from "./src/lib/presence.ts";
+          export * from "./src/lib/dmCrypto.ts";
           export * from "./src/store/useFriendsStore.ts";
           export * from "./src/store/useAppStore.ts";
           export * from "./src/store/useSyncStore.ts";
@@ -71,6 +72,10 @@ async function loadBundle() {
       useFriendsStore: typeof import("../src/store/useFriendsStore").useFriendsStore;
       useAppStore: typeof import("../src/store/useAppStore").useAppStore;
       useSyncStore: typeof import("../src/store/useSyncStore").useSyncStore;
+      computeSafetyNumber: typeof import("../src/lib/dmCrypto").computeSafetyNumber;
+      derivePairAesKey: typeof import("../src/lib/dmCrypto").derivePairAesKey;
+      encryptDmText: typeof import("../src/lib/dmCrypto").encryptDmText;
+      decryptDmText: typeof import("../src/lib/dmCrypto").decryptDmText;
     };
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -294,14 +299,15 @@ test("useFriendsStore reconciles ready payload, tracks unread/requests/live pres
   assert.equal(store.getState().incomingRequests.length, 2);
   assert.equal(store.getState().activeDmPeek?.kind, "friendRequest");
 
-  // friendRemoved removes friend & exits active chat
+  // friendRemoved marks peer in removedPeerIds while keeping active chat readable
   store.getState().openDrawer(friendA);
   store.getState().handlePresenceEvent({
     type: "friendRemoved",
     watcherId: friendA,
   });
   assert.equal(store.getState().friends.length, 0);
-  assert.equal(store.getState().activeChatPeerId, null);
+  assert.equal(store.getState().removedPeerIds[friendA], true);
+  assert.equal(store.getState().activeChatPeerId, friendA);
 
   // myHandle syncs from ready & handleUpdated and rejects self-add
   store.getState().handlePresenceReady({
@@ -507,4 +513,233 @@ test("NET-01: hasPresenceBootstrapCredentials accepts DPAPI pubkeyHex or legacy 
 
   const appSrc = fs.readFileSync(path.join(REPO_ROOT, "src", "App.tsx"), "utf8");
   assert.match(appSrc, /hasPresenceBootstrapCredentials\(identity\)/);
+});
+
+test("Batch 3: clock skew, offline outbox queue/drain, removedPeerIds retention, and firstUnreadMsgId", async () => {
+  const mod = await loadBundle();
+  const store = mod.useFriendsStore;
+  const friendA = "w_111122223333444455556666";
+
+  // Reset relevant fields
+  store.setState({
+    friends: [],
+    threadsByPeer: {},
+    removedPeerIds: {},
+    firstUnreadMsgIdByPeer: {},
+    activeChatPeerId: null,
+    drawerOpen: false,
+  });
+
+  // 1. handlePresenceReady computes clockOffsetMs relative to Date.now()
+  store.getState().handlePresenceReady({
+    serverTimeMs: Date.now() + 60_000,
+    myHandle: "Ahmed#1111",
+    friends: [
+      {
+        watcherId: friendA,
+        username: "Mina",
+        avatarId: "mina",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: Date.now(),
+      },
+    ],
+    incomingRequests: [],
+    outgoingRequests: [],
+    offlineInbox: [],
+    mutations: [],
+  });
+  // Verify clock skew via selfDirectMessageEcho without sentAt
+  store.getState().handlePresenceEvent({
+    type: "selfDirectMessageEcho",
+    targetId: friendA,
+    msgId: "skew-1",
+    text: "Skew check",
+  });
+  assert.ok((store.getState().threadsByPeer[friendA]?.messages.at(-1)?.timestampMs ?? 0) >= Date.now() + 55_000);
+
+  // 2. Receiving a DM while closed sets firstUnreadMsgIdByPeer[friendA]
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    fromWatcherId: friendA,
+    fromUsername: "Mina",
+    fromAvatarId: "mina",
+    msgId: "unread-1",
+    text: "First unread",
+    sentAt: Date.now(),
+  });
+  assert.equal(store.getState().firstUnreadMsgIdByPeer[friendA], "unread-1");
+
+  // 3. Offline send queues into offline outbox with delivery: "sending" (pending drain)
+  store.setState({ presenceConnectionState: "offline" });
+  const sendOk = await store.getState().sendDirectMessage(friendA, "Queued hello");
+  assert.equal(sendOk, true);
+  const queuedMsg = store.getState().threadsByPeer[friendA]?.messages.at(-1);
+  assert.equal(queuedMsg?.delivery, "sending");
+  const outboxRaw = globalThis.localStorage.getItem("ep.dmOutbox.v1") || "[]";
+  assert.ok(outboxRaw.includes("Queued hello"));
+
+  // 4. friendRemoved marks peer in removedPeerIds without wiping thread history when chat is open
+  store.getState().openDrawer(friendA);
+  store.getState().handlePresenceEvent({
+    type: "friendRemoved",
+    watcherId: friendA,
+  });
+  assert.equal(store.getState().removedPeerIds[friendA], true);
+  assert.ok((store.getState().threadsByPeer[friendA]?.messages.length ?? 0) >= 2);
+
+  // 5. selfDirectMessageEcho & selfDmMutationEcho apply cleanly
+  store.getState().handlePresenceEvent({
+    type: "selfDirectMessageEcho",
+    targetId: friendA,
+    msgId: "echo-1",
+    text: "From my laptop",
+    sentAt: Date.now(),
+  });
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.at(-1)?.text, "From my laptop");
+  store.getState().handlePresenceEvent({
+    type: "selfDmMutationEcho",
+    mutationType: "dmEdit",
+    targetId: friendA,
+    msgId: "echo-1",
+    text: "Edited from laptop",
+    editedAtMs: Date.now(),
+  });
+  assert.equal(store.getState().threadsByPeer[friendA]?.messages.at(-1)?.text, "Edited from laptop");
+});
+
+test("Batch 4: directMedia, offlineMedia, selfDirectMediaEcho, and movie stickers", async () => {
+  const mod = await loadBundle();
+  const store = mod.useFriendsStore;
+  const friendA = "w_222233334444555566667777";
+
+  store.setState({
+    friends: [
+      {
+        watcherId: friendA,
+        username: "Sara",
+        avatarId: "mina",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: Date.now(),
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 0,
+        peerReadUpToTs: 0,
+        typingAt: null,
+      },
+    ],
+    threadsByPeer: {},
+    activeChatPeerId: null,
+    drawerOpen: false,
+  });
+
+  // 1. Incoming directMedia (ephemeral WebP photo)
+  store.getState().handlePresenceEvent({
+    type: "directMedia",
+    mediaId: "med-photo-1",
+    fromWatcherId: friendA,
+    fromUsername: "Sara",
+    fromAvatarId: "mina",
+    kind: "image",
+    mime: "image/webp",
+    dataB64: "UklGRg==",
+    meta: { width: 800, height: 600, spoiler: true },
+    sentAt: Date.now(),
+  });
+  const photoEntry = store.getState().threadsByPeer[friendA]?.messages.at(-1);
+  assert.equal(photoEntry?.kind, "image");
+  assert.equal(photoEntry?.mediaMeta?.spoiler, true);
+  assert.equal(store.getState().friends[0]?.lastMessagePreview, "Sent a photo");
+
+  // 2. selfDirectMediaEcho (voice note from own other device)
+  store.getState().handlePresenceEvent({
+    type: "selfDirectMediaEcho",
+    targetId: friendA,
+    mediaId: "med-voice-1",
+    kind: "voice",
+    mime: "audio/webm;codecs=opus",
+    dataB64: "GkXf",
+    meta: { durationMs: 4200, waveform: [10, 50, 80] },
+    delivery: "delivered",
+    sentAt: Date.now(),
+  });
+  const voiceEntry = store.getState().threadsByPeer[friendA]?.messages.at(-1);
+  assert.equal(voiceEntry?.kind, "voice");
+  assert.equal(voiceEntry?.isSelf, true);
+  assert.equal(voiceEntry?.mediaMeta?.durationMs, 4200);
+
+  // 3. Movie sticker decoded cleanly from incoming text
+  store.getState().handlePresenceEvent({
+    type: "directMessage",
+    fromWatcherId: friendA,
+    fromUsername: "Sara",
+    msgId: "st-1",
+    text: "__EP_DM_STICKER__:popcorn",
+    sentAt: Date.now(),
+  });
+  const stEntry = store.getState().threadsByPeer[friendA]?.messages.at(-1);
+  assert.equal(stEntry?.kind, "sticker");
+  assert.equal(stEntry?.stickerId, "popcorn");
+  assert.match(store.getState().friends[0]?.lastMessagePreview || "", /Popcorn Ready/);
+});
+
+test("Batch 6: rename hint, DND/customStatus, and E2EE AES-GCM + Safety Number", async () => {
+  const mod = await loadBundle();
+  const store = mod.useFriendsStore;
+  const friendA = "w_333344445555666677778888";
+
+  store.setState({
+    friends: [
+      {
+        watcherId: friendA,
+        username: "Omar",
+        avatarId: "omar",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: Date.now(),
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 0,
+        peerReadUpToTs: 0,
+        typingAt: null,
+      },
+    ],
+  });
+
+  // 1. Rename hint ("Formerly Omar") & DND/customStatus
+  store.getState().handlePresenceEvent({
+    type: "friendPresence",
+    watcherId: friendA,
+    username: "OmarX",
+    avatarId: "omar",
+    online: true,
+    inRoom: false,
+    mediaLabel: "",
+    availability: "dnd",
+    customStatus: "Watching Dune",
+    lastSeenAt: Date.now(),
+  });
+  const updatedFriend = store.getState().friends[0];
+  assert.equal(updatedFriend?.username, "OmarX");
+  assert.equal(updatedFriend?.formerlyKnownAs, "Omar");
+  assert.equal(updatedFriend?.availability, "dnd");
+  assert.equal(updatedFriend?.customStatus, "Watching Dune");
+
+  // 2. E2EE AES-GCM & symmetric Safety Number
+  const pubA = "aa".repeat(32);
+  const pubB = "bb".repeat(32);
+  const fp1 = await mod.computeSafetyNumber(pubA, pubB);
+  const fp2 = await mod.computeSafetyNumber(pubB, pubA);
+  assert.equal(fp1, fp2);
+  assert.equal(fp1.split(" ").length, 6);
+
+  const key = await mod.derivePairAesKey(pubA, pubB, "shared-test-secret");
+  const encrypted = await mod.encryptDmText(key, "Secret movie link");
+  assert.ok(encrypted.startsWith("__EP_E2EE_V1__:"));
+  const decrypted = await mod.decryptDmText(key, encrypted);
+  assert.equal(decrypted, "Secret movie link");
 });

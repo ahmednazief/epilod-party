@@ -8,6 +8,11 @@ import {
   AppStudioIcon,
 } from "./AppIcons";
 import { useEffect, useState, type ReactNode } from "react";
+import {
+  ACHROMATIC_AVATAR_ACCENT_RGB,
+  hexToRgbTriplet,
+  isChromaticHex,
+} from "../../lib/avatarAccent";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import { SegmentedTabs } from "./SegmentedTabs";
@@ -125,33 +130,19 @@ const PRESET_ACCENT_HEX: Record<PresetAvatarId, string> = {
   "astro-rose": "#FB7185",
 };
 
-function hexToRgbTriplet(hex: string): string {
-  const clean = hex.replace("#", "").trim();
-  if (clean.length !== 6) return "167, 139, 250";
-  const r = Number.parseInt(clean.slice(0, 2), 16);
-  const g = Number.parseInt(clean.slice(2, 4), 16);
-  const b = Number.parseInt(clean.slice(4, 6), 16);
-  if ([r, g, b].some((n) => Number.isNaN(n))) return "167, 139, 250";
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  if (lum >= 132) return `${r}, ${g}, ${b}`;
-  const t = Math.min(0.68, Math.max(0.18, (136 - lum) / Math.max(1, 255 - lum)));
-  const lr = Math.round(r + (255 - r) * t);
-  const lg = Math.round(g + (255 - g) * t);
-  const lb = Math.round(b + (255 - b) * t);
-  return `${lr}, ${lg}, ${lb}`;
-}
-
 /** Extracts the signature RGB color ("r, g, b") for any preset or custom avatar. */
 export function resolveAvatarAccentRgb(id: AvatarId): string {
   if (isValidCustomAvatarId(id)) {
     const recipe = decodeCustomAvatar(id);
     const outfit = OUTFIT_COLORS[recipe.outfitColor % OUTFIT_COLORS.length];
     const theme = BG_THEMES[recipe.bgTheme % BG_THEMES.length];
-    const pickedHex =
-      outfit && outfit.id !== "obsidian" && outfit.id !== "slate" && outfit.id !== "cream"
-        ? outfit.hex
-        : theme?.glow ?? "#A78BFA";
-    return hexToRgbTriplet(pickedHex);
+    if (outfit && isChromaticHex(outfit.hex)) {
+      return hexToRgbTriplet(outfit.hex);
+    }
+    if (theme && isChromaticHex(theme.glow)) {
+      return hexToRgbTriplet(theme.glow);
+    }
+    return ACHROMATIC_AVATAR_ACCENT_RGB;
   }
   return hexToRgbTriplet(PRESET_ACCENT_HEX[id] ?? "#A78BFA");
 }

@@ -1,22 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { AppCloseIcon } from "./AppIcons";
-import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
 import { resolvePeerNameTint } from "../../lib/chat";
-import { resolveEffectiveUsername } from "../../lib/syncController";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
-import { useAppStore } from "../../store/useAppStore";
 import {
   useNotificationStore,
   type NotificationItem,
   type NotificationKind,
 } from "../../store/useNotificationStore";
-import { useSyncStore } from "../../store/useSyncStore";
 
 const KIND_STYLES: Record<NotificationKind, string> = {
   info: "text-primary",
-  success: "text-ok",
+  success: "text-white/95",
   warn: "text-warn",
   error: "text-bad",
+};
+
+const KIND_DOT_STYLES: Record<NotificationKind, string> = {
+  info: "bg-accent-bright",
+  success: "bg-ok",
+  warn: "bg-warn",
+  error: "bg-bad",
 };
 
 interface RenderedNotification {
@@ -35,11 +38,8 @@ export function NotificationStrip({
 }: NotificationStripProps = {}) {
   const items = useNotificationStore((s) => s.items);
   const dismiss = useNotificationStore((s) => s.dismiss);
-  const username = useAppStore((s) => s.username);
-  const localAvatarId = useAppStore((s) => s.avatarId);
-  const peerAvatars = useAppStore((s) => s.peerAvatars);
-  const syncStatus = useSyncStore((s) => s.status);
-  const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
+  const pauseAutoDismiss = useNotificationStore((s) => s.pauseAutoDismiss);
+  const resumeAutoDismiss = useNotificationStore((s) => s.resumeAutoDismiss);
   const [entries, setEntries] = useState<RenderedNotification[]>(() =>
     items.map((item) => ({ item, exiting: false })),
   );
@@ -89,7 +89,7 @@ export function NotificationStrip({
         setEntries((prev) =>
           prev.filter((entry) => entry.item.id !== id || activeIdsNow.has(entry.item.id)),
         );
-      }, 175);
+      }, 250);
       exitTimersRef.current.set(id, timer);
     }
   }, [exitingKey]);
@@ -126,9 +126,6 @@ export function NotificationStrip({
               ? item.tag.slice("not-ready:".length)
               : undefined);
         const peerName = inferredPeer?.trim() || undefined;
-        const peerAvatar = peerName
-          ? resolvePeerAvatarId(peerName, effectiveUsername, localAvatarId, peerAvatars)
-          : null;
         const peerTint = peerName ? resolvePeerNameTint(peerName) : "";
         const nameIdx = peerName
           ? item.message.toLowerCase().indexOf(peerName.toLowerCase())
@@ -139,21 +136,20 @@ export function NotificationStrip({
             key={item.id}
             role="status"
             data-glass-region="true"
+            onMouseEnter={() => pauseAutoDismiss(item.id)}
+            onMouseLeave={() => resumeAutoDismiss(item.id)}
             className={`${
               exiting
-                ? "pointer-events-none anim-fade-slide-down"
-                : "pointer-events-auto anim-fade-slide-up"
-            } ep-glass-pill flex items-center justify-between gap-2.5 px-3.5 py-1.5 text-xs rounded-full ${KIND_STYLES[item.kind]}`}
+                ? "pointer-events-none ep-fluid-overlay-out"
+                : "pointer-events-auto ep-fluid-overlay-in"
+            } ep-glass-liquid-pill h-8 flex items-center justify-between gap-2.5 px-3.5 text-[12px] rounded-full ${KIND_STYLES[item.kind]}`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              {peerAvatar && (
-                <ProfileAvatar
-                  avatarId={peerAvatar}
-                  size={18}
-                  className="shrink-0 ring-1 ring-white/25"
-                />
-              )}
-              <span className="truncate">
+              <span
+                aria-hidden="true"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${KIND_DOT_STYLES[item.kind]}`}
+              />
+              <span className="truncate leading-none">
                 {peerName && nameIdx !== -1 ? (
                   <>
                     {item.message.slice(0, nameIdx)}
@@ -185,9 +181,9 @@ export function NotificationStrip({
               type="button"
               onClick={() => dismiss(item.id)}
               aria-label="Dismiss notification"
-              className="ep-bar-icon-btn ep-press h-5 w-5 -mr-1 rounded-full inline-flex items-center justify-center text-muted hover:text-primary shrink-0 cursor-pointer"
+              className="ep-bar-icon-btn ep-press h-5 w-5 -mr-1 rounded-full inline-flex items-center justify-center text-muted opacity-60 hover:opacity-100 hover:text-primary shrink-0 cursor-pointer transition-opacity"
             >
-              <AppCloseIcon size={12} />
+              <AppCloseIcon size={11} />
             </button>
             </div>
           </div>

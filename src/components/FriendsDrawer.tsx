@@ -11,15 +11,24 @@ import { createPortal } from "react-dom";
 import {
   computeMessageGroupPosition,
   formatChatClock,
+  formatChatDayLabel,
+  isSameCalendarDay,
   isPureEmojiMessage,
   parseChatTokens,
 } from "../lib/chat";
-import type { DirectMessageEntry } from "../lib/dmHistory";
+import {
+  searchDmHistory,
+  type DirectMessageEntry,
+} from "../lib/dmHistory";
+import { decodeFriendCode, normalizeFriendHandle } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
+import { resolveEffectiveUsername } from "../lib/syncController";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { formatWatchTogetherDuration } from "../lib/watchTogether";
 import { useAppStore } from "../store/useAppStore";
 import {
+  formatMessagePreview,
   useFriendsStore,
   type FriendItem,
   type PresencePrivacyMode,
@@ -27,23 +36,58 @@ import {
 import { useNotificationStore } from "../store/useNotificationStore";
 import { buildRecentRoomId } from "../store/useRecentRoomsStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
+import { useSyncStore } from "../store/useSyncStore";
+import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
+import { WatchTogetherCard, WatchTogetherStatsPopover } from "./ui/WatchTogetherCard";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { EmojiPickerTray } from "./ui/EmojiPickerTray";
 import {
+  compressImageToWebP,
+  DM_IMAGE_MAX_BYTES,
+  DM_IMAGE_MAX_DIM,
+} from "../lib/chatImages";
+import { DM_MOVIE_STICKERS } from "../lib/dmStickers";
+import {
+  DmImageBubble,
+  DmLinkPreviewCard,
+  DmStickerBubble,
+  DmVoiceNoteBubble,
+} from "./ui/DmMediaBubbles";
+import { FriendProfileCardModal, MyQrShareModal } from "./ui/FriendProfileCardModal";
+import { WatchSquadsModal } from "./ui/WatchSquadsModal";
+import {
   AppBellStatusIcon,
+  AppBookmarkStarIcon,
   AppCheckIcon,
   AppChevronIcon,
   AppCloseIcon,
   AppEditIcon,
+  AppExternalLinkSafeIcon,
   AppEyePrivacyIcon,
   AppHandWaveKnockIcon,
+  AppMarkUnreadIcon,
   AppMoreHorizontalIcon,
+  AppMuteFriendIcon,
+  AppPinIcon,
+  AppPlusIcon,
+  AppQrCodeCrystalIcon,
+  AppQueuedClockIcon,
+  AppRetryCircularIcon,
+  AppSearchIcon,
   AppShieldBlockIcon,
+  AppSpoilerBlurIcon,
+  AppSquadGroupIcon,
+  AppStickerSparkIcon,
   AppTrashIcon,
+  AppUndoArrowIcon,
   AppUserAddIcon,
+  AppVoiceNoteMicIcon,
   AppWatchInviteTicketIcon,
 } from "./ui/AppIcons";
+import { SegmentedTabs } from "./ui/SegmentedTabs";
+import { DmPartyInviteCard } from "./ui/DmPartyInviteCard";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 import {
   PartyCopyIcon,
   PlayerMessageReceiptIcon,
@@ -151,6 +195,12 @@ function mapFriendErrorReason(reason: string | null | undefined): string {
       return "No Epilod user found with that tag.";
     case "friendsFull":
       return "Friend list limit (60) reached.";
+    case "alreadyFriends":
+      return "You are already friends.";
+    case "alreadyPending":
+      return "Friend request already pending.";
+    case "declinedCooldown":
+      return "Request was recently declined — try again later.";
     case "unavailable":
       return "Could not send request to that user.";
     case "offline":
@@ -174,10 +224,12 @@ function DmMessageTokens({
   text,
   revealedSpoilers,
   onRevealSpoiler,
+  onOpenExternalLink,
 }: {
   text: string;
   revealedSpoilers: Record<string, boolean>;
   onRevealSpoiler: (key: string) => void;
+  onOpenExternalLink: (url: string) => void;
 }) {
   const tokens = useMemo(() => parseChatTokens(text), [text]);
   return (
@@ -216,9 +268,17 @@ function DmMessageTokens({
           );
         }
         return (
-          <span key={i} className="underline decoration-white/35 underline-offset-2 text-white">
+          <button
+            key={i}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenExternalLink(tok.href);
+            }}
+            className="inline underline decoration-white/40 hover:decoration-accent-bright underline-offset-2 text-white hover:text-accent-bright cursor-pointer text-left transition-colors"
+          >
             {tok.label}
-          </span>
+          </button>
         );
       })}
     </>
@@ -229,14 +289,17 @@ function DmReactionBadge({
   entries,
   isSelf,
   isJumboEmoji,
+  selfName,
   onToggle,
 }: {
   entries: [string, string[]][];
   isSelf: boolean;
   isJumboEmoji: boolean;
+  selfName: string;
   onToggle: (emoji: string) => void;
 }) {
   if (entries.length === 0) return null;
+  const normSelf = selfName.trim().toLowerCase();
   return (
     <div
       className={`relative z-10 flex flex-wrap items-center gap-1 ${
@@ -244,7 +307,10 @@ function DmReactionBadge({
       } ${isSelf ? "mr-1.5 justify-end" : "ml-1.5 justify-start"}`}
     >
       {entries.map(([emoji, users]) => {
-        const selfReacted = users.includes("self");
+        const selfReacted = users.some((u) => {
+          const low = u.trim().toLowerCase();
+          return low === "self" || (normSelf !== "" && low === normSelf);
+        });
         return (
           <button
             key={emoji}
@@ -298,6 +364,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const activeChatPeerId = useFriendsStore((s) => s.activeChatPeerId);
   const friends = useFriendsStore((s) => s.friends);
   const incomingRequests = useFriendsStore((s) => s.incomingRequests);
+  const outgoingRequests = useFriendsStore((s) => s.outgoingRequests);
   const blockedUsers = useFriendsStore((s) => s.blockedUsers);
   const threadsByPeer = useFriendsStore((s) => s.threadsByPeer);
   const firstUnreadMsgIdByPeer = useFriendsStore((s) => s.firstUnreadMsgIdByPeer);
@@ -305,6 +372,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const myHandle = useFriendsStore((s) => s.myHandle);
   const presenceConnectionState = useFriendsStore((s) => s.presenceConnectionState);
   const dmMuted = useFriendsStore((s) => s.dmMuted);
+  const dmSoundsMuted = useFriendsStore((s) => s.dmSoundsMuted);
   const quietWhilePlaying = useFriendsStore((s) => s.quietWhilePlaying);
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
 
@@ -312,29 +380,62 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const sendFriendRequest = useFriendsStore((s) => s.sendFriendRequest);
   const rotateMyHandle = useFriendsStore((s) => s.rotateMyHandle);
   const respondFriendRequest = useFriendsStore((s) => s.respondFriendRequest);
+  const cancelOutgoingRequest = useFriendsStore((s) => s.cancelOutgoingRequest);
   const removeOrBlockFriend = useFriendsStore((s) => s.removeOrBlockFriend);
   const unblockUser = useFriendsStore((s) => s.unblockUser);
   const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
+  const sendDirectMedia = useFriendsStore((s) => s.sendDirectMedia);
+  const sendMovieSticker = useFriendsStore((s) => s.sendMovieSticker);
+  const retryDirectMessage = useFriendsStore((s) => s.retryDirectMessage);
+  const discardFailedMessage = useFriendsStore((s) => s.discardFailedMessage);
   const editDirectMessage = useFriendsStore((s) => s.editDirectMessage);
   const deleteDirectMessage = useFriendsStore((s) => s.deleteDirectMessage);
   const sendPartyInviteInDm = useFriendsStore((s) => s.sendPartyInviteInDm);
+  const sendWatchTogetherCardInDm = useFriendsStore((s) => s.sendWatchTogetherCardInDm);
   const sendKnock = useFriendsStore((s) => s.sendKnock);
   const acceptDmPartyInvite = useFriendsStore((s) => s.acceptDmPartyInvite);
   const toggleDmReaction = useFriendsStore((s) => s.toggleDmReaction);
   const setDmMuted = useFriendsStore((s) => s.setDmMuted);
+  const setDmSoundsMuted = useFriendsStore((s) => s.setDmSoundsMuted);
   const setQuietWhilePlaying = useFriendsStore((s) => s.setQuietWhilePlaying);
+  const availabilityMode = useFriendsStore((s) => s.availabilityMode);
+  const customStatus = useFriendsStore((s) => s.customStatus);
+  const setAvailabilityMode = useFriendsStore((s) => s.setAvailabilityMode);
+  const setCustomStatus = useFriendsStore((s) => s.setCustomStatus);
   const setPresencePrivacy = useFriendsStore((s) => s.setPresencePrivacy);
+  const draftsByPeer = useFriendsStore((s) => s.draftsByPeer);
+  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
+  const bookmarkedMsgIdsByPeer = useFriendsStore((s) => s.bookmarkedMsgIdsByPeer);
+  const removedPeerIds = useFriendsStore((s) => s.removedPeerIds);
+  const setDraft = useFriendsStore((s) => s.setDraft);
+  const setFriendPref = useFriendsStore((s) => s.setFriendPref);
+  const toggleBookmark = useFriendsStore((s) => s.toggleBookmark);
+  const markThreadUnread = useFriendsStore((s) => s.markThreadUnread);
+  const clearFriendChat = useFriendsStore((s) => s.clearFriendChat);
+  const trimThreadToRecent = useFriendsStore((s) => s.trimThreadToRecent);
   const notifyTyping = useFriendsStore((s) => s.notifyTyping);
   const markThreadRead = useFriendsStore((s) => s.markThreadRead);
   const loadOlderMessages = useFriendsStore((s) => s.loadOlderMessages);
 
   const recentWatchers = useRecentWatchersStore((s) => s.watchers);
+  const watchStats = useWatchTogetherStore((s) =>
+    activeChatPeerId ? s.byWatcherId[activeChatPeerId] : undefined,
+  );
+  const myUsername = useAppStore((s) => s.username);
+  const syncStatus = useSyncStore((s) => s.status);
+  const selfName = useMemo(
+    () => resolveEffectiveUsername(syncStatus, myUsername),
+    [syncStatus, myUsername],
+  );
+  const outgoingPendingIds = useFriendsStore((s) => s.outgoingPendingIds);
+  const myAvatarId = useAppStore((s) => s.avatarId);
   const roomCode = useAppStore((s) => s.roomCode);
   const screen = useAppStore((s) => s.screen);
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const literalRoom = useAppStore((s) => s.literalRoom);
   const pushRecentEmoji = useAppStore((s) => s.pushRecentEmoji);
   const chatQuickReactions = useAppStore((s) => s.chatQuickReactions);
+  const pushNote = useNotificationStore((s) => s.push);
 
   const [addExpanded, setAddExpanded] = useState(false);
   const [addInput, setAddInput] = useState("");
@@ -348,19 +449,46 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [quietMenuOpen, setQuietMenuOpen] = useState(false);
   const [privacyMenuOpen, setPrivacyMenuOpen] = useState(false);
   const [peerMenuOpen, setPeerMenuOpen] = useState(false);
+  const [confirmPeerAction, setConfirmPeerAction] = useState<null | "remove" | "block">(null);
+  const [watchStatsOpen, setWatchStatsOpen] = useState(false);
+  const [watchSharedPeerId, setWatchSharedPeerId] = useState<string | null>(null);
+  const [quickInvitedIds, setQuickInvitedIds] = useState<Record<string, boolean>>({});
+  const [externalLinkConfirm, setExternalLinkConfirm] = useState<{ url: string; host: string } | null>(null);
 
-  const [draftsByPeer, setDraftsByPeer] = useState<Record<string, string>>({});
   const [replyingToMsg, setReplyingToMsg] = useState<DirectMessageEntry | null>(null);
   const [editingMsg, setEditingMsg] = useState<DirectMessageEntry | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [reactingToMsgId, setReactingToMsgId] = useState<string | null>(null);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [pulsingMsgId, setPulsingMsgId] = useState<string | null>(null);
   const [inviteSentPeerId, setInviteSentPeerId] = useState<string | null>(null);
   const [knockNowMs, setKnockNowMs] = useState(() => Date.now());
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const [hubFilter, setHubFilter] = useState<"all" | "online" | "party" | "unread">("all");
+  const [hubSearch, setHubSearch] = useState("");
+  const [blockedExpanded, setBlockedExpanded] = useState(false);
+  const [clipboardSuggestion, setClipboardSuggestion] = useState<{ raw: string; label: string } | null>(null);
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const [threadSearchResults, setThreadSearchResults] = useState<DirectMessageEntry[] | null>(null);
+  const [bookmarksOnly, setBookmarksOnly] = useState(false);
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{
+    peerId: string;
+    msg: DirectMessageEntry;
+    timer: number;
+  } | null>(null);
+  const [timeTick, setTimeTick] = useState(0);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     msg: DirectMessageEntry;
+  } | null>(null);
+  const [friendContextMenu, setFriendContextMenu] = useState<{
+    x: number;
+    y: number;
+    friend: FriendItem;
   } | null>(null);
 
   const emojiPresence = useAnimatedPresence(emojiPickerOpen, 180);
@@ -375,11 +503,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
   // Dismiss any open popover on outside pointerdown or Escape
   useEffect(() => {
-    if (!peerMenuOpen && !quietMenuOpen && !privacyMenuOpen && !emojiPickerOpen) return;
+    setWatchStatsOpen(false);
+  }, [activeChatPeerId]);
+
+  useEffect(() => {
+    if (!peerMenuOpen && !quietMenuOpen && !privacyMenuOpen && !emojiPickerOpen && !watchStatsOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (peerMenuOpen && peerMenuRef.current && !peerMenuRef.current.contains(target)) {
         setPeerMenuOpen(false);
+      }
+      if (watchStatsOpen && peerMenuRef.current && !peerMenuRef.current.contains(target)) {
+        setWatchStatsOpen(false);
       }
       if (quietMenuOpen && quietMenuRef.current && !quietMenuRef.current.contains(target)) {
         setQuietMenuOpen(false);
@@ -394,6 +529,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         setPeerMenuOpen(false);
+        setWatchStatsOpen(false);
         setQuietMenuOpen(false);
         setPrivacyMenuOpen(false);
         setEmojiPickerOpen(false);
@@ -405,32 +541,189 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [peerMenuOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen]);
+  }, [peerMenuOpen, watchStatsOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen]);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
-  const composerRef = useRef<HTMLInputElement | null>(null);
+  const friendsListRef = useRef<HTMLDivElement | null>(null);
+  const friendsListScrollTopRef = useRef(0);
+  const scrollAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+  const prevMsgLenRef = useRef(0);
+  const prevPeerRef = useRef<string | null>(null);
+  const initialUnreadScrolledPeerRef = useRef<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
+  const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<BlobPart[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const [composerExpanded, setComposerExpanded] = useState(false);
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [pendingImage, setPendingImage] = useState<{
+    dataB64: string;
+    objectUrl: string;
+    width: number;
+    height: number;
+    byteLen: number;
+    spoiler: boolean;
+  } | null>(null);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [mediaErr, setMediaErr] = useState<string | null>(null);
+  const [profileCardOpen, setProfileCardOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [squadsModalOpen, setSquadsModalOpen] = useState(false);
+
+  const handleAttachImageBlob = async (blob: Blob) => {
+    setMediaErr(null);
+    try {
+      const compressed = await compressImageToWebP(blob, DM_IMAGE_MAX_DIM, DM_IMAGE_MAX_BYTES);
+      setPendingImage({
+        dataB64: compressed.dataB64,
+        objectUrl: compressed.objectUrl,
+        width: compressed.width,
+        height: compressed.height,
+        byteLen: compressed.byteLen,
+        spoiler: false,
+      });
+    } catch (err) {
+      setMediaErr(err instanceof Error ? err.message : "Could not compress image.");
+    }
+  };
+
+  const handleToggleVoiceRecord = async () => {
+    if (recordingVoice) {
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+    if (!activeFriend || isPeerRemoved) return;
+    setMediaErr(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      const rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 18_000 });
+      recordChunksRef.current = [];
+      const startedAt = Date.now();
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordTimerRef.current !== null) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        setRecordingVoice(false);
+        setRecordSeconds(0);
+        const durationMs = Math.max(500, Math.min(30_000, Date.now() - startedAt));
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        if (blob.size < 256) return;
+        if (blob.size > 110 * 1024) {
+          setMediaErr("Voice note exceeds size cap.");
+          return;
+        }
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < buf.length; i += 1) binary += String.fromCharCode(buf[i]);
+        const dataB64 = btoa(binary);
+        const waveform = Array.from({ length: 16 }, () => Math.floor(25 + Math.random() * 68));
+        void sendDirectMedia(activeFriend.watcherId, {
+          kind: "voice",
+          mime: mimeType,
+          dataB64,
+          meta: { durationMs, waveform },
+        });
+      };
+      mediaRecorderRef.current = rec;
+      rec.start(250);
+      setRecordingVoice(true);
+      setRecordSeconds(0);
+      playSoundCue("dmVoiceRecStart");
+      recordTimerRef.current = window.setInterval(() => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000);
+        setRecordSeconds(secs);
+        if (secs >= 30) rec.stop();
+      }, 400);
+    } catch {
+      setMediaErr("Microphone permission denied or unavailable.");
+      setRecordingVoice(false);
+    }
+  };
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastTypingPingRef = useRef(0);
   const wasAtBottomRef = useRef(true);
 
-  const activeFriend: FriendItem | null = useMemo(
-    () => (activeChatPeerId ? friends.find((f) => f.watcherId === activeChatPeerId) ?? null : null),
-    [friends, activeChatPeerId],
-  );
+  const isPeerRemoved = Boolean(activeChatPeerId && removedPeerIds[activeChatPeerId]);
+  const activeFriend: FriendItem | null = useMemo(() => {
+    if (!activeChatPeerId) return null;
+    const found = friends.find((f) => f.watcherId === activeChatPeerId);
+    if (found) return found;
+    if (removedPeerIds[activeChatPeerId]) {
+      const peerMsg = threadsByPeer[activeChatPeerId]?.messages.find((m) => !m.isSelf);
+      return {
+        watcherId: activeChatPeerId,
+        username: peerMsg?.sender || "Former Friend",
+        avatarId: peerMsg?.avatarId || "",
+        online: false,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 0,
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 0,
+        peerReadUpToTs: 0,
+        typingAt: null,
+      };
+    }
+    return null;
+  }, [friends, activeChatPeerId, removedPeerIds, threadsByPeer]);
 
   const activeThread = activeFriend ? threadsByPeer[activeFriend.watcherId] : undefined;
-  const activeMessages = activeThread?.messages ?? [];
+  const rawActiveMessages = activeThread?.messages ?? [];
+  const activeMessages = useMemo(() => {
+    let list = rawActiveMessages;
+    if (pendingDelete && activeFriend && pendingDelete.peerId === activeFriend.watcherId) {
+      list = list.filter((m) => m.id !== pendingDelete.msg.id);
+    }
+    if (bookmarksOnly && activeFriend) {
+      const bookmarked = new Set(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []);
+      list = list.filter((m) => bookmarked.has(m.id));
+    }
+    return list;
+  }, [rawActiveMessages, pendingDelete, activeFriend, bookmarksOnly, bookmarkedMsgIdsByPeer]);
+
   const activeDraft = activeFriend ? draftsByPeer[activeFriend.watcherId] ?? "" : "";
   const isPeerTyping = Boolean(activeFriend?.typingAt);
 
   const sortedFriends = useMemo(() => {
-    return [...friends].sort((a, b) => {
-      if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      return (b.lastMessageAt || b.lastSeenAt) - (a.lastMessageAt || a.lastSeenAt);
-    });
-  }, [friends]);
+    const q = hubSearch.trim().toLowerCase();
+    return [...friends]
+      .filter((f) => {
+        if (hubFilter === "online" && !f.online) return false;
+        if (hubFilter === "party" && !(f.online && f.inRoom)) return false;
+        if (hubFilter === "unread" && f.unreadCount === 0) return false;
+        if (q) {
+          const nick = (friendPrefsByPeer[f.watcherId]?.nickname || "").toLowerCase();
+          return (
+            f.username.toLowerCase().includes(q) ||
+            nick.includes(q) ||
+            (f.mediaLabel || "").toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aPin = Boolean(friendPrefsByPeer[a.watcherId]?.pinned);
+        const bPin = Boolean(friendPrefsByPeer[b.watcherId]?.pinned);
+        if (aPin !== bPin) return aPin ? -1 : 1;
+        if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return (b.lastMessageAt || b.lastSeenAt) - (a.lastMessageAt || a.lastSeenAt);
+      });
+  }, [friends, hubFilter, hubSearch, friendPrefsByPeer]);
 
   const onlineCount = useMemo(() => friends.filter((f) => f.online).length, [friends]);
 
@@ -447,15 +740,25 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     const friendIds = new Set(friends.map((f) => f.watcherId));
     const blockedIds = new Set(blockedUsers.map((b) => b.watcherId));
     const reqIds = new Set(incomingRequests.map((r) => r.fromWatcherId));
-    return recentWatchers
-      .filter(
-        (w) =>
-          Boolean(w.watcherId) &&
-          Boolean(w.inviteCap) &&
-          !friendIds.has(w.watcherId) &&
-          !blockedIds.has(w.watcherId) &&
-          !reqIds.has(w.watcherId),
-      )
+    const byName = new Map<string, (typeof recentWatchers)[number]>();
+    for (const w of recentWatchers) {
+      if (
+        !w.watcherId ||
+        !w.inviteCap ||
+        friendIds.has(w.watcherId) ||
+        blockedIds.has(w.watcherId) ||
+        reqIds.has(w.watcherId)
+      ) {
+        continue;
+      }
+      const key = w.username.trim().toLowerCase() || w.watcherId;
+      const prev = byName.get(key);
+      if (!prev || w.lastSeenAt > prev.lastSeenAt) {
+        byName.set(key, w);
+      }
+    }
+    return Array.from(byName.values())
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .slice(0, 4);
   }, [recentWatchers, friends, blockedUsers, incomingRequests]);
 
@@ -481,45 +784,253 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     return () => clearInterval(id);
   }, [activeKnockCooldownMs]);
 
-  // Mark active thread as read when switching peers or receiving new messages
+  // Tick 60s when Friends Hub is open so relative timestamps stay fresh
+  useEffect(() => {
+    if (activeFriend) return;
+    const id = setInterval(() => setTimeTick((t) => (t + 1) % 10000), 60_000);
+    return () => clearInterval(id);
+  }, [activeFriend]);
+
+  // Focus + Bottom aware Read Receipts
   useEffect(() => {
     if (!activeFriend) return;
-    markThreadRead(activeFriend.watcherId);
+    const maybeMarkRead = () => {
+      if (
+        wasAtBottomRef.current &&
+        (typeof document === "undefined" || document.hasFocus())
+      ) {
+        markThreadRead(activeFriend.watcherId);
+      }
+    };
+    maybeMarkRead();
+    window.addEventListener("focus", maybeMarkRead);
+    return () => window.removeEventListener("focus", maybeMarkRead);
   }, [activeFriend?.watcherId, activeMessages.length, markThreadRead]);
 
-  // Reset transient per-chat states when switching peer
+  // Commit any pending delete when switching peers or unmounting
+  const commitPendingDelete = (item: { peerId: string; msg: DirectMessageEntry; timer: number } | null) => {
+    if (!item) return;
+    window.clearTimeout(item.timer);
+    deleteDirectMessage(item.peerId, item.msg.id);
+    setPendingDelete((cur) => (cur?.msg.id === item.msg.id ? null : cur));
+  };
+
+  // Reset transient per-chat states, trim previous thread, & restore list scroll
   useEffect(() => {
+    const prevPeer = prevPeerRef.current;
+    if (prevPeer && prevPeer !== (activeFriend?.watcherId ?? null)) {
+      trimThreadToRecent(prevPeer);
+    }
+    prevPeerRef.current = activeFriend?.watcherId ?? null;
+
+    if (pendingDelete) {
+      commitPendingDelete(pendingDelete);
+    }
+    msgRefs.current = {};
+    setRevealedSpoilers({});
     setReplyingToMsg(null);
     setEditingMsg(null);
     setEmojiPickerOpen(false);
+    setReactingToMsgId(null);
     setPeerMenuOpen(false);
+    setConfirmClearChat(false);
+    setThreadSearchOpen(false);
+    setThreadSearchQuery("");
+    setThreadSearchResults(null);
+    setBookmarksOnly(false);
     setContextMenu(null);
+    setFriendContextMenu(null);
+    setIsScrolledUp(false);
+    setUnseenWhileScrolledUp(0);
+    setStickerPickerOpen(false);
+    setPendingImage(null);
+    setProfileCardOpen(false);
+    setMediaErr(null);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
+    scrollAnchorRef.current = null;
+    prevMsgLenRef.current = 0;
     wasAtBottomRef.current = true;
+
+    if (activeFriend) {
+      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    } else if (friendsListRef.current && friendsListScrollTopRef.current > 0) {
+      const savedTop = friendsListScrollTopRef.current;
+      requestAnimationFrame(() => {
+        if (friendsListRef.current) {
+          friendsListRef.current.scrollTop = savedTop;
+        }
+      });
+    }
   }, [activeFriend?.watcherId]);
 
-  // Dismiss context menu on outside click / Escape
+  // Ctrl+F inside active DM thread opens in-thread search
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") close();
+    if (!activeFriend) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        e.stopPropagation();
+        setThreadSearchOpen(true);
+        requestAnimationFrame(() => threadSearchInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [activeFriend?.watcherId]);
+
+  // Debounced in-thread search via Rust chat_history_search
+  useEffect(() => {
+    if (!activeFriend || !threadSearchOpen) {
+      setThreadSearchResults(null);
+      return;
+    }
+    const q = threadSearchQuery.trim();
+    if (!q) {
+      setThreadSearchResults(null);
+      return;
+    }
+    let cancelled = false;
+    const id = window.setTimeout(() => {
+      void searchDmHistory(activeFriend.watcherId, q, 40).then((rows) => {
+        if (!cancelled) setThreadSearchResults(rows);
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [activeFriend?.watcherId, threadSearchOpen, threadSearchQuery]);
+
+  // LIFO Escape priority inside Friends & DMs before bubbling to close the drawer
+  useEffect(() => {
+    const hasInnerLayer =
+      Boolean(contextMenu) ||
+      Boolean(friendContextMenu) ||
+      Boolean(reactingToMsgId) ||
+      threadSearchOpen ||
+      emojiPickerOpen ||
+      peerMenuOpen ||
+      quietMenuOpen ||
+      privacyMenuOpen ||
+      Boolean(replyingToMsg || editingMsg) ||
+      addExpanded ||
+      Boolean(activeChatPeerId);
+    if (!hasInnerLayer) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (contextMenu || friendContextMenu) {
+        setContextMenu(null);
+        setFriendContextMenu(null);
+        return;
+      }
+      if (reactingToMsgId) {
+        setReactingToMsgId(null);
+        return;
+      }
+      if (threadSearchOpen) {
+        setThreadSearchOpen(false);
+        setThreadSearchQuery("");
+        setThreadSearchResults(null);
+        return;
+      }
+      if (emojiPickerOpen || peerMenuOpen || quietMenuOpen || privacyMenuOpen) {
+        setEmojiPickerOpen(false);
+        setPeerMenuOpen(false);
+        setQuietMenuOpen(false);
+        setPrivacyMenuOpen(false);
+        return;
+      }
+      if (replyingToMsg || editingMsg) {
+        if (editingMsg && activeFriend) {
+          setDraft(activeFriend.watcherId, "");
+        }
+        setEditingMsg(null);
+        setReplyingToMsg(null);
+        return;
+      }
+      if (addExpanded) {
+        setAddExpanded(false);
+        return;
+      }
+      if (activeChatPeerId) {
+        openChat(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    contextMenu,
+    friendContextMenu,
+    reactingToMsgId,
+    threadSearchOpen,
+    emojiPickerOpen,
+    peerMenuOpen,
+    quietMenuOpen,
+    privacyMenuOpen,
+    replyingToMsg,
+    editingMsg,
+    activeFriend,
+    addExpanded,
+    activeChatPeerId,
+    openChat,
+    setDraft,
+  ]);
+
+  // Dismiss context menus on outside click
+  useEffect(() => {
+    if (!contextMenu && !friendContextMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setFriendContextMenu(null);
     };
     window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu, friendContextMenu]);
 
-  // Smart auto-scroll to bottom on new messages when pinned
+  // Smart Scroll: Scroll Anchoring on prepend, Smart Unread Jump on open, Pin-to-bottom on new msg
   useLayoutEffect(() => {
     const el = feedRef.current;
-    if (!el) return;
+    if (!el || !activeFriend) return;
+
+    if (scrollAnchorRef.current) {
+      const { prevHeight, prevTop } = scrollAnchorRef.current;
+      scrollAnchorRef.current = null;
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+      prevMsgLenRef.current = activeMessages.length;
+      return;
+    }
+
+    if (
+      activeFirstUnreadId &&
+      initialUnreadScrolledPeerRef.current !== activeFriend.watcherId &&
+      msgRefs.current[activeFirstUnreadId]
+    ) {
+      initialUnreadScrolledPeerRef.current = activeFriend.watcherId;
+      msgRefs.current[activeFirstUnreadId]?.scrollIntoView({ block: "center" });
+      wasAtBottomRef.current = false;
+      setIsScrolledUp(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+      prevMsgLenRef.current = activeMessages.length;
+      return;
+    }
+
     if (wasAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      setUnseenWhileScrolledUp(0);
+    } else if (activeMessages.length > prevMsgLenRef.current && prevMsgLenRef.current > 0) {
+      const added = activeMessages.length - prevMsgLenRef.current;
+      const newest = activeMessages[activeMessages.length - 1];
+      if (newest && !newest.isSelf) {
+        setUnseenWhileScrolledUp((c) => Math.min(99, c + added));
+      }
     }
-  }, [activeMessages.length, activeFriend?.watcherId, isPeerTyping]);
+    prevMsgLenRef.current = activeMessages.length;
+  }, [activeMessages.length, activeFriend?.watcherId, isPeerTyping, activeFirstUnreadId]);
 
   const handleCopyMyHandle = () => {
     if (!myHandle) return;
@@ -537,6 +1048,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setConfirmRotate(false);
     if (ok) {
       playSoundCue("dmSent");
+      const updated = useFriendsStore.getState().myHandle;
+      if (updated) {
+        void navigator.clipboard?.writeText(updated);
+        pushNote("success", `Tag reset to ${updated} (copied)`);
+      }
     } else {
       setAddFeedback({ ok: false, text: "Could not reset tag — check your connection." });
     }
@@ -587,24 +1103,31 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       const ok = editDirectMessage(activeFriend.watcherId, editingMsg.id, text);
       if (ok) {
         setEditingMsg(null);
-        setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: "" }));
+        setDraft(activeFriend.watcherId, "");
       }
       return;
     }
 
-    void sendDirectMessage(activeFriend.watcherId, text, replyingToMsg?.id).then((ok) => {
-      if (ok) {
-        setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: "" }));
-        setReplyingToMsg(null);
-        setEmojiPickerOpen(false);
-        wasAtBottomRef.current = true;
-      }
-    });
+    const replyId = replyingToMsg?.id;
+    setDraft(activeFriend.watcherId, "");
+    setReplyingToMsg(null);
+    setEmojiPickerOpen(false);
+    wasAtBottomRef.current = true;
+    void sendDirectMessage(activeFriend.watcherId, text, replyId);
   };
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(el.scrollHeight, 112);
+    el.style.height = `${nextHeight}px`;
+    setComposerExpanded(nextHeight > 28 || activeDraft.includes("\n"));
+  }, [activeDraft, activeChatPeerId]);
 
   const handleComposerChange = (value: string) => {
     if (!activeFriend) return;
-    setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: value }));
+    setDraft(activeFriend.watcherId, value);
     const now = Date.now();
     if (value.trim() && !editingMsg && now - lastTypingPingRef.current > 2400) {
       lastTypingPingRef.current = now;
@@ -629,16 +1152,26 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     });
   };
 
-  const handleComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSendComposer();
+    } else if (e.key === "ArrowUp" && !activeDraft.trim() && !editingMsg && activeFriend) {
+      const fifteenMinsAgo = Date.now() - 15 * 60_000;
+      for (let i = activeMessages.length - 1; i >= 0; i--) {
+        const m = activeMessages[i];
+        if (m.isSelf && m.kind === "text" && m.delivery !== "failed" && m.timestampMs >= fifteenMinsAgo) {
+          e.preventDefault();
+          handleStartEdit(m);
+          break;
+        }
+      }
     } else if (e.key === "Escape") {
       if (editingMsg) {
         e.stopPropagation();
         setEditingMsg(null);
         if (activeFriend) {
-          setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: "" }));
+          setDraft(activeFriend.watcherId, "");
         }
       } else if (replyingToMsg) {
         e.stopPropagation();
@@ -659,10 +1192,36 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!activeFriend || !msg.isSelf || msg.kind !== "text") return;
     setReplyingToMsg(null);
     setEditingMsg(msg);
-    setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: msg.text }));
+    setDraft(activeFriend.watcherId, msg.text);
     setContextMenu(null);
     setTimeout(() => composerRef.current?.focus(), 20);
   };
+
+  const handleScheduleUndoDelete = (peerId: string, msg: DirectMessageEntry) => {
+    if (pendingDelete) {
+      commitPendingDelete(pendingDelete);
+    }
+    playSoundCue("dmDeleteUndo");
+    const timer = window.setTimeout(() => {
+      deleteDirectMessage(peerId, msg.id);
+      setPendingDelete((cur) => (cur?.msg.id === msg.id ? null : cur));
+    }, 4000);
+    setPendingDelete({ peerId, msg, timer });
+  };
+
+  const handleOpenExternalLink = (url: string) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+      setExternalLinkConfirm({ url: parsed.toString(), host: parsed.host });
+    } catch {
+      // Ignore malformed URLs
+    }
+  };
+
+  useEffect(() => {
+    if (!peerMenuOpen) setConfirmPeerAction(null);
+  }, [peerMenuOpen]);
 
   const privacyMeta = PRIVACY_LABELS[presencePrivacy];
 
@@ -686,10 +1245,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     return (
       <div
         key={`chat-${activeFriend.watcherId}`}
-        className="flex-1 min-h-0 flex flex-col relative ep-pane-push-in"
+        className="ep-dm-thread flex-1 min-h-0 flex flex-col relative ep-pane-push-in"
       >
-        {/* Chat Header (zero dividing line) */}
-        <header className="px-3.5 pt-2.5 pb-2 flex items-center justify-between gap-2 shrink-0">
+        {/* Chat Header */}
+        <header className="ep-dm-header-zone border-b border-white/[0.06] px-3.5 pt-2.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -699,23 +1258,80 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             >
               <AppChevronIcon size={13} direction="left" />
             </button>
-            <FriendAvatar
-              avatarId={peerAvatar}
-              size={30}
-              online={activeFriend.online}
-              inRoom={activeFriend.inRoom}
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span dir="auto" className="text-[13px] font-semibold text-white truncate">
-                  {activeFriend.username}
-                </span>
+            <button
+              type="button"
+              onClick={() => setProfileCardOpen(true)}
+              title="View friend profile & shared watchlist"
+              className="flex items-center gap-2.5 min-w-0 text-left rounded-xl px-1 py-0.5 -ml-1 hover:bg-white/[0.06] transition-colors cursor-pointer"
+            >
+              <FriendAvatar
+                avatarId={peerAvatar}
+                size={30}
+                online={activeFriend.online}
+                inRoom={activeFriend.inRoom}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span dir="auto" className="[unicode-bidi:isolate] text-[13px] font-semibold text-white truncate">
+                    {friendPrefsByPeer[activeFriend.watcherId]?.nickname?.trim() || activeFriend.username}
+                  </span>
+                  <VerifiedBadge watcherId={activeFriend.watcherId} username={activeFriend.username} size="xs" />
+                </div>
+                <div className="text-[11px] text-secondary truncate leading-tight">
+                  {activeFriend.customStatus || subtitle}
+                </div>
               </div>
-              <div className="text-[11px] text-secondary truncate leading-tight">{subtitle}</div>
-            </div>
+            </button>
           </div>
 
           <div ref={peerMenuRef} className="flex items-center gap-1 shrink-0 relative">
+            <GlassHoverTip label="Search messages (Ctrl+F)">
+              <button
+                type="button"
+                onClick={() => {
+                  setThreadSearchOpen((v) => !v);
+                  requestAnimationFrame(() => threadSearchInputRef.current?.focus());
+                }}
+                aria-label="Search messages"
+                className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
+                  threadSearchOpen ? "text-accent-bright bg-white/[0.09]" : "text-secondary hover:text-white"
+                }`}
+              >
+                <AppSearchIcon size={13} />
+              </button>
+            </GlassHoverTip>
+
+            {(bookmarkedMsgIdsByPeer[activeFriend.watcherId]?.length ?? 0) > 0 && (
+              <GlassHoverTip label={bookmarksOnly ? "Show all messages" : "Saved bookmarks"}>
+                <button
+                  type="button"
+                  onClick={() => setBookmarksOnly((v) => !v)}
+                  aria-label="Filter bookmarked messages"
+                  className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
+                    bookmarksOnly ? "text-warn bg-warn/15" : "text-secondary hover:text-white"
+                  }`}
+                >
+                  <AppBookmarkStarIcon size={13} active={bookmarksOnly} />
+                </button>
+              </GlassHoverTip>
+            )}
+            {watchStats && watchStats.totalSeconds >= 60 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPeerMenuOpen(false);
+                  setWatchStatsOpen((v) => !v);
+                }}
+                title={`${formatWatchTogetherDuration(watchStats.totalSeconds)} watched together`}
+                className="ep-watch-together-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer"
+              >
+                <span aria-hidden="true" className="text-[11px] leading-none">
+                  🍿
+                </span>
+                <span>{formatWatchTogetherDuration(watchStats.totalSeconds)}</span>
+              </button>
+            )}
+
             {/* Contextual Action: Ask to join 👋 if peer is in room, else Invite if we are in room */}
             {activeFriend.online && activeFriend.inRoom && (
               <button
@@ -742,7 +1358,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </button>
             )}
 
-            {inActiveRoom && (!activeFriend.inRoom || !activeFriend.online) && (
+            {(!activeFriend.inRoom || !activeFriend.online || !inActiveRoom) && (
               <button
                 type="button"
                 onClick={() => {
@@ -761,19 +1377,58 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 }}
                 className="ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer"
               >
-                <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
-                <span>{inviteSentPeerId === activeFriend.watcherId ? "Sent ✓" : "Invite"}</span>
+                {inviteSentPeerId === activeFriend.watcherId ? (
+                  <>
+                    <AppCheckIcon size={11} className="text-ok" />
+                    <span>Sent</span>
+                  </>
+                ) : (
+                  <>
+                    <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
+                    <span>{inActiveRoom ? "Invite" : "Start Party"}</span>
+                  </>
+                )}
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => setPeerMenuOpen((v) => !v)}
+              onClick={() => {
+                setWatchStatsOpen(false);
+                setPeerMenuOpen((v) => !v);
+              }}
               aria-label="Friend actions"
               className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
             >
               <AppMoreHorizontalIcon size={14} />
             </button>
+
+            {watchStatsOpen && watchStats && watchStats.totalSeconds >= 60 && (
+              <WatchTogetherStatsPopover
+                record={watchStats}
+                myName={myUsername || "You"}
+                myAvatarId={myAvatarId}
+                peerName={activeFriend.username}
+                peerAvatarId={peerAvatar}
+                sharingDisabled={watchSharedPeerId === activeFriend.watcherId}
+                sharedJustNow={watchSharedPeerId === activeFriend.watcherId}
+                onShare={() => {
+                  void sendWatchTogetherCardInDm(activeFriend.watcherId).then((ok) => {
+                    if (ok) {
+                      setWatchSharedPeerId(activeFriend.watcherId);
+                      setTimeout(
+                        () =>
+                          setWatchSharedPeerId((prev) =>
+                            prev === activeFriend.watcherId ? null : prev,
+                          ),
+                        3000,
+                      );
+                      setWatchStatsOpen(false);
+                    }
+                  });
+                }}
+              />
+            )}
 
             {peerMenuPresence.mounted && (
               <div
@@ -797,45 +1452,194 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <button
                   type="button"
                   onClick={() => {
+                    const curMuted = Boolean(friendPrefsByPeer[activeFriend.watcherId]?.muted);
+                    setFriendPref(activeFriend.watcherId, { muted: !curMuted });
                     setPeerMenuOpen(false);
-                    void removeOrBlockFriend(activeFriend.watcherId, false);
                   }}
                   className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                 >
-                  <AppTrashIcon size={13} className="text-muted" />
-                  <span>Remove friend</span>
+                  <AppMuteFriendIcon size={13} muted={!friendPrefsByPeer[activeFriend.watcherId]?.muted} className="text-muted" />
+                  <span>{friendPrefsByPeer[activeFriend.watcherId]?.muted ? "Unmute notifications" : "Mute notifications"}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setPeerMenuOpen(false);
+                    markThreadUnread(activeFriend.watcherId);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <AppMarkUnreadIcon size={13} className="text-muted" />
+                  <span>Mark as unread</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!confirmClearChat) {
+                      setConfirmClearChat(true);
+                      return;
+                    }
+                    setPeerMenuOpen(false);
+                    setConfirmClearChat(false);
+                    clearFriendChat(activeFriend.watcherId);
+                    pushNote("info", "Chat history cleared");
+                  }}
+                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                    confirmClearChat
+                      ? "bg-warn/15 text-warn font-medium"
+                      : "text-white/90 hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <AppTrashIcon size={13} className={confirmClearChat ? "text-warn" : "text-muted"} />
+                  <span>{confirmClearChat ? "Confirm clear?" : "Clear chat"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmPeerAction !== "remove") {
+                      setConfirmPeerAction("remove");
+                      return;
+                    }
+                    setPeerMenuOpen(false);
+                    setConfirmPeerAction(null);
+                    void removeOrBlockFriend(activeFriend.watcherId, false);
+                  }}
+                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                    confirmPeerAction === "remove"
+                      ? "bg-warn/15 text-warn font-medium"
+                      : "text-white/90 hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <AppTrashIcon size={13} className={confirmPeerAction === "remove" ? "text-warn" : "text-muted"} />
+                  <span>{confirmPeerAction === "remove" ? "Confirm remove?" : "Remove friend"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmPeerAction !== "block") {
+                      setConfirmPeerAction("block");
+                      return;
+                    }
+                    setPeerMenuOpen(false);
+                    setConfirmPeerAction(null);
                     void removeOrBlockFriend(activeFriend.watcherId, true);
                   }}
-                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
+                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                    confirmPeerAction === "block"
+                      ? "bg-bad/20 text-bad font-semibold"
+                      : "text-bad hover:bg-bad/10"
+                  }`}
                 >
                   <AppShieldBlockIcon size={13} />
-                  <span>Block user</span>
+                  <span>{confirmPeerAction === "block" ? "Confirm block?" : "Block user"}</span>
                 </button>
               </div>
             )}
           </div>
         </header>
 
+        {/* In-thread Offline Banner & Search Bar */}
+        {presenceConnectionState === "offline" && (
+          <div className="mx-3.5 mt-2 rounded-xl bg-warn/10 border border-warn/20 px-3 py-1.5 flex items-center gap-2 text-[11px] text-warn shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
+            <span>Offline — messages will fail until reconnected</span>
+          </div>
+        )}
+
+        <AnimatedCollapse open={threadSearchOpen} variant="liquid" durationMs={190}>
+          <div className="px-3.5 pt-2 pb-1 shrink-0 space-y-1.5">
+            <div className="ep-add-capsule h-8 rounded-full px-3 flex items-center gap-2">
+              <AppSearchIcon size={12} className="text-muted shrink-0" />
+              <input
+                ref={threadSearchInputRef}
+                type="text"
+                value={threadSearchQuery}
+                onChange={(e) => setThreadSearchQuery(e.target.value)}
+                placeholder="Search in conversation…"
+                aria-label="Search in conversation"
+                className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-white placeholder:text-muted/70"
+              />
+              {threadSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setThreadSearchQuery("");
+                    setThreadSearchResults(null);
+                  }}
+                  aria-label="Clear search"
+                  className="text-muted hover:text-white cursor-pointer"
+                >
+                  <AppCloseIcon size={10} />
+                </button>
+              )}
+            </div>
+            {threadSearchResults !== null && (
+              <div className="ep-menu-scroll max-h-36 overflow-y-auto rounded-xl bg-white/[0.04] p-1 space-y-0.5">
+                {threadSearchResults.length === 0 ? (
+                  <div className="px-2.5 py-2 text-[11px] text-muted text-center">No matching messages</div>
+                ) : (
+                  threadSearchResults.map((res) => (
+                    <button
+                      key={res.id}
+                      type="button"
+                      onClick={() => {
+                        if (msgRefs.current[res.id]) {
+                          scrollToMsg(res.id);
+                          setThreadSearchOpen(false);
+                        } else {
+                          pushNote("info", `${res.sender}: ${res.text.slice(0, 80)}`);
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] text-left cursor-pointer space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-muted">
+                        <span className="font-medium text-white/80">{res.isSelf ? "You" : res.sender}</span>
+                        <span className="num">{formatChatClock(res.timestampMs)}</span>
+                      </div>
+                      <div dir="auto" className="[unicode-bidi:isolate] text-[11.5px] text-secondary truncate">
+                        {formatMessagePreview(res) || res.text}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </AnimatedCollapse>
+
         {/* Messages Feed */}
+        <div className="relative flex-1 min-h-0 flex flex-col">
         <div
           ref={feedRef}
           onScroll={(e) => {
             const el = e.currentTarget;
-            wasAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const atBottom = distFromBottom < 48;
+            wasAtBottomRef.current = atBottom;
+            setIsScrolledUp(distFromBottom > 120);
+            if (atBottom) {
+              setUnseenWhileScrolledUp(0);
+              if (typeof document === "undefined" || document.hasFocus()) {
+                markThreadRead(activeFriend.watcherId);
+              }
+            }
+            if (el.scrollTop < 60 && activeThread?.hasMore && !activeThread.loadingMore) {
+              scrollAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+              void loadOlderMessages(activeFriend.watcherId);
+            }
           }}
-          className="ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 pt-2 pb-2"
+          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-4"
         >
           {activeThread?.hasMore && (
             <div className="text-center pb-2">
               <button
                 type="button"
                 disabled={activeThread.loadingMore}
-                onClick={() => void loadOlderMessages(activeFriend.watcherId)}
+                onClick={() => {
+                  const el = feedRef.current;
+                  if (el) scrollAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+                  void loadOlderMessages(activeFriend.watcherId);
+                }}
                 className="ep-bar-pill h-6.5 px-3 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
               >
                 {activeThread.loadingMore ? "Loading…" : "Load earlier messages"}
@@ -843,7 +1647,13 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           )}
 
-          {activeMessages.length === 0 ? (
+          {!activeThread?.loaded && activeMessages.length === 0 ? (
+            <div className="space-y-3 py-4 px-1 animate-pulse">
+              <div className="h-9 w-2/3 rounded-2xl bg-white/[0.05]" />
+              <div className="h-9 w-1/2 rounded-2xl bg-white/[0.07] ml-auto" />
+              <div className="h-12 w-3/4 rounded-2xl bg-white/[0.05]" />
+            </div>
+          ) : activeMessages.length === 0 ? (
             <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-8">
               <FriendAvatar
                 avatarId={peerAvatar}
@@ -852,16 +1662,38 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 inRoom={activeFriend.inRoom}
               />
               <p className="text-[13px] font-medium text-white/90 mt-3">
-                Say hi to {activeFriend.username}
+                {bookmarksOnly ? "No bookmarked messages" : `Say hi to ${activeFriend.username}`}
               </p>
               <p className="text-[11.5px] text-muted mt-1 max-w-[220px]">
-                Direct messages are private and synced across your sessions.
+                {bookmarksOnly
+                  ? "Bookmark important messages to find them quickly here."
+                  : "Direct messages are private and fast."}
               </p>
+              {!bookmarksOnly && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void sendDirectMessage(activeFriend.watcherId, "Hey! 👋")}
+                    className="ep-bar-pill ep-press h-7.5 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    👋 Say hi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void sendPartyInviteInDm(activeFriend.watcherId)}
+                    className="ep-glass-pill ep-press h-7.5 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
+                  >
+                    <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
+                    <span>Start Watch Party</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             activeMessages.map((msg, idx) => {
               const prev = idx > 0 ? activeMessages[idx - 1] : null;
 
+              const showDayDivider = !prev || !isSameCalendarDay(prev.timestampMs, msg.timestampMs);
               const showTimeDivider = !prev || msg.timestampMs - prev.timestampMs > 5 * 60_000;
               const showUnreadDivider = activeFirstUnreadId === msg.id;
 
@@ -919,6 +1751,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     </div>
                   )}
 
+                  {showDayDivider && (
+                    <div className="my-2.5 flex items-center gap-2 select-none">
+                      <span className="h-px flex-1 bg-white/[0.07]" />
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[10.5px] font-medium text-secondary/90">
+                        {formatChatDayLabel(msg.timestampMs)}
+                      </span>
+                      <span className="h-px flex-1 bg-white/[0.07]" />
+                    </div>
+                  )}
+
                   {showTimeDivider && !showUnreadDivider && (
                     <div className="my-2 text-center select-none">
                       <span className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num">
@@ -936,20 +1778,44 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     }`}
                   >
                     {/* Reply quote */}
-                    {replyParent && (
-                      <button
-                        type="button"
-                        onClick={() => scrollToMsg(replyParent.id)}
-                        className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-left text-[11px] text-secondary truncate cursor-pointer flex items-center gap-1.5 ${
-                          msg.isSelf ? "self-end" : "self-start"
-                        }`}
-                      >
-                        <PlayerReplyIcon size={10} className="text-accent-bright shrink-0" />
-                        <span className="font-medium text-white/80 shrink-0">
-                          {replyParent.isSelf ? "You" : activeFriend.username}:
-                        </span>
-                        <span className="truncate">{replyParent.text}</span>
-                      </button>
+                    {msg.replyToId && (
+                      replyParent ? (
+                        <button
+                          type="button"
+                          onClick={() => scrollToMsg(replyParent.id)}
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-left text-[11px] text-secondary truncate cursor-pointer flex items-center gap-1.5 ${
+                            msg.isSelf ? "self-end" : "self-start"
+                          }`}
+                        >
+                          <PlayerReplyIcon size={10} className="text-accent-bright shrink-0" />
+                          <span className="font-medium text-white/80 shrink-0">
+                            {replyParent.isSelf ? "You" : activeFriend.username}:
+                          </span>
+                          <span dir="auto" className="truncate">
+                            {formatMessagePreview(replyParent) || replyParent.text}
+                          </span>
+                        </button>
+                      ) : activeThread?.hasMore ? (
+                        <button
+                          type="button"
+                          onClick={() => void loadOlderMessages(activeFriend.watcherId)}
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-left text-[10.5px] text-muted italic truncate cursor-pointer flex items-center gap-1.5 ${
+                            msg.isSelf ? "self-end" : "self-start"
+                          }`}
+                        >
+                          <PlayerReplyIcon size={10} className="text-muted shrink-0" />
+                          <span>Older message · Load earlier</span>
+                        </button>
+                      ) : (
+                        <div
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.035] text-left text-[10.5px] text-muted/80 italic truncate flex items-center gap-1.5 select-none ${
+                            msg.isSelf ? "self-end" : "self-start"
+                          }`}
+                        >
+                          <PlayerReplyIcon size={10} className="text-muted/70 shrink-0" />
+                          <span>Original message deleted</span>
+                        </div>
+                      )
                     )}
 
                     <div
@@ -959,11 +1825,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         setContextMenu({ x: e.clientX, y: e.clientY, msg });
                       }}
                     >
-                      {/* Hover Quick Actions Pill (with pb-2 hover-bridge so cursor never drops hover) */}
+                      {/* Hover Quick Actions Pill (edge-safe top/bottom placement with hover-bridge) */}
                       <div
-                        className={`opacity-0 group-hover/msg:opacity-100 pointer-events-none group-hover/msg:pointer-events-auto transition-opacity duration-150 delay-100 group-hover/msg:delay-0 absolute -top-8 pb-2 ${
-                          msg.isSelf ? "right-0" : "left-0"
-                        } z-20`}
+                        className={`opacity-0 group-hover/msg:opacity-100 pointer-events-none group-hover/msg:pointer-events-auto transition-opacity duration-150 delay-100 group-hover/msg:delay-0 absolute ${
+                          idx === 0 ? "top-full pt-1.5" : "-top-8 pb-2"
+                        } ${msg.isSelf ? "right-0" : "left-0"} z-20`}
                       >
                       <div className="ep-chat-hover-pill h-7 px-1.5 rounded-full flex items-center gap-0.5">
                         {chatQuickReactions.slice(0, 3).map((em) => (
@@ -971,11 +1837,19 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             key={em}
                             type="button"
                             onClick={() => toggleDmReaction(activeFriend.watcherId, msg.id, em)}
-                            className="h-5 w-5 rounded-full hover:bg-white/[0.12] text-[11.5px] flex items-center justify-center cursor-pointer"
+                            className="h-5 w-5 rounded-full hover:bg-white/[0.12] text-[11.5px] flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-115"
                           >
                             {em}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          aria-label="More reactions"
+                          onClick={() => setReactingToMsgId((cur) => (cur === msg.id ? null : msg.id))}
+                          className="h-5 w-5 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                        >
+                          <AppPlusIcon size={10} />
+                        </button>
                         <button
                           type="button"
                           aria-label="Reply"
@@ -1002,7 +1876,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           <button
                             type="button"
                             aria-label="Delete"
-                            onClick={() => deleteDirectMessage(activeFriend.watcherId, msg.id)}
+                            onClick={() => handleScheduleUndoDelete(activeFriend.watcherId, msg)}
                             className="h-5 w-5 rounded-full hover:bg-bad/20 text-secondary hover:text-bad flex items-center justify-center cursor-pointer"
                           >
                             <AppTrashIcon size={11} />
@@ -1011,37 +1885,35 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       </div>
                       </div>
 
-                      {msg.kind === "partyInvite" && msg.invite ? (
-                        <div className="ep-dm-party-ticket rounded-2xl p-3 min-w-[216px]">
-                          <div className="flex items-center gap-2 text-[11px] font-medium text-accent-bright">
-                            <AppWatchInviteTicketIcon size={13} />
-                            <span>Watch Party Invite</span>
-                          </div>
-                          {msg.invite.mediaTitle && (
-                            <p dir="auto" className="text-[12.5px] font-semibold text-white mt-1.5 truncate">
-                              {msg.invite.mediaTitle}
-                            </p>
-                          )}
-                          <div className="mt-2.5 flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-mono text-secondary truncate">
-                              #{msg.invite.roomName}
-                            </span>
-                            {isTicketCurrentRoom ? (
-                              <span className="h-7 px-3 rounded-full bg-white/[0.06] text-[11px] text-muted inline-flex items-center">
-                                Joined
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => void acceptDmPartyInvite(msg.invite!, msg.id)}
-                                className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white cursor-pointer"
-                              >
-                                <AppCheckIcon size={11} />
-                                <span>Join Room</span>
-                              </button>
-                            )}
-                          </div>
+                      {msg.kind === "watchTogetherCard" && msg.watchCard ? (
+                        <WatchTogetherCard
+                          card={msg.watchCard}
+                          myName={myUsername || "You"}
+                          myAvatarId={myAvatarId}
+                          peerName={activeFriend.username}
+                          peerAvatarId={peerAvatar}
+                        />
+                      ) : msg.kind === "partyInvite" && msg.invite ? (
+                        <DmPartyInviteCard
+                          invite={msg.invite}
+                          joined={isTicketCurrentRoom}
+                          onJoin={() => void acceptDmPartyInvite(msg.invite!, msg.id)}
+                        />
+                      ) : msg.kind === "image" && msg.mediaMeta ? (
+                        <DmImageBubble
+                          mediaMeta={msg.mediaMeta}
+                          onOpenLightbox={(url) => setLightboxUrl(url)}
+                        />
+                      ) : msg.kind === "voice" && msg.mediaMeta ? (
+                        <div
+                          className={`px-3 py-2 ${getBubbleRadiusClass(msg.isSelf, groupPos)} ${
+                            msg.isSelf ? "ep-chat-bubble-out text-white" : "ep-chat-bubble-in text-primary"
+                          }`}
+                        >
+                          <DmVoiceNoteBubble mediaMeta={msg.mediaMeta} />
                         </div>
+                      ) : msg.kind === "sticker" && msg.stickerId ? (
+                        <DmStickerBubble stickerId={msg.stickerId} />
                       ) : (
                         <div
                           title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
@@ -1073,7 +1945,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             onRevealSpoiler={(k) =>
                               setRevealedSpoilers((prev) => ({ ...prev, [k]: !prev[k] }))
                             }
+                            onOpenExternalLink={handleOpenExternalLink}
                           />
+                          <DmLinkPreviewCard text={msg.text} onOpenUrl={handleOpenExternalLink} />
                         </div>
                       )}
                     </div>
@@ -1082,29 +1956,51 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       entries={reactionEntries}
                       isSelf={msg.isSelf}
                       isJumboEmoji={isJumboEmoji}
+                      selfName={selfName}
                       onToggle={(em) => toggleDmReaction(activeFriend.watcherId, msg.id, em)}
                     />
 
                     {/* Edited / Delivery / Seen receipt */}
-                    {(msg.editedAtMs || isLastSelf) && (
+                    {(msg.editedAtMs || isLastSelf || msg.delivery === "failed") && (
                       <div
                         className={`mt-0.5 flex items-center gap-1.5 text-[10px] text-muted select-none ${
                           msg.isSelf ? "justify-end pr-0.5" : "justify-start pl-0.5"
                         }`}
                       >
                         {msg.editedAtMs && <span>Edited</span>}
-                        {isLastSelf && (
+                        {msg.delivery === "failed" && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="text-bad">Failed to send</span>
+                            <button
+                              type="button"
+                              onClick={() => void retryDirectMessage(activeFriend.watcherId, msg.id)}
+                              className="inline-flex items-center gap-0.5 text-accent-bright hover:text-white cursor-pointer font-medium"
+                            >
+                              <AppRetryCircularIcon size={10} />
+                              <span>Retry</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => discardFailedMessage(activeFriend.watcherId, msg.id)}
+                              className="text-muted hover:text-bad cursor-pointer"
+                            >
+                              Discard
+                            </button>
+                          </span>
+                        )}
+                        {isLastSelf && msg.delivery !== "failed" && (
                           <>
                             {msg.delivery === "sending" && <span>Sending…</span>}
-                            {msg.delivery === "failed" && (
-                              <span className="text-bad">Failed to send</span>
-                            )}
                             {msg.delivery !== "sending" &&
-                              msg.delivery !== "failed" &&
                               (isPeerSeen ? (
                                 <span className="inline-flex items-center gap-1 text-accent-bright/90">
                                   <ProfileAvatar avatarId={peerAvatar} size={13} />
                                   <span>Seen by {activeFriend.username}</span>
+                                </span>
+                              ) : msg.delivery === "queued" ? (
+                                <span className="inline-flex items-center gap-1 text-secondary">
+                                  <AppQueuedClockIcon size={10} />
+                                  <span>Sent (Offline)</span>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1">
@@ -1138,17 +2034,71 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           )}
         </div>
+        {isScrolledUp && (
+          <button
+            type="button"
+            aria-label="Jump to latest messages"
+            title="Jump to latest"
+            onClick={() => {
+              const el = feedRef.current;
+              if (!el) return;
+              wasAtBottomRef.current = true;
+              setIsScrolledUp(false);
+              setUnseenWhileScrolledUp(0);
+              el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              if (activeFriend) {
+                trimThreadToRecent(activeFriend.watcherId);
+                markThreadRead(activeFriend.watcherId);
+              }
+            }}
+            className={`ep-glass-liquid-pill ep-press anim-pop-in absolute bottom-3 right-3.5 z-10 h-8 rounded-full flex items-center justify-center gap-1.5 text-white/90 hover:text-white cursor-pointer ${
+              unseenWhileScrolledUp > 0 ? "px-3" : "w-8"
+            }`}
+          >
+            {unseenWhileScrolledUp > 0 && (
+              <span className="text-[11px] font-semibold text-accent-bright num">
+                {unseenWhileScrolledUp} new
+              </span>
+            )}
+            <AppChevronIcon size={14} direction="down" />
+          </button>
+        )}
+        {pendingDelete && activeFriend && pendingDelete.peerId === activeFriend.watcherId && (
+          <div className="absolute bottom-3 left-3.5 z-10 ep-glass-submenu anim-pop-in h-8 px-3 rounded-full inline-flex items-center gap-2 text-[11.5px] shadow-xl">
+            <span className="text-secondary">Message deleted</span>
+            <button
+              type="button"
+              onClick={() => {
+                window.clearTimeout(pendingDelete.timer);
+                setPendingDelete(null);
+                playSoundCue("dmDeleteUndo");
+              }}
+              className="inline-flex items-center gap-1 font-semibold text-accent-bright hover:text-white cursor-pointer"
+            >
+              <AppUndoArrowIcon size={12} />
+              <span>Undo</span>
+            </button>
+          </div>
+        )}
+        </div>
 
-        {/* Composer */}
-        <div ref={emojiMenuRef} className="px-3.5 pb-3 pt-1 shrink-0 relative">
+        {/* Composer — or Read-Only notice if no longer friends */}
+        {isPeerRemoved ? (
+          <div className="px-4 pb-5 pt-2.5 shrink-0">
+            <div className="rounded-2xl bg-white/[0.04] border border-white/[0.06] px-3.5 py-2.5 text-center text-[11.5px] text-muted">
+              You are no longer friends — conversation is read-only.
+            </div>
+          </div>
+        ) : (
+        <div ref={emojiMenuRef} className="ep-chat-composer-zone px-4 pb-5 pt-2.5 shrink-0 relative">
           <AnimatedCollapse open={Boolean(replyingToMsg || editingMsg)} variant="liquid" durationMs={240}>
-            <div className="mb-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] flex items-center justify-between gap-2 text-[11.5px]">
+            <div className="mb-2 px-3 py-1.5 rounded-xl bg-white/[0.06] flex items-center justify-between gap-2 text-[11.5px]">
               <div className="min-w-0 flex items-center gap-1.5">
                 {editingMsg ? (
                   <>
                     <AppEditIcon size={11} className="text-accent-bright shrink-0" />
                     <span className="text-accent-bright font-medium shrink-0">Editing:</span>
-                    <span className="text-secondary truncate">{editingMsg.text}</span>
+                    <span dir="auto" className="text-secondary truncate">{editingMsg.text}</span>
                   </>
                 ) : replyingToMsg ? (
                   <>
@@ -1156,7 +2106,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     <span className="text-accent-bright font-medium shrink-0">
                       {replyingToMsg.isSelf ? "You" : activeFriend.username}:
                     </span>
-                    <span className="text-secondary truncate">{replyingToMsg.text}</span>
+                    <span dir="auto" className="text-secondary truncate">
+                      {formatMessagePreview(replyingToMsg) || replyingToMsg.text}
+                    </span>
                   </>
                 ) : null}
               </div>
@@ -1167,7 +2119,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   setEditingMsg(null);
                   setReplyingToMsg(null);
                   if (editingMsg && activeFriend) {
-                    setDraftsByPeer((prev) => ({ ...prev, [activeFriend.watcherId]: "" }));
+                    setDraft(activeFriend.watcherId, "");
                   }
                 }}
                 className="text-muted hover:text-white cursor-pointer shrink-0"
@@ -1177,14 +2129,21 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           </AnimatedCollapse>
 
-          {emojiPresence.mounted && (
+          {(emojiPresence.mounted || Boolean(reactingToMsgId)) && (
             <div
               className={`ep-glass-submenu ${
-                emojiPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-              } absolute bottom-14 left-3.5 right-3.5 z-30 p-2.5 rounded-2xl shadow-xl`}
+                emojiPresence.exiting && !reactingToMsgId ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              } absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl`}
             >
               <EmojiPickerTray
-                onSelectEmoji={handleInsertEmoji}
+                onSelectEmoji={(em) => {
+                  if (reactingToMsgId && activeFriend) {
+                    toggleDmReaction(activeFriend.watcherId, reactingToMsgId, em);
+                    setReactingToMsgId(null);
+                  } else {
+                    handleInsertEmoji(em);
+                  }
+                }}
                 categoryAriaLabel="Friend chat emoji category"
                 searchInputId="dm-emoji-search"
                 searchInputName="dmEmojiSearch"
@@ -1192,37 +2151,239 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           )}
 
-          <div className="ep-chat-composer-surface h-10 rounded-full px-2 flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="Emojis"
-              onClick={() => setEmojiPickerOpen((v) => !v)}
-              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0"
+          {stickerPickerOpen && (
+            <div className="ep-glass-submenu anim-pop-in absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl">
+              <div className="grid grid-cols-4 gap-1.5">
+                {DM_MOVIE_STICKERS.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      setStickerPickerOpen(false);
+                      void sendMovieSticker(activeFriend.watcherId, st.id, replyingToMsg?.id ?? null);
+                      if (replyingToMsg) setReplyingToMsg(null);
+                    }}
+                    className="ep-press rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.1] p-2 flex flex-col items-center gap-1 cursor-pointer"
+                  >
+                    <span className="text-2xl leading-none">{st.emoji}</span>
+                    <span className="text-[10px] text-secondary truncate w-full text-center">{st.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <AnimatedCollapse open={Boolean(pendingImage)} variant="liquid" durationMs={220}>
+            {pendingImage && (
+              <div className="mb-2 flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-white/[0.05] border border-white/[0.1]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={pendingImage.objectUrl}
+                    alt="Pending upload"
+                    className={`h-10 w-10 rounded-lg object-cover ${pendingImage.spoiler ? "blur-sm" : ""}`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-white truncate">
+                      Ephemeral Photo · {Math.round(pendingImage.byteLen / 1024)} KB
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingImage((p) => (p ? { ...p, spoiler: !p.spoiler } : null))
+                      }
+                      className={`inline-flex items-center gap-1 text-[10px] cursor-pointer ${
+                        pendingImage.spoiler ? "text-amber-300" : "text-muted hover:text-white"
+                      }`}
+                    >
+                      <AppSpoilerBlurIcon size={10} />
+                      <span>{pendingImage.spoiler ? "Spoiler ON" : "Mark as Spoiler"}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const img = pendingImage;
+                      setPendingImage(null);
+                      void sendDirectMedia(activeFriend.watcherId, {
+                        kind: "image",
+                        mime: "image/webp",
+                        dataB64: img.dataB64,
+                        meta: {
+                          width: img.width,
+                          height: img.height,
+                          spoiler: img.spoiler,
+                          replyToId: replyingToMsg?.id ?? null,
+                        },
+                      });
+                    }}
+                    className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    Send Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImage(null)}
+                    aria-label="Cancel photo"
+                    className="h-7 w-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-muted hover:text-white cursor-pointer"
+                  >
+                    <AppCloseIcon size={10} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </AnimatedCollapse>
+
+          {mediaErr && (
+            <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-bad/15 border border-bad/25 text-[11px] text-bad flex items-center justify-between">
+              <span>{mediaErr}</span>
+              <button type="button" onClick={() => setMediaErr(null)} className="cursor-pointer ml-2">
+                <AppCloseIcon size={10} />
+              </button>
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void handleAttachImageBlob(f);
+            }}
+          />
+
+          <div
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer?.files?.[0];
+              if (f && f.type.startsWith("image/")) void handleAttachImageBlob(f);
+            }}
+            className="flex items-end gap-2"
+          >
+            <div
+              data-expanded={composerExpanded || Boolean(replyingToMsg || editingMsg) ? "true" : "false"}
+              className="ep-chat-composer-surface flex-1 min-w-0 flex items-end gap-1 p-1.5"
             >
-              <PlayerSmileIcon size={15} />
-            </button>
-            <input
-              ref={composerRef}
-              type="text"
-              dir="auto"
-              value={activeDraft}
-              onChange={(e) => handleComposerChange(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={`Message ${activeFriend.username}…`}
-              aria-label={`Message ${activeFriend.username}`}
-              className="flex-1 min-w-0 bg-transparent text-[12.5px] text-white placeholder:text-muted/75 focus:outline-none"
-            />
+              <button
+                type="button"
+                aria-label="Emojis"
+                aria-pressed={emojiPickerOpen}
+                title="Emoji"
+                onClick={() => {
+                  setStickerPickerOpen(false);
+                  setEmojiPickerOpen((v) => !v);
+                }}
+                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                  emojiPickerOpen
+                    ? "text-accent-soft bg-white/[0.09]"
+                    : "text-muted hover:text-white hover:bg-white/[0.06]"
+                }`}
+              >
+                <PlayerSmileIcon size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="Movie Stickers"
+                aria-pressed={stickerPickerOpen}
+                title="Movie Stickers"
+                onClick={() => {
+                  setEmojiPickerOpen(false);
+                  setStickerPickerOpen((v) => !v);
+                }}
+                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                  stickerPickerOpen
+                    ? "text-accent-soft bg-white/[0.09]"
+                    : "text-muted hover:text-white hover:bg-white/[0.06]"
+                }`}
+              >
+                <AppStickerSparkIcon size={15} />
+              </button>
+              <button
+                type="button"
+                aria-label="Attach photo"
+                title="Send ephemeral photo (max 120 KB)"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.06] transition-colors duration-150"
+              >
+                <AppPlusIcon size={15} />
+              </button>
+              <textarea
+                ref={composerRef}
+                rows={1}
+                dir="auto"
+                value={activeDraft}
+                maxLength={1000}
+                onChange={(e) => handleComposerChange(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                onPaste={(e) => {
+                  const items = e.clipboardData?.items;
+                  if (!items) return;
+                  for (const it of Array.from(items)) {
+                    if (it.type.startsWith("image/")) {
+                      const file = it.getAsFile();
+                      if (file) {
+                        e.preventDefault();
+                        void handleAttachImageBlob(file);
+                        break;
+                      }
+                    }
+                  }
+                }}
+                placeholder={
+                  recordingVoice
+                    ? `Recording voice… ${recordSeconds}s / 30s`
+                    : `Message ${activeFriend.username}…`
+                }
+                aria-label={`Message ${activeFriend.username}`}
+                className="flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text"
+              />
+              {activeDraft.length >= 800 && (
+                <span
+                  className={`text-[10px] num pr-1.5 pb-1.5 shrink-0 ${
+                    activeDraft.length >= 960 ? "text-warn" : "text-muted"
+                  }`}
+                >
+                  {activeDraft.length}/1000
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label={recordingVoice ? "Stop & send voice note" : "Record voice note"}
+                title={recordingVoice ? "Stop & send (max 30s)" : "Voice note (max 30s)"}
+                onClick={() => void handleToggleVoiceRecord()}
+                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                  recordingVoice
+                    ? "text-bad bg-bad/20 animate-pulse"
+                    : "text-muted hover:text-white hover:bg-white/[0.06]"
+                }`}
+              >
+                <AppVoiceNoteMicIcon size={15} />
+              </button>
+            </div>
+
             <button
               type="button"
               disabled={!activeDraft.trim()}
               onClick={handleSendComposer}
-              aria-label="Send message"
-              className="ep-glass-primary-pill ep-press h-7 w-7 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
+              data-ready={activeDraft.trim().length > 0 ? "true" : "false"}
+              aria-label={editingMsg ? "Save edit" : "Send message"}
+              title={editingMsg ? "Save" : "Send"}
+              className={`ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 ${
+                activeDraft.trim().length > 0
+                  ? "text-white cursor-pointer"
+                  : "text-muted/55 cursor-default"
+              }`}
             >
-              <PlayerSendIcon size={12} />
+              <PlayerSendIcon size={18} />
             </button>
           </div>
         </div>
+        )}
 
         {/* Right-click context menu */}
         {contextMenu &&
@@ -1230,13 +2391,13 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.min(contextMenu.x, window.innerWidth - 190),
-                top: Math.min(contextMenu.y, window.innerHeight - 210),
+                left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 210)),
               }}
               className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
             >
               <div className="flex items-center justify-between px-1.5 py-1">
-                {chatQuickReactions.map((em) => (
+                {chatQuickReactions.slice(0, 5).map((em) => (
                   <button
                     key={em}
                     type="button"
@@ -1249,7 +2410,37 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     {em}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  aria-label="More reactions"
+                  onClick={() => {
+                    setReactingToMsgId(contextMenu.msg.id);
+                    setContextMenu(null);
+                  }}
+                  className="h-6 w-6 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <AppPlusIcon size={11} />
+                </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  toggleBookmark(activeFriend.watcherId, contextMenu.msg.id);
+                  setContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+              >
+                <AppBookmarkStarIcon
+                  size={12}
+                  active={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)}
+                  className={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id) ? "text-warn" : ""}
+                />
+                <span>
+                  {(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)
+                    ? "Remove bookmark"
+                    : "Bookmark"}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1268,6 +2459,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 onClick={() => {
                   void navigator.clipboard?.writeText(contextMenu.msg.text);
                   setContextMenu(null);
+                  pushNote("info", "Message copied");
                 }}
                 className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
@@ -1288,7 +2480,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <button
                   type="button"
                   onClick={() => {
-                    deleteDirectMessage(activeFriend.watcherId, contextMenu.msg.id);
+                    handleScheduleUndoDelete(activeFriend.watcherId, contextMenu.msg);
                     setContextMenu(null);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
@@ -1297,6 +2489,79 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <span>Delete message</span>
                 </button>
               )}
+            </div>,
+            document.body,
+          )}
+        {/* External Link Safety Confirmation */}
+        <FriendProfileCardModal
+          friend={activeFriend}
+          open={profileCardOpen}
+          onClose={() => setProfileCardOpen(false)}
+        />
+
+        {lightboxUrl &&
+          createPortal(
+            <div
+              onPointerDown={() => setLightboxUrl(null)}
+              className="fixed inset-0 z-[115] bg-black/85 flex items-center justify-center p-6"
+            >
+              <img
+                src={lightboxUrl}
+                alt="Expanded photo"
+                onPointerDown={(e) => e.stopPropagation()}
+                className="max-w-full max-h-full rounded-2xl border border-white/15 shadow-2xl object-contain anim-pop-in"
+              />
+            </div>,
+            document.body,
+          )}
+
+        {externalLinkConfirm &&
+          createPortal(
+            <div
+              onPointerDown={() => setExternalLinkConfirm(null)}
+              className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4"
+            >
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="ep-glass-submenu anim-pop-in w-full max-w-[340px] rounded-2xl p-4 shadow-2xl space-y-3"
+              >
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-white">
+                  <AppExternalLinkSafeIcon size={15} className="text-accent-bright shrink-0" />
+                  <span>Open external link?</span>
+                </div>
+                <div className="rounded-xl bg-white/[0.05] px-3 py-2 space-y-0.5">
+                  <div className="text-[11.5px] font-semibold text-accent-soft truncate">
+                    {externalLinkConfirm.host}
+                  </div>
+                  <div className="text-[11px] text-secondary break-all line-clamp-2">
+                    {externalLinkConfirm.url}
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(externalLinkConfirm.url);
+                      setExternalLinkConfirm(null);
+                      pushNote("info", "Link copied");
+                    }}
+                    className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    Copy Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetUrl = externalLinkConfirm.url;
+                      setExternalLinkConfirm(null);
+                      window.open(targetUrl, "_blank", "noopener,noreferrer");
+                    }}
+                    className="ep-glass-primary-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-semibold text-white cursor-pointer"
+                  >
+                    Open
+                  </button>
+                </div>
+              </div>
             </div>,
             document.body,
           )}
@@ -1322,6 +2587,28 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         </div>
 
         <div ref={quietMenuRef} className="flex items-center gap-1 shrink-0 relative">
+          <GlassHoverTip label="Watch Squads">
+            <button
+              type="button"
+              onClick={() => setSquadsModalOpen(true)}
+              aria-label="Watch Squads"
+              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+            >
+              <AppSquadGroupIcon size={14} />
+            </button>
+          </GlassHoverTip>
+          {myHandle && (
+            <GlassHoverTip label="Share QR & Friend Link">
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(true)}
+                aria-label="Share QR & Friend Link"
+                className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+              >
+                <AppQrCodeCrystalIcon size={13} />
+              </button>
+            </GlassHoverTip>
+          )}
           <GlassHoverTip label={addExpanded ? "Close add friend" : "Add friend"}>
             <button
               type="button"
@@ -1330,8 +2617,28 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 setAddExpanded(next);
                 setAddFeedback(null);
                 setConfirmRotate(false);
+                setClipboardSuggestion(null);
                 if (next) {
                   requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
+                  void navigator.clipboard
+                    ?.readText()
+                    .then((clip) => {
+                      const trimmedClip = (clip || "").trim();
+                      if (!trimmedClip) return;
+                      const norm = normalizeFriendHandle(trimmedClip);
+                      if (norm) {
+                        const myNorm = normalizeFriendHandle(myHandle);
+                        if (!myNorm || myNorm !== norm) {
+                          setClipboardSuggestion({ raw: trimmedClip, label: norm });
+                        }
+                        return;
+                      }
+                      const dec = decodeFriendCode(trimmedClip);
+                      if (dec) {
+                        setClipboardSuggestion({ raw: trimmedClip, label: "Epilod Friend Code" });
+                      }
+                    })
+                    .catch(() => undefined);
                 }
               }}
               aria-label="Add friend"
@@ -1346,16 +2653,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </button>
           </GlassHoverTip>
 
-          <GlassHoverTip label={dmMuted ? "Sound muted" : "Sound & quiet options"}>
+          <GlassHoverTip label={dmMuted ? "DM popups paused" : dmSoundsMuted ? "DM sounds muted" : "Sound & quiet options"}>
             <button
               type="button"
               onClick={() => setQuietMenuOpen((v) => !v)}
               aria-label="Notification preferences"
               className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
-                dmMuted || quietWhilePlaying ? "text-warn" : "text-secondary hover:text-white"
+                dmMuted || dmSoundsMuted || quietWhilePlaying ? "text-warn" : "text-secondary hover:text-white"
               }`}
             >
-              <AppBellStatusIcon size={13} muted={dmMuted} />
+              <AppBellStatusIcon size={13} muted={dmMuted || dmSoundsMuted} />
             </button>
           </GlassHoverTip>
 
@@ -1374,7 +2681,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <div
               className={`ep-glass-submenu ${
                 quietPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-              } absolute right-0 top-9 z-40 w-56 rounded-2xl p-2 shadow-xl space-y-1`}
+              } absolute right-0 top-9 z-40 w-60 rounded-2xl p-2 shadow-xl space-y-1`}
             >
               <button
                 type="button"
@@ -1395,12 +2702,29 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </button>
               <button
                 type="button"
+                onClick={() => setDmSoundsMuted(!dmSoundsMuted)}
+                className="w-full px-2.5 py-2 rounded-xl text-left hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <div>
+                  <div className="text-[12px] font-medium text-white">Mute DM sounds</div>
+                  <div className="text-[10.5px] text-muted">Silence chimes, keep popups</div>
+                </div>
+                <span
+                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
+                    dmSoundsMuted ? "bg-warn justify-end" : "bg-white/15 justify-start"
+                  }`}
+                >
+                  <span className="h-3 w-3 rounded-full bg-white" />
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setDmMuted(!dmMuted)}
                 className="w-full px-2.5 py-2 rounded-xl text-left hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div>
-                  <div className="text-[12px] font-medium text-white">Mute DM chimes</div>
-                  <div className="text-[10.5px] text-muted">Silence all DM sounds</div>
+                  <div className="text-[12px] font-medium text-white">Pause DM popups</div>
+                  <div className="text-[10.5px] text-muted">Hide peeks &amp; desktop toasts</div>
                 </div>
                 <span
                   className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
@@ -1416,10 +2740,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       </header>
 
       {/* Scrollable Body (zero dividing lines, zero collapse-unmount margin snap) */}
-      <div className="ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col">
+      <div
+        ref={friendsListRef}
+        className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col"
+      >
+        {void timeTick}
         {presenceConnectionState === "offline" && (
           <div className="mb-2.5 rounded-xl bg-warn/10 border border-warn/20 px-3 py-2 flex items-center gap-2 text-[11.5px] text-warn">
-            <span className="h-2 w-2 rounded-full bg-warn shrink-0 animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-warn shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.55)]" />
             <span>Offline — reconnecting to Friends &amp; DMs…</span>
           </div>
         )}
@@ -1431,6 +2759,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <input
                 ref={addInputRef}
                 type="text"
+                spellCheck={false}
                 value={addInput}
                 onChange={(e) => setAddInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -1468,28 +2797,30 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               ) : (
                 <span className="text-muted">Case-insensitive · Name#1234</span>
               )}
-
-              {parsedMyHandle && (
-                confirmRotate ? (
-                  <button
-                    type="button"
-                    disabled={rotateBusy}
-                    onClick={() => void handleRotateTag()}
-                    className="text-warn hover:text-white font-medium cursor-pointer shrink-0"
-                  >
-                    {rotateBusy ? "Resetting…" : "Confirm reset?"}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRotate(true)}
-                    className="text-muted hover:text-white cursor-pointer shrink-0"
-                  >
-                    Reset #{parsedMyHandle.tag}
-                  </button>
-                )
-              )}
             </div>
+            {clipboardSuggestion && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAddInput(clipboardSuggestion.raw);
+                  setClipboardSuggestion(null);
+                  void sendFriendRequest({ code: clipboardSuggestion.raw }).then((res) => {
+                    if (res.ok) {
+                      setAddInput("");
+                      setAddFeedback({ ok: true, text: "Friend request sent!" });
+                    } else {
+                      setAddFeedback({ ok: false, text: mapFriendErrorReason(res.reason) });
+                    }
+                  });
+                }}
+                className="w-full px-3 py-1.5 rounded-xl bg-accent/15 hover:bg-accent/25 border border-accent/25 flex items-center justify-between gap-2 text-[11.5px] text-white cursor-pointer transition-colors"
+              >
+                <span className="truncate">
+                  From clipboard: <strong className="text-accent-bright">{clipboardSuggestion.label}</strong>
+                </span>
+                <span className="text-[10.5px] font-semibold text-accent-bright shrink-0">Add?</span>
+              </button>
+            )}
           </div>
         </AnimatedCollapse>
 
@@ -1524,6 +2855,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <span dir="auto" className="text-[12.5px] font-medium text-white truncate">
                     {req.fromUsername}
                   </span>
+                  <VerifiedBadge watcherId={req.fromWatcherId} username={req.fromUsername} size="xs" />
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -1560,19 +2892,144 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           </section>
         </AnimatedCollapse>
 
+        {/* Outgoing Sent Requests (persisted across restarts, cancellable) */}
+        <AnimatedCollapse open={outgoingRequests.length > 0} durationMs={190}>
+          <section className="space-y-1 pb-2.5">
+            <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">
+              Sent Requests ({outgoingRequests.length})
+            </div>
+            {outgoingRequests.map((req) => (
+              <div
+                key={req.targetWatcherId}
+                className="rounded-2xl bg-white/[0.03] px-2.5 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FriendAvatar
+                    avatarId={resolvePeerAvatarId(
+                      req.targetUsername,
+                      undefined,
+                      undefined,
+                      undefined,
+                      req.targetAvatarId,
+                    )}
+                    size={32}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span dir="auto" className="text-[12.5px] font-medium text-white truncate">
+                        {req.targetUsername}
+                      </span>
+                      <VerifiedBadge
+                        watcherId={req.targetWatcherId}
+                        username={req.targetUsername}
+                        size="xs"
+                      />
+                    </div>
+                    <div className="text-[10.5px] text-muted">Pending</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={reqBusyId === req.targetWatcherId}
+                  onClick={async () => {
+                    setReqBusyId(req.targetWatcherId);
+                    try {
+                      const ok = await cancelOutgoingRequest(req.targetWatcherId);
+                      if (!ok) {
+                        pushNote("warn", "Could not cancel request — check your connection.");
+                      }
+                    } finally {
+                      setReqBusyId(null);
+                    }
+                  }}
+                  className="ep-bar-pill ep-press h-7 px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-bad cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {reqBusyId === req.targetWatcherId ? "…" : "Cancel"}
+                </button>
+              </div>
+            ))}
+          </section>
+        </AnimatedCollapse>
+
+        {/* Search & Filter Tabs */}
+        {friends.length > 0 && (
+          <div className="pb-2.5 space-y-2 shrink-0">
+            {friends.length >= 5 && (
+              <div className="ep-add-capsule h-8.5 rounded-full px-3 flex items-center gap-2">
+                <AppSearchIcon size={12} className="text-muted shrink-0" />
+                <input
+                  type="text"
+                  value={hubSearch}
+                  onChange={(e) => setHubSearch(e.target.value)}
+                  placeholder="Filter friends…"
+                  aria-label="Filter friends"
+                  className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-white placeholder:text-muted/70"
+                />
+                {hubSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setHubSearch("")}
+                    aria-label="Clear filter"
+                    className="text-muted hover:text-white cursor-pointer"
+                  >
+                    <AppCloseIcon size={10} />
+                  </button>
+                )}
+              </div>
+            )}
+            <SegmentedTabs<"all" | "online" | "party" | "unread">
+              ariaLabel="Filter friends list"
+              size="sm"
+              fullWidth
+              value={hubFilter}
+              onChange={(next) => {
+                setHubFilter(next);
+                playSoundCue("tabSlide");
+              }}
+              items={[
+                { value: "all", label: "All" },
+                { value: "online", label: "Online" },
+                { value: "party", label: "In Party" },
+                { value: "unread", label: "Unread" },
+              ]}
+            />
+          </div>
+        )}
+
         {/* Friends List */}
-        {sortedFriends.length === 0 ? (
-          <div className="py-10 px-4 text-center space-y-2">
+        {friends.length === 0 ? (
+          <div className="py-10 px-4 text-center space-y-3">
             <p className="text-[13px] font-medium text-white/90">No friends added yet</p>
             <p className="text-[11.5px] text-muted">
               Share your{" "}
               <span className="font-mono text-white/80">{myHandle || "Name#1234"}</span> tag or click
               Add above.
             </p>
+            {parsedMyHandle && (
+              <div className="flex flex-col items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCopyMyHandle}
+                  className="ep-glass-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
+                >
+                  {copiedHandle ? <AppCheckIcon size={12} className="text-ok" /> : <PartyCopyIcon size={12} />}
+                  <span>{copiedHandle ? "Copied tag!" : "Copy my tag"}</span>
+                </button>
+                {(!myUsername.trim() || myUsername.trim().toLowerCase() === "watcher") && (
+                  <span className="text-[10.5px] text-warn/85">
+                    Tip: Set your display name on Home so friends recognize you!
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        ) : sortedFriends.length === 0 ? (
+          <div className="py-8 px-4 text-center text-[12px] text-muted">
+            No friends match this filter.
           </div>
         ) : (
           <section className="space-y-1">
-            {incomingRequests.length > 0 && (
+            {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
               <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">Friends</div>
             )}
             {sortedFriends.map((f) => {
@@ -1583,24 +3040,38 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 undefined,
                 f.avatarId,
               );
-              const subLine = f.lastMessagePreview
-                ? f.lastMessagePreview
-                : f.online
-                  ? f.inRoom
-                    ? f.mediaLabel
-                      ? `Watching ${f.mediaLabel}`
-                      : "In a party"
-                    : "Online"
-                  : formatLastSeenShort(f.lastSeenAt);
+              const prefs = friendPrefsByPeer[f.watcherId];
+              const displayName = prefs?.nickname?.trim() || f.username;
+              const draftText = draftsByPeer[f.watcherId]?.trim() || "";
+              const isWatchingLive = f.online && f.inRoom;
+              const watchingText = f.mediaLabel ? `Watching ${f.mediaLabel}` : "In a party";
+              const subLine = f.typingAt
+                ? "Typing…"
+                : draftText
+                  ? `Draft: ${draftText}`
+                  : isWatchingLive
+                    ? watchingText
+                    : f.lastMessagePreview
+                      ? f.lastMessagePreview
+                      : f.online
+                        ? "Online"
+                        : formatLastSeenShort(f.lastSeenAt);
 
               return (
                 <div
                   key={f.watcherId}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setFriendContextMenu({ x: e.clientX, y: e.clientY, friend: f });
+                  }}
                   className="group ep-friend-row ep-friend-row-in rounded-2xl px-2.5 py-2 flex items-center justify-between gap-2.5"
                 >
                   <button
                     type="button"
-                    onClick={() => openChat(f.watcherId)}
+                    onClick={() => {
+                      friendsListScrollTopRef.current = friendsListRef.current?.scrollTop ?? 0;
+                      openChat(f.watcherId);
+                    }}
                     className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 rounded-xl"
                   >
                     <FriendAvatar
@@ -1609,23 +3080,43 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       online={f.online}
                       inRoom={f.inRoom}
                     />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span dir="auto" className="text-[13px] font-medium text-white truncate">
-                          {f.username}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span dir="auto" className="[unicode-bidi:isolate] text-[13px] font-medium text-white truncate">
+                          {displayName}
                         </span>
-                        {f.inRoom && f.online && (
+                        <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
+                        {prefs?.pinned && (
+                          <AppPinIcon size={10} pinned className="text-accent-soft shrink-0" />
+                        )}
+                        {prefs?.muted && (
+                          <AppMuteFriendIcon size={10} muted className="text-muted shrink-0" />
+                        )}
+                        {isWatchingLive && (
                           <span className="h-1.5 w-1.5 rounded-full bg-accent-bright shrink-0" />
                         )}
                       </div>
                       <div
                         dir="auto"
-                        className={`text-[11.5px] truncate ${
-                          f.unreadCount > 0 ? "text-white/90 font-medium" : "text-secondary"
+                        className={`[unicode-bidi:isolate] text-[11.5px] truncate ${
+                          f.typingAt
+                            ? "text-accent-bright font-medium"
+                            : draftText
+                              ? "text-warn/90"
+                              : isWatchingLive
+                                ? "text-accent-soft font-medium"
+                                : f.unreadCount > 0
+                                  ? "text-white/90 font-medium"
+                                  : "text-secondary"
                         }`}
                       >
                         {subLine}
                       </div>
+                      {isWatchingLive && f.lastMessagePreview && !f.typingAt && !draftText && (
+                        <div dir="auto" className="[unicode-bidi:isolate] text-[10.5px] text-muted truncate">
+                          {f.lastMessagePreview}
+                        </div>
+                      )}
                     </div>
                   </button>
 
@@ -1647,17 +3138,37 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     )}
 
                     {inActiveRoom && (!f.inRoom || !f.online) && (
-                      <GlassHoverTip label="Invite to room">
+                      <GlassHoverTip label={quickInvitedIds[f.watcherId] ? "Invite sent" : "Invite to room"}>
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void sendPartyInviteInDm(f.watcherId);
+                            void sendPartyInviteInDm(f.watcherId).then((ok) => {
+                              if (ok) {
+                                setQuickInvitedIds((prev) => ({ ...prev, [f.watcherId]: true }));
+                                pushNote("success", `Invited ${f.username} to room`);
+                                setTimeout(() => {
+                                  setQuickInvitedIds((prev) => {
+                                    const next = { ...prev };
+                                    delete next[f.watcherId];
+                                    return next;
+                                  });
+                                }, 2000);
+                              }
+                            });
                           }}
                           aria-label={`Invite ${f.username}`}
-                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
+                          className={`${
+                            quickInvitedIds[f.watcherId]
+                              ? "opacity-100 text-ok"
+                              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-accent-bright"
+                          } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center hover:bg-white/[0.1] cursor-pointer`}
                         >
-                          <AppWatchInviteTicketIcon size={13} />
+                          {quickInvitedIds[f.watcherId] ? (
+                            <AppCheckIcon size={12} />
+                          ) : (
+                            <AppWatchInviteTicketIcon size={13} />
+                          )}
                         </button>
                       </GlassHoverTip>
                     )}
@@ -1704,61 +3215,190 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     {w.username}
                   </span>
                 </div>
-                <span
-                  className="ep-bar-pill h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/55 shrink-0"
-                  title="Ask them for their Friend Tag (Name#1234) to add as a friend"
-                >
-                  <span>In Room</span>
-                </span>
-              </div>
-            ))}
-          </section>
-        )}
-
-        {/* Blocked Users */}
-        {blockedUsers.length > 0 && (
-          <section className="space-y-1 pt-1">
-            <div className="px-1 text-[11px] font-medium text-muted">Blocked</div>
-            {blockedUsers.map((b) => (
-              <div
-                key={b.watcherId}
-                className="rounded-xl px-2 py-1 flex items-center justify-between gap-2"
-              >
-                <span dir="auto" className="text-[12px] text-secondary truncate">
-                  {b.username}
-                </span>
                 <button
                   type="button"
-                  onClick={() => void unblockUser(b.watcherId)}
-                  className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white/85 cursor-pointer shrink-0"
+                  disabled={Boolean(outgoingPendingIds[w.watcherId])}
+                  onClick={() => {
+                    void sendFriendRequest({
+                      watcherId: w.watcherId,
+                      inviteCap: w.inviteCap,
+                    }).then((res) => {
+                      if (res.ok) {
+                        pushNote("success", `Friend request sent to ${w.username}`);
+                      } else {
+                        pushNote("warn", mapFriendErrorReason(res.reason));
+                      }
+                    });
+                  }}
+                  className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white cursor-pointer disabled:opacity-60 shrink-0"
                 >
-                  Unblock
+                  {outgoingPendingIds[w.watcherId] ? (
+                    <>
+                      <AppCheckIcon size={11} className="text-ok" />
+                      <span>Sent</span>
+                    </>
+                  ) : (
+                    <>
+                      <AppUserAddIcon size={11} className="text-accent-bright" />
+                      <span>Add</span>
+                    </>
+                  )}
                 </button>
               </div>
             ))}
           </section>
         )}
+
+        {/* Blocked Users (Collapsible) */}
+        {blockedUsers.length > 0 && (
+          <section className="space-y-1 pt-2">
+            <button
+              type="button"
+              onClick={() => setBlockedExpanded((v) => !v)}
+              className="w-full px-2 py-1 rounded-xl flex items-center justify-between text-[11px] font-medium text-muted hover:text-white cursor-pointer"
+            >
+              <span>Blocked ({blockedUsers.length})</span>
+              <AppChevronIcon size={11} direction={blockedExpanded ? "up" : "down"} />
+            </button>
+            <AnimatedCollapse open={blockedExpanded} variant="liquid" durationMs={200}>
+              <div className="space-y-1 pt-0.5">
+                {blockedUsers.map((b) => (
+                  <div
+                    key={b.watcherId}
+                    className="rounded-xl px-2 py-1 flex items-center justify-between gap-2"
+                  >
+                    <span dir="auto" className="text-[12px] text-secondary truncate">
+                      {b.username}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void unblockUser(b.watcherId)}
+                      className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white/85 cursor-pointer shrink-0"
+                    >
+                      Unblock
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </AnimatedCollapse>
+          </section>
+        )}
+
+        {/* Friend Row Right-Click Context Menu */}
+        {friendContextMenu &&
+          createPortal(
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: Math.max(8, Math.min(friendContextMenu.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(friendContextMenu.y, window.innerHeight - 180)),
+              }}
+              className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const wid = friendContextMenu.friend.watcherId;
+                  setFriendPref(wid, { pinned: !friendPrefsByPeer[wid]?.pinned });
+                  setFriendContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+              >
+                <AppPinIcon size={12} pinned={Boolean(friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned)} />
+                <span>{friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned ? "Unpin friend" : "Pin to top"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const wid = friendContextMenu.friend.watcherId;
+                  setFriendPref(wid, { muted: !friendPrefsByPeer[wid]?.muted });
+                  setFriendContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+              >
+                <AppMuteFriendIcon size={12} muted={!friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted} />
+                <span>{friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted ? "Unmute" : "Mute notifications"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  markThreadUnread(friendContextMenu.friend.watcherId);
+                  setFriendContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+              >
+                <AppMarkUnreadIcon size={12} />
+                <span>Mark as unread</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearFriendChat(friendContextMenu.friend.watcherId);
+                  setFriendContextMenu(null);
+                  pushNote("info", "Chat history cleared");
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
+              >
+                <AppTrashIcon size={12} />
+                <span>Clear chat</span>
+              </button>
+            </div>,
+            document.body,
+          )}
       </div>
 
-      {/* Zero-border Footer: My Handle + Presence Privacy */}
+      {/* Zero-border Footer: My Handle + Reset + Presence Privacy */}
       <footer ref={privacyMenuRef} className="px-4 pb-3 pt-1 flex items-center justify-between gap-2 shrink-0 relative">
         {parsedMyHandle ? (
-          <button
-            type="button"
-            onClick={handleCopyMyHandle}
-            title="Copy your Epilod tag"
-            className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer min-w-0"
-          >
-            <span className="inline-flex items-center min-w-0">
-              <span className="font-medium text-white/90 truncate">{parsedMyHandle.name}</span>
-              <span className="font-mono text-accent-bright shrink-0">#{parsedMyHandle.tag}</span>
-            </span>
-            {copiedHandle ? (
-              <AppCheckIcon size={11} className="text-ok shrink-0" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={handleCopyMyHandle}
+              title="Copy your Epilod tag"
+              className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer min-w-0"
+            >
+              <span className="inline-flex items-center min-w-0">
+                <span className="font-medium text-white/90 truncate">{parsedMyHandle.name}</span>
+                <span className="font-mono text-accent-bright shrink-0">#{parsedMyHandle.tag}</span>
+              </span>
+              {copiedHandle ? (
+                <AppCheckIcon size={11} className="text-ok shrink-0" />
+              ) : (
+                <PartyCopyIcon size={11} className="text-muted shrink-0" />
+              )}
+            </button>
+            {confirmRotate ? (
+              <div className="inline-flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={rotateBusy}
+                  onClick={() => void handleRotateTag()}
+                  title="Changes your shareable Name#1234 tag (existing friends stay connected)"
+                  className="ep-bar-pill ep-press h-7 px-2 rounded-full text-[10.5px] font-medium text-warn hover:text-white cursor-pointer"
+                >
+                  {rotateBusy ? "…" : "Reset?"}
+                </button>
+                <button
+                  type="button"
+                  disabled={rotateBusy}
+                  onClick={() => setConfirmRotate(false)}
+                  aria-label="Cancel tag reset"
+                  className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+                >
+                  <AppCloseIcon size={9} />
+                </button>
+              </div>
             ) : (
-              <PartyCopyIcon size={11} className="text-muted shrink-0" />
+              <button
+                type="button"
+                onClick={() => setConfirmRotate(true)}
+                title="Reset your shareable #1234 tag (old links stop working; existing friends stay connected)"
+                className="ep-bar-pill ep-press h-7 px-2 rounded-full text-[10.5px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
+              >
+                Reset
+              </button>
             )}
-          </button>
+          </div>
         ) : (
           <span className="text-[11px] text-muted">Connecting…</span>
         )}
@@ -1805,9 +3445,45 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 </button>
               );
             })}
+            <div className="mt-1.5 pt-1.5 border-t border-white/[0.08] px-1.5 space-y-1.5">
+              <div className="flex items-center gap-1">
+                {(["online", "dnd", "idle"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAvailabilityMode(m)}
+                    className={`flex-1 h-6 rounded-lg text-[10.5px] font-medium cursor-pointer transition-colors ${
+                      availabilityMode === m
+                        ? "bg-white/[0.14] text-white"
+                        : "bg-white/[0.04] text-muted hover:text-white"
+                    }`}
+                  >
+                    {m === "dnd" ? "DND" : m === "idle" ? "Idle" : "Active"}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={48}
+                value={customStatus}
+                onChange={(e) => setCustomStatus(e.target.value)}
+                placeholder="Set custom status (max 48)…"
+                className="ep-glass-input w-full h-7 px-2 rounded-lg text-[11px] text-white placeholder:text-muted/70 focus:outline-none"
+              />
+            </div>
           </div>
         )}
       </footer>
+
+      <MyQrShareModal
+        handle={myHandle}
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+      />
+      <WatchSquadsModal
+        open={squadsModalOpen}
+        onClose={() => setSquadsModalOpen(false)}
+      />
     </div>
   );
 });

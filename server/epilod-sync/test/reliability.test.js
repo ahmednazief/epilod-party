@@ -645,3 +645,296 @@ describe("Worker Presence & RoomDO Network Reliability", () => {
     peer2.close();
   });
 });
+
+describe("Batch 3 Presence Sync & Multi-Device", () => {
+  it("supports multi-device DM/mutation echo, offline mutations + ackInbox, per-sender inbox cap (15), and session management", async () => {
+    const aliceId = `w_${"a3".repeat(12)}`;
+    const bobId = `w_${"b3".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+
+    const { client: aliceDev1 } = await authPresenceClient(aliceId, aliceEd, "dev-a1", "Alice");
+    const { client: aliceDev2 } = await authPresenceClient(aliceId, aliceEd, "dev-a2", "Alice");
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev-b1", "Bob");
+
+    // Seed friendship directly in both DOs so we focus on DM + sync flows cleanly
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    const bobStub = env.PRESENCE.getByName(bobId);
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (instance) => {
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', 'omar', ?, 'friend', ?, ?)`,
+        bobId,
+        bobEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (instance) => {
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', 'leo', ?, 'friend', ?, ?)`,
+        aliceId,
+        aliceEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    // 1. Multi-device echo for DM + dmEdit + dmDelete when both devices are connected
+    aliceDev1.send({
+      type: "sendDirectMessage",
+      reqId: "dm-echo-1",
+      targetId: bobId,
+      msgId: "msg-echo-1",
+      text: "Hello from dev 1",
+    });
+    const dmRes = await aliceDev1.nextMsg("dmSendResult");
+    expect(dmRes.delivered).toBe(true);
+    const bobGot = await bob.nextMsg("directMessage");
+    expect(bobGot.text).toBe("Hello from dev 1");
+    const dev2Echo = await aliceDev2.nextMsg("selfDirectMessageEcho");
+    expect(dev2Echo.targetId).toBe(bobId);
+    expect(dev2Echo.msgId).toBe("msg-echo-1");
+
+    aliceDev1.send({
+      type: "dmEdit",
+      reqId: "edit-1",
+      targetId: bobId,
+      msgId: "msg-echo-1",
+      text: "Edited from dev 1",
+    });
+    const editRes = await aliceDev1.nextMsg("dmMutationResult");
+    expect(editRes.ok).toBe(true);
+    const bobEdit = await bob.nextMsg("dmEdit");
+    expect(bobEdit.text).toBe("Edited from dev 1");
+    const dev2EditEcho = await aliceDev2.nextMsg("selfDmMutationEcho");
+    expect(dev2EditEcho.mutationType).toBe("dmEdit");
+
+    // 2. Session listing + revoking other sessions
+    aliceDev1.send({ type: "listSessions", reqId: "sess-1" });
+    const sessRes = await aliceDev1.nextMsg("listSessionsResult");
+    expect(sessRes.ok).toBe(true);
+    expect(sessRes.sessions.length).toBe(2);
+
+    aliceDev1.send({ type: "revokeOtherSessions", reqId: "rev-1" });
+    const revRes = await aliceDev1.nextMsg("revokeOtherSessionsResult");
+    expect(revRes.ok).toBe(true);
+    expect(revRes.revokedCount).toBe(1);
+
+    // 3. Offline mutations (dmEdit / dmReaction / dmRead) + per-sender cap (15) + ackInbox cleanup
+    bob.close();
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Send 17 offline DMs from Alice to Bob (should retain only newest 15 due to MAX_OFFLINE_INBOX_PER_SENDER = 15)
+    for (let i = 1; i <= 17; i++) {
+      aliceDev1.send({
+        type: "sendDirectMessage",
+        reqId: `off-${i}`,
+        targetId: bobId,
+        msgId: `off-msg-${i}`,
+        text: `Offline ${i}`,
+      });
+      const r = await aliceDev1.nextMsg("dmSendResult");
+      expect(r.delivered).toBe(true);
+      expect(r.queued).toBe(true);
+    }
+
+    aliceDev1.send({
+      type: "dmEdit",
+      reqId: "off-edit-1",
+      targetId: bobId,
+      msgId: "off-msg-17",
+      text: "Offline 17 edited",
+    });
+    const offEditRes = await aliceDev1.nextMsg("dmMutationResult");
+    expect(offEditRes.ok).toBe(true);
+
+    aliceDev1.send({
+      type: "dmEdit",
+      reqId: "off-edit-2",
+      targetId: bobId,
+      msgId: "msg-echo-1",
+      text: "Delivered msg edited while offline",
+    });
+    const offEditRes2 = await aliceDev1.nextMsg("dmMutationResult");
+    expect(offEditRes2.ok).toBe(true);
+
+    aliceDev1.send({
+      type: "dmReaction",
+      targetId: bobId,
+      msgId: "off-msg-17",
+      emoji: "🔥",
+      action: "add",
+    });
+
+    const { client: bobReconn, ready: bobReady } = await authPresenceClient(
+      bobId,
+      bobEd,
+      "dev-b1",
+      "Bob",
+    );
+    expect(bobReady.inbox.length).toBe(15);
+    expect(bobReady.inbox[0].msgId).toBe("off-msg-3");
+    expect(bobReady.inbox.find((m) => m.msgId === "off-msg-17")?.text).toBe("Offline 17 edited");
+    expect(
+      bobReady.mutations.some(
+        (m) => m.type === "dmEdit" && m.text === "Delivered msg edited while offline",
+      ),
+    ).toBe(true);
+    expect(bobReady.mutations.some((m) => m.type === "dmReaction" && m.emoji === "🔥")).toBe(true);
+
+    const upToSeq = Math.max(...bobReady.inbox.map((m) => m.seq));
+    const upToMutSeq = Math.max(...bobReady.mutations.map((m) => m.seq));
+    bobReconn.send({ type: "ackInbox", upToSeq, upToMutSeq });
+    await new Promise((r) => setTimeout(r, 50));
+
+    await runInDurableObject(bobStub, (instance) => {
+      const remInbox = instance.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM offline_inbox").one();
+      const remMut = instance.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM offline_mutations").one();
+      expect(Number(remInbox.c)).toBe(0);
+      expect(Number(remMut.c)).toBe(0);
+    });
+
+    aliceDev1.close();
+    aliceDev2.close();
+    bobReconn.close();
+  });
+});
+
+describe("Batch 4 Ephemeral DM Media", () => {
+  it("relays online media with zero SQLite writes, caps offline media at 3 FIFO, and purges on ackMedia", async () => {
+    const aliceId = `w_${"c4".repeat(12)}`;
+    const bobId = `w_${"d4".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+
+    const { client: alice } = await authPresenceClient(aliceId, aliceEd, "dev-c1", "Alice");
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev-d1", "Bob");
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    const bobStub = env.PRESENCE.getByName(bobId);
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (instance) => {
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', 'omar', ?, 'friend', ?, ?)`,
+        bobId,
+        bobEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (instance) => {
+      instance.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', 'leo', ?, 'friend', ?, ?)`,
+        aliceId,
+        aliceEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    // 1. Online peer -> pure WS relay, 0 rows in offline_media
+    alice.send({
+      type: "sendDirectMedia",
+      reqId: "med-live-1",
+      targetId: bobId,
+      mediaId: "med-1",
+      kind: "image",
+      mime: "image/webp",
+      dataB64: "UklGRg==",
+      meta: { width: 100, height: 100, spoiler: true },
+    });
+    const liveRes = await alice.nextMsg("dmMediaSendResult");
+    expect(liveRes.delivered).toBe(true);
+    expect(liveRes.online).toBe(true);
+    const bobGot = await bob.nextMsg("directMedia");
+    expect(bobGot.mediaId).toBe("med-1");
+    await runInDurableObject(bobStub, (instance) => {
+      const cnt = instance.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM offline_media").one();
+      expect(Number(cnt.c)).toBe(0);
+    });
+
+    // 2. Offline peer -> FIFO cap 3, then ackMedia clears immediately
+    bob.close();
+    await new Promise((r) => setTimeout(r, 50));
+    for (let i = 1; i <= 4; i++) {
+      alice.send({
+        type: "sendDirectMedia",
+        reqId: `med-off-${i}`,
+        targetId: bobId,
+        mediaId: `off-med-${i}`,
+        kind: "image",
+        mime: "image/webp",
+        dataB64: "UklGRg==",
+        meta: { width: 50, height: 50 },
+      });
+      const r = await alice.nextMsg("dmMediaSendResult");
+      expect(r.delivered).toBe(true);
+      expect(r.queued).toBe(true);
+    }
+
+    const { client: bobReconn, ready: bobReady } = await authPresenceClient(
+      bobId,
+      bobEd,
+      "dev-d1",
+      "Bob",
+    );
+    expect(bobReady.offlineMedia.length).toBe(3);
+    expect(bobReady.offlineMedia.map((m) => m.mediaId)).toEqual(["off-med-2", "off-med-3", "off-med-4"]);
+
+    bobReconn.send({ type: "ackMedia", mediaIds: ["off-med-2", "off-med-3", "off-med-4"] });
+    await new Promise((r) => setTimeout(r, 50));
+    await runInDurableObject(bobStub, (instance) => {
+      const cnt = instance.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM offline_media").one();
+      expect(Number(cnt.c)).toBe(0);
+    });
+
+    alice.close();
+    bobReconn.close();
+  });
+});
+
+describe("Batch 6 Watch Squads", () => {
+  it("enforces SquadDO 6-member & 40-msg ring-buffer caps", async () => {
+    const aliceId = `w_${"e6".repeat(12)}`;
+
+    // SquadDO: create, join 6 members, 7th fails, 42 messages keep newest 40
+    const squadId = `sq_test_${Date.now().toString(36)}`;
+    const cResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice" }),
+    });
+    expect(cResp.status).toBe(200);
+
+    for (let i = 1; i <= 5; i++) {
+      const uid = `w_${String(i).padStart(24, "0")}`;
+      const j = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "join", watcherId: uid, username: `User${i}` }),
+      });
+      expect(j.status).toBe(200);
+    }
+    const extraJoin = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "join", watcherId: `w_${"9".repeat(24)}`, username: "Extra" }),
+    });
+    expect(extraJoin.status).toBe(409);
+
+    for (let m = 1; m <= 42; m++) {
+      const s = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "send", watcherId: aliceId, username: "Alice", msgId: `sqm-${m}`, text: `Msg ${m}` }),
+      });
+      expect(s.status).toBe(200);
+    }
+    const getResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`);
+    const squadData = await getResp.json();
+    expect(squadData.members.length).toBe(6);
+    expect(squadData.messages.length).toBe(40);
+    expect(squadData.messages[0].id).toBe("sqm-3");
+  });
+});

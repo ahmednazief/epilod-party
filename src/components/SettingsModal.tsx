@@ -1,11 +1,14 @@
 import {
   AppAppearanceCategoryIcon,
+  AppBellStatusIcon,
   AppCheckIcon,
   AppChevronIcon,
   AppCloseIcon,
+  AppDiscordBrandIcon,
   AppDownloadIcon,
   AppHeadphonesIcon,
   AppKeyboardIcon,
+  AppLinkedDevicesIcon,
   AppLogsIcon,
   AppMicIcon,
   AppPartyPrivacyCategoryIcon,
@@ -25,6 +28,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clearLocalMatchCache } from "../hooks/usePartyFileMismatch";
 import { isDesktop, safeInvoke } from "../lib/bridge";
+import { presenceRpc } from "../lib/presence";
 import {
   clearAllChatHistory,
   deleteChatHistoryRoom,
@@ -50,6 +54,14 @@ import {
   storageSetThumbCapMb,
   type StorageStats,
 } from "../lib/storageBridge";
+import {
+  readLinkedAccount,
+  runOAuthAccountAction,
+  syncLinkedAccountBackup,
+  unlinkLinkedAccount,
+  type LinkedAccountInfo,
+  type OAuthProvider,
+} from "../lib/oauthRecovery";
 import { clearThumbnailCache } from "../lib/thumbnails";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { playSoundCue } from "../lib/soundEffects";
@@ -76,6 +88,8 @@ import {
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useNotificationStore } from "../store/useNotificationStore";
+import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
+import { formatUserError } from "../lib/errors";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useRecentRoomsStore } from "../store/useRecentRoomsStore";
 import { useResumeStore } from "../store/useResumeStore";
@@ -115,6 +129,7 @@ import { useVoiceStore } from "../store/useVoiceStore";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { formatRoomCodeDisplay } from "./HomeScreen";
 import { Button } from "./ui/Button";
+import { EpilodSpinner } from "./ui/EpilodSpinner";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitch, GlassSwitchTrack } from "./ui/GlassSwitch";
 import { AvatarPicker, ProfileAvatar } from "./ui/ProfileAvatar";
@@ -134,6 +149,7 @@ const PRIMARY_NAV: ReadonlyArray<{ value: SettingsTab; label: string }> = [
   { value: "appearance", label: "Appearance" },
   { value: "playback", label: "Playback" },
   { value: "party", label: "Party & Privacy" },
+  { value: "notifications", label: "Notifications" },
   { value: "voice", label: "Voice & Audio" },
   { value: "storage", label: "Storage & Backup" },
   { value: "updates", label: "Updates" },
@@ -149,6 +165,7 @@ const NAV_HEADINGS: Record<SettingsTab, string> = {
   appearance: "Appearance & Motion",
   playback: "Playback & Subtitles",
   party: "Watch Party & Privacy",
+  notifications: "Notifications",
   voice: "Voice & Audio",
   storage: "Storage & Backup",
   updates: "App Updates",
@@ -166,6 +183,8 @@ function renderCategoryIcon(tabValue: SettingsTab, active: boolean) {
       return <AppPlaybackCategoryIcon size={16} active={active} className="shrink-0" />;
     case "party":
       return <AppPartyPrivacyCategoryIcon size={16} active={active} className="shrink-0" />;
+    case "notifications":
+      return <AppBellStatusIcon size={16} className="shrink-0" />;
     case "voice":
       return <AppVoiceCategoryIcon size={16} active={active} className="shrink-0" />;
     case "storage":
@@ -322,6 +341,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const playBarOpacity = useAppStore((s) => s.playBarOpacity);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const autoDownloadUpdates = useAppStore((s) => s.autoDownloadUpdates);
+  const notifPrefs = useNotificationPrefsStore((s) => s.prefs);
+  const setNotifPref = useNotificationPrefsStore((s) => s.setPref);
+  const resetNotifPrefs = useNotificationPrefsStore((s) => s.resetDefaults);
 
   const setUsernameDraft = useAppStore((s) => s.setUsernameDraft);
   const commitUsername = useAppStore((s) => s.commitUsername);
@@ -474,6 +496,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const [pendingRestore, setPendingRestore] = useState<{
     summary: BackupPreviewSummary;
     sourceLabel: string;
+  } | null>(null);
+  const [linkedAccount, setLinkedAccount] = useState<LinkedAccountInfo | null>(() =>
+    readLinkedAccount(),
+  );
+  const [oauthBusy, setOauthBusy] = useState<string | null>(null);
+  const [oauthConflict, setOauthConflict] = useState<{
+    provider: OAuthProvider;
+    displayHint: string;
   } | null>(null);
   const browserBackupInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1027,7 +1057,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       <TextField
                         label="Display Name"
                         value={username}
-                        maxLength={32}
+                        maxLength={48}
                         placeholder="Enter your name..."
                         onChange={(e) => setUsernameDraft(e.target.value)}
                         onBlur={() => commitUsername()}
@@ -1037,6 +1067,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           }
                         }}
                       />
+                      <p className="mt-1 text-[10.5px] text-muted leading-snug">
+                        Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                      </p>
                     </div>
                   </div>
                 </AnimatedCollapse>
@@ -1605,6 +1638,113 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               </div>
             )}
 
+            {tab === "notifications" && (
+              <div className="anim-tab-in space-y-3">
+                <ComfortSwitchRow
+                  title="Enable Notifications"
+                  description="Master switch for all non-essential alerts, popups, and notification sounds"
+                  checked={notifPrefs.enabled}
+                  onChange={(v) => setNotifPref("enabled", v)}
+                />
+
+                {!notifPrefs.enabled && (
+                  <div className="rounded-xl bg-white/[0.04] px-3.5 py-2 text-[11.5px] text-secondary">
+                    All non-essential notifications are paused. Critical errors, direct action feedback, messages, and friend requests still arrive silently.
+                  </div>
+                )}
+
+                <div
+                  className={`space-y-3 transition-opacity duration-200 ${
+                    notifPrefs.enabled ? "" : "opacity-50 pointer-events-none"
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
+                      Social &amp; Party
+                    </div>
+                    <ComfortSwitchRow
+                      title="Friend Requests"
+                      description="Alerts when someone sends you a friend request"
+                      checked={notifPrefs.friendRequests}
+                      onChange={(v) => setNotifPref("friendRequests", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Friend Accepted & Updates"
+                      description="Alerts when a friend request is accepted"
+                      checked={notifPrefs.friendUpdates}
+                      onChange={(v) => setNotifPref("friendUpdates", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Direct Messages"
+                      description="Peek popups and knocks for incoming private messages"
+                      checked={notifPrefs.directMessages}
+                      onChange={(v) => setNotifPref("directMessages", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Party Invitations"
+                      description="Floating invitation cards from friends"
+                      checked={notifPrefs.partyInvitations}
+                      onChange={(v) => setNotifPref("partyInvitations", v)}
+                    />
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
+                      Watch Room &amp; Playback
+                    </div>
+                    <ComfortSwitchRow
+                      title="Room Activity & Events"
+                      description="Join/leave pills, chat peeks, and ready status chimes"
+                      checked={notifPrefs.roomEvents}
+                      onChange={(v) => setNotifPref("roomEvents", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Playback & Episode Updates"
+                      description="Auto-next episode notices and subtitle fetch updates"
+                      checked={notifPrefs.playbackEvents}
+                      onChange={(v) => setNotifPref("playbackEvents", v)}
+                    />
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
+                      Delivery Channels
+                    </div>
+                    <ComfortSwitchRow
+                      title="Windows Desktop Notifications"
+                      description="Floating Windows notifications when the app is minimized or unfocused"
+                      checked={notifPrefs.windowsDesktop}
+                      onChange={(v) => setNotifPref("windowsDesktop", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Notification Sounds"
+                      description="Audio chimes for messages, invites, and room alerts (independent of UI sound effects)"
+                      checked={notifPrefs.notificationSounds}
+                      onChange={(v) => setNotifPref("notificationSounds", v)}
+                    />
+                    <ComfortSwitchRow
+                      title="Streamer Privacy (Hide DM Previews)"
+                      description="Mask direct message text inside floating and Windows desktop notifications"
+                      checked={notifPrefs.hideMessagePreview}
+                      onChange={(v) => setNotifPref("hideMessagePreview", v)}
+                    />
+                  </div>
+
+                  <ActiveSessionsSection />
+
+                  <div className="px-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={resetNotifPrefs}
+                      className="ep-bar-pill ep-press h-7.5 px-3 rounded-full text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+                    >
+                      Reset Notification Defaults
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {tab === "voice" && (() => {
               const firstWiredInput = (voiceDevices?.inputs ?? []).find((d) => !d.isBluetooth);
               const bluetoothNoticeText = voiceBtHfpDropped
@@ -2094,8 +2234,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             onClick={() => {
                               void voiceGetReport()
                                 .then((rep) => navigator.clipboard?.writeText(rep))
-                                .then(() => pushNote("success", "Copied local voice health report."))
-                                .catch(() => pushNote("error", "Could not copy voice report."));
+                                .then(() => pushNote("success", "Copied local voice health report.", 3400, "diag-copy"))
+                                .catch(() => pushNote("error", "Could not copy voice report.", 5000, "diag-copy"));
                             }}
                           >
                             Copy Voice Report
@@ -2179,12 +2319,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                         pushNote(
                                           "success",
                                           `Saved ${res.durationSec.toFixed(1)}s local voice diagnostic.`,
+                                          3400,
+                                          "voice-diag",
                                         );
                                       }
                                     })
                                     .catch((err) => {
                                       setVoiceDiagRecording(false);
-                                      pushNote("error", String(err));
+                                      pushNote("error", formatUserError(err, "Could not save voice diagnostic."), 5000, "voice-diag");
                                     })
                                     .finally(() => setDiagBusy(false));
                                 }}
@@ -2203,7 +2345,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       setVoiceDiagRecording(true);
                                       setVoiceDiagResult(null);
                                     })
-                                    .catch((err) => pushNote("error", String(err)))
+                                    .catch((err) => pushNote("error", formatUserError(err, "Could not start voice diagnostic."), 5000, "voice-diag"))
                                     .finally(() => setDiagBusy(false));
                                 }}
                               >
@@ -2243,7 +2385,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           type="button"
                           onClick={() =>
                             void storageOpenUserdataFolder().catch((err) =>
-                              pushNote("error", String(err)),
+                              pushNote("error", formatUserError(err, "Could not open data folder."), 5000, "settings-cache"),
                             )
                           }
                           className="text-[11px] text-secondary hover:text-white cursor-pointer"
@@ -2378,9 +2520,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               try {
                                 await clearAllChatHistory();
                                 await refreshStorageStats();
-                                pushNote("info", "Cleared all saved chat history.");
+                                pushNote("info", "Cleared all saved chat history.", 3400, "settings-cache");
                               } catch (err) {
-                                pushNote("error", String(err));
+                                pushNote("error", formatUserError(err, "Could not clear chat history."), 5000, "settings-cache");
                               } finally {
                                 setStorageBusyAction(null);
                               }
@@ -2439,7 +2581,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                         );
                                         await refreshStorageStats();
                                       } catch (err) {
-                                        pushNote("error", String(err));
+                                        pushNote("error", formatUserError(err, "Could not delete room chat history."), 5000, "settings-cache");
                                       } finally {
                                         setStorageBusyAction(null);
                                       }
@@ -2478,7 +2620,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               clearThumbnailCache();
                               clearLocalMatchCache();
                               await refreshStorageStats();
-                              pushNote("success", "Cleared all regenerable caches.");
+                              pushNote("success", "Cleared all regenerable caches.", 3400, "settings-cache");
                             } finally {
                               setStorageBusyAction(null);
                             }
@@ -2523,6 +2665,257 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       { value: "100", label: "100 MB" },
                     ]}
                   />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                      Account Recovery
+                    </span>
+                    <span className="text-[11px] text-muted">
+                      {linkedAccount ? "Synced via Discord" : "Optional · No password"}
+                    </span>
+                  </div>
+
+                  <div
+                    key={linkedAccount ? "oauth-linked" : "oauth-unlinked"}
+                    className="group anim-tab-in px-2 py-2.5 -mx-1 rounded-xl flex items-center justify-between gap-3 transition-colors duration-150 hover:bg-white/[0.03]"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        aria-hidden="true"
+                        className="h-8 w-8 rounded-xl bg-[#5865F2]/15 text-[#99a7f8] flex items-center justify-center shrink-0 transition-all duration-200 group-hover:bg-[#5865F2]/25 group-hover:scale-105 group-hover:text-white"
+                      >
+                        <AppDiscordBrandIcon size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        {linkedAccount ? (
+                          <>
+                            <div className="flex items-center gap-1.5 text-xs font-medium text-white truncate">
+                              <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
+                              <span className="truncate">
+                                {linkedAccount.displayHint || "Discord connected"}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-secondary truncate">
+                              Friends, DMs, ratings &amp; progress backed up
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-xs font-medium text-white">Discord</div>
+                            <div className="text-[11px] text-secondary truncate">
+                              Keep friends &amp; progress across Windows reinstalls
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {linkedAccount ? (
+                        <>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={oauthBusy !== null}
+                            onClick={async () => {
+                              setOauthBusy("sync");
+                              try {
+                                const next = await syncLinkedAccountBackup(
+                                  serverEndpoint,
+                                  updateStatus?.currentVersion ?? "0.1.5",
+                                );
+                                setLinkedAccount(next);
+                                playSoundCue("codeCopied");
+                                pushNote("success", "Cloud recovery synced.", 3200, "settings-backup");
+                              } catch (err) {
+                                pushNote(
+                                  "error",
+                                  formatUserError(err, "Could not sync cloud backup."),
+                                  5000,
+                                  "settings-backup",
+                                );
+                              } finally {
+                                setOauthBusy(null);
+                              }
+                            }}
+                          >
+                            {oauthBusy === "sync" ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <EpilodSpinner size={12} />
+                                <span>Syncing</span>
+                              </span>
+                            ) : (
+                              "Sync"
+                            )}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={oauthBusy !== null}
+                            onClick={async () => {
+                              setOauthBusy("unlink");
+                              try {
+                                await unlinkLinkedAccount(serverEndpoint);
+                                setLinkedAccount(null);
+                                pushNote("info", "Discord unlinked.", 3200, "settings-backup");
+                              } finally {
+                                setOauthBusy(null);
+                              }
+                            }}
+                          >
+                            Unlink
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={oauthBusy !== null}
+                            onClick={async () => {
+                              setOauthConflict(null);
+                              setOauthBusy("link-discord");
+                              try {
+                                const res = await runOAuthAccountAction({
+                                  provider: "discord",
+                                  mode: "link",
+                                  serverEndpoint,
+                                  appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                                });
+                                if (res.ok) {
+                                  setLinkedAccount(res.linked);
+                                  playSoundCue("codeCopied");
+                                  pushNote(
+                                    "success",
+                                    "Linked with Discord.",
+                                    3400,
+                                    "settings-backup",
+                                  );
+                                } else if (res.conflict) {
+                                  setOauthConflict({
+                                    provider: "discord",
+                                    displayHint: res.displayHint || "Discord",
+                                  });
+                                } else {
+                                  pushNote("warn", res.error, 4500, "settings-backup");
+                                }
+                              } catch (err) {
+                                pushNote(
+                                  "error",
+                                  formatUserError(err, "Discord sign-in failed."),
+                                  5000,
+                                  "settings-backup",
+                                );
+                              } finally {
+                                setOauthBusy(null);
+                              }
+                            }}
+                          >
+                            {oauthBusy === "link-discord" ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <EpilodSpinner size={12} />
+                                <span>Connecting</span>
+                              </span>
+                            ) : (
+                              "Link"
+                            )}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={oauthBusy !== null}
+                            onClick={async () => {
+                              setOauthConflict(null);
+                              setOauthBusy("restore-discord");
+                              try {
+                                const res = await runOAuthAccountAction({
+                                  provider: "discord",
+                                  mode: "restore",
+                                  serverEndpoint,
+                                  appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                                });
+                                if (res.ok) {
+                                  setLinkedAccount(res.linked);
+                                  playSoundCue("codeCopied");
+                                  pushNote(
+                                    "success",
+                                    "Account, friends, and progress restored.",
+                                    4000,
+                                    "settings-backup",
+                                  );
+                                } else {
+                                  pushNote("warn", res.error, 4500, "settings-backup");
+                                }
+                              } catch (err) {
+                                pushNote(
+                                  "error",
+                                  formatUserError(err, "Could not restore account."),
+                                  5000,
+                                  "settings-backup",
+                                );
+                              } finally {
+                                setOauthBusy(null);
+                              }
+                            }}
+                          >
+                            {oauthBusy === "restore-discord" ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <EpilodSpinner size={12} />
+                                <span>Restoring</span>
+                              </span>
+                            ) : (
+                              "Restore"
+                            )}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {(oauthBusy === "link-discord" || oauthBusy === "restore-discord") && (
+                    <div className="mx-1 rounded-xl bg-accent/10 px-3 py-2 text-[11px] text-accent-soft flex items-center gap-2 ep-fluid-overlay-in">
+                      <EpilodSpinner size={13} />
+                      <span>Waiting for Discord authorization in your browser…</span>
+                    </div>
+                  )}
+
+                  {oauthConflict && (
+                    <div className="mx-1 rounded-xl bg-warn/10 px-3 py-2 text-[11px] text-warn flex flex-wrap items-center justify-between gap-2 ep-fluid-overlay-in">
+                      <span>
+                        {oauthConflict.displayHint} already has a saved Epilod account.
+                      </span>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={oauthBusy !== null}
+                        onClick={async () => {
+                          setOauthBusy("restore-discord");
+                          try {
+                            const res = await runOAuthAccountAction({
+                              provider: "discord",
+                              mode: "restore",
+                              serverEndpoint,
+                              appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                            });
+                            if (res.ok) {
+                              setLinkedAccount(res.linked);
+                              setOauthConflict(null);
+                              playSoundCue("codeCopied");
+                              pushNote("success", "Previous account restored.", 4000, "settings-backup");
+                            } else {
+                              pushNote("warn", res.error, 4500, "settings-backup");
+                            }
+                          } finally {
+                            setOauthBusy(null);
+                          }
+                        }}
+                      >
+                        Restore Old Account
+                      </Button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -2576,9 +2969,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 a.remove();
                                 URL.revokeObjectURL(url);
                               }
-                              pushNote("success", "Backup exported cleanly.");
+                              pushNote("success", "Backup exported cleanly.", 3400, "settings-backup");
                             } catch (err) {
-                              pushNote("error", err instanceof Error ? err.message : String(err));
+                              pushNote("error", formatUserError(err, "Could not export backup."), 5000, "settings-backup");
                             } finally {
                               setStorageBusyAction(null);
                             }
@@ -2607,7 +3000,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   sourceLabel: selected.split(/[\\/]/).pop() || selected,
                                 });
                               } catch (err) {
-                                pushNote("error", err instanceof Error ? err.message : String(err));
+                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
                               }
                             } else {
                               browserBackupInputRef.current?.click();
@@ -2633,7 +3026,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 const summary = parseAndValidateBackup(raw);
                                 setPendingRestore({ summary, sourceLabel: file.name });
                               } catch (err) {
-                                pushNote("error", err instanceof Error ? err.message : String(err));
+                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
                               }
                             });
                           }}
@@ -2690,9 +3083,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 pushNote(
                                   "success",
                                   `Restored backup (${restoreMode === "merge" ? "merged" : "replaced"}).`,
+                                  3400,
+                                  "settings-backup",
                                 );
                               } catch (err) {
-                                pushNote("error", err instanceof Error ? err.message : String(err));
+                                pushNote("error", formatUserError(err, "Could not restore backup."), 5000, "settings-backup");
                               } finally {
                                 setStorageBusyAction(null);
                               }
@@ -2727,9 +3122,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           const payload = buildBackupEnvelopeJson(updateStatus?.currentVersion ?? "0.1.5");
                           await storageCreateSnapshot("manual", payload);
                           await refreshStorageStats();
-                          pushNote("success", "Saved local snapshot.");
+                          pushNote("success", "Saved local snapshot.", 3400, "settings-backup");
                         } catch (err) {
-                          pushNote("error", err instanceof Error ? err.message : String(err));
+                          pushNote("error", formatUserError(err, "Could not save local snapshot."), 5000, "settings-backup");
                         } finally {
                           setStorageBusyAction(null);
                         }
@@ -2770,7 +3165,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 const summary = parseAndValidateBackup(raw);
                                 setPendingRestore({ summary, sourceLabel: snap.fileName });
                               } catch (err) {
-                                pushNote("error", err instanceof Error ? err.message : String(err));
+                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
                               }
                             }}
                           >
@@ -3134,9 +3529,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               setReportCopied(false);
                               reportCopyTimerRef.current = null;
                             }, 2000);
-                            pushNote("success", "Diagnostic report copied (paths & passwords redacted).");
+                            pushNote("success", "Diagnostic report copied (paths & passwords redacted).", 3400, "diag-copy");
                           })
-                          .catch(() => pushNote("error", "Could not copy diagnostic report."));
+                          .catch(() => pushNote("error", "Could not copy diagnostic report.", 5000, "diag-copy"));
                       }}
                     >
                       {reportCopied ? (
@@ -3184,6 +3579,105 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             )}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface ActiveSessionInfo {
+  deviceId: string;
+  username: string;
+  connectedAt: number;
+  isCurrent: boolean;
+}
+
+function ActiveSessionsSection() {
+  const [sessions, setSessions] = useState<ActiveSessionInfo[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const loadSessions = useCallback(async () => {
+    setLoading(true);
+    setStatusMsg(null);
+    try {
+      const res = await presenceRpc<{ ok?: boolean; sessions?: ActiveSessionInfo[] }>({
+        type: "listSessions",
+      });
+      if (res?.ok && Array.isArray(res.sessions)) {
+        setSessions(res.sessions);
+      }
+    } catch {
+      setStatusMsg("Presence channel offline.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const handleRevokeOthers = async () => {
+    setRevoking(true);
+    try {
+      const res = await presenceRpc<{ ok?: boolean; revokedCount?: number }>({
+        type: "revokeOtherSessions",
+      });
+      if (res?.ok) {
+        setStatusMsg(`Signed out ${res.revokedCount ?? 0} other session(s).`);
+        void loadSessions();
+      }
+    } catch {
+      setStatusMsg("Failed to revoke sessions.");
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  return (
+    <div className="px-3 pt-2">
+      <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AppLinkedDevicesIcon size={14} className="text-accent-bright shrink-0" />
+            <span className="text-xs font-medium text-white">Linked Presence Sessions</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadSessions()}
+              className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
+            >
+              {loading ? "Checking..." : sessions ? "Refresh" : "Check Devices"}
+            </button>
+            {sessions && sessions.filter((s) => !s.isCurrent).length > 0 && (
+              <button
+                type="button"
+                disabled={revoking}
+                onClick={() => void handleRevokeOthers()}
+                className="ep-press h-6.5 px-2.5 rounded-full bg-bad/15 hover:bg-bad/25 border border-bad/25 text-[11px] font-medium text-bad cursor-pointer"
+              >
+                {revoking ? "Signing out..." : "Sign out others"}
+              </button>
+            )}
+          </div>
+        </div>
+        {statusMsg && <p className="text-[11px] text-secondary">{statusMsg}</p>}
+        {sessions && (
+          <div className="space-y-1">
+            {sessions.map((s) => (
+              <div
+                key={s.deviceId}
+                className="flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-white/[0.03]"
+              >
+                <span className="text-primary truncate">
+                  {s.username || "Device"} · <span className="font-mono text-muted">{s.deviceId.slice(0, 12)}</span>
+                </span>
+                <span className={s.isCurrent ? "text-ok font-medium" : "text-muted"}>
+                  {s.isCurrent ? "This device" : "Active"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

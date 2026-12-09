@@ -191,7 +191,7 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           title={titleText}
           aria-label={`${segment.label} (shortcut I)`}
           className={`ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none ${
-            presence.exiting ? "pointer-events-none anim-pop-out" : "pointer-events-auto anim-pop-in"
+            presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
           }`}
         >
           {shouldAutoSkip && (

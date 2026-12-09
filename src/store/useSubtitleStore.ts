@@ -1,6 +1,36 @@
 import { create } from "zustand";
 import type { AutoSyncStage } from "../lib/autoSyncSummary";
 import type { AutoSyncResult, MpvTrack, SubStyleParams, SubtitleEncodingHint } from "../lib/mpv";
+import {
+  DEFAULT_SUBTITLE_STYLE_PREFS,
+  SUBTITLE_STYLE_STORAGE_KEY,
+  sanitizeSubtitleStylePrefs,
+  type SubtitleStylePreferences,
+} from "../lib/subtitleStylePrefs";
+
+function readSubtitleStyleStorage(): SubtitleStylePreferences {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(SUBTITLE_STYLE_STORAGE_KEY);
+      if (raw) {
+        return sanitizeSubtitleStylePrefs(JSON.parse(raw));
+      }
+    }
+  } catch {
+    // Ignore storage read restrictions
+  }
+  return { ...DEFAULT_SUBTITLE_STYLE_PREFS };
+}
+
+function writeSubtitleStyleStorage(style: SubtitleStylePreferences): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SUBTITLE_STYLE_STORAGE_KEY, JSON.stringify(style));
+    }
+  } catch {
+    // Ignore storage write restrictions
+  }
+}
 
 export interface PreSyncTarget {
   wasEmbedded: boolean;
@@ -240,18 +270,32 @@ export function buildSubStyleParams(
   };
 }
 
-export const useSubtitleStore = create<SubtitleState>((set, get) => ({
+export const useSubtitleStore = create<SubtitleState>((set, get) => {
+  const initialStyle = readSubtitleStyleStorage();
+  const persistStyle = (nextState: SubtitleState) => {
+    writeSubtitleStyleStorage({
+      font: nextState.font,
+      fontSize: nextState.fontSize,
+      color: nextState.color,
+      borderSize: nextState.borderSize,
+      pos: nextState.pos,
+      overrideAssStyle: nextState.overrideAssStyle,
+      encodingHint: nextState.encodingHint,
+    });
+  };
+
+  return {
   loadedFilePath: null,
   originalFilePath: null,
-  font: "Noto Sans Arabic",
+  font: initialStyle.font,
   bold: readBoldStorage(),
-  fontSize: 44,
-  color: "#FFFFFF",
-  borderSize: 2.5,
-  pos: 95,
+  fontSize: initialStyle.fontSize,
+  color: initialStyle.color,
+  borderSize: initialStyle.borderSize,
+  pos: initialStyle.pos,
   visible: true,
-  overrideAssStyle: false,
-  encodingHint: "auto",
+  overrideAssStyle: initialStyle.overrideAssStyle,
+  encodingHint: initialStyle.encodingHint,
   delaySecs: 0,
   secondarySubId: null,
   secondaryDelaySecs: 0,
@@ -265,18 +309,50 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
   autoFetchMessage: null,
   sharedSubtitles: [],
 
-  setFont: (font) => set({ font }),
+  setFont: (font) =>
+    set((s) => {
+      const next = { ...s, font: font.trim() || DEFAULT_SUBTITLE_STYLE_PREFS.font };
+      persistStyle(next);
+      return { font: next.font };
+    }),
   setBold: (bold) => {
     writeBoldStorage(bold);
     set({ bold });
   },
-  setFontSize: (fontSize) => set({ fontSize: Math.max(16, Math.min(96, Math.round(fontSize))) }),
-  setColor: (color) => set({ color }),
-  setBorderSize: (borderSize) => set({ borderSize: Math.max(0, Math.min(8, Math.round(borderSize * 2) / 2)) }),
-  setPos: (pos) => set({ pos: Math.max(5, Math.min(100, Math.round(pos))) }),
+  setFontSize: (fontSize) =>
+    set((s) => {
+      const clean = Math.max(16, Math.min(96, Math.round(fontSize)));
+      persistStyle({ ...s, fontSize: clean });
+      return { fontSize: clean };
+    }),
+  setColor: (color) =>
+    set((s) => {
+      persistStyle({ ...s, color });
+      return { color };
+    }),
+  setBorderSize: (borderSize) =>
+    set((s) => {
+      const clean = Math.max(0, Math.min(8, Math.round(borderSize * 2) / 2));
+      persistStyle({ ...s, borderSize: clean });
+      return { borderSize: clean };
+    }),
+  setPos: (pos) =>
+    set((s) => {
+      const clean = Math.max(5, Math.min(100, Math.round(pos)));
+      persistStyle({ ...s, pos: clean });
+      return { pos: clean };
+    }),
   setVisible: (visible) => set({ visible }),
-  setOverrideAssStyle: (overrideAssStyle) => set({ overrideAssStyle }),
-  setEncodingHint: (encodingHint) => set({ encodingHint }),
+  setOverrideAssStyle: (overrideAssStyle) =>
+    set((s) => {
+      persistStyle({ ...s, overrideAssStyle });
+      return { overrideAssStyle };
+    }),
+  setEncodingHint: (encodingHint) =>
+    set((s) => {
+      persistStyle({ ...s, encodingHint });
+      return { encodingHint };
+    }),
 
   setDelaySecs: (delaySecs) =>
     set({
@@ -366,17 +442,13 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
 
   resetDefaults: () => {
     writeBoldStorage(false);
+    writeSubtitleStyleStorage({ ...DEFAULT_SUBTITLE_STYLE_PREFS });
     set({
-      font: "Noto Sans Arabic",
+      ...DEFAULT_SUBTITLE_STYLE_PREFS,
       bold: false,
-      fontSize: 44,
-      color: "#FFFFFF",
-      borderSize: 2.5,
-      pos: 95,
       visible: true,
-      overrideAssStyle: false,
-      encodingHint: "auto",
       delaySecs: 0,
     });
   },
-}));
+  };
+});

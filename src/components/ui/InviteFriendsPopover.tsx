@@ -111,7 +111,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         return;
       }
       const rect = anchor.getBoundingClientRect();
-      const width = 296;
+      const width = 316;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const margin = 12;
@@ -267,7 +267,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         ...(presence.value.top !== undefined ? { top: `${presence.value.top}px` } : {}),
         ...(presence.value.bottom !== undefined ? { bottom: `${presence.value.bottom}px` } : {}),
       }}
-      className={`ep-glass-submenu fixed z-[82] w-[296px] rounded-[20px] p-3 space-y-2.5 ${
+      className={`ep-glass-submenu fixed z-[82] w-[316px] rounded-[20px] p-3 space-y-2.5 ${
         presence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
       }`}
     >
@@ -275,7 +275,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         <div className="flex items-center gap-1.5 min-w-0">
           <AppInviteFriendsIcon size={14} active className="text-accent-soft shrink-0" />
           <span className="text-[12.5px] font-semibold text-white truncate">
-            Invite Recent Watchers
+            Invite to Party
           </span>
         </div>
         {peeking && (
@@ -287,15 +287,18 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         <button
           type="button"
           onClick={() => void handleCopyInviteLink()}
-          className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer bg-white/[0.04]"
+          className="ep-menu-row ep-press w-full px-3 py-2 rounded-[12px] flex items-center justify-between gap-2 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer bg-white/[0.04]"
         >
           <span className="flex items-center gap-2 min-w-0">
-            <PartyLinkIcon copied={linkCopied} size={13} className="text-accent-soft shrink-0" />
-            <span className="truncate">
-              {linkCopied ? "Room invite link copied!" : "Copy invite link instead"}
+            <PartyLinkIcon
+              copied={linkCopied}
+              size={13}
+              className={`${linkCopied ? "text-ok" : "text-accent-soft"} shrink-0`}
+            />
+            <span className={`truncate ${linkCopied ? "text-ok" : ""}`}>
+              {linkCopied ? "Link Copied" : "Copy Invite Link"}
             </span>
           </span>
-          <span className="text-[10px] text-muted shrink-0">Share</span>
         </button>
       )}
 
@@ -325,7 +328,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
             return (
               <div
                 key={watcher.watcherId}
-                className="group rounded-xl px-2 py-1.5 flex items-center justify-between gap-2 hover:bg-white/[0.05]"
+                className="group rounded-[12px] px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-white/[0.05]"
               >
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <div className="relative shrink-0">

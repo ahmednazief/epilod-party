@@ -1,5 +1,6 @@
 import { formatUserError } from "./errors";
 import { playSoundCue } from "./soundEffects";
+import { resolvePeerVoiceOverride } from "./voicePeerOverrides";
 import {
   VOICE_HEALTH_NOTE_TAG,
   VOICE_PEER_BLOCKED_NOTE_TAG,
@@ -107,7 +108,9 @@ export function isParticipantSpeaking(
   ) {
     return false;
   }
-  if (v.peerOverrides[key]?.muted) return false;
+  if (resolvePeerVoiceOverride(v.peerOverrides, key, useAppStore.getState().peerWatcherIds).muted) {
+    return false;
+  }
   return v.speakingPeers.some((s) => s.trim().toLowerCase() === key);
 }
 
@@ -124,7 +127,9 @@ export function getActiveVoiceSpeakerNames(
   for (const peerName of v.speakingPeers) {
     const key = peerName.trim().toLowerCase();
     if (!key || key === selfKey) continue;
-    if (v.peerOverrides[key]?.muted) continue;
+    if (resolvePeerVoiceOverride(v.peerOverrides, key, useAppStore.getState().peerWatcherIds).muted) {
+      continue;
+    }
     const entry = v.roster.find((r) => r.username.trim().toLowerCase() === key);
     if (
       entry &&

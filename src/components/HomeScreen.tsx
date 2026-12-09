@@ -7,13 +7,11 @@ import {
   AppCopiedBadgeIcon,
   AppDownloadIcon,
   AppEditIcon,
-  AppFriendsHubIcon,
   AppKeyboardIcon,
   AppKeyIcon,
   AppLockIcon,
   AppMagicWandIcon,
-  AppPinIcon,
-  AppResetIcon,
+  AppMoreHorizontalIcon,
   AppSparkleIcon,
   ContinuePosterPlaceholderIcon,
   ContinueSoloBadgeIcon,
@@ -24,7 +22,6 @@ import {
 } from "./ui/AppIcons";
 import { MenuMediaDiscIcon } from "./ui/MenuIcons";
 import {
-  PartyCopyIcon,
   PartyHostIcon,
   PartyPasteIcon,
   PlayerEpisodesIcon,
@@ -68,7 +65,6 @@ import { parseEpisodeCode, scanMediaPaths } from "../lib/playlist";
 import {
   buildSeriesKey,
   extractParentFolderPath,
-  isEpisodeCodeKey,
   pickInitialSeriesIndex,
   type SeriesProgressEntry,
 } from "../lib/seriesProgress";
@@ -87,6 +83,7 @@ import {
 } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
+import { TopFriendsPill } from "./ui/TopFriendsPill";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import {
@@ -114,6 +111,7 @@ import {
   type AvatarId,
 } from "./ui/ProfileAvatar";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 
 export function generateRoomCode(): string {
   const digits: string[] = [];
@@ -299,6 +297,7 @@ function LivePresencePill({
   compact = false,
   variant = "pill",
   showHoverRoster = false,
+  hideLiveDot = false,
 }: {
   occupancy: RoomOccupancyDto | undefined;
   localUsername: string;
@@ -308,6 +307,7 @@ function LivePresencePill({
   compact?: boolean;
   variant?: "pill" | "strip";
   showHoverRoster?: boolean;
+  hideLiveDot?: boolean;
 }) {
   const peers = resolveOccupancyPeers(occupancy);
   const totalCount = occupancy?.onlineCount ?? 0;
@@ -354,7 +354,7 @@ function LivePresencePill({
   const isFriendPeer = (name: string) =>
     Boolean(friendUsernames?.has(name.trim().toLowerCase()));
 
-  const visibleAvatars = peers.slice(0, 2);
+  const visibleAvatars = peers.slice(0, 3);
   const overflowCount = Math.max(0, totalCount - visibleAvatars.length);
   const tooltip =
     peers.length > 0
@@ -649,7 +649,18 @@ function LivePresencePill({
       className="inline-flex items-center gap-1.5 shrink-0 cursor-default"
     >
       {visibleAvatars.length > 0 ? (
-        <span className="flex items-center gap-1 pl-0.5 py-0.5 shrink-0">
+        <span className="flex items-center gap-1 shrink-0">
+          {overflowCount > 0 && (
+            <span
+              className={`ep-presence-bubble ep-presence-chip-in rounded-full inline-flex items-center justify-center font-semibold text-white/85 tabular-nums leading-none shrink-0 ${
+                overflowCount >= 10 ? "h-5 min-w-5 px-1 text-[9px]" : "h-5 w-5 text-[9.5px]"
+              }`}
+            >
+              <span key={overflowCount} className="ep-presence-count-pop leading-none">
+                +{overflowCount}
+              </span>
+            </span>
+          )}
           <span className="flex items-center gap-1 shrink-0">
             {visibleAvatars.map((peer) => {
               const avId = resolvePeerAvatarId(
@@ -664,24 +675,13 @@ function LivePresencePill({
                 <span key={peer.username} className="ep-presence-avatar-in inline-flex shrink-0">
                   <ProfileAvatar
                     avatarId={avId}
-                    size={compact ? 18 : 20}
-                    className={isFriend ? "ep-presence-friend-ring" : "ep-presence-stack-ring"}
+                    size={20}
+                    className={isFriend ? "ep-presence-friend-ring" : ""}
                   />
                 </span>
               );
             })}
           </span>
-          {overflowCount > 0 && (
-            <span
-              className={`ep-presence-bubble ep-presence-chip-in ep-presence-stack-ring rounded-full inline-flex items-center justify-center font-semibold text-white/85 num shrink-0 ${
-                compact ? "h-[18px] min-w-[18px] px-1 text-[9.5px]" : "h-5 min-w-5 px-1 text-[10px]"
-              }`}
-            >
-              <span key={overflowCount} className="ep-presence-count-pop">
-                +{overflowCount}
-              </span>
-            </span>
-          )}
         </span>
       ) : (
         <span
@@ -694,69 +694,30 @@ function LivePresencePill({
           </span>
         </span>
       )}
-      <span className="ep-live-wave-in inline-flex shrink-0">
-        <RoomLiveWaveIcon size={compact ? 14 : 15} />
-      </span>
+      {!hideLiveDot && (
+        <span className="ep-live-wave-in inline-flex shrink-0">
+          <RoomLiveWaveIcon size={compact ? 14 : 15} />
+        </span>
+      )}
       {rosterPortal}
     </span>
-  );
-}
-
-function PinnedPresenceRow({
-  hasPeople,
-  occupancy,
-  localUsername,
-  localAvatarId,
-  peerAvatars,
-  friendUsernames,
-}: {
-  hasPeople: boolean;
-  occupancy: RoomOccupancyDto | undefined;
-  localUsername: string;
-  localAvatarId: AvatarId;
-  peerAvatars: Record<string, AvatarId>;
-  friendUsernames?: ReadonlySet<string>;
-}) {
-  const lastLiveOccupancyRef = useRef<RoomOccupancyDto | undefined>(undefined);
-  if (hasPeople && occupancy) {
-    lastLiveOccupancyRef.current = occupancy;
-  }
-  const displayOccupancy = hasPeople ? occupancy : lastLiveOccupancyRef.current;
-
-  return (
-    <AnimatedCollapse
-      open={hasPeople}
-      variant="liquid"
-      durationMs={260}
-      innerClassName="pt-3"
-    >
-      <LivePresencePill
-        variant="strip"
-        occupancy={displayOccupancy}
-        localUsername={localUsername}
-        localAvatarId={localAvatarId}
-        peerAvatars={peerAvatars}
-        friendUsernames={friendUsernames}
-        showHoverRoster={hasPeople}
-      />
-    </AnimatedCollapse>
   );
 }
 
 function HomeCardNav({
   value,
   onChange,
-  homeLabel,
+  homeKind,
   roomsLiveDot = false,
 }: {
   value: "home" | "rooms";
   onChange: (next: "home" | "rooms") => void;
-  homeLabel: string;
+  homeKind: "pinned" | "continue";
   roomsLiveDot?: boolean;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Partial<Record<"home" | "rooms", HTMLButtonElement | null>>>({});
-  const [thumb, setThumb] = useState<{ left: number; width: number; ready: boolean }>({
+  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
     width: 0,
     ready: false,
@@ -767,7 +728,7 @@ function HomeCardNav({
       const track = trackRef.current;
       const active = btnRefs.current[value];
       if (!track || !active) return;
-      setThumb({
+      setPill({
         left: active.offsetLeft,
         width: active.offsetWidth,
         ready: true,
@@ -780,8 +741,9 @@ function HomeCardNav({
     if (btnRefs.current.home) ro.observe(btnRefs.current.home);
     if (btnRefs.current.rooms) ro.observe(btnRefs.current.rooms);
     return () => ro.disconnect();
-  }, [value, homeLabel]);
+  }, [value, homeKind, roomsLiveDot]);
 
+  const homeLabel = homeKind === "pinned" ? "Pinned" : "Continue";
   const tabs: Array<{ key: "home" | "rooms"; label: string }> = [
     { key: "home", label: homeLabel },
     { key: "rooms", label: "Rooms" },
@@ -792,20 +754,28 @@ function HomeCardNav({
       ref={trackRef}
       role="tablist"
       aria-label="Home card view"
-      className="ep-mini-nav relative inline-flex items-center gap-0.5 h-[30px] p-[3px] rounded-full shrink-0"
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          const next = value === "home" ? "rooms" : "home";
+          onChange(next);
+          btnRefs.current[next]?.focus();
+        }
+      }}
+      className="ep-home-tabs shrink-0"
     >
       <span
         aria-hidden="true"
-        className="ep-mini-nav-thumb pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-full"
+        className="ep-home-tab-pill pointer-events-none"
         style={{
-          width: thumb.width,
-          transform: `translate3d(${thumb.left}px, 0, 0)`,
-          opacity: thumb.ready ? 1 : 0,
+          width: pill.width,
+          transform: `translate3d(${pill.left}px, 0, 0)`,
+          opacity: pill.ready ? 1 : 0,
         }}
       />
       {tabs.map((tab) => {
         const active = tab.key === value;
-        const showDot = tab.key === "rooms" && roomsLiveDot && value === "home";
+        const showLiveDot = tab.key === "rooms" && roomsLiveDot && value === "home";
         return (
           <button
             key={tab.key}
@@ -816,12 +786,17 @@ function HomeCardNav({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.key)}
-            className={`relative z-10 h-6 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium tracking-[-0.005em] transition-colors duration-150 cursor-pointer select-none ${
-              active ? "text-white/95" : "text-white/48 hover:text-white/78"
+            className={`relative z-10 h-7 px-3 rounded-[9px] inline-flex items-center gap-1.5 text-[12px] font-medium tracking-[-0.005em] transition-colors duration-150 cursor-pointer select-none focus-visible:outline-none focus-visible:text-white ${
+              active ? "text-white/95" : "text-white/46 hover:text-white/78"
             }`}
           >
             <span>{tab.label}</span>
-            {showDot && <RoomLiveWaveIcon size={11} className="shrink-0" />}
+            {showLiveDot && (
+              <span
+                aria-label="Live activity in rooms"
+                className="w-[5px] h-[5px] rounded-full bg-emerald-400/90 shrink-0"
+              />
+            )}
           </button>
         );
       })}
@@ -853,7 +828,6 @@ export function HomeScreen() {
   const initUpdater = useUpdaterStore((s) => s.init);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
-  const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
   const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
   const friendsList = useFriendsStore((s) => s.friends);
   const friendNameSet = useMemo(() => {
@@ -864,17 +838,6 @@ export function HomeScreen() {
     }
     return set;
   }, [friendsList]);
-  const incomingFriendRequests = useFriendsStore((s) => s.incomingRequests.length);
-  const onlineFriendsCount = useMemo(
-    () => friendsList.filter((f) => f.online).length,
-    [friendsList],
-  );
-  const friendsBadgeCount = useMemo(
-    () =>
-      incomingFriendRequests +
-      friendsList.reduce((acc, f) => acc + f.unreadCount, 0),
-    [friendsList, incomingFriendRequests],
-  );
 
   const [lobbyView, setLobbyView] = useState<"entry" | "party">("entry");
   const [draftRoomCode, setDraftRoomCode] = useState(() => generateRoomCode());
@@ -883,6 +846,7 @@ export function HomeScreen() {
   const [standardRoomName, setStandardRoomName] = useState(false);
   const [hostOnlyCreate, setHostOnlyCreate] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
+  const [showPartyRecents, setShowPartyRecents] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const [homeCardView, setHomeCardView] = useState<"home" | "rooms">("home");
@@ -1152,7 +1116,6 @@ export function HomeScreen() {
       }
     };
   }, []);
-  const [probingPinned, setProbingPinned] = useState(false);
   const [missingFilePaths, setMissingFilePaths] = useState<Record<string, boolean>>({});
   const lastProbeAtRef = useRef(0);
   const liveWatchCountRef = useRef(0);
@@ -1168,6 +1131,11 @@ export function HomeScreen() {
   const profileRef = useRef<HTMLDivElement | null>(null);
   const homePaneRef = useRef<HTMLDivElement | null>(null);
   const roomsPaneRef = useRef<HTMLDivElement | null>(null);
+  const recentsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [recentsScrollMask, setRecentsScrollMask] = useState<{ top: boolean; bottom: boolean }>({
+    top: false,
+    bottom: false,
+  });
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const prewarmedEndpointRef = useRef<string | null>(null);
   const prewarmedJoinRef = useRef<string | null>(null);
@@ -1185,10 +1153,23 @@ export function HomeScreen() {
   const resumeEntries = useResumeStore((s) => s.entries);
   const removeResumePosition = useResumeStore((s) => s.removePosition);
 
-  const pinnedRooms = recentRooms.filter((r) => r.pinned);
+  const baseSortedRooms = sortRecentRooms(recentRooms);
+  const sortedRecentRooms = useMemo(() => {
+    return [...baseSortedRooms].sort((a, b) => {
+      if (a.pinned !== b.pinned) {
+        return a.pinned ? -1 : 1;
+      }
+      const aLive = Boolean(occupancyById[a.id]?.ok && occupancyById[a.id].onlineCount > 0);
+      const bLive = Boolean(occupancyById[b.id]?.ok && occupancyById[b.id].onlineCount > 0);
+      if (aLive !== bLive) {
+        return aLive ? -1 : 1;
+      }
+      return b.lastJoinedAt - a.lastJoinedAt;
+    });
+  }, [baseSortedRooms, occupancyById]);
+  const pinnedRooms = sortedRecentRooms.filter((r) => r.pinned);
   const featuredPinnedRoom = pinnedRooms[0] ?? null;
-  const unpinnedRooms = recentRooms.filter((r) => !r.pinned);
-  const quickRecentRooms = sortRecentRooms(recentRooms).slice(0, 5);
+  const quickRecentRooms = sortedRecentRooms.slice(0, 5);
   const continueItems = buildContinueWatchingItems(seriesMap, resumeEntries, recentRooms, 1);
   const effectiveCardView: "home" | "rooms" =
     homeCardView === "rooms" || (!featuredPinnedRoom && continueItems.length === 0)
@@ -1199,6 +1180,33 @@ export function HomeScreen() {
       r.id !== featuredPinnedRoom?.id &&
       Boolean(occupancyById[r.id]?.ok && occupancyById[r.id].onlineCount > 0),
   );
+  const hasAnyLiveRecentRoom = sortedRecentRooms.some((r) =>
+    Boolean(occupancyById[r.id]?.ok && occupancyById[r.id].onlineCount > 0),
+  );
+
+  const syncRecentsScrollMask = () => {
+    const el = recentsScrollRef.current;
+    if (!el) return;
+    const top = el.scrollTop > 4;
+    const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+    setRecentsScrollMask((prev) =>
+      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
+    );
+  };
+
+  useLayoutEffect(() => {
+    if (!showPartyRecents) {
+      setRecentsScrollMask((prev) => (prev.top || prev.bottom ? { top: false, bottom: false } : prev));
+      return;
+    }
+    const el = recentsScrollRef.current;
+    if (!el) return;
+    syncRecentsScrollMask();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncRecentsScrollMask);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [showPartyRecents, sortedRecentRooms.length]);
   const probeTargetRooms = useMemo(() => {
     const seen = new Set<string>();
     const out: RecentRoomEntry[] = [];
@@ -1259,7 +1267,6 @@ export function HomeScreen() {
     if (!force && now - lastProbeAtRef.current < 2_500) return;
     lastProbeAtRef.current = now;
     probingPinnedRef.current = true;
-    setProbingPinned(true);
     try {
       const results = await probePinnedRooms(
         targetRooms.slice(0, 8).map((r) => ({
@@ -1280,7 +1287,6 @@ export function HomeScreen() {
       // Probe failures are non-fatal (rate limit or offline)
     } finally {
       probingPinnedRef.current = false;
-      setProbingPinned(false);
     }
   };
 
@@ -1526,6 +1532,9 @@ export function HomeScreen() {
       setHomeCardView("home");
       setCardHeightReady(false);
     }
+    if (lobbyView !== "party") {
+      setShowPartyRecents(false);
+    }
   }, [lobbyView]);
 
   useEffect(() => {
@@ -1744,7 +1753,7 @@ export function HomeScreen() {
 
   const [roomPosterByKey, setRoomPosterByKey] = useState<Record<string, string | null>>({});
   const [failedRoomPosterKeys, setFailedRoomPosterKeys] = useState<Record<string, boolean>>({});
-  const roomPosterSpecs = quickRecentRooms
+  const roomPosterSpecs = sortedRecentRooms
     .map((room) => {
       const mediaLabel = getRecentRoomMediaLabel(
         room,
@@ -2528,6 +2537,18 @@ export function HomeScreen() {
             icon: <RoomPinIcon size={14} pinned={Boolean(targetRoom.pinned)} />,
             onSelect: () => togglePinRecentRoom(targetRoom.id),
           },
+          {
+            id: "room-rename",
+            label: "Rename Room…",
+            icon: <AppEditIcon size={14} />,
+            onSelect: () => {
+              setEditingRoomId(targetRoom.id);
+              setEditingRoomNickname(targetRoom.nickname ?? "");
+              if (lobbyView === "entry" && effectiveCardView !== "rooms") {
+                setHomeCardView("rooms");
+              }
+            },
+          },
           { type: "divider", id: "room-ctx-div" },
           {
             id: "room-remove",
@@ -2613,46 +2634,84 @@ export function HomeScreen() {
         ? pinnedPosterUrl
         : null;
 
-    return (
-      <div key={room.id} className="relative px-4 py-3.5">
-        {activePosterUrl && (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            <img
-              src={activePosterUrl}
-              alt=""
-              className="w-full h-full object-cover scale-125 blur-2xl opacity-[0.11] saturate-140"
-            />
-            <div className="ep-pinned-poster-scrim absolute inset-0" />
-          </div>
-        )}
+    const episodeInline = seriesProgress
+      ? seriesProgress.currentEp !== null
+        ? seriesProgress.season !== null
+          ? `S${seriesProgress.season} E${seriesProgress.currentEp}`
+          : `Ep ${seriesProgress.currentEp}`
+        : seriesProgress.compactCounterText || null
+      : null;
 
-        <div className="relative z-[1] flex items-start gap-3.5">
+    const livePeers = resolveOccupancyPeers(occ);
+    const totalLive = occ?.onlineCount ?? 0;
+    const visiblePeers = livePeers.slice(0, 3);
+    const hiddenPeers = livePeers.slice(3);
+    const overflowPeers = Math.max(0, totalLive - visiblePeers.length);
+    const overflowLabel =
+      hiddenPeers.length > 0
+        ? `${hiddenPeers.slice(0, 4).map((p) => p.username).join(", ")}${
+            overflowPeers > 4 ? ` +${overflowPeers - 4}` : ""
+          }`
+        : `${overflowPeers} more watching`;
+
+    return (
+      <div key={room.id} className="p-3 pt-2.5">
+        <div
+          role="button"
+          tabIndex={0}
+          title={clickTitle}
+          onClick={() => void handleJoinRecentRoom(room)}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              void handleJoinRecentRoom(room);
+            }
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu(null);
+            setRoomContextMenu({ x: e.clientX, y: e.clientY, room });
+          }}
+          className="ep-pinned-spotlight group relative overflow-hidden rounded-[12px] p-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+        >
           {activePosterUrl && (
-            <img
-              src={activePosterUrl}
-              alt=""
-              onError={() => {
-                if (pinnedPosterKey) setPinnedPosterFailedKey(pinnedPosterKey);
-              }}
-              className="w-[46px] h-[68px] rounded-[11px] object-cover bg-white/[0.06] ring-1 ring-white/[0.16] shadow-[0_8px_20px_-4px_rgba(0,0,0,0.65)] shrink-0 mt-0.5"
-            />
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              aria-hidden="true"
+            >
+              <img
+                src={activePosterUrl}
+                alt=""
+                className="w-full h-full object-cover scale-125 blur-2xl opacity-[0.12] saturate-140"
+              />
+              <div className="ep-pinned-poster-scrim absolute inset-0" />
+            </div>
           )}
 
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex-1 min-w-0 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  title={clickTitle}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleJoinRecentRoom(room);
-                  }}
-                  className="min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
-                >
+          <div className="relative z-[1] flex items-center gap-3.5">
+            {activePosterUrl ? (
+              <img
+                src={activePosterUrl}
+                alt=""
+                onError={() => {
+                  if (pinnedPosterKey) setPinnedPosterFailedKey(pinnedPosterKey);
+                }}
+                className="w-[54px] h-[76px] rounded-[8px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_8px_20px_-4px_rgba(0,0,0,0.60)] shrink-0"
+              />
+            ) : (
+              <div className="ep-room-poster-fallback w-[54px] h-[76px] rounded-[8px] flex items-center justify-center shrink-0">
+                <WatchPartyIcon bare size={20} className="text-white/40" />
+              </div>
+            )}
+
+            <div className="flex-1 min-w-0 min-h-[76px] flex flex-col justify-between">
+              {/* Top line: Room Title + fixed Copy & Unpin actions */}
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex-1 min-w-0 flex items-center gap-1.5">
                   <bdi
                     dir="auto"
-                    className={`truncate text-[15.5px] font-semibold tracking-[-0.015em] text-white leading-snug ${
+                    className={`truncate text-[15px] font-semibold tracking-[-0.015em] text-white leading-snug ${
                       !room.nickname ? "font-mono num tracking-[0.04em]" : ""
                     }`}
                   >
@@ -2669,98 +2728,177 @@ export function HomeScreen() {
                       }
                     />
                   )}
-                </button>
-                <button
-                  type="button"
-                  aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
-                  title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleCopyRoomInvite(room);
-                  }}
-                  className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                    isCopied
-                      ? "text-emerald-300 bg-emerald-400/12 opacity-100"
-                      : "text-white/42 opacity-60 group-hover:opacity-100 hover:text-white hover:bg-white/[0.08]"
-                  }`}
+                </div>
+
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center gap-1 shrink-0"
                 >
-                  <RoomCodeCopyIcon size={12.5} copied={isCopied} />
-                </button>
+                  <button
+                    type="button"
+                    aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
+                    title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+                    onClick={() => void handleCopyRoomInvite(room)}
+                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors duration-150 ${
+                      isCopied
+                        ? "text-emerald-300 bg-emerald-400/12"
+                        : "text-white/48 hover:text-white hover:bg-white/[0.08]"
+                    }`}
+                  >
+                    <RoomCodeCopyIcon size={12.5} copied={isCopied} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Unpin room"
+                    title="Unpin room"
+                    onClick={() => togglePinRecentRoom(room.id)}
+                    className="ep-press ep-pinned-pill h-6 w-6 rounded-[7px] inline-flex items-center justify-center text-amber-300/90 hover:text-amber-200 cursor-pointer shrink-0"
+                  >
+                    <span
+                      key={room.pinned ? "pinned" : "unpinned"}
+                      className="ep-pin-pop inline-flex items-center justify-center"
+                    >
+                      <RoomPinIcon size={11.5} pinned />
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              <button
-                type="button"
-                aria-label="Unpin room"
-                title="Unpin room"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  togglePinRecentRoom(room.id);
-                }}
-                className="ep-press ep-pinned-pill h-6 w-6 rounded-full inline-flex items-center justify-center text-amber-300 hover:text-amber-200 cursor-pointer shrink-0"
-              >
-                <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
-                  <RoomPinIcon size={12.5} pinned />
-                </span>
-              </button>
-            </div>
-
-            {seriesProgress ? (
-              <div className="mt-1.5">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[12.5px] font-medium text-white/88 truncate">
+              {/* Middle line: Full-width Apple-style Show · S2 E18 */}
+              <div className="min-w-0">
+                {seriesProgress ? (
+                  <div className="text-[12.5px] leading-snug line-clamp-2">
+                    <span className="font-medium text-white/84">
                       {seriesHostLabel
                         ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
                         : seriesProgress.showTitle}
                     </span>
-                    {seriesProgress.season !== null && (
-                      <span className="inline-flex items-center h-[18px] px-1.5 rounded-[5px] bg-white/[0.07] ring-1 ring-white/[0.08] text-[10.5px] font-medium leading-none text-white/68 num shrink-0">
-                        {`S${seriesProgress.season}`}
+                    {episodeInline && (
+                      <span className="whitespace-nowrap text-white/46 font-medium num">
+                        {` · ${episodeInline}`}
                       </span>
                     )}
                   </div>
-                  {seriesProgress.counterText && (
-                    <span className="pr-1 text-[11px] font-medium num shrink-0">
-                      {seriesProgress.currentEp !== null ? (
-                        <span className="text-white/90 font-semibold">{`EP${seriesProgress.currentEp}`}</span>
-                      ) : (
-                        <span className="text-white/75">{seriesProgress.counterText}</span>
-                      )}
+                ) : subLabel ? (
+                  <div className="text-[12.5px] leading-snug text-white/68 line-clamp-2">
+                    {subLabel}
+                  </div>
+                ) : (
+                  <div className="text-[12px] text-white/44 truncate">
+                    {room.nickname ? (
+                      <span className="font-mono num tracking-[0.04em]">{codeLabel}</span>
+                    ) : (
+                      "Pinned room"
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom line: Ringless Avatars (+N on right) ↔ Centered Entry Arrow */}
+              <div className="flex items-center justify-between gap-2 min-w-0 min-h-[20px]">
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center gap-1 min-w-0"
+                >
+                  {hasPeople ? (
+                    visiblePeers.length > 0 ? (
+                      <>
+                        <span className="flex items-center gap-1 shrink-0">
+                          {visiblePeers.map((peer) => {
+                            const avId = resolvePeerAvatarId(
+                              peer.username,
+                              username,
+                              avatarId,
+                              peerAvatars,
+                              peer.avatarId,
+                            );
+                            const isFriend = Boolean(
+                              friendNameSet.has(peer.username.trim().toLowerCase()),
+                            );
+                            return (
+                              <GlassHoverTip
+                                key={peer.username}
+                                placement="top"
+                                label={peer.username}
+                                tintRgb={resolveAvatarAccentRgb(avId)}
+                                showDot={false}
+                                delayMs={65}
+                                badge={
+                                  isFriend ? (
+                                    <span className="px-1.5 py-[0.5px] rounded-full bg-white/[0.14] text-[9.5px] font-medium text-white/90">
+                                      Friend
+                                    </span>
+                                  ) : undefined
+                                }
+                                className="ep-presence-avatar-in relative inline-flex rounded-full transition-transform duration-150 hover:scale-110 hover:z-10 cursor-default shrink-0"
+                              >
+                                <ProfileAvatar
+                                  avatarId={avId}
+                                  size={20}
+                                  className={isFriend ? "ep-presence-friend-ring" : ""}
+                                />
+                              </GlassHoverTip>
+                            );
+                          })}
+                        </span>
+                        {overflowPeers > 0 && (
+                          <GlassHoverTip
+                            placement="top"
+                            label={overflowLabel}
+                            showDot={false}
+                            delayMs={65}
+                            className="inline-flex shrink-0 cursor-default"
+                          >
+                            <span
+                              className={`ep-presence-bubble rounded-full inline-flex items-center justify-center font-semibold text-white/88 tabular-nums leading-none shrink-0 ${
+                                overflowPeers >= 10
+                                  ? "h-5 min-w-5 px-1 text-[9px]"
+                                  : "h-5 w-5 text-[9.5px]"
+                              }`}
+                            >
+                              <span className="leading-none">+{overflowPeers}</span>
+                            </span>
+                          </GlassHoverTip>
+                        )}
+                      </>
+                    ) : (
+                      <span className="ep-presence-chip h-5 px-2 rounded-full inline-flex items-center text-[10.5px] font-medium text-white/85 num">
+                        {totalLive}
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-[11.5px] text-white/38 truncate">
+                      Ready to join
                     </span>
                   )}
                 </div>
-              </div>
-            ) : subLabel ? (
-              <div className="mt-1 text-[12.5px] text-white/68 truncate">
-                {subLabel}
-              </div>
-            ) : (
-              <div className="mt-1 text-[12px] text-white/44 truncate">
-                {room.nickname ? (
-                  <span className="font-mono num tracking-[0.04em]">{codeLabel}</span>
-                ) : (
-                  "Pinned room · Ready to join"
-                )}
-              </div>
-            )}
-          </div>
-        </div>
 
-        <div className="relative z-[1]">
-          <PinnedPresenceRow
-            hasPeople={hasPeople}
-            occupancy={occ}
-            localUsername={username}
-            localAvatarId={avatarId}
-            peerAvatars={peerAvatars}
-            friendUsernames={friendNameSet}
-          />
+                <span className="h-5 w-6 inline-flex items-center justify-center shrink-0">
+                  <AppArrowIcon
+                    direction="right"
+                    size={13.5}
+                    className="text-white/28 group-hover:text-white/75 group-hover:translate-x-0.5 transition-all duration-150 shrink-0"
+                  />
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
   };
 
-  const renderCompactRoomRow = (room: RecentRoomEntry) => {
+  const renderRoomListRow = (
+    room: RecentRoomEntry,
+    options?: {
+      variant?: "row" | "card";
+      staggerIndex?: number;
+    },
+  ) => {
+    const isCard = options?.variant === "card";
+    const staggerIndex = options?.staggerIndex;
+    const isEditing = editingRoomId === room.id;
+    const isMenuOpen = roomContextMenu?.room.id === room.id;
     const {
       occ,
       codeLabel,
@@ -2773,6 +2911,7 @@ export function HomeScreen() {
     } = getRoomDisplayFields(room);
 
     const isCopied = copiedRoomId === room.id;
+    const fileMissing = Boolean(room.lastFilePath && missingFilePaths[room.lastFilePath]);
     const posterTitle = seriesProgress?.showTitle || mediaLabel || null;
     const posterKind: "series" | "movie" = seriesProgress ? "series" : "movie";
     const posterKey = posterTitle ? `${room.id}::${posterKind}::${posterTitle}` : "";
@@ -2781,15 +2920,32 @@ export function HomeScreen() {
         ? roomPosterByKey[posterKey]
         : null;
 
+    const epTag = seriesProgress
+      ? seriesProgress.currentEp !== null
+        ? seriesProgress.season !== null
+          ? `S${seriesProgress.season} E${seriesProgress.currentEp}`
+          : `Ep ${seriesProgress.currentEp}`
+        : seriesProgress.compactCounterText || null
+      : null;
+
+    const subtitleText = seriesProgress
+      ? seriesHostLabel
+        ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
+        : seriesProgress.showTitle
+      : subLabel || null;
+
     return (
       <div
         key={room.id}
-        role="button"
-        tabIndex={0}
-        title={clickTitle}
-        onClick={() => void handleJoinRecentRoom(room)}
+        role={isEditing ? undefined : "button"}
+        tabIndex={isEditing ? undefined : 0}
+        title={isEditing ? undefined : clickTitle}
+        data-menu-open={isMenuOpen ? "true" : undefined}
+        onClick={() => {
+          if (!isEditing) void handleJoinRecentRoom(room);
+        }}
         onKeyDown={(e) => {
-          if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          if (!isEditing && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             void handleJoinRecentRoom(room);
           }
@@ -2800,9 +2956,36 @@ export function HomeScreen() {
           setContextMenu(null);
           setRoomContextMenu({ x: e.clientX, y: e.clientY, room });
         }}
-        className="ep-room-row group relative rounded-[14px] flex items-center gap-3 px-3 py-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+        style={
+          typeof staggerIndex === "number"
+            ? {
+                animationDelay: isCard
+                  ? `${55 + Math.min(staggerIndex, 5) * 70}ms`
+                  : `${40 + Math.min(staggerIndex, 5) * 45}ms`,
+              }
+            : undefined
+        }
+        className={`${
+          isCard
+            ? "ep-recent-room-card ep-recent-card-in rounded-[18px] p-3 min-h-[72px] gap-3.5"
+            : "ep-room-row rounded-[12px] px-3 py-2 min-h-[61px] gap-3"
+        } group relative overflow-hidden flex items-center text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
+          isEditing ? "cursor-default" : "cursor-pointer"
+        }`}
       >
         {posterUrl && (
+          <div
+            className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
+            aria-hidden="true"
+          >
+            <img
+              src={posterUrl}
+              alt=""
+              className="w-full h-full object-cover scale-150 blur-2xl saturate-150"
+            />
+          </div>
+        )}
+        {posterUrl ? (
           <img
             src={posterUrl}
             alt=""
@@ -2813,54 +2996,168 @@ export function HomeScreen() {
                 );
               }
             }}
-            className="w-[28px] h-[40px] rounded-[7px] object-cover bg-white/[0.06] ring-1 ring-white/[0.14] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)] shrink-0"
+            className={`relative z-[1] ${
+              isCard ? "w-[34px] h-[48px]" : "w-[32px] h-[45px]"
+            } rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)] shrink-0`}
           />
+        ) : (
+          <div
+            className={`relative z-[1] ep-room-poster-fallback ${
+              isCard ? "w-[34px] h-[48px]" : "w-[32px] h-[45px]"
+            } rounded-[6px] flex items-center justify-center shrink-0`}
+          >
+            <WatchPartyIcon bare size={isCard ? 15 : 14} className="text-white/35" />
+          </div>
         )}
-        <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <bdi
-                dir="auto"
-                className={`truncate text-[13.5px] font-semibold text-white/95 group-hover:text-white transition-colors ${
-                  !room.nickname ? "font-mono num tracking-[0.04em]" : ""
-                }`}
-              >
-                {roomLabel}
-              </bdi>
-              {room.hasPassword && (
-                <AppLockIcon
-                  size={10}
-                  className="text-white/32 shrink-0"
-                  aria-label={
-                    room.encryptedPassword
-                      ? "Password saved on this PC"
-                      : "Password protected"
-                  }
-                />
-              )}
-              <button
-                type="button"
-                aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
-                title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
-                onClick={(e) => {
+
+        {isEditing ? (
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setRecentRoomNickname(room.id, editingRoomNickname);
+              setEditingRoomId(null);
+            }}
+            className="anim-pop-in flex-1 flex items-center gap-1.5 min-w-0"
+          >
+            <input
+              id={`edit-room-nickname-${room.id}`}
+              name="recentRoomNickname"
+              type="text"
+              dir="auto"
+              autoFocus
+              spellCheck={false}
+              value={editingRoomNickname}
+              placeholder="Room nickname…"
+              maxLength={40}
+              onChange={(e) => setEditingRoomNickname(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
                   e.stopPropagation();
-                  void handleCopyRoomInvite(room);
-                }}
-                className={`ep-press h-5 w-5 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                  isCopied
-                    ? "text-emerald-300 bg-emerald-400/12 opacity-100"
-                    : "text-white/40 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
-                }`}
-              >
-                <RoomCodeCopyIcon size={12} copied={isCopied} />
-              </button>
+                  setEditingRoomId(null);
+                }
+              }}
+              className="ep-room-name-editor flex-1 h-8 px-2.5 rounded-lg text-xs text-primary min-w-0 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="ep-press ep-glass-pill-active px-2.5 h-8 rounded-lg text-[11px] font-semibold text-white cursor-pointer shrink-0"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              aria-label="Cancel rename"
+              onClick={() => setEditingRoomId(null)}
+              className="ep-press h-8 w-8 rounded-lg inline-flex items-center justify-center text-white/50 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={12} />
+            </button>
+          </form>
+        ) : (
+          <>
+            <div className={`relative z-[1] flex-1 min-w-0 flex flex-col ${isCard ? "gap-1" : "gap-0.5"}`}>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <bdi
+                  dir="auto"
+                  className={`truncate text-[13.5px] font-semibold leading-snug text-white/95 group-hover:text-white transition-colors ${
+                    !room.nickname ? "font-mono num tracking-[0.04em]" : ""
+                  }`}
+                >
+                  {roomLabel}
+                </bdi>
+                {room.pinned && (
+                  <RoomPinIcon
+                    size={11}
+                    pinned
+                    className="text-amber-300/90 shrink-0"
+                  />
+                )}
+                {room.hasPassword && (
+                  <AppLockIcon
+                    size={10.5}
+                    className="text-white/36 shrink-0"
+                    aria-label={
+                      room.encryptedPassword
+                        ? "Password saved on this PC"
+                        : "Password protected"
+                    }
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 min-w-0 leading-snug">
+                {subtitleText ? (
+                  <span className="text-[12px] text-white/58 truncate">
+                    {subtitleText}
+                  </span>
+                ) : room.nickname ? (
+                  <span className="text-[11.5px] font-mono text-white/44 num tracking-[0.04em] truncate">
+                    {codeLabel}
+                  </span>
+                ) : (
+                  <span className="text-[12px] text-white/42 truncate">
+                    Ready to join
+                  </span>
+                )}
+                {epTag && (
+                  <>
+                    <span aria-hidden="true" className="text-white/25 shrink-0 text-[11px]">·</span>
+                    <span className="text-[11.5px] font-medium text-white/42 num shrink-0">
+                      {epTag}
+                    </span>
+                  </>
+                )}
+                {fileMissing && (
+                  <span className="text-[10px] font-medium text-warn shrink-0">
+                    Moved
+                  </span>
+                )}
+              </div>
             </div>
+
             <div
               onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-1 shrink-0"
+              className="relative z-[1] flex items-center gap-2 shrink-0"
             >
+              <div className="ep-row-actions-pill flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
+                  title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+                  onClick={() => void handleCopyRoomInvite(room)}
+                  className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                    isCopied
+                      ? "text-emerald-300 bg-emerald-400/12"
+                      : "text-white/50 hover:text-white hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <RoomCodeCopyIcon size={12.5} copied={isCopied} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="More room actions"
+                  title="More actions"
+                  aria-haspopup="menu"
+                  aria-expanded={isMenuOpen}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setContextMenu(null);
+                    setRoomContextMenu({ x: rect.left, y: rect.bottom + 6, room });
+                  }}
+                  className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                    isMenuOpen
+                      ? "text-white bg-white/[0.10]"
+                      : "text-white/50 hover:text-white hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <AppMoreHorizontalIcon size={13} />
+                </button>
+              </div>
+
               <LivePresencePill
                 compact
+                hideLiveDot
                 occupancy={occ}
                 localUsername={username}
                 localAvatarId={avatarId}
@@ -2868,65 +3165,9 @@ export function HomeScreen() {
                 friendUsernames={friendNameSet}
                 showHoverRoster
               />
-              <button
-                type="button"
-                aria-label="Remove room"
-                title="Remove from Home"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeRecentRoom(room.id);
-                }}
-                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/34 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-300 hover:bg-rose-500/12 cursor-pointer shrink-0"
-              >
-                <RoomDeleteIcon size={12.5} />
-              </button>
-              <button
-                type="button"
-                aria-label={room.pinned ? "Unpin room" : "Pin room"}
-                title={room.pinned ? "Unpin room" : "Pin room"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  togglePinRecentRoom(room.id);
-                }}
-                className={`ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                  room.pinned
-                    ? "ep-pinned-pill text-amber-300 hover:text-amber-200"
-                    : "text-white/32 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white hover:bg-white/[0.08]"
-                }`}
-              >
-                <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
-                  <RoomPinIcon size={12.5} pinned={Boolean(room.pinned)} />
-                </span>
-              </button>
             </div>
-          </div>
-          {seriesProgress ? (
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[12px] font-medium text-white/75 truncate">
-                {seriesHostLabel
-                  ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
-                  : seriesProgress.showTitle}
-              </span>
-              {seriesProgress.currentEp !== null ? (
-                <span className="text-[11px] font-medium text-white/62 num shrink-0">
-                  {`EP${seriesProgress.currentEp}`}
-                </span>
-              ) : (
-                seriesProgress.compactCounterText && (
-                  <span className="text-[11px] font-medium text-white/62 num shrink-0">
-                    {seriesProgress.compactCounterText}
-                  </span>
-                )
-              )}
-            </div>
-          ) : (
-            subLabel && (
-              <div className="text-[12px] text-white/58 truncate">
-                {subLabel}
-              </div>
-            )
-          )}
-        </div>
+          </>
+        )}
       </div>
     );
   };
@@ -2975,40 +3216,20 @@ export function HomeScreen() {
               >
                 {resolveDisplayNameLabel(username, "Set name")}
               </span>
+              {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
               <AppEditIcon size={12} className="text-accent-soft opacity-85" />
             </button>
           }
           rightActions={
             <>
-              <button
-                type="button"
-                data-active={friendsDrawerOpen ? "true" : "false"}
-                data-unread={friendsBadgeCount > 0 ? "true" : "false"}
-                onClick={() => {
+              <TopFriendsPill
+                variant="home"
+                isOpen={friendsDrawerOpen}
+                onBeforeToggle={() => {
                   setEditingName(false);
                   setAvatarStudioOpen(false);
-                  toggleFriendsDrawer();
                 }}
-                aria-label="Friends & Direct Messages"
-                title="Friends (Alt+F)"
-                className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-[26px] rounded-full inline-flex items-center justify-center cursor-pointer ${
-                  friendsBadgeCount > 0
-                    ? "px-2.5 gap-1.5 text-white"
-                    : "w-[26px] text-secondary hover:text-white"
-                }`}
-              >
-                <AppFriendsHubIcon size={14} active={friendsBadgeCount > 0 || friendsDrawerOpen} />
-                {friendsBadgeCount > 0 ? (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
-                    <span className="text-[11px] font-semibold text-white num leading-none">
-                      {friendsBadgeCount > 9 ? "9+" : friendsBadgeCount}
-                    </span>
-                  </span>
-                ) : onlineFriendsCount > 0 ? (
-                  <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-ok" />
-                ) : null}
-              </button>
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -3088,7 +3309,8 @@ export function HomeScreen() {
                     type="text"
                     autoFocus
                     value={username}
-                    maxLength={32}
+                    spellCheck={false}
+                    maxLength={48}
                     placeholder="Enter your name..."
                     aria-label="Your display name"
                     onChange={(e) => {
@@ -3106,6 +3328,9 @@ export function HomeScreen() {
                     }}
                     className="ep-glass-input w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
                   />
+                  <span className="block text-[10.5px] text-muted px-0.5 leading-snug">
+                    Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                  </span>
                 </label>
               </AnimatedCollapse>
 
@@ -3121,9 +3346,9 @@ export function HomeScreen() {
       </div>
 
       {/* Main Centered Lobby */}
-      <main className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-6">
+      <main className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4">
         {lobbyView === "entry" ? (
-          <div key="entry" className="my-auto anim-fade-slide-up flex flex-col items-center gap-6">
+          <div key="entry" className="pt-[clamp(10px,5.5vh,84px)] pb-3 w-full max-w-[392px] anim-fade-slide-up flex flex-col items-center gap-5">
             <div className="flex flex-col items-center text-center gap-2.5">
               <LogoMark size={46} />
               <div className="space-y-1">
@@ -3136,9 +3361,9 @@ export function HomeScreen() {
               </div>
             </div>
 
-            {/* Strictly 2 sleek differentiated Liquid Glass pill buttons + aligned card */}
-            <div className="inline-flex flex-col items-stretch gap-6 max-w-full">
-              <div className="flex flex-wrap items-center justify-center gap-3">
+            {/* Strictly 2 sleek differentiated Liquid Glass pill buttons + aligned unified card */}
+            <div className="w-full flex flex-col items-stretch gap-5">
+              <div className="grid grid-cols-2 gap-3 w-full">
                 <button
                   type="button"
                   onClick={() => {
@@ -3148,7 +3373,7 @@ export function HomeScreen() {
                     setError(null);
                     setLobbyView("party");
                   }}
-                  className="ep-glass-btn-party ep-press h-11 pl-3 pr-5 rounded-full inline-flex items-center gap-2.5 text-[13px] font-medium text-white cursor-pointer"
+                  className="ep-glass-btn-party ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-white cursor-pointer"
                 >
                   <WatchPartyIcon size={24} className="shrink-0" />
                   <span>Watch Party</span>
@@ -3158,7 +3383,7 @@ export function HomeScreen() {
                   type="button"
                   disabled={openingMedia}
                   onClick={() => void handleOpenMediaSolo()}
-                  className="ep-glass-btn-media ep-press h-11 pl-3 pr-5 rounded-full inline-flex items-center gap-2.5 text-[13px] font-medium text-primary hover:text-white cursor-pointer disabled:opacity-60"
+                  className="ep-glass-btn-media ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-primary hover:text-white cursor-pointer disabled:opacity-60"
                 >
                   <OpenMediaIcon size={24} className="shrink-0" />
                   <span>{openingMedia ? "Opening..." : "Open Media"}</span>
@@ -3166,8 +3391,11 @@ export function HomeScreen() {
               </div>
 
               {(featuredPinnedRoom || continueItems.length > 0 || quickRecentRooms.length > 0) && (() => {
+                const hasNonFeaturedRooms = featuredPinnedRoom
+                  ? quickRecentRooms.some((r) => r.id !== featuredPinnedRoom.id)
+                  : quickRecentRooms.length > 0;
                 const showSwitcher =
-                  quickRecentRooms.length > 0 &&
+                  hasNonFeaturedRooms &&
                   (Boolean(featuredPinnedRoom) || continueItems.length > 0);
                 const isPinnedCard = effectiveCardView === "home" && Boolean(featuredPinnedRoom);
                 const pinnedLive = Boolean(
@@ -3177,87 +3405,58 @@ export function HomeScreen() {
                     occupancyById[featuredPinnedRoom.id].onlineCount > 0,
                 );
                 return (
-                  <div className="relative z-20 w-full flex flex-col gap-2.5">
-                  <div
-                    className={`relative flex items-center gap-3 ${
-                      showSwitcher ? "justify-center" : "justify-between px-0.5"
-                    }`}
-                  >
-                    {showSwitcher ? (
-                      <HomeCardNav
-                        value={effectiveCardView}
-                        onChange={setHomeCardView}
-                        homeLabel={featuredPinnedRoom ? "Pinned" : "Continue"}
-                        roomsLiveDot={hasOtherLiveRoom}
-                      />
-                    ) : effectiveCardView === "rooms" ? (
-                      <span
-                        key="rooms-only"
-                        className="anim-inline-label-in text-[11px] font-medium text-white/44"
-                      >
-                        Last 5 rooms
-                      </span>
-                    ) : featuredPinnedRoom ? (
-                      <span
-                        key="pinned-only"
-                        className="anim-inline-label-in inline-flex items-center gap-1.5 text-[11px] font-medium text-white/44"
-                      >
-                        <AppPinIcon size={10.5} pinned className="text-accent-soft/75 shrink-0" />
-                        <span>Pinned room</span>
-                      </span>
-                    ) : (
-                      <span
-                        key="continue-only"
-                        className="anim-inline-label-in text-[11px] font-medium text-white/44"
-                      >
-                        Continue watching
-                      </span>
-                    )}
-                    {showSwitcher && effectiveCardView === "rooms" ? (
-                      <span
-                        key="rooms-cap"
-                        className="anim-inline-label-in absolute right-1 text-[11px] font-medium text-white/36"
-                      >
-                        Last 5 rooms
-                      </span>
-                    ) : effectiveCardView === "home" && !featuredPinnedRoom ? (
-                      <span
-                        key="offline-cap"
-                        className={`anim-inline-label-in text-[11px] font-medium text-white/36 ${
-                          showSwitcher ? "absolute right-1" : ""
-                        }`}
-                      >
-                        Offline
-                      </span>
-                    ) : null}
-                  </div>
                   <div
                     data-live={pinnedLive ? "true" : undefined}
-                    onClick={
-                      isPinnedCard && featuredPinnedRoom
-                        ? () => void handleJoinRecentRoom(featuredPinnedRoom)
-                        : undefined
-                    }
-                    onContextMenu={
-                      isPinnedCard && featuredPinnedRoom
-                        ? (e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setContextMenu(null);
-                            setRoomContextMenu({
-                              x: e.clientX,
-                              y: e.clientY,
-                              room: featuredPinnedRoom,
-                            });
-                          }
-                        : undefined
-                    }
-                    className={`relative w-full ep-liquid-card-soft rounded-[20px] overflow-hidden ${
-                      isPinnedCard ? "ep-pinned-card group cursor-pointer" : ""
-                    }`}
+                    className="relative z-20 w-full ep-lobby-card rounded-[24px] overflow-hidden"
                   >
+                    <div className="relative z-[2] px-3 pt-3 pb-0 flex items-center justify-between gap-2">
+                      {showSwitcher ? (
+                        <HomeCardNav
+                          value={effectiveCardView}
+                          onChange={setHomeCardView}
+                          homeKind={featuredPinnedRoom ? "pinned" : "continue"}
+                          roomsLiveDot={hasOtherLiveRoom}
+                        />
+                      ) : (
+                        <div className="flex-1 h-7 px-3 flex items-center justify-between gap-2">
+                          {effectiveCardView === "rooms" ? (
+                            <span
+                              key="rooms-only"
+                              className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
+                            >
+                              <span>Recent rooms</span>
+                            </span>
+                          ) : featuredPinnedRoom ? (
+                            <span
+                              key="pinned-only"
+                              className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
+                            >
+                              <RoomPinIcon size={11} pinned className="text-amber-300/85 shrink-0" />
+                              <span>Pinned room</span>
+                            </span>
+                          ) : (
+                            <span
+                              key="continue-only"
+                              className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
+                            >
+                              <ContinueSoloBadgeIcon size={11} className="text-accent-soft/80 shrink-0" />
+                              <span>Continue watching</span>
+                            </span>
+                          )}
+                          {effectiveCardView === "home" && !featuredPinnedRoom && (
+                            <span
+                              key="offline-cap"
+                              className="anim-inline-label-in text-[11px] font-medium text-white/38"
+                            >
+                              Offline
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
                     <div
-                      className="ep-card-height-morph"
+                      className="ep-card-height-morph relative z-[1]"
                       data-ready={cardHeightReady ? "true" : undefined}
                       style={cardBodyHeight !== null ? { height: cardBodyHeight } : undefined}
                     >
@@ -3273,7 +3472,7 @@ export function HomeScreen() {
                           {featuredPinnedRoom ? (
                             renderPinnedRoomSpotlight(featuredPinnedRoom)
                           ) : (
-                            <div className="p-2 space-y-1.5">
+                            <div className="p-3 pt-2.5 space-y-1">
                               {continueItems.map((item) => {
                       const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
                       const isMissing = isSeries && missingSeriesKey === item.seriesEntry?.seriesKey;
@@ -3295,7 +3494,7 @@ export function HomeScreen() {
                       return (
                         <div
                           key={item.id}
-                          className="ep-menu-row relative rounded-xl px-3 py-2.5 flex flex-col gap-2 text-xs group"
+                          className="ep-menu-row relative rounded-[12px] px-3 py-2 flex flex-col gap-2 text-xs group"
                         >
                           <div className="flex items-center justify-between gap-2.5">
                             <button
@@ -3420,24 +3619,31 @@ export function HomeScreen() {
                       {quickRecentRooms.length > 0 && (
                         <div
                           ref={roomsPaneRef}
-                          className="ep-card-pane p-1.5 space-y-0.5"
+                          className="ep-card-pane px-3 pt-2.5 pb-3 space-y-0.5"
                           data-side="rooms"
                           data-active={effectiveCardView === "rooms" ? "true" : "false"}
                           aria-hidden={effectiveCardView !== "rooms"}
                           inert={effectiveCardView !== "rooms" || undefined}
                         >
-                          {quickRecentRooms.map((room) => renderCompactRoomRow(room))}
+                          {quickRecentRooms.map((room, idx) =>
+                            renderRoomListRow(room, { staggerIndex: idx }),
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
             </div>
           </div>
         ) : (
-          <div key="party" className="my-auto anim-fade-slide-up w-full max-w-[440px] flex flex-col gap-4">
+          <div key="party" className="min-h-full w-full flex flex-col items-center">
+            <div
+              aria-hidden="true"
+              className="ep-party-spacer"
+              style={{ flexGrow: showPartyRecents ? 0.38 : 1 }}
+            />
+            <div className="anim-fade-slide-up w-full max-w-[440px] flex flex-col gap-3.5 py-2">
             <div className="flex items-center justify-between">
               <button
                 type="button"
@@ -3457,6 +3663,7 @@ export function HomeScreen() {
                     setSelectedFile(null, null);
                   }
                   setShowRoomPassword(false);
+                  setEditingRoomId(null);
                   setLobbyView("entry");
                   setError(null);
                 }}
@@ -3472,7 +3679,7 @@ export function HomeScreen() {
               </div>
             </div>
 
-            <div className="ep-glass-sheet w-full rounded-[24px] p-5 space-y-5">
+            <div className="ep-glass-sheet w-full rounded-[24px] p-5 space-y-4">
               {/* Create a new Watch Party room */}
               <button
                 type="button"
@@ -3519,6 +3726,7 @@ export function HomeScreen() {
                       name="syncplayRoomName"
                       type="text"
                       value={joinInput}
+                      spellCheck={false}
                       aria-label="Syncplay Room Name"
                       placeholder="Room name…"
                       onChange={(e) => {
@@ -3698,240 +3906,82 @@ export function HomeScreen() {
                   )}
                 </AnimatedCollapse>
               </div>
-
-              {recentRooms.length > 0 && (
-                <div className="-mx-5 px-5 pt-4 border-t border-white/[0.08] space-y-2">
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      {pinnedRooms.length > 0 && unpinnedRooms.length > 0
-                        ? "Pinned & recent rooms"
-                        : pinnedRooms.length > 0
-                          ? "Pinned rooms"
-                          : "Recent rooms"}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={probingPinned}
-                        onClick={() => void refreshAllOccupancy(true)}
-                        title="Check who is inside recent & pinned rooms"
-                        className="ep-press inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
-                      >
-                        <AppResetIcon
-                          clockwise
-                          size={10}
-                          className={probingPinned ? "animate-spin" : ""}
-                        />
-                        <span>{probingPinned ? "Checking" : "Check"}</span>
-                      </button>
-                      {recentRoomsStorageError && (
-                        <span className="text-[10px] text-warn">
-                          Could not save changes to disk
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
-                    {recentRooms.map((room: RecentRoomEntry, index: number) => {
-                      const isEditing = editingRoomId === room.id;
-                      const isCustomHost =
-                        normalizeRecentServerHost(room.serverHost).toLowerCase() !==
-                        normalizeRecentServerHost(DEFAULT_ENDPOINT).toLowerCase();
-                      const lastEpKey = room.seriesKey
-                        ? seriesMap[room.seriesKey]?.lastEpisodeKey
-                        : undefined;
-                      const episodeBadge =
-                        lastEpKey && isEpisodeCodeKey(lastEpKey) ? lastEpKey : null;
-                      const occ = occupancyById[room.id];
-                      const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
-                      const fileMissing = Boolean(room.lastFilePath && missingFilePaths[room.lastFilePath]);
-                      const mediaTooltip = room.lastFilePath
-                        ? fileMissing
-                          ? `File moved: ${getFileDisplayName(room.lastFilePath)}`
-                          : `Will open: ${getFileDisplayName(room.lastFilePath)}`
-                        : `Server: ${formatServerDisplayName(room.serverHost)}`;
-                      const codeLabel = room.literalRoom
-                        ? room.roomName
-                        : formatRoomCodeDisplay(room.roomName);
-                      const mediaLabel = getRecentRoomMediaLabel(
-                        room,
-                        seriesMap,
-                        occ?.activeMediaHint,
-                      );
-                      const roomLabel = room.nickname || codeLabel;
-                      const metaParts: string[] = [];
-                      if (mediaLabel) metaParts.push(mediaLabel);
-                      if (isCustomHost) metaParts.push(formatServerDisplayName(room.serverHost));
-                      const subLabel = metaParts.join(" · ") || null;
-                      const showRecentDivider =
-                        pinnedRooms.length > 0 &&
-                        unpinnedRooms.length > 0 &&
-                        index === pinnedRooms.length;
-                      return (
-                        <div key={room.id}>
-                          {showRecentDivider && (
-                            <div className="pt-1 pb-0.5 px-1 text-[10px] uppercase tracking-wider text-muted/80">
-                              Recent
-                            </div>
-                          )}
-                          <div className="ep-menu-row rounded-xl px-2.5 py-2 min-h-[42px] flex items-center justify-between gap-2 text-xs group">
-                            {isEditing ? (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  setRecentRoomNickname(room.id, editingRoomNickname);
-                                  setEditingRoomId(null);
-                                }}
-                                className="anim-pop-in flex-1 flex items-center gap-1.5 min-w-0"
-                              >
-                                <input
-                                  id={`edit-room-nickname-${room.id}`}
-                                  name="recentRoomNickname"
-                                  type="text"
-                                  dir="auto"
-                                  autoFocus
-                                  value={editingRoomNickname}
-                                  placeholder="Room nickname…"
-                                  maxLength={40}
-                                  onChange={(e) => setEditingRoomNickname(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Escape") setEditingRoomId(null);
-                                  }}
-                                  className="ep-glass-input flex-1 h-7 px-2 rounded-lg text-xs text-primary min-w-0 focus:outline-none"
-                                />
-                                <button
-                                  type="submit"
-                                  className="ep-press px-2 h-7 rounded-lg bg-white/[0.1] text-[11px] text-white cursor-pointer"
-                                >
-                                  Save
-                                </button>
-                              </form>
-                            ) : (
-                              <button
-                                type="button"
-                                title={
-                                  hasPeople
-                                    ? `${occ?.usernamesPreview.join(", ")}${occ?.activeMediaHint ? ` · ${occ.activeMediaHint}` : ""}`
-                                    : mediaTooltip
-                                }
-                                onClick={() => void handleJoinRecentRoom(room)}
-                                className="flex-1 min-w-0 text-left cursor-pointer space-y-0.5"
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  {room.pinned && (
-                                    <AppPinIcon size={11} pinned className="text-accent-soft shrink-0" />
-                                  )}
-                                  <span dir="auto" className="truncate font-medium text-primary group-hover:text-white">
-                                    {roomLabel}
-                                  </span>
-                                  {room.nickname && (
-                                    <span className="px-1.5 py-[1px] rounded-md bg-white/[0.05] text-[10.5px] font-medium text-white/45 num shrink-0 leading-tight">
-                                      {codeLabel}
-                                    </span>
-                                  )}
-                                  <LivePresencePill
-                                    occupancy={occ}
-                                    localUsername={username}
-                                    localAvatarId={avatarId}
-                                    peerAvatars={peerAvatars}
-                                    compact
-                                  />
-                                  {episodeBadge && (
-                                    <span
-                                      title={`Last watched: ${episodeBadge}`}
-                                      className="px-1.5 py-0.5 rounded-full bg-white/[0.06] text-[10px] text-accent-soft num shrink-0"
-                                    >
-                                      {episodeBadge}
-                                    </span>
-                                  )}
-                                  {fileMissing && (
-                                    <span className="text-[10px] text-warn shrink-0">
-                                      Moved
-                                    </span>
-                                  )}
-                                  {room.hasPassword && (
-                                    <AppLockIcon
-                                      size={11}
-                                      className="text-muted shrink-0"
-                                      aria-label={
-                                        room.encryptedPassword
-                                          ? "Password saved on this PC"
-                                          : "Password protected"
-                                      }
-                                    />
-                                  )}
-                                </div>
-                                {subLabel && (
-                                  <div className="text-[11px] text-secondary/75 truncate num">
-                                    {subLabel}
-                                  </div>
-                                )}
-                              </button>
-                            )}
-
-                            {!isEditing && (
-                              <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                                <button
-                                  type="button"
-                                  aria-label="Copy room invite"
-                                  title="Copy invite link & code"
-                                  onClick={() => void handleCopyRoomInvite(room)}
-                                  className="ep-press p-1 rounded-lg text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                                >
-                                  <PartyCopyIcon copied={copiedRoomId === room.id} size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={room.pinned ? "Unpin room" : "Pin room"}
-                                  title={room.pinned ? "Unpin" : "Pin"}
-                                  onClick={() => togglePinRecentRoom(room.id)}
-                                  className={`ep-press p-1 rounded-lg cursor-pointer ${
-                                    room.pinned
-                                      ? "text-accent-soft bg-white/[0.08]"
-                                      : "text-muted hover:text-white hover:bg-white/[0.08]"
-                                  }`}
-                                >
-                                  <span key={room.pinned ? "pinned" : "unpinned"} className="ep-pin-pop inline-flex items-center justify-center">
-                                    <AppPinIcon size={12} pinned={Boolean(room.pinned)} />
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Rename room"
-                                  title="Nickname"
-                                  onClick={() => {
-                                    setEditingRoomId(room.id);
-                                    setEditingRoomNickname(room.nickname ?? "");
-                                  }}
-                                  className="ep-press p-1 rounded-lg text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                                >
-                                  <AppEditIcon size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Remove recent room"
-                                  title="Remove"
-                                  onClick={() => removeRecentRoom(room.id)}
-                                  className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer"
-                                >
-                                  <AppCloseIcon size={12} />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
+
+            {sortedRecentRooms.length > 0 && (
+              <div className="w-full flex flex-col items-center">
+                <button
+                  type="button"
+                  aria-expanded={showPartyRecents}
+                  onClick={() => {
+                    const next = !showPartyRecents;
+                    setShowPartyRecents(next);
+                    if (next && isDesktop()) {
+                      void refreshAllOccupancy(false);
+                    }
+                  }}
+                  className={`ep-recents-trigger ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer select-none ${
+                    showPartyRecents ? "text-white/75" : "text-white/44 hover:text-white/82"
+                  }`}
+                >
+                  <span>Recents</span>
+                  {!showPartyRecents && hasAnyLiveRecentRoom && (
+                    <span
+                      aria-label="Live activity in recent rooms"
+                      className="w-[5px] h-[5px] rounded-full bg-emerald-400/90 shrink-0"
+                    />
+                  )}
+                  <AppChevronIcon
+                    direction="down"
+                    size={11}
+                    className={`transition-transform duration-300 ease-out ${
+                      showPartyRecents ? "rotate-180 text-white/70" : "text-white/38"
+                    }`}
+                  />
+                </button>
+
+                <AnimatedCollapse
+                  open={showPartyRecents}
+                  variant="liquid"
+                  durationMs={380}
+                  className="w-full"
+                  innerClassName="pt-2.5 pb-1"
+                >
+                  {recentRoomsStorageError && (
+                    <div className="text-[10.5px] text-warn text-center pb-1.5">
+                      Could not save changes to disk
+                    </div>
+                  )}
+                  <div
+                    ref={recentsScrollRef}
+                    onScroll={syncRecentsScrollMask}
+                    data-mask-top={recentsScrollMask.top ? "true" : undefined}
+                    data-mask-bottom={recentsScrollMask.bottom ? "true" : undefined}
+                    aria-label="Recent rooms"
+                    className="ep-menu-scroll ep-recents-scroll -mr-3 pr-3 space-y-2 max-h-[248px] overflow-y-auto py-1"
+                  >
+                    {sortedRecentRooms.map((room, idx) =>
+                      renderRoomListRow(room, {
+                        variant: "card",
+                        staggerIndex: idx,
+                      }),
+                    )}
+                  </div>
+                </AnimatedCollapse>
+              </div>
+            )}
 
             {error && (
               <p role="alert" className="anim-pop-in text-xs text-bad text-center">
                 {error}
               </p>
             )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="ep-party-spacer"
+              style={{ flexGrow: 1 }}
+            />
           </div>
         )}
       </main>

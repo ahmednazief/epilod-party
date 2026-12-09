@@ -1075,4 +1075,191 @@ describe("Security & Scalability Hardening (EP-01..EP-10)", () => {
     bob.close();
     await new Promise((r) => setTimeout(r, 50));
   });
+
+  it("handles 24-codepoint emoji/Arabic handles, outbound request persistence, cancelFriendRequest sync, and rename with active friends/DMs", async () => {
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+    const aliceId = "w_" + "19".repeat(12);
+    const bobId = "w_" + "29".repeat(12);
+    const aliceTag = "1".repeat(32);
+    const bobTag = "2".repeat(32);
+    const emoji24 = "🎬".repeat(24);
+
+    const alice = await connectPresenceWs(aliceId);
+    const aCh = await alice.nextMsg("challenge");
+    alice.send({
+      type: "hello",
+      pubkey: aliceEd.pubkeyHex,
+      signature: await signChallenge(aliceEd.privateKey, aliceId, aCh.nonce, aCh.issuedAt),
+      nonce: aCh.nonce,
+      cap: "e".repeat(32),
+      friendTag: aliceTag,
+      deviceId: "dev_alice_ux1",
+      username: emoji24,
+    });
+    const aReady = await alice.nextMsg("ready", 1500).catch((e) => {
+      throw new Error(`STEP aReady: ${e.message}`);
+    });
+    expect(aReady.myHandle.startsWith(`${emoji24}#`)).toBe(true);
+    expect(aReady.myHandle.includes("\uFFFD")).toBe(false);
+
+    const bob = await connectPresenceWs(bobId);
+    const bCh = await bob.nextMsg("challenge");
+    bob.send({
+      type: "hello",
+      pubkey: bobEd.pubkeyHex,
+      signature: await signChallenge(bobEd.privateKey, bobId, bCh.nonce, bCh.issuedAt),
+      nonce: bCh.nonce,
+      cap: "f".repeat(32),
+      friendTag: bobTag,
+      deviceId: "dev_bob_ux1",
+      username: "أحمد ✨",
+    });
+    const bReady = await bob.nextMsg("ready", 1500).catch((e) => {
+      throw new Error(`STEP bReady: ${e.message}`);
+    });
+    expect(bReady.myHandle.startsWith("أحمد ✨#")).toBe(true);
+
+    // 1. Send friend request by Name#1234 handle -> persists in sender's ready.outboundRequests
+    alice.send({ type: "sendFriendRequest", reqId: "fr-ux-1", handle: bReady.myHandle });
+    const frRes = await alice.nextMsg("friendRequestResult");
+    expect(frRes.ok).toBe(true);
+    expect(frRes.target?.username).toBe("أحمد ✨");
+    const bInc = await bob.nextMsg("friendRequest");
+    expect(bInc.fromWatcherId).toBe(aliceId);
+
+    // Reconnect Alice -> outboundRequests is restored in ready payload
+    alice.close();
+    await new Promise((r) => setTimeout(r, 40));
+    const alice2 = await connectPresenceWs(aliceId);
+    const aCh2 = await alice2.nextMsg("challenge");
+    alice2.send({
+      type: "hello",
+      pubkey: aliceEd.pubkeyHex,
+      signature: await signChallenge(aliceEd.privateKey, aliceId, aCh2.nonce, aCh2.issuedAt),
+      nonce: aCh2.nonce,
+      cap: "e".repeat(32),
+      friendTag: aliceTag,
+      deviceId: "dev_alice_ux1",
+      username: emoji24,
+    });
+    const aReady2 = await alice2.nextMsg("ready", 2600);
+    expect(aReady2.outboundRequests.some((o) => o.targetWatcherId === bobId && o.targetUsername === "أحمد ✨")).toBe(true);
+
+    // 2. Cancel outgoing request -> syncs to both sender and recipient
+    alice2.send({ type: "cancelFriendRequest", reqId: "can-ux-1", targetId: bobId });
+    const cancelRes = await alice2.nextMsg("cancelFriendRequestResult");
+    expect(cancelRes.ok).toBe(true);
+    const bCancelled = await bob.nextMsg("friendRequestCancelled");
+    expect(bCancelled.fromWatcherId).toBe(aliceId);
+
+    // Reconnect Bob -> incoming request is gone
+    bob.close();
+    await new Promise((r) => setTimeout(r, 40));
+    const bob2 = await connectPresenceWs(bobId);
+    const bCh2 = await bob2.nextMsg("challenge");
+    bob2.send({
+      type: "hello",
+      pubkey: bobEd.pubkeyHex,
+      signature: await signChallenge(bobEd.privateKey, bobId, bCh2.nonce, bCh2.issuedAt),
+      nonce: bCh2.nonce,
+      cap: "f".repeat(32),
+      friendTag: bobTag,
+      deviceId: "dev_bob_ux1",
+      username: "أحمد ✨",
+    });
+    const bReady2 = await bob2.nextMsg("ready", 2700);
+    expect(bReady2.requests.length).toBe(0);
+
+    // 3. Re-add, accept, send DM, then rename -> friend & DMs stay intact while handle updates
+    alice2.send({ type: "sendFriendRequest", reqId: "fr-ux-2", handle: bReady2.myHandle });
+    await alice2.nextMsg("friendRequestResult");
+    await bob2.nextMsg("friendRequest");
+    bob2.send({ type: "respondFriendRequest", reqId: "acc-ux-2", fromWatcherId: aliceId, action: "accept" });
+    await bob2.nextMsg("respondFriendResult");
+    await alice2.nextMsg("friendAccepted");
+
+    alice2.send({ type: "state", username: "AliceRenamed", inRoom: false, mediaLabel: "" });
+    const hUpd = await alice2.nextMsg("handleUpdated");
+    expect(hUpd.handle.startsWith("AliceRenamed#")).toBe(true);
+
+    alice2.send({
+      type: "sendDirectMessage",
+      reqId: "dm-ux-1",
+      targetId: bobId,
+      msgId: "msg-ux-1",
+      text: "Still friends after rename",
+    });
+    const dmRes = await alice2.nextMsg("dmSendResult");
+    expect(dmRes.delivered).toBe(true);
+    const dmRecv = await bob2.nextMsg("directMessage");
+    expect(dmRecv.fromWatcherId).toBe(aliceId);
+    expect(dmRecv.text).toBe("Still friends after rename");
+
+    alice2.close();
+    bob2.close();
+    await new Promise((r) => setTimeout(r, 50));
+  });
+
+  it("enforces identical 24-codepoint effective username across ready/handle/friendPresence for legacy >24-codepoint emoji boundary names", async () => {
+    const legacyEd = await generateEd25519Identity();
+    const peerEd = await generateEd25519Identity();
+    const legacyId = "w_" + "39".repeat(12);
+    const peerId = "w_" + "49".repeat(12);
+    const legacyTag = "3".repeat(32);
+    const peerTag = "4".repeat(32);
+    // 23 ASCII + 🎬 (24th codepoint) + 🎬 (25th codepoint) + extra text
+    const legacy30WithEmojiBoundary = `${"A".repeat(23)}🎬🎬EXTRA`;
+    const expected24 = `${"A".repeat(23)}🎬`;
+
+    const legacyWs = await connectPresenceWs(legacyId);
+    const lCh = await legacyWs.nextMsg("challenge");
+    legacyWs.send({
+      type: "hello",
+      pubkey: legacyEd.pubkeyHex,
+      signature: await signChallenge(legacyEd.privateKey, legacyId, lCh.nonce, lCh.issuedAt),
+      nonce: lCh.nonce,
+      cap: "3".repeat(32),
+      friendTag: legacyTag,
+      deviceId: "dev_legacy_24",
+      username: legacy30WithEmojiBoundary,
+    });
+    const lReady = await legacyWs.nextMsg("ready");
+    expect(lReady.myHandle.startsWith(`${expected24}#`)).toBe(true);
+    expect(lReady.myHandle.includes("\uFFFD")).toBe(false);
+
+    const peerWs = await connectPresenceWs(peerId);
+    const pCh = await peerWs.nextMsg("challenge");
+    peerWs.send({
+      type: "hello",
+      pubkey: peerEd.pubkeyHex,
+      signature: await signChallenge(peerEd.privateKey, peerId, pCh.nonce, pCh.issuedAt),
+      nonce: pCh.nonce,
+      cap: "4".repeat(32),
+      friendTag: peerTag,
+      deviceId: "dev_peer_24",
+      username: "Peer24",
+    });
+    await peerWs.nextMsg("ready");
+
+    // Friend request using the generated 24-codepoint Name#1234 handle succeeds and exposes identical username
+    peerWs.send({ type: "sendFriendRequest", reqId: "fr-leg-1", handle: lReady.myHandle });
+    const frRes = await peerWs.nextMsg("friendRequestResult");
+    expect(frRes.ok).toBe(true);
+    expect(frRes.target?.username).toBe(expected24);
+
+    await legacyWs.nextMsg("friendRequest");
+    legacyWs.send({ type: "respondFriendRequest", reqId: "acc-leg-1", fromWatcherId: peerId, action: "accept" });
+    await legacyWs.nextMsg("respondFriendResult");
+    const peerAcc = await peerWs.nextMsg("friendAccepted");
+    expect(peerAcc.friend.username).toBe(expected24);
+
+    legacyWs.send({ type: "state", inRoom: true, mediaLabel: "Movie" });
+    const pres = await peerWs.nextMsg("friendPresence");
+    expect(pres.username).toBe(expected24);
+
+    legacyWs.close();
+    peerWs.close();
+    await new Promise((r) => setTimeout(r, 50));
+  });
 });

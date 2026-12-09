@@ -362,11 +362,11 @@ export function usePlayerShortcuts({
         return;
       }
 
-      // Subtitle timing nudge
-      if (e.code === "KeyZ" || e.code === "KeyX") {
+      // Subtitle timing nudge (Z = -0.1s, Shift+Z = +0.1s; KeyX reserved for rating 10)
+      if (e.code === "KeyZ") {
         e.preventDefault();
         onWakeChrome?.();
-        const delta = e.code === "KeyX" ? 0.1 : -0.1;
+        const delta = e.shiftKey ? 0.1 : -0.1;
         const nextDelay = sub.nudgeDelay(delta);
         player.flashFeedback(`Sub ${formatDelaySigned(nextDelay)}`);
         safeMpvCall(mpvSetSubDelay(nextDelay), "shortcut:mpvSetSubDelay");

@@ -2495,7 +2495,7 @@ impl PeerJitterBuffer {
                 if self.frames.is_empty() {
                     // Preserve real loss across brief pauses (< 5 s), then fade out stale outcomes
                     self.idle_ticks = self.idle_ticks.saturating_add(1);
-                    if self.idle_ticks >= 250 && (self.idle_ticks - 250) % 10 == 0 {
+                    if self.idle_ticks >= 250 && (self.idle_ticks - 250).is_multiple_of(10) {
                         self.recent_outcomes.pop_front();
                     }
                 }

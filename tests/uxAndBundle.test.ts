@@ -1134,7 +1134,8 @@ test("Docked chat & modal video handoffs avoid transparent punch-through, double
 
   assert.match(mpvLibSrc, /mpv_capture_freeze_frame/);
   assert.match(mpvLibSrc, /mpv_set_video_margin_right/);
-  assert.match(mpvLibSrc, /let lastCleanFreezeFrame: MpvBackdropFrame \| null = null;/);
+  assert.match(mpvLibSrc, /setLastCleanFreezeFrame/);
+  assert.match(mpvLibSrc, /getLastCleanFreezeFrame/);
   assert.match(mpvLibSrc, /clearLastCleanFreezeFrame/);
 
   assert.match(watchRoomSrc, /!videoSurfacePaused &&[\s\S]{0,60}!surfaceHoldPending/);

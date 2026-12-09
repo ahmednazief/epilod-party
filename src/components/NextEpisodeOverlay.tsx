@@ -14,6 +14,7 @@ import { AppCloseIcon } from "./ui/AppIcons";
 import { PlayerSkipEpisodeIcon } from "./ui/PlayerIcons";
 
 const AUTO_NEXT_OUTRO_DELAY_MS = 4500;
+const AUTO_NEXT_POST_RATING_DELAY_MS = 1200;
 
 interface NextEpisodeOverlayProps {
   popoverOpen: boolean;
@@ -60,14 +61,21 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     (s) => s.open && s.activeKey !== null && s.myScoreByKey[s.activeKey] == null,
   );
   const [ratingWaitExpired, setRatingWaitExpired] = useState(false);
+  const [postRatingQuickAdvance, setPostRatingQuickAdvance] = useState(false);
+  const wasWaitingForRatingRef = useRef(false);
 
   useEffect(() => {
-    if (!waitingForRating) {
-      setRatingWaitExpired(false);
-      return;
+    if (waitingForRating) {
+      wasWaitingForRatingRef.current = true;
+      setPostRatingQuickAdvance(false);
+      const timer = window.setTimeout(() => setRatingWaitExpired(true), 15000);
+      return () => window.clearTimeout(timer);
     }
-    const timer = window.setTimeout(() => setRatingWaitExpired(true), 15000);
-    return () => window.clearTimeout(timer);
+    setRatingWaitExpired(false);
+    if (wasWaitingForRatingRef.current) {
+      wasWaitingForRatingRef.current = false;
+      setPostRatingQuickAdvance(true);
+    }
   }, [waitingForRating]);
 
   const effectiveIntros = useMemo(
@@ -153,11 +161,14 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
       setAutoProgress(0);
       return;
     }
+    const delayMs = postRatingQuickAdvance
+      ? AUTO_NEXT_POST_RATING_DELAY_MS
+      : AUTO_NEXT_OUTRO_DELAY_MS;
     const startMs = performance.now();
     let fired = false;
     const timer = window.setInterval(() => {
       const elapsed = performance.now() - startMs;
-      const ratio = Math.min(1, elapsed / AUTO_NEXT_OUTRO_DELAY_MS);
+      const ratio = Math.min(1, elapsed / delayMs);
       setAutoProgress(ratio);
       if (ratio >= 1 && !fired) {
         fired = true;
@@ -171,7 +182,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     return () => {
       window.clearInterval(timer);
     };
-  }, [shouldAutoAdvance, currentKey, markOutroAutoAdvanced]);
+  }, [shouldAutoAdvance, currentKey, markOutroAutoAdvanced, postRatingQuickAdvance]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -212,7 +223,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
       <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
         <div
           className={`inline-flex items-center gap-1.5 ${
-            presence.exiting ? "pointer-events-none anim-pop-out" : "pointer-events-auto anim-pop-in"
+            presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
           }`}
         >
           <button

@@ -1,7 +1,7 @@
 import type { DetectedIntro, MpvChapter } from "./mpv";
 
-/** Fixed lead time (seconds) before the outro or credits start to prompt the rating bar. */
-export const RATING_LEAD_SECS = 3;
+/** Lead time (seconds) matching NextEpisodeOverlay's outro entry offset. */
+export const RATING_LEAD_SECS = 1;
 
 const CREDITS_TITLE_PATTERN =
   /\b(?:credits?|end\s*credits?|closing|outro|ending|epilogue|after\s*credits?|post[-\s]?credits?)\b/i;
@@ -59,6 +59,9 @@ export function resolveRatingWindowStart({
     }
   }
 
-  const adaptiveTail = Math.min(150, Math.max(18, Math.round(durationSecs * 0.018)));
-  return Math.max(0, durationSecs - adaptiveTail - RATING_LEAD_SECS);
+  const fallbackWindowSecs =
+    durationSecs <= 4500
+      ? Math.min(40, Math.max(15, Math.round(durationSecs * 0.035)))
+      : Math.min(150, Math.max(40, Math.round(durationSecs * 0.018)));
+  return Math.max(5, durationSecs - fallbackWindowSecs);
 }

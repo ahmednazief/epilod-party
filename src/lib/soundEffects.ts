@@ -1,6 +1,8 @@
 import { resolveEffectiveUsername } from "./syncController";
 import type { Participant, SyncStatusPayload } from "./syncplay";
+import { shouldPlaySoundCueWithPrefs } from "./notificationPrefs";
 import { useAppStore } from "../store/useAppStore";
+import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 
 export type SoundCue =
   | "roomConnected"
@@ -28,12 +30,27 @@ export type SoundCue =
   | "inviteSent"
   | "inviteAccepted"
   | "dmReceived"
+  | "dmInThreadSoftPop"
   | "dmSent"
+  | "dmReactionPop"
+  | "dmEditConfirm"
+  | "dmDeleteUndo"
+  | "dmImageSnap"
+  | "dmVoiceRecStart"
+  | "dmVoiceRecStop"
   | "knockReceived"
   | "friendAccepted"
   | "friendRequest"
   | "friendRequestSent"
   | "friendDeclined"
+  | "friendOnlineChime"
+  | "pillHoverTick"
+  | "tabSlide"
+  | "callRingIncoming"
+  | "callConnect"
+  | "callEnd"
+  | "watchTogetherSend"
+  | "duoHighFive"
   | "errorTone";
 
 export interface PlaySoundOptions {
@@ -564,6 +581,66 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
       },
     ],
   },
+  // Warm 3-note crystal flourish when sharing Watch Together milestone card
+  watchTogetherSend: {
+    cutoffHz: 1750,
+    ambienceWet: 0.24,
+    notes: [
+      {
+        freqHz: 523.25,
+        detuneCents: 4,
+        pan: -0.14,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.034,
+      },
+      {
+        freqHz: 659.25,
+        detuneCents: 5,
+        pan: 0.06,
+        delayMs: 55,
+        durationMs: 110,
+        gain: 0.036,
+      },
+      {
+        startFreqHz: 783.99,
+        freqHz: 987.77,
+        harmonicFreqHz: 1567.98,
+        harmonicRatio: 0.14,
+        detuneCents: 6,
+        pan: 0.16,
+        delayMs: 112,
+        durationMs: 220,
+        gain: 0.04,
+      },
+    ],
+  },
+  // Light playful spark tap for duo high-five animation
+  duoHighFive: {
+    cutoffHz: 1850,
+    ambienceWet: 0.18,
+    notes: [
+      {
+        startFreqHz: 440,
+        freqHz: 587.33,
+        transientHz: 1180,
+        transientGain: 0.02,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 80,
+        gain: 0.036,
+      },
+      {
+        freqHz: 880,
+        harmonicFreqHz: 1318.51,
+        harmonicRatio: 0.12,
+        pan: 0.1,
+        delayMs: 42,
+        durationMs: 150,
+        gain: 0.038,
+      },
+    ],
+  },
   // Warm crystalline invitation doorbell (F#4 -> A4 -> D5)
   inviteReceived: {
     cutoffHz: 1580,
@@ -685,6 +762,110 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
         durationMs: 48,
         gain: 0.022,
       },
+    ],
+  },
+  // Ultra-soft in-thread glass droplet when a peer replies while you are viewing their thread
+  dmInThreadSoftPop: {
+    cutoffHz: 1050,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        pan: -0.05,
+        delayMs: 0,
+        durationMs: 68,
+        gain: 0.017,
+      },
+    ],
+  },
+  // Crisp crystalline pop for DM reactions (E5 -> B5)
+  dmReactionPop: {
+    cutoffHz: 1580,
+    notes: [
+      { freqHz: 659.25, pan: -0.04, delayMs: 0, durationMs: 36, gain: 0.016 },
+      { freqHz: 987.77, pan: 0.04, delayMs: 28, durationMs: 48, gain: 0.018 },
+    ],
+  },
+  // Warm subtle tick confirming message edit
+  dmEditConfirm: {
+    cutoffHz: 1100,
+    notes: [
+      { startFreqHz: 392.0, freqHz: 440.0, delayMs: 0, durationMs: 52, gain: 0.018 },
+    ],
+  },
+  // Soft descending breath for message delete / undo
+  dmDeleteUndo: {
+    cutoffHz: 900,
+    notes: [
+      { startFreqHz: 440.0, freqHz: 329.63, delayMs: 0, durationMs: 75, gain: 0.018 },
+    ],
+  },
+  // Delicate glass camera shutter click for DM photo / frame snap
+  dmImageSnap: {
+    cutoffHz: 1650,
+    notes: [
+      { freqHz: 587.33, transientHz: 1450, transientGain: 0.014, delayMs: 0, durationMs: 42, gain: 0.02 },
+    ],
+  },
+  // Voice note recording start (rising duo)
+  dmVoiceRecStart: {
+    cutoffHz: 1320,
+    notes: [
+      { freqHz: 392.0, delayMs: 0, durationMs: 45, gain: 0.02 },
+      { freqHz: 523.25, delayMs: 42, durationMs: 65, gain: 0.022 },
+    ],
+  },
+  // Voice note recording stop (settling note)
+  dmVoiceRecStop: {
+    cutoffHz: 1120,
+    notes: [
+      { freqHz: 440.0, delayMs: 0, durationMs: 50, gain: 0.02 },
+    ],
+  },
+  // Airy chime when a watched friend comes online
+  friendOnlineChime: {
+    cutoffHz: 1400,
+    ambienceWet: 0.2,
+    notes: [
+      { freqHz: 440.0, pan: -0.1, delayMs: 0, durationMs: 85, gain: 0.022 },
+      { freqHz: 659.25, pan: 0.1, delayMs: 55, durationMs: 120, gain: 0.024 },
+    ],
+  },
+  // Whisper-quiet tactile tick for pill hover / tab slide
+  pillHoverTick: {
+    cutoffHz: 950,
+    notes: [
+      { freqHz: 523.25, delayMs: 0, durationMs: 24, gain: 0.008 },
+    ],
+  },
+  tabSlide: {
+    cutoffHz: 1020,
+    notes: [
+      { startFreqHz: 349.23, freqHz: 392.0, delayMs: 0, durationMs: 36, gain: 0.011 },
+    ],
+  },
+  // Gentle harmonic ring pulse for 1-on-1 direct voice call
+  callRingIncoming: {
+    cutoffHz: 1380,
+    ambienceWet: 0.25,
+    notes: [
+      { freqHz: 440.0, harmonicFreqHz: 880.0, harmonicRatio: 0.18, pan: -0.1, delayMs: 0, durationMs: 180, gain: 0.032 },
+      { freqHz: 554.37, harmonicFreqHz: 1108.73, harmonicRatio: 0.15, pan: 0.1, delayMs: 130, durationMs: 220, gain: 0.034 },
+    ],
+  },
+  callConnect: {
+    cutoffHz: 1480,
+    ambienceWet: 0.2,
+    notes: [
+      { freqHz: 392.0, delayMs: 0, durationMs: 75, gain: 0.026 },
+      { freqHz: 587.33, delayMs: 55, durationMs: 115, gain: 0.028 },
+    ],
+  },
+  callEnd: {
+    cutoffHz: 880,
+    notes: [
+      { startFreqHz: 440.0, freqHz: 293.66, delayMs: 0, durationMs: 120, gain: 0.024 },
     ],
   },
   // Warm double wooden-crystal knock for Ask to Join (D4 -> A4)
@@ -978,7 +1159,14 @@ export function wasPeerLeftCuePlayedRecently(withinMs = 8000): boolean {
 }
 
 export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): void {
-  if (!options.forcePreview && !useAppStore.getState().soundEffectsEnabled) {
+  if (
+    !shouldPlaySoundCueWithPrefs(
+      cue,
+      useNotificationPrefsStore.getState().prefs,
+      useAppStore.getState().soundEffectsEnabled,
+      Boolean(options.forcePreview),
+    )
+  ) {
     return;
   }
   if (cue === "peerLeft") {

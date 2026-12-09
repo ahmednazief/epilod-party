@@ -369,7 +369,7 @@ export function matchPeerEpisodeInPlaylist(
 }
 
 const RELEASE_TAIL_RE =
-  /\b(?:2160p|1440p|1080p|720p|576p|480p|360p|4k|uhd|bluray|blu-ray|bdrip|brrip|bdremux|remux|web-?dl|webdl|web-?rip|webrip|web|hdtv|pdtv|dvdrip|hdrip|hdcam|camrip|x264|x265|h\.?\s?264|h\.?\s?265|hevc|avc|av1|vp9|xvid|divx|10bit|8bit|hdr10\+?|hdr10plus|hdr|dovi|sdr|aac2?|eac3|ac3|ddp?5(?:[\s.]?1)?|dtshd|dts|truehd|atmos|flac|mp3|opus|proper|repack|rerip|internal|extended|theatrical|unrated|remastered|uncut|directors|dual|multi|dubbed|subbed|pahe|rarbg|yts|yify|psa|tgx|galaxyrg|amzn|nf|atvp|dsnp|hmax|hulu|pcok)\b|(?<=\S\s+)(?:2160|1440|1080|720|576|480|360)\b/i;
+  /\b(?:2160p|1440p|1080p|720p|576p|480p|360p|4k|uhd|bluray|blu-ray|bdrip|brrip|bdremux|remux|web-?dl|webdl|web-?rip|webrip|web-?reb|webreb|web|hdtv|pdtv|dvdrip|hdrip|hdcam|camrip|x264|x265|h\.?\s?264|h\.?\s?265|hevc|avc|av1|vp9|xvid|divx|10bit|8bit|hdr10\+?|hdr10plus|hdr|dovi|sdr|aac2?|eac3|ac3|ddp?5(?:[\s.]?1)?|dtshd|dts|truehd|atmos|flac|mp3|opus|proper|repack|rerip|internal|extended|theatrical|unrated|remastered|uncut|directors|dual|multi|dubbed|subbed|pahe|rarbg|yts|yify|psa|tgx|galaxyrg|amzn|nf|atvp|dsnp|hmax|hulu|pcok)\b|(?<=\S\s+)(?:2160|1440|1080|720|576|480|360)\b/i;
 
 const EPISODE_SPLIT_RE =
   /(?:^|\s)(s\d{1,2}[\s._-]*e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)\s*\d{1,3})(?=\s|$|-)/i;
@@ -441,6 +441,43 @@ export function formatDisplayMediaTitle(rawName: string): {
   }
 
   return { title: base, subtitle: null };
+}
+
+/**
+ * Formats a clean, metadata-style display label for notifications, presence,
+ * and friend activity (e.g. "The X-Files · S01E02" instead of raw release filenames).
+ */
+export function formatCleanMediaLabel(
+  rawName: string,
+  overrideShowTitle?: string | null,
+): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return overrideShowTitle?.trim() || "";
+
+  const code = parseEpisodeCode(trimmed);
+  const badge = code ? formatEpisodeBadge(code) : null;
+  const parsed = formatDisplayMediaTitle(trimmed);
+  const showOverride = overrideShowTitle?.trim() || null;
+
+  if (badge) {
+    const showName =
+      showOverride ||
+      parsed.subtitle ||
+      parsed.title
+        .replace(EPISODE_SPLIT_RE, " ")
+        .replace(/[\s-]+$/, "")
+        .trim();
+    const epTitle = parsed.subtitle ? parsed.title.trim() : "";
+    if (showName && epTitle && epTitle.toLowerCase() !== showName.toLowerCase()) {
+      return `${showName} · ${badge} — ${epTitle}`;
+    }
+    if (showName) {
+      return `${showName} · ${badge}`;
+    }
+    return badge;
+  }
+
+  return showOverride || parsed.title || stripKnownMediaExt(trimmed);
 }
 
 export function formatSeasonFolderTitle(folderName: string | null | undefined): string {

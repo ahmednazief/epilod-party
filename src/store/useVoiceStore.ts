@@ -17,11 +17,18 @@ import {
   type VoicePeerRosterDto,
   type VoiceStatusPayload,
 } from "../lib/voice";
+import {
+  clampPeerVoiceVolume,
+  migrateLegacyPeerOverride,
+  resolveBackendPeerSyncEntries,
+  resolvePeerVoiceOverride,
+  sanitizePeerOverridesMap,
+  setPeerVoiceOverrideEntry,
+  type PeerVoiceOverride,
+} from "../lib/voicePeerOverrides";
+import { useAppStore } from "./useAppStore";
 
-export interface PeerVoiceOverride {
-  volume: number; // 0..2.0
-  muted: boolean;
-}
+export type { PeerVoiceOverride };
 
 export interface MicCueBadge {
   id: number;
@@ -73,24 +80,14 @@ function hasStorageKey(key: string): boolean {
 function readPeerOverrides(): Record<string, PeerVoiceOverride> {
   try {
     const raw = readStorage("ep.voice.peerVolumes", "{}");
-    const parsed = JSON.parse(raw) as Record<string, Partial<PeerVoiceOverride>>;
-    const out: Record<string, PeerVoiceOverride> = {};
-    for (const [k, v] of Object.entries(parsed ?? {})) {
-      if (!v || typeof v !== "object") continue;
-      out[k.toLowerCase()] = {
-        volume: clampPeerVolume(typeof v.volume === "number" ? v.volume : 1.0),
-        muted: Boolean(v.muted),
-      };
-    }
-    return out;
+    return sanitizePeerOverridesMap(JSON.parse(raw));
   } catch {
     return {};
   }
 }
 
 export function clampPeerVolume(volume: number): number {
-  if (!Number.isFinite(volume)) return 1.0;
-  return Math.max(0.0, Math.min(2.0, Math.round(volume * 100) / 100));
+  return clampPeerVoiceVolume(volume);
 }
 
 export function clampMasterVolume(volume: number): number {
@@ -213,6 +210,7 @@ interface VoiceState {
   setDiagCaptureResult: (result: DiagnosticCaptureResultDto | null) => void;
   updateConfig: (patch: Partial<VoiceConfigDto>) => void;
   setPeerVolume: (username: string, volume: number, muted: boolean) => void;
+  syncPeerIdentity: (username: string, watcherId: string) => void;
   toConfigDto: () => VoiceConfigDto;
   syncAllPeerVolumesToBackend: () => void;
   resetSession: () => void;
@@ -493,26 +491,60 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   },
 
   setPeerVolume: (username, volume, muted) => {
-    const key = username.trim().toLowerCase();
-    if (!key) return;
+    const cleanUser = username.trim();
+    if (!cleanUser) return;
     const cleanVol = clampPeerVolume(volume);
+    const peerWatcherIds = useAppStore.getState().peerWatcherIds;
     set((s) => {
-      const next = {
-        ...s.peerOverrides,
-        [key]: { volume: cleanVol, muted },
-      };
+      const next = setPeerVoiceOverrideEntry(
+        s.peerOverrides,
+        cleanUser,
+        cleanVol,
+        muted,
+        peerWatcherIds,
+      );
       writeStorage("ep.voice.peerVolumes", JSON.stringify(next));
       return { peerOverrides: next };
     });
-    void voiceSetPeerVolume(username, cleanVol, muted).catch(() => undefined);
+    void voiceSetPeerVolume(cleanUser, cleanVol, muted).catch(() => undefined);
+  },
+
+  syncPeerIdentity: (username, watcherId) => {
+    const cleanUser = username.trim();
+    const cleanId = watcherId.trim().toLowerCase();
+    if (!cleanUser || !cleanId) return;
+    let migratedOv: PeerVoiceOverride | undefined;
+    set((s) => {
+      const res = migrateLegacyPeerOverride(s.peerOverrides, cleanUser, cleanId);
+      if (res.changed) {
+        migratedOv = res.promoted;
+        writeStorage("ep.voice.peerVolumes", JSON.stringify(res.next));
+        return { peerOverrides: res.next };
+      }
+      migratedOv = resolvePeerVoiceOverride(s.peerOverrides, cleanUser, {
+        [cleanUser.toLowerCase()]: cleanId,
+      });
+      return s;
+    });
+    const ov =
+      migratedOv ??
+      resolvePeerVoiceOverride(get().peerOverrides, cleanUser, {
+        [cleanUser.toLowerCase()]: cleanId,
+      });
+    if (ov.muted || ov.volume !== 1.0) {
+      void voiceSetPeerVolume(cleanUser, ov.volume, ov.muted).catch(() => undefined);
+    }
   },
 
   toConfigDto: () => buildConfigDto(get()),
 
   syncAllPeerVolumesToBackend: () => {
-    const overrides = get().peerOverrides;
-    for (const [user, ov] of Object.entries(overrides)) {
-      void voiceSetPeerVolume(user, ov.volume, ov.muted).catch(() => undefined);
+    const entries = resolveBackendPeerSyncEntries(
+      get().peerOverrides,
+      useAppStore.getState().peerWatcherIds,
+    );
+    for (const { username, volume, muted } of entries) {
+      void voiceSetPeerVolume(username, volume, muted).catch(() => undefined);
     }
   },
 

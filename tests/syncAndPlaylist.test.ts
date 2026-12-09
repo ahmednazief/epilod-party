@@ -294,7 +294,7 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   );
   assert.match(
     watchRoomSrc,
-    /await mpvLoad\(path\);\s*if \(loadGenRef\.current !== gen\) return;\s*usePlayerStore\.getState\(\)\.setLoaded\(true\);/,
+    /await mpvLoad\(path, lifecycleGen\);[\s\S]*loadGenRef\.current !== gen[\s\S]*usePlayerStore\.getState\(\)\.setLoaded\(true\);/,
   );
   assert.match(
     watchRoomSrc,

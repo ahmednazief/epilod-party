@@ -1,5 +1,6 @@
 export { RoomDO } from "./room.js";
 export { PresenceDO } from "./presence.js";
+export { SquadDO } from "./squad.js";
 
 const MAX_PEEK_ROOMS = 8;
 const MAX_PRESENCE_PEEK = 16;
@@ -63,6 +64,7 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
       ...extraHeaders,
     },
   });
@@ -150,11 +152,27 @@ async function isRateLimited(request, env, kind) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "GET") {
+    const url = new URL(request.url);
+    if (request.method === "OPTIONS" && url.pathname.startsWith("/oauth/")) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+        },
+      });
+    }
+    const isOAuthPost =
+      request.method === "POST" &&
+      (url.pathname === "/oauth/exchange" ||
+        url.pathname === "/oauth/sync" ||
+        url.pathname === "/oauth/unlink" ||
+        url.pathname === "/squad");
+    if (request.method !== "GET" && !isOAuthPost) {
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
 
-    const url = new URL(request.url);
     if (url.href.length > 2048) {
       return jsonResponse({ ok: false, error: "URL too long" }, 414);
     }
@@ -303,6 +321,253 @@ export default {
 
       const stub = getRoomStub(env, room, request);
       return stub.fetch(fwdReq);
+    }
+
+    if (url.pathname === "/oauth/config" && request.method === "GET") {
+      const googleClientId = typeof env.GOOGLE_OAUTH_CLIENT_ID === "string" ? env.GOOGLE_OAUTH_CLIENT_ID.trim() : "";
+      const discordClientId = typeof env.DISCORD_OAUTH_CLIENT_ID === "string" ? env.DISCORD_OAUTH_CLIENT_ID.trim() : "";
+      return jsonResponse({
+        ok: true,
+        googleEnabled: Boolean(googleClientId),
+        discordEnabled: Boolean(discordClientId),
+        googleClientId,
+        discordClientId,
+      });
+    }
+
+    if (url.pathname === "/oauth/exchange" && request.method === "POST") {
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON payload" }, 400);
+      }
+      const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
+      const mode =
+        body?.mode === "link" || body?.mode === "restore" || body?.mode === "switch"
+          ? body.mode
+          : "link";
+      const code = typeof body?.code === "string" ? body.code.trim() : "";
+      const codeVerifier = typeof body?.codeVerifier === "string" ? body.codeVerifier.trim() : "";
+      const redirectUri = typeof body?.redirectUri === "string" ? body.redirectUri.trim() : "";
+      const watcherId = typeof body?.watcherId === "string" ? body.watcherId.trim().toLowerCase() : "";
+
+      if (!provider || !code || !codeVerifier) {
+        return jsonResponse({ ok: false, error: "Missing OAuth parameters" }, 400);
+      }
+      if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/auth\/callback$/i.test(redirectUri)) {
+        return jsonResponse({ ok: false, error: "Invalid redirect URI" }, 400);
+      }
+
+      const clientId =
+        provider === "google"
+          ? (typeof env.GOOGLE_OAUTH_CLIENT_ID === "string" ? env.GOOGLE_OAUTH_CLIENT_ID.trim() : "")
+          : (typeof env.DISCORD_OAUTH_CLIENT_ID === "string" ? env.DISCORD_OAUTH_CLIENT_ID.trim() : "");
+      const clientSecret =
+        provider === "google"
+          ? (typeof env.GOOGLE_OAUTH_CLIENT_SECRET === "string" ? env.GOOGLE_OAUTH_CLIENT_SECRET.trim() : "")
+          : (typeof env.DISCORD_OAUTH_CLIENT_SECRET === "string" ? env.DISCORD_OAUTH_CLIENT_SECRET.trim() : "");
+
+      if (!clientId) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "not_configured",
+            error: `${provider === "google" ? "Google" : "Discord"} sign-in is not configured on this server yet.`,
+          },
+          501,
+        );
+      }
+
+      let subject = "";
+      let displayHint = "";
+      try {
+        if (provider === "google") {
+          const tokenParams = new URLSearchParams({
+            client_id: clientId,
+            code,
+            code_verifier: codeVerifier,
+            grant_type: "authorization_code",
+            redirect_uri: redirectUri,
+          });
+          if (clientSecret) tokenParams.set("client_secret", clientSecret);
+          const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: tokenParams.toString(),
+          });
+          const tokenJson = await tokenRes.json().catch(() => null);
+          const accessToken = tokenJson?.access_token;
+          if (!tokenRes.ok || !accessToken) {
+            return jsonResponse({ ok: false, error: "Google token exchange failed" }, 401);
+          }
+          const userRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          const userJson = await userRes.json().catch(() => null);
+          subject = typeof userJson?.sub === "string" ? userJson.sub.trim() : "";
+          displayHint =
+            (typeof userJson?.email === "string" && userJson.email.trim()) ||
+            (typeof userJson?.name === "string" && userJson.name.trim()) ||
+            "Google account";
+        } else {
+          const tokenParams = new URLSearchParams({
+            client_id: clientId,
+            code,
+            code_verifier: codeVerifier,
+            grant_type: "authorization_code",
+            redirect_uri: redirectUri,
+          });
+          if (clientSecret) tokenParams.set("client_secret", clientSecret);
+          const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: tokenParams.toString(),
+          });
+          const tokenJson = await tokenRes.json().catch(() => null);
+          const accessToken = tokenJson?.access_token;
+          if (!tokenRes.ok || !accessToken) {
+            return jsonResponse({ ok: false, error: "Discord token exchange failed" }, 401);
+          }
+          const userRes = await fetch("https://discord.com/api/users/@me", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          const userJson = await userRes.json().catch(() => null);
+          subject = typeof userJson?.id === "string" ? userJson.id.trim() : "";
+          const uname = typeof userJson?.username === "string" ? userJson.username.trim() : "";
+          const globalName = typeof userJson?.global_name === "string" ? userJson.global_name.trim() : "";
+          displayHint = globalName || uname || "Discord account";
+        }
+      } catch {
+        return jsonResponse({ ok: false, error: "OAuth provider request failed" }, 502);
+      }
+
+      if (!subject) {
+        return jsonResponse({ ok: false, error: "Could not verify account identity" }, 401);
+      }
+
+      const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
+      const existing = await bindingStub.oauthGetBinding();
+
+      if (mode === "restore") {
+        if (!existing || !existing.vaultPayload) {
+          return jsonResponse(
+            { ok: false, error: "No Epilod account is linked to this sign-in yet." },
+            404,
+          );
+        }
+        return jsonResponse({
+          ok: true,
+          restored: true,
+          provider,
+          subject,
+          displayHint: existing.displayHint || displayHint,
+          watcherId: existing.watcherId,
+          vaultPayload: existing.vaultPayload,
+          backupPayload: existing.backupPayload ?? null,
+          updatedAt: existing.updatedAt ?? Date.now(),
+        });
+      }
+
+      if (!WATCHER_ID_RE.test(watcherId) || !body?.vaultPayload || typeof body.vaultPayload !== "object") {
+        return jsonResponse({ ok: false, error: "Invalid local watcher identity" }, 400);
+      }
+      if (existing && existing.watcherId && existing.watcherId !== watcherId && mode !== "switch") {
+        return jsonResponse(
+          {
+            ok: false,
+            conflict: true,
+            provider,
+            displayHint: existing.displayHint || displayHint,
+            existingWatcherId: existing.watcherId,
+          },
+          409,
+        );
+      }
+
+      const nowMs = Date.now();
+      await bindingStub.oauthSetBinding({
+        provider,
+        subject,
+        displayHint,
+        watcherId,
+        vaultPayload: body.vaultPayload,
+        backupPayload: body.backupPayload ?? null,
+        updatedAt: nowMs,
+      });
+
+      return jsonResponse({
+        ok: true,
+        linked: {
+          provider,
+          subject,
+          displayHint,
+          watcherId,
+          updatedAt: nowMs,
+        },
+      });
+    }
+
+    if (url.pathname === "/oauth/sync" && request.method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+      const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
+      const subject = typeof body?.subject === "string" ? body.subject.trim() : "";
+      const watcherId = typeof body?.watcherId === "string" ? body.watcherId.trim().toLowerCase() : "";
+      if (!provider || !subject || !WATCHER_ID_RE.test(watcherId)) {
+        return jsonResponse({ ok: false, error: "Invalid sync request" }, 400);
+      }
+      const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
+      const existing = await bindingStub.oauthGetBinding();
+      if (!existing || existing.watcherId !== watcherId) {
+        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403);
+      }
+      const nowMs = Date.now();
+      await bindingStub.oauthSetBinding({
+        ...existing,
+        vaultPayload: body?.vaultPayload ?? existing.vaultPayload,
+        backupPayload: body?.backupPayload ?? existing.backupPayload,
+        updatedAt: nowMs,
+      });
+      return jsonResponse({ ok: true, updatedAt: nowMs });
+    }
+
+    if (url.pathname === "/oauth/unlink" && request.method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+      const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
+      const subject = typeof body?.subject === "string" ? body.subject.trim() : "";
+      const watcherId = typeof body?.watcherId === "string" ? body.watcherId.trim().toLowerCase() : "";
+      if (!provider || !subject || !WATCHER_ID_RE.test(watcherId)) {
+        return jsonResponse({ ok: false, error: "Invalid unlink request" }, 400);
+      }
+      const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
+      const existing = await bindingStub.oauthGetBinding();
+      if (existing && existing.watcherId !== watcherId) {
+        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403);
+      }
+      await bindingStub.oauthClearBinding();
+      return jsonResponse({ ok: true });
+    }
+
+    if (url.pathname === "/squad") {
+      const squadId = (url.searchParams.get("id") || "").trim();
+      if (!/^[a-z0-9_-]{4,40}$/i.test(squadId)) {
+        return jsonResponse({ ok: false, error: "Invalid squad id" }, 400);
+      }
+      const stub = env.SQUAD.getByName(squadId);
+      return await stub.fetch(request);
     }
 
     return jsonResponse({ ok: false, error: "Not found" }, 404);

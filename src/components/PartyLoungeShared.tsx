@@ -9,6 +9,7 @@ import { captureSceneAnchor, captureSecondDriftAnchor, setSceneAlignMode } from 
 import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import type { VoicePeerRosterDto } from "../lib/voice";
 import { resolveVoiceConnectivity } from "../lib/voiceConnectivity";
+import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -16,7 +17,7 @@ import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 import { formatClock } from "./TransportBar";
-import { AppMicIcon, AppSpeakerVolumeIcon, AppUserAddIcon } from "./ui/AppIcons";
+import { AppMicIcon, AppUserAddIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { MenuScreenIcon } from "./ui/MenuIcons";
 import {
@@ -33,6 +34,7 @@ import {
 import { PresenceAvatar, type PresenceStatus } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
 import { Scrubber } from "./ui/Scrubber";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 
 export function voiceTransportLabel(transport: string | undefined): string {
   switch (transport) {
@@ -361,7 +363,11 @@ export function buildMemberMeta({
       !voiceEntry?.muted &&
       !voiceEntry?.deafened &&
       voiceSpeakingPeers.some((s) => normName(s) === peerKey);
-  const peerVolOv = voicePeerOverrides[peerKey] ?? { volume: 1.0, muted: false };
+  const peerVolOv = resolvePeerVoiceOverride(
+    voicePeerOverrides,
+    p.username,
+    useAppStore.getState().peerWatcherIds,
+  );
   const peerLocallyMuted = !isSelf && peerVolOv.muted;
   const hasMemberActions =
     isSelf ||
@@ -650,11 +656,14 @@ export function MemberActionMenuPortal({
 
         <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5">
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <span
-              title={menuPeer.username}
-              className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate"
-            >
-              {menuPeer.username}
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <span
+                title={menuPeer.username}
+                className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate"
+              >
+                {menuPeer.username}
+              </span>
+              <VerifiedBadge username={menuPeer.username} size="xs" />
             </span>
             <span
               style={{
@@ -682,55 +691,104 @@ export function MemberActionMenuPortal({
         </div>
       </div>
 
-      <div className="mt-2.5 flex flex-col gap-0.5">
-        <div className="w-full h-[30px] px-3 rounded-xl flex items-center gap-2.5 text-[12px] font-medium leading-none">
-          <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-            <PlayerReadyIcon ready={menuPeer.isReady} size={13} />
+      {/* Compact tonal status block (zero divider lines) */}
+      <div className="mt-2.5 rounded-xl bg-white/[0.04] px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium leading-none">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <PlayerReadyIcon ready={menuPeer.isReady} size={12} />
+            <span className={menuPeer.isReady ? "text-ok" : "text-warn"}>
+              {menuPeer.isReady ? "Ready" : "Waiting"}
+            </span>
           </span>
-          <span className={menuPeer.isReady ? "text-ok" : "text-warn"}>
-            {menuPeer.isReady ? "Ready" : "Waiting"}
-          </span>
-        </div>
-
-        <div className="w-full h-[30px] px-3 rounded-xl flex items-center gap-2.5 text-[12px] font-medium leading-none min-w-0">
-          <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-            {matchBadge.isMismatch ? (
-              <PartyMismatchIcon size={13} className="text-warn" />
-            ) : (
-              <MenuScreenIcon size={13} className="text-white/65" />
-            )}
-          </span>
-          <span
-            className={`truncate ${
-              matchBadge.isMismatch ? "text-warn" : "text-white/85"
-            }`}
-          >
-            {matchBadge.text}
-          </span>
-        </div>
-
-        {pingInfo.rttMs !== null && (
-          <div className="w-full h-[30px] px-3 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium leading-none min-w-0">
-            <span className="inline-flex items-center gap-2.5 min-w-0">
-              <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-                <PartySignalIcon tier={pingInfo.tier} size={13} />
-              </span>
+          {pingInfo.rttMs !== null && (
+            <span
+              title={pingInfo.detail}
+              className="inline-flex items-center gap-1.5 shrink-0 num"
+            >
+              <PartySignalIcon tier={pingInfo.tier} size={12} />
               <span
-                className={`num ${
+                className={
                   pingInfo.tier === "poor"
                     ? "text-bad"
                     : pingInfo.tier === "fair"
                       ? "text-warn"
                       : "text-ok"
-                }`}
+                }
               >
                 {pingInfo.label}
               </span>
             </span>
-            <span className="text-[10.5px] text-white/55 truncate">{pingInfo.detail}</span>
+          )}
+        </div>
+
+        {matchBadge.text && (
+          <div className="flex items-center gap-1.5 text-[11px] leading-tight min-w-0">
+            {matchBadge.isMismatch ? (
+              <PartyMismatchIcon size={12} className="text-warn shrink-0" />
+            ) : (
+              <MenuScreenIcon size={12} className="text-white/55 shrink-0" />
+            )}
+            <span
+              className={`truncate ${
+                matchBadge.isMismatch ? "text-warn" : "text-white/75"
+              }`}
+            >
+              {matchBadge.text}
+            </span>
           </div>
         )}
+      </div>
 
+      {/* Combined Mute + Volume control row */}
+      {hasPeerVoiceAction && (
+        <div className="mt-1.5 rounded-xl bg-white/[0.045] px-2.5 py-2 flex items-center gap-2.5">
+          <button
+            type="button"
+            role="menuitem"
+            aria-label={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+            title={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+            onClick={() =>
+              setVoicePeerVolume(
+                menuPeer.username,
+                menuMeta.peerVolOv.volume,
+                !menuMeta.peerVolOv.muted,
+              )
+            }
+            className={`ep-press w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+              menuMeta.peerLocallyMuted
+                ? "bg-bad/20 text-bad hover:bg-bad/30"
+                : "bg-white/[0.06] text-white/85 hover:bg-white/[0.12] hover:text-white"
+            }`}
+          >
+            <AppMicIcon
+              muted={menuMeta.peerLocallyMuted}
+              speaking={menuMeta.peerSpeaking}
+              size={13}
+            />
+          </button>
+
+          <div className="flex-1 min-w-0">
+            <Scrubber
+              ariaLabel={`${menuPeer.username} voice volume`}
+              min={0}
+              max={200}
+              step={5}
+              value={Math.round(menuMeta.peerVolOv.volume * 100)}
+              alwaysShowThumb
+              formatTooltip={(v) => `${Math.round(v)}%`}
+              onChange={(v) =>
+                setVoicePeerVolume(menuPeer.username, v / 100, menuMeta.peerVolOv.muted)
+              }
+            />
+          </div>
+
+          <span className="num text-[11px] font-medium text-white/85 w-9 text-right shrink-0">
+            {Math.round(menuMeta.peerVolOv.volume * 100)}%
+          </span>
+        </div>
+      )}
+
+      <div className="mt-1.5 flex flex-col gap-0.5">
         {hasSelfReadyAction && onToggleReady && (
           <button
             type="button"
@@ -745,63 +803,6 @@ export function MemberActionMenuPortal({
             </span>
             <span>{menuPeer.isReady ? "Mark Not Ready" : "Mark Ready"}</span>
           </button>
-        )}
-
-        {hasPeerVoiceAction && (
-          <>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() =>
-                setVoicePeerVolume(
-                  menuPeer.username,
-                  menuMeta.peerVolOv.volume,
-                  !menuMeta.peerVolOv.muted,
-                )
-              }
-              className={`ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium cursor-pointer ${
-                menuMeta.peerLocallyMuted ? "text-bad" : "text-white/85 hover:text-white"
-              }`}
-            >
-              <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-                <AppMicIcon
-                  muted={menuMeta.peerLocallyMuted}
-                  speaking={menuMeta.peerSpeaking}
-                  size={13.5}
-                />
-              </span>
-              <span>{menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}</span>
-            </button>
-
-            <div className="px-3 py-1.5 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-2.5 text-white/75">
-                  <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-                    <AppSpeakerVolumeIcon
-                      muted={menuMeta.peerLocallyMuted || menuMeta.peerVolOv.volume === 0}
-                      size={13}
-                    />
-                  </span>
-                  <span>Voice Volume</span>
-                </span>
-                <span className="num font-medium text-white/90">
-                  {Math.round(menuMeta.peerVolOv.volume * 100)}%
-                </span>
-              </div>
-              <Scrubber
-                ariaLabel={`${menuPeer.username} voice volume`}
-                min={0}
-                max={200}
-                step={5}
-                value={Math.round(menuMeta.peerVolOv.volume * 100)}
-                alwaysShowThumb
-                formatTooltip={(v) => `${Math.round(v)}%`}
-                onChange={(v) =>
-                  setVoicePeerVolume(menuPeer.username, v / 100, menuMeta.peerVolOv.muted)
-                }
-              />
-            </div>
-          </>
         )}
 
         {menuMeta.canManageAdmin && (

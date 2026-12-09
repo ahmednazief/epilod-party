@@ -113,6 +113,7 @@ import { EmojiPickerTray } from "./ui/EmojiPickerTray";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { WatchPartyIcon } from "./ui/LobbyIcons";
 import {
   MenuChatPhotosIcon,
@@ -374,6 +375,46 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [timingMenuOpen, setTimingMenuOpen] = useState(false);
   const [leaveRoomConfirm, setLeaveRoomConfirm] = useState(false);
   const [voiceExpanded, setVoiceExpanded] = useState(false);
+  const prevVoiceJoinedRef = useRef(voiceJoined);
+
+  const handleVoiceExpandedChange = useCallback((next: boolean) => {
+    setVoiceExpanded(next);
+    try {
+      localStorage.setItem("ep.voiceStripExpanded", next ? "true" : "false");
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const wasJoined = prevVoiceJoinedRef.current;
+    prevVoiceJoinedRef.current = voiceJoined;
+    if (!voiceJoined) {
+      setVoiceExpanded(false);
+      return;
+    }
+    if (!wasJoined && voiceJoined) {
+      let prefersCollapsed = false;
+      try {
+        prefersCollapsed = localStorage.getItem("ep.voiceStripExpanded") === "false";
+      } catch {
+        prefersCollapsed = false;
+      }
+      if (!prefersCollapsed) {
+        let raf1 = 0;
+        let raf2 = 0;
+        raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => {
+            setVoiceExpanded(true);
+          });
+        });
+        return () => {
+          window.cancelAnimationFrame(raf1);
+          window.cancelAnimationFrame(raf2);
+        };
+      }
+    }
+  }, [voiceJoined]);
   const [roomCodeCopied, setRoomCodeCopied] = useState(false);
   const [roomLinkCopied, setRoomLinkCopied] = useState(false);
   const [editingRoomName, setEditingRoomName] = useState(false);
@@ -1540,7 +1581,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               type="button"
               onClick={() => onSeekToTimestamp(tok.secs)}
               title={`Jump to ${tok.label}`}
-              className="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded-md bg-white/[0.14] hover:bg-white/[0.22] text-[12px] font-medium text-white num align-baseline cursor-pointer"
+              className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-white/[0.14] hover:bg-white/[0.22] text-[12px] font-medium text-white num align-baseline cursor-pointer"
             >
               {tok.label}
             </button>
@@ -1572,7 +1613,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 setRevealedSpoilers((prev) => ({ ...prev, [sKey]: !prev[sKey] }));
               }}
               title={revealed ? "Hide spoiler" : "Spoiler · Click to reveal"}
-              className={`inline rounded px-1 py-0.2 mx-0.5 align-baseline cursor-pointer transition-[filter,background-color] duration-150 ${
+              className={`inline rounded px-1 py-0.5 mx-0.5 align-baseline cursor-pointer transition-[filter,background-color] duration-150 ${
                 revealed
                   ? "bg-white/[0.10] text-inherit"
                   : "bg-white/[0.16] text-transparent blur-[4px] select-none hover:bg-white/[0.22]"
@@ -1836,7 +1877,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           ) : voiceEnabled && voiceJoined && voiceExpanded ? (
             <button
               type="button"
-              onClick={() => setVoiceExpanded(false)}
+              onClick={() => handleVoiceExpandedChange(false)}
               title="Collapse Voice Lounge"
               aria-label="Collapse Voice Lounge"
               className="ep-press transition-opacity duration-150 h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
@@ -2384,7 +2425,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       {/* Expandable Voice Lounge Strip + Watching-Only Viewers Row below (hidden when Voice Stage is active) */}
       <AnimatedCollapse open={!suppressVoiceLounge} variant="liquid">
         <div>
-          <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={setVoiceExpanded} />
+          <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={handleVoiceExpandedChange} />
           <PartyViewersStrip />
         </div>
       </AnimatedCollapse>
@@ -2540,6 +2581,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         <span className={`text-[11.5px] font-medium max-w-[170px] truncate ${peerTint}`}>
                           {hideParticipants ? "Friend" : msg.sender}
                         </span>
+                        {!hideParticipants && <VerifiedBadge username={msg.sender} size="xs" />}
                         {!hideParticipants && senderIsHost && (
                           <span className="text-[10px] font-medium text-accent-soft/85">
                             · Host
@@ -3299,7 +3341,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                   ? "Connecting…"
                   : pendingImage
                     ? "Add a caption…"
-                    : "Message…"
+                    : "Message party…"
               }
               onChange={(e) => {
                 const val = e.target.value;

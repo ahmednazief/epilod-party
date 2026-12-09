@@ -19,6 +19,7 @@ import {
   storageWriteDomain,
   type StorageDomain,
 } from "./storageBridge";
+import { createUserdataSyncCoordinator } from "./userdataSyncCoordinator";
 
 export const BACKUP_FORMAT = "epilod-backup" as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -101,6 +102,10 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.voiceVadSensitivity",
   "ep.voiceDuckingMode",
   "ep.voiceSelfMonitor",
+  "ep.voice.peerVolumes",
+  "ep.subStyle.v1",
+  "ep.notificationPrefs.v1",
+  "ep.watchTogether.v1",
 ] as const;
 
 export interface BackupDataPayload {
@@ -644,9 +649,9 @@ export async function applyBackupEnvelope(
   await syncAllUserdataDomainsNow();
 }
 
-let syncTimer: number | null = null;
+let unloadListenerAttached = false;
 
-export async function syncAllUserdataDomainsNow(): Promise<void> {
+async function writeAllUserdataDomainsOnce(): Promise<boolean> {
   const payload = collectBackupData(false);
   const domains: Record<StorageDomain, unknown> = {
     settings: payload.settings,
@@ -655,22 +660,51 @@ export async function syncAllUserdataDomainsNow(): Promise<void> {
     prefs: payload.prefs,
     rooms: payload.rooms,
   };
+  let allSucceeded = true;
   await Promise.all(
     (Object.entries(domains) as Array<[StorageDomain, unknown]>).map(([domain, val]) =>
-      storageWriteDomain(domain, JSON.stringify(val)).catch(() => undefined),
+      storageWriteDomain(domain, JSON.stringify(val)).catch(() => {
+        allSucceeded = false;
+      }),
     ),
   );
+  return allSucceeded;
+}
+
+const userdataSyncCoordinator = createUserdataSyncCoordinator({
+  writeDomains: writeAllUserdataDomainsOnce,
+  debounceMs: 1200,
+  setTimeoutFn: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeoutFn: (id) => window.clearTimeout(id as unknown as number),
+  onBeforeSchedule: () => {
+    if (typeof window !== "undefined" && !unloadListenerAttached) {
+      unloadListenerAttached = true;
+      const onUnload = () => {
+        if (userdataSyncCoordinator.hasPendingState()) {
+          void userdataSyncCoordinator.flush();
+        }
+      };
+      window.addEventListener("pagehide", onUnload);
+      window.addEventListener("beforeunload", onUnload);
+    }
+  },
+});
+
+export function hasPendingUserdataSyncState(): boolean {
+  return userdataSyncCoordinator.hasPendingState();
+}
+
+export async function syncAllUserdataDomainsNow(): Promise<boolean> {
+  return userdataSyncCoordinator.forceSyncNow();
+}
+
+export async function flushUserdataSync(): Promise<boolean> {
+  return userdataSyncCoordinator.flush();
 }
 
 export function scheduleUserdataSync(): void {
   if (typeof window === "undefined") return;
-  if (syncTimer !== null) {
-    window.clearTimeout(syncTimer);
-  }
-  syncTimer = window.setTimeout(() => {
-    syncTimer = null;
-    void syncAllUserdataDomainsNow();
-  }, 1200);
+  userdataSyncCoordinator.schedule();
 }
 
 function hasAnyLocalUserdata(): boolean {

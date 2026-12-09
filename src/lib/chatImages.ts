@@ -6,6 +6,8 @@ import type { MpvBackdropFrame } from "./mpv";
 
 export const CHAT_IMAGE_MAX_DIM = 1280;
 export const CHAT_IMAGE_MAX_BYTES = 185 * 1024;
+export const DM_IMAGE_MAX_DIM = 1024;
+export const DM_IMAGE_MAX_BYTES = 120 * 1024;
 export const CHAT_IMAGE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHED_CHAT_IMAGES = 64;
 
@@ -287,4 +289,124 @@ export async function saveChatImageToDisk(objectUrl: string, mime?: string): Pro
   anchor.click();
   anchor.remove();
   return true;
+}
+
+export interface DmLinkPreview {
+  url: string;
+  siteName: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+}
+
+const DM_PREVIEW_ALLOWLIST = new Set([
+  "imdb.com",
+  "www.imdb.com",
+  "themoviedb.org",
+  "www.themoviedb.org",
+  "letterboxd.com",
+  "www.letterboxd.com",
+  "youtube.com",
+  "www.youtube.com",
+  "youtu.be",
+  "myanimelist.net",
+  "www.myanimelist.net",
+]);
+
+const dmLinkPreviewCache = new Map<string, DmLinkPreview | null>();
+const dmMediaMemoryFallback = new Map<string, { mime: string; dataB64: string; createdAtMs: number }>();
+
+export function extractPreviewableUrl(text: string): string | null {
+  const matches = text.match(/https:\/\/[^\s<>()]+/gi);
+  if (!matches) return null;
+  for (const raw of matches) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "https:" && DM_PREVIEW_ALLOWLIST.has(u.hostname.toLowerCase())) {
+        return u.toString();
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+  return null;
+}
+
+export async function fetchSafeLinkPreview(url: string): Promise<DmLinkPreview | null> {
+  if (dmLinkPreviewCache.has(url)) {
+    return dmLinkPreviewCache.get(url) ?? null;
+  }
+  if (!isDesktop()) return null;
+  try {
+    const res = await invoke<DmLinkPreview>("dm_fetch_link_preview", { url });
+    dmLinkPreviewCache.set(url, res);
+    if (dmLinkPreviewCache.size > 60) {
+      const first = dmLinkPreviewCache.keys().next().value;
+      if (first) dmLinkPreviewCache.delete(first);
+    }
+    return res;
+  } catch {
+    dmLinkPreviewCache.set(url, null);
+    return null;
+  }
+}
+
+export async function dmMediaCachePut(
+  mediaId: string,
+  mime: string,
+  dataB64: string,
+  createdAtMs: number,
+): Promise<void> {
+  dmMediaMemoryFallback.set(mediaId, { mime, dataB64, createdAtMs });
+  if (dmMediaMemoryFallback.size > 30) {
+    const first = dmMediaMemoryFallback.keys().next().value;
+    if (first) dmMediaMemoryFallback.delete(first);
+  }
+  if (!isDesktop()) return;
+  await invoke("dm_media_cache_put", {
+    mediaId,
+    mime,
+    dataB64,
+    createdAtMs,
+  }).catch(() => undefined);
+}
+
+export async function dmMediaCacheGet(
+  mediaId: string,
+): Promise<{ found: boolean; expired: boolean; mime: string; dataUrl: string }> {
+  const mem = dmMediaMemoryFallback.get(mediaId);
+  if (mem) {
+    if (Date.now() - mem.createdAtMs > 24 * 60 * 60 * 1000) {
+      dmMediaMemoryFallback.delete(mediaId);
+      return { found: false, expired: true, mime: "", dataUrl: "" };
+    }
+    return {
+      found: true,
+      expired: false,
+      mime: mem.mime,
+      dataUrl: `data:${mem.mime};base64,${mem.dataB64}`,
+    };
+  }
+  if (!isDesktop()) {
+    return { found: false, expired: true, mime: "", dataUrl: "" };
+  }
+  try {
+    const res = await invoke<{
+      found: boolean;
+      expired: boolean;
+      mime: string;
+      dataB64: string;
+    }>("dm_media_cache_get", { mediaId });
+    if (res.found && res.dataB64) {
+      return {
+        found: true,
+        expired: false,
+        mime: res.mime,
+        dataUrl: `data:${res.mime};base64,${res.dataB64}`,
+      };
+    }
+    return { found: false, expired: res.expired, mime: "", dataUrl: "" };
+  } catch {
+    return { found: false, expired: true, mime: "", dataUrl: "" };
+  }
 }

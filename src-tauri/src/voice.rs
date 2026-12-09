@@ -3033,6 +3033,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut eot_remaining: u8 = 0;
     let mut was_gate_open = false;
     let mut was_local_speaking = false;
+    let mut speaker_echo_hold_ticks: u16 = 0;
     let mut local_speaking_until: Option<Instant> = None;
     let mut auto_noise_floor_db: f32 = -58.0;
     let mut last_level_emit = Instant::now();
@@ -3244,7 +3245,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 &mut lb_mono_48k_fifo,
             );
             // Keep render loopback latency tightly bounded in whole 10 ms frames so FFT phase stays aligned
-            while lb_mono_48k_fifo.len() > VOICE_FRAME_10MS * 8 {
+            while lb_mono_48k_fifo.len() > VOICE_FRAME_10MS * 6 {
                 lb_mono_48k_fifo.drain(..VOICE_FRAME_10MS);
             }
         }
@@ -3270,32 +3271,50 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             hpf.process_in_place(&mut frame_10ms);
 
             let is_aura = cfg.engine_mode == VoiceEngineModeWire::Aura;
-            // Feed playback far-end reference: prefer system WASAPI render loopback (covers mpv movie + voice)
-            // and fall back immediately to mixed peer voices (far_end_ref_fifo) whenever loopback has < 10 ms.
+            // Feed playback far-end reference: prefer system WASAPI render loopback (covers mpv movie + voice).
+            // During brief (<40 ms) WASAPI loopback callback jitter, hold steady with partial/zero padding
+            // instead of jumping mid-stream to peer-only far_end_ref_fifo (which lacks movie audio).
             let mut popped_peer_ref = None;
-            let far_frame =
-                if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
-                    lb_empty_ticks = 0;
+            let far_frame = if active_loopback.is_some()
+                && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS
+            {
+                lb_empty_ticks = 0;
+                let mut f = [0.0f32; VOICE_FRAME_10MS];
+                for dst in &mut f {
+                    *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
+                }
+                // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
+                let _ = shared
+                    .far_end_ref_fifo
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
+                Some(f)
+            } else if active_loopback.is_some() && lb_empty_ticks < 4 {
+                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                let _ = shared
+                    .far_end_ref_fifo
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
+                if !lb_mono_48k_fifo.is_empty() {
                     let mut f = [0.0f32; VOICE_FRAME_10MS];
                     for dst in &mut f {
                         *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
                     }
-                    // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
-                    let _ = shared
-                        .far_end_ref_fifo
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .pop_front();
                     Some(f)
                 } else {
-                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                    popped_peer_ref = shared
-                        .far_end_ref_fifo
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .pop_front();
-                    popped_peer_ref
-                };
+                    Some([0.0f32; VOICE_FRAME_10MS])
+                }
+            } else {
+                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                popped_peer_ref = shared
+                    .far_end_ref_fifo
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
+                popped_peer_ref
+            };
             let _ = (lb_empty_ticks, popped_peer_ref);
             let far_rms = if let Some(ref f) = far_frame {
                 (f.iter().map(|s| s * s).sum::<f32>() / VOICE_FRAME_10MS as f32).sqrt()
@@ -3325,13 +3344,25 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 shared.emit_status_snapshot();
             }
 
-            // Always-on WebRTC AEC3 (just like Discord) cancels faint headphone earcup bleed,
-            // 3.5mm TRRS crosstalk, and short <1s bursts from frame 0 while staying transparent
-            // on clean headsets; heavy neural residual suppression engages only on open speakers.
+            if !out_is_headphone && (show_speaker_leak || far_rms > 0.0025) {
+                speaker_echo_hold_ticks = 150; // 1.5 s hangover while speaker playback is active
+            } else {
+                speaker_echo_hold_ticks = speaker_echo_hold_ticks.saturating_sub(1);
+            }
+
+            // Always-on WebRTC AEC3 cancels faint headphone earcup bleed and short bursts;
+            // on open speakers engage neural residual suppression continuously while playback is active
+            // (with 1.5 s hangover) instead of dropping out when RMS correlation fluctuates.
             let use_aec = cfg.aec_enabled || cfg.echo_guard_enabled;
             if use_aec {
+                let lag_frames = echo_detector.best_lag_frames();
+                if lag_frames > 0 {
+                    webrtc_aec3.set_delay_ms((lag_frames as i32) * 10);
+                }
                 webrtc_aec3.set_headphone_mode(out_is_headphone && !detected_leak);
-                webrtc_aec3.set_neural_res_active(is_aura && show_speaker_leak);
+                let engage_neural_res =
+                    is_aura && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
+                webrtc_aec3.set_neural_res_active(engage_neural_res);
                 let ref_opt = far_frame.as_ref();
                 webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
             } else {
@@ -3473,7 +3504,17 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     0.75
                 } else {
                     0.0
-                } + if half_duplex_guard { 1.25 } else { 0.0 };
+                } + if half_duplex_guard {
+                    1.25
+                } else if cfg.echo_guard_enabled
+                    && !out_is_headphone
+                    && !was_local_speaking
+                    && (show_speaker_leak || far_rms > 0.012)
+                {
+                    3.0
+                } else {
+                    0.0
+                };
             let eff_thresh = (base_thresh + tight_boost).clamp(-75.0, 0.0);
             let ptt_opt = match cfg.input_mode {
                 InputModeWire::Vad => None,

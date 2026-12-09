@@ -43,6 +43,7 @@ import {
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import { isCaptureHealthy, isLocalVoiceSpeaking, isParticipantSpeaking } from "../lib/voiceActions";
+import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore } from "../store/useChatStore";
 import { getEffectiveIntroSegments, useIntroStore } from "../store/useIntroStore";
@@ -686,7 +687,11 @@ export const TransportBar = memo(function TransportBar({
   const remoteSpeakingCount = voiceSpeakingPeers.filter(
     (s) =>
       s.trim().toLowerCase() !== resolveEffectiveUsername(syncStatus, username).trim().toLowerCase() &&
-      !voicePeerOverrides[s.trim().toLowerCase()]?.muted,
+      !resolvePeerVoiceOverride(
+        voicePeerOverrides,
+        s,
+        useAppStore.getState().peerWatcherIds,
+      ).muted,
   ).length;
   const duckingActive =
     Boolean(roomCode) &&

@@ -392,7 +392,6 @@ test("Fix 20 & 21: usePlayerShortcuts source uses physical e.code and 100ms seek
     "KeyV",
     "KeyS",
     "KeyZ",
-    "KeyX",
     "BracketLeft",
     "BracketRight",
     "Escape",

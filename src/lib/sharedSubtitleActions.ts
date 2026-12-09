@@ -65,7 +65,8 @@ export async function applySharedRoomSubtitle(id: string): Promise<boolean> {
       trackLang: item.lang ?? null,
     });
 
-    pushNote("success", `Applied shared subtitle: ${item.fileName}`);
+    const langTag = item.lang?.trim() ? `${item.lang.trim().toUpperCase()} ` : "";
+    pushNote("success", `${langTag}subtitle applied`.trim());
     return true;
   } catch (err) {
     pushNote("error", formatUserError(err, "Failed applying shared subtitle."));

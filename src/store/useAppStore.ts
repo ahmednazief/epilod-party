@@ -125,6 +125,7 @@ export type SettingsTab =
   | "appearance"
   | "playback"
   | "party"
+  | "notifications"
   | "voice"
   | "storage"
   | "updates"
@@ -146,6 +147,7 @@ interface AppState {
   username: string;
   avatarId: AvatarId;
   peerAvatars: Record<string, AvatarId>;
+  peerWatcherIds: Record<string, string>;
   roomCode: string;
   literalRoom: boolean;
   hostOnlyRoom: boolean;
@@ -209,6 +211,7 @@ interface AppState {
   commitUsername: () => void;
   setAvatarId: (avatarId: AvatarId) => void;
   setPeerAvatar: (username: string, avatarId: string) => void;
+  setPeerWatcherId: (username: string, watcherId: string) => void;
   clearPeerAvatars: () => void;
   setRoomCode: (code: string) => void;
   setHostOnlyRoom: (hostOnly: boolean) => void;
@@ -452,6 +455,7 @@ export const useAppStore = create<AppState>((set) => ({
   username: initialUsername,
   avatarId: initialAvatarId,
   peerAvatars: {},
+  peerWatcherIds: {},
   roomCode: "",
   literalRoom: false,
   hostOnlyRoom: false,
@@ -526,8 +530,11 @@ export const useAppStore = create<AppState>((set) => ({
   commitUsername: () => {
     set((s) => {
       const clean = sanitizeUsername(s.username);
-      writeStorage("ep.username", clean);
-      return clean === s.username ? s : { username: clean };
+      if (clean !== s.username) {
+        writeStorage("ep.username", clean);
+        return { username: clean };
+      }
+      return s;
     });
   },
 
@@ -551,7 +558,22 @@ export const useAppStore = create<AppState>((set) => ({
     });
   },
 
-  clearPeerAvatars: () => set({ peerAvatars: {} }),
+  setPeerWatcherId: (username, rawWatcherId) => {
+    const cleanPeer = username.trim().toLowerCase();
+    const cleanId = rawWatcherId.trim().toLowerCase();
+    if (!cleanPeer || !cleanId) return;
+    set((s) => {
+      if (s.peerWatcherIds[cleanPeer] === cleanId) return s;
+      return {
+        peerWatcherIds: {
+          ...s.peerWatcherIds,
+          [cleanPeer]: cleanId,
+        },
+      };
+    });
+  },
+
+  clearPeerAvatars: () => set({ peerAvatars: {}, peerWatcherIds: {} }),
 
   setRoomCode: (code) =>
     set((s) => {
@@ -915,6 +937,7 @@ export const useAppStore = create<AppState>((set) => ({
         creatingRoom: Boolean(creatingRoom && !lit && cleaned),
         partySidebarOpen: s.partyDisplayMode === "sidebar",
         peerAvatars: {},
+        peerWatcherIds: {},
         settingsOpen: false,
         shortcutsOpen: false,
       };
@@ -947,6 +970,7 @@ export const useAppStore = create<AppState>((set) => ({
       hostOnlyRoom: false,
       creatingRoom: false,
       peerAvatars: {},
+      peerWatcherIds: {},
     });
   },
 
@@ -984,6 +1008,7 @@ export const useAppStore = create<AppState>((set) => ({
       hostOnlyRoom: false,
       creatingRoom: false,
       peerAvatars: {},
+      peerWatcherIds: {},
       selectedFilePath: null,
       selectedFileName: null,
       settingsOpen: false,

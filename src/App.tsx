@@ -2,9 +2,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { HomeScreen } from "./components/HomeScreen";
 import { FriendsHomeDock } from "./components/FriendsDrawer";
-import { DirectMessagePeekToast } from "./components/ui/DirectMessagePeekToast";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
-import { PartyInviteToast } from "./components/ui/PartyInviteToast";
+import { SocialToastStack } from "./components/ui/SocialToastStack";
+import { QuickSwitcherModal } from "./components/ui/QuickSwitcherModal";
 import { AppLiquidGlassDefs } from "./components/ui/AppIcons";
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -29,9 +29,16 @@ const SettingsModal = lazyWithRetry(() =>
 );
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { isDesktop } from "./lib/bridge";
-import { bootstrapUserdataStorage, scheduleUserdataSync } from "./lib/dataBackup";
+import {
+  bootstrapUserdataStorage,
+  flushUserdataSync,
+  hasPendingUserdataSyncState,
+  scheduleUserdataSync,
+} from "./lib/dataBackup";
+import { createWindowCloseFlushController } from "./lib/userdataSyncCoordinator";
 import { enqueueMpvLifecycle, mpvStop, setAllowNetworkShares } from "./lib/mpv";
 import { subscribeOpenFile } from "./lib/openFile";
+import { formatCleanMediaLabel } from "./lib/playlist";
 import { subscribeAppDeepLinks } from "./lib/roomJoinHelper";
 import {
   hasPresenceBootstrapCredentials,
@@ -43,19 +50,26 @@ import {
   onPresenceToastClicked,
   presenceConfigure,
   presenceReconnect,
+  presenceSetNotificationPrefs,
   resolvePresenceEndpoint,
 } from "./lib/presence";
 import { createNetworkWakeRecovery } from "./lib/networkRecovery";
 import { isTextEntryElement } from "./lib/shortcuts";
 import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
+import { CLOUD_ENDPOINT } from "./lib/syncStatusDisplay";
 import { useAppStore } from "./store/useAppStore";
 import { useFriendsStore } from "./store/useFriendsStore";
+import { useNotificationPrefsStore } from "./store/useNotificationPrefsStore";
+import { useNotificationStore } from "./store/useNotificationStore";
 import { usePlayerStore } from "./store/usePlayerStore";
 import { useRatingStore } from "./store/useRatingStore";
 import { useRecentRoomsStore } from "./store/useRecentRoomsStore";
 import { useRecentWatchersStore } from "./store/useRecentWatchersStore";
 import { useResumeStore } from "./store/useResumeStore";
 import { useSeriesProgressStore } from "./store/useSeriesProgressStore";
+import { useSubtitleStore } from "./store/useSubtitleStore";
+import { useVoiceStore } from "./store/useVoiceStore";
+import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
 
 const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
@@ -63,7 +77,6 @@ const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
 export function App() {
   const screen = useAppStore((s) => s.screen);
   const roomCode = useAppStore((s) => s.roomCode);
-  const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
@@ -157,6 +170,77 @@ export function App() {
   useEffect(() => {
     if (import.meta.env.DEV) {
       applyFriendsShowcaseIfRequested();
+      if (!isDesktop() && typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const devToasts = params.get("devToasts");
+        if (devToasts === "invite-dm" || devToasts === "dm-invite-req") {
+          const now = Date.now();
+          if (devToasts === "invite-dm") {
+            useRecentWatchersStore.setState({
+              incomingInvites: [
+                {
+                  inviteId: "preview-inv-1",
+                  fromWatcherId: "a".repeat(32),
+                  fromUsername: "Sara",
+                  fromAvatarId: "maya",
+                  roomName: "445566",
+                  roomNickname: "سهرة الجمعة",
+                  literalRoom: false,
+                  serverHost: CLOUD_ENDPOINT,
+                  mediaTitle: "Severance.S02E18.1080p.mkv",
+                  sentAt: now,
+                  receivedAt: now,
+                  expiresAt: now + 60_000,
+                },
+              ],
+            });
+            useFriendsStore.setState({
+              activeDmPeek: {
+                id: "preview-dm-1",
+                kind: "dm",
+                fromWatcherId: "b".repeat(32),
+                fromUsername: "Omar",
+                fromAvatarId: "omar",
+                preview: "Ready when you are! Starting in 2 mins",
+                createdAt: now,
+              },
+            });
+            useNotificationStore
+              .getState()
+              .push("success", "Tarek is ready to watch", 60_000, "preview-ready", undefined, "Tarek");
+          } else {
+            useRecentWatchersStore.setState({
+              incomingInvites: [
+                {
+                  inviteId: "preview-inv-2",
+                  fromWatcherId: "c".repeat(32),
+                  fromUsername: "Nour",
+                  fromAvatarId: "nova",
+                  roomName: "112233",
+                  roomNickname: "Friday Cinema",
+                  literalRoom: false,
+                  serverHost: CLOUD_ENDPOINT,
+                  mediaTitle: "Inception (2010)",
+                  sentAt: now,
+                  receivedAt: now,
+                  expiresAt: now + 60_000,
+                },
+              ],
+            });
+            useFriendsStore.setState({
+              activeDmPeek: {
+                id: "preview-freq-1",
+                kind: "friendRequest",
+                fromWatcherId: "d".repeat(32),
+                fromUsername: "Ziad",
+                fromAvatarId: "leo",
+                preview: "Sent a friend request",
+                createdAt: now,
+              },
+            });
+          }
+        }
+      }
     }
   }, []);
 
@@ -168,6 +252,10 @@ export function App() {
       useSeriesProgressStore.subscribe(() => scheduleUserdataSync()),
       useResumeStore.subscribe(() => scheduleUserdataSync()),
       useRecentRoomsStore.subscribe(() => scheduleUserdataSync()),
+      useSubtitleStore.subscribe(() => scheduleUserdataSync()),
+      useNotificationPrefsStore.subscribe(() => scheduleUserdataSync()),
+      useVoiceStore.subscribe(() => scheduleUserdataSync()),
+      useWatchTogetherStore.subscribe(() => scheduleUserdataSync()),
     ];
     return () => {
       for (const unsub of unsubs) unsub();
@@ -182,7 +270,26 @@ export function App() {
     }
     const stopDeepLinks = subscribeAppDeepLinks();
     const stopOpenFile = subscribeOpenFile();
+    const closeController = createWindowCloseFlushController({
+      hasPendingSync: hasPendingUserdataSyncState,
+      flushSync: flushUserdataSync,
+      closeWindow: () => getCurrentWindow().close(),
+    });
+    let unlistenClose: (() => void) | null = null;
+    let mounted = true;
+    void getCurrentWindow()
+      .onCloseRequested((event) => closeController.handleCloseRequested(event))
+      .then((unlisten) => {
+        if (mounted) {
+          unlistenClose = unlisten;
+        } else {
+          unlisten();
+        }
+      })
+      .catch(() => undefined);
     return () => {
+      mounted = false;
+      unlistenClose?.();
       stopDeepLinks();
       stopOpenFile();
     };
@@ -291,6 +398,8 @@ export function App() {
       }),
       onPresenceToastClicked((toastId) => {
         if (!active) return;
+        closeSettings();
+        closeShortcuts();
         if (toastId.startsWith("dm:")) {
           useFriendsStore.getState().openDrawer(toastId.slice(3));
         } else if (toastId.startsWith("freq:")) {
@@ -374,9 +483,9 @@ export function App() {
 
   const mediaLabel =
     screen === "room" && selectedFileName
-      ? selectedFileName.replace(/\.[^.]+$/, "").trim().slice(0, 80)
+      ? formatCleanMediaLabel(selectedFileName).trim().slice(0, 80)
       : "";
-  const presenceEndpoint = resolvePresenceEndpoint(serverEndpoint);
+  const presenceEndpoint = resolvePresenceEndpoint(CLOUD_ENDPOINT);
 
   const [debouncedProfile, setDebouncedProfile] = useState(() => ({
     username,
@@ -393,12 +502,28 @@ export function App() {
 
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
   const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF") {
         e.preventDefault();
         toggleFriendsDrawer();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyK") {
+        e.preventDefault();
+        setQuickSwitcherOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        const st = useFriendsStore.getState();
+        if (st.friends.length === 0 || !st.drawerOpen) return;
+        e.preventDefault();
+        const curIdx = st.friends.findIndex((f) => f.watcherId === st.activeChatPeerId);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + st.friends.length) % st.friends.length;
+        st.openChat(st.friends[nextIdx].watcherId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -409,8 +534,12 @@ export function App() {
     if (!isDesktop() || !presenceListenersReady) return;
     let active = true;
     void initWatcherIdentity()
-      .then((identity) => {
+      .then(async (identity) => {
         if (!active || !hasPresenceBootstrapCredentials(identity)) return;
+        await presenceSetNotificationPrefs(useNotificationPrefsStore.getState().prefs).catch(
+          () => undefined,
+        );
+        if (!active) return;
         return presenceConfigure({
           endpoint: presenceEndpoint,
           watcherId: identity.watcherId,
@@ -453,8 +582,8 @@ export function App() {
         <Suspense fallback={<div className="h-full w-full bg-canvas" />}>
           <WatchRoom />
         </Suspense>
-        <PartyInviteToast />
-        <DirectMessagePeekToast />
+        <SocialToastStack />
+        <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
       </div>
     );
   }
@@ -472,8 +601,8 @@ export function App() {
         <NotificationStrip belowTitleBar />
       </div>
       <FriendsHomeDock />
-      <PartyInviteToast />
-      <DirectMessagePeekToast />
+      <SocialToastStack />
+      <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal open={settingsOpen} onClose={closeSettings} />

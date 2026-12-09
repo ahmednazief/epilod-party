@@ -136,14 +136,16 @@ test("useNotificationStore deduplicates tagged notices and clears them by tag or
 
   store.push("warn", "Bob is not ready.", 0, syncReady.peerNotReadyTag("Bob"));
   store.push("info", "Subtitles loaded", 0);
-  assert.equal(useNotificationStore.getState().items.length, 3);
+  // Strip caps at 2 visible banners
+  assert.equal(useNotificationStore.getState().items.length, 2);
 
   store.dismissByTag(syncReady.peerNotReadyTag("Bob"));
   assert.deepEqual(
     useNotificationStore.getState().items.map((i) => i.message),
-    ["Cannot play — Bob is not ready.", "Subtitles loaded"],
+    ["Subtitles loaded"],
   );
 
+  store.push("warn", "Bob is not ready.", 0, syncReady.peerNotReadyTag("Bob"));
   store.dismissByTagPrefix(syncReady.NOT_READY_TAG_PREFIX);
   assert.deepEqual(
     useNotificationStore.getState().items.map((i) => i.message),
@@ -171,11 +173,10 @@ test("togglePlayback blocks play with peer name when someone is Not Ready, allow
     makePeer("Bob", false),
   ]);
 
-  // Alice tries to play while Bob is Not Ready -> blocked, stays paused, shows Bob's name
+  // Alice tries to play while Bob is Not Ready -> blocked, stays paused, shows NotificationStrip banner
   playerActions.togglePlayback({ showFeedback: true });
   assert.equal(usePlayerStore.getState().paused, true);
   assert.equal(useSyncStore.getState().localReady, false);
-  assert.equal(usePlayerStore.getState().feedback?.text, "Bob is not ready");
   assert.deepEqual(
     useNotificationStore.getState().items.map((i) => ({ message: i.message, tag: i.tag })),
     [{ message: "Cannot play — Bob is not ready.", tag: syncReady.PLAY_BLOCKED_TAG }],
@@ -306,7 +307,6 @@ test("handlePeerDisconnected and SyncDisconnectTracker pause playback automatica
     await Promise.resolve();
     assert.equal(pausedOnPeerLeft, true);
     assert.equal(usePlayerStore.getState().paused, true);
-    assert.equal(usePlayerStore.getState().feedback?.text, "Paused · Bob disconnected");
     assert.equal(
       useNotificationStore
         .getState()
