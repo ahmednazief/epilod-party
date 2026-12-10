@@ -114,6 +114,7 @@ export interface WindowCloseFlushControllerOptions {
   hasPendingSync: () => boolean;
   flushSync: () => Promise<boolean>;
   closeWindow: () => Promise<void>;
+  flushTimeoutMs?: number;
   onIncompleteFlush?: () => void;
 }
 
@@ -124,14 +125,15 @@ export interface WindowCloseFlushController {
 
 /**
  * Coordinates Tauri window close requests with single-flight userdata flushing.
- * Every close request is prevented while persistence is pending or in flight,
- * and final window closure is authorized only after all writes succeed.
+ * Attempts a bounded flush while pending persistence exists, then authorizes and
+ * triggers final window closure so failed or slow writes never trap the user.
  */
 export function createWindowCloseFlushController(
   options: WindowCloseFlushControllerOptions,
 ): WindowCloseFlushController {
   let authorizedFinalClose = false;
   let activeCloseFlush: Promise<void> | null = null;
+  const flushTimeoutMs = options.flushTimeoutMs ?? 1500;
 
   const handleCloseRequested = async (event: {
     preventDefault: () => void;
@@ -147,18 +149,26 @@ export function createWindowCloseFlushController(
 
     if (activeCloseFlush === null) {
       activeCloseFlush = (async () => {
+        let timerId: ReturnType<typeof setTimeout> | null = null;
         try {
-          const ok = await options.flushSync();
-          if (ok && !options.hasPendingSync()) {
-            authorizedFinalClose = true;
-            await options.closeWindow().catch(() => undefined);
-          } else {
+          const ok = await Promise.race([
+            options.flushSync().catch(() => false),
+            new Promise<boolean>((resolve) => {
+              timerId = setTimeout(() => resolve(false), flushTimeoutMs);
+            }),
+          ]);
+          if (!ok || options.hasPendingSync()) {
             options.onIncompleteFlush?.();
           }
         } catch {
           options.onIncompleteFlush?.();
         } finally {
+          if (timerId !== null) {
+            clearTimeout(timerId);
+          }
+          authorizedFinalClose = true;
           activeCloseFlush = null;
+          await options.closeWindow().catch(() => undefined);
         }
       })();
     }

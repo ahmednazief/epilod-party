@@ -21,3 +21,21 @@ export async function safeInvoke<T>(command: string, args?: Record<string, unkno
   }
   return invoke<T>(command, args);
 }
+
+/**
+ * Reads plain text from the OS clipboard via Tauri's native Win32 command on desktop
+ * so WebView2 never displays a browser-style "http://tauri.localhost wants to..." prompt.
+ */
+export async function readClipboardText(): Promise<string> {
+  if (isDesktop()) {
+    try {
+      return await invoke<string>("read_clipboard_text");
+    } catch {
+      return "";
+    }
+  }
+  if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+    return navigator.clipboard.readText().catch(() => "");
+  }
+  return "";
+}

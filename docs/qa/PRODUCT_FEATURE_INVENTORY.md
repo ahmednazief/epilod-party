@@ -132,6 +132,22 @@ flowchart TD
 
 ### Confirmed Defects (Backed by Code / Test Evidence)
 
+0. **[P0 / Data Integrity — FIXED & VERIFIED] Friend Tag (`Name#1234`) & `watcherId` Rotation Across App Updates & Startups**
+   - **Root Cause:**
+     1. [presence.ts](file:///d:/My%20Projects/Applications/Epilod-Party/src/lib/presence.ts#L393-L570): `persistPublicIdentityToStorage` stored `{ watcherId, inviteCap, friendTag (32 hex), pubkeyHex }` without `secret`/`encryptedSecret`. `getOrCreateWatcherIdentity()` ignored `pubkeyHex` and only checked `HEX6_RE` (`6` hex) instead of `FRIEND_TAG_RE` (`6` or `32` hex), so any synchronous call before `initWatcherIdentity()` regenerated a brand-new `watcherId` + `secret` + `friendTag`, cached it in `cachedIdentity`, and caused `initWatcherIdentity()` to skip `identity_get_or_create` and connect with a new identity. Additionally, `initWatcherIdentity()` fell back to wiping `localStorage` and generating a replacement identity when `identity_get_or_create` failed on desktop.
+     2. [presence.rs](file:///d:/My%20Projects/Applications/Epilod-Party/src-tauri/src/presence.rs#L94-L278): `read_vault_identity_from_path` collapsed all read/DPAPI/JSON/validation errors into `None`, causing `load_or_create_dpapi_identity_at_path` to silently overwrite an existing `identity.v2.dpapi` with a newly generated identity on transient file locks or decryption errors.
+     3. [presence.js](file:///d:/My%20Projects/Applications/Epilod-Party/server/epilod-sync/src/presence.js#L632-L670): `ensureUserHandle` caught transient `shard.claimHandle` RPC errors on `oldTag` and fell through to random 4-digit tags even when `forceRotate === false`.
+   - **Fix & Files Changed:**
+     - [src/lib/presence.ts](file:///d:/My%20Projects/Applications/Epilod-Party/src/lib/presence.ts#L393-L565): `getOrCreateWatcherIdentity()` now recognizes `pubkeyHex` and `FRIEND_TAG_RE` (`6` or `32` hex) without regenerating, and on desktop never caches/persists an unvaulted random identity; `initWatcherIdentity()` always resolves via `identity_get_or_create` on desktop unless `cachedIdentity.pubkeyHex` is present, and fails safely on vault errors without wiping `localStorage`.
+     - [src-tauri/src/presence.rs](file:///d:/My%20Projects/Applications/Epilod-Party/src-tauri/src/presence.rs#L94-L255): Added `read_vault_identity_from_path_checked` (`Result<Option<VaultWatcherIdentity>, String>`) with brief sharing-violation retry (`3 x 25ms`), returning `Ok(None)` only on `ErrorKind::NotFound` and `Err(...)` if an existing vault cannot be read/decrypted/parsed.
+     - [server/epilod-sync/src/presence.js](file:///d:/My%20Projects/Applications/Epilod-Party/server/epilod-sync/src/presence.js#L659-L666): `ensureUserHandle` preserves `oldTag` on transient `shard.claimHandle` RPC errors when `!forceRotate`.
+   - **Verification:**
+     - `cargo test -p epilod-party --lib presence::tests`: `8/8` passed (including `dpapi_vault_upgrade_and_corrupt_read_never_overwrites_identity`).
+     - `node --test tests/friendsAndDm.test.ts`: `8/8` passed (including `Identity & Friend Tag stay immutable across restarts, synchronous startup race, and vault read errors`).
+     - `npm test` (`server/epilod-sync`): `57/57` passed (including `PresenceDO preserves Friend Tag across reconnects, profile renames, and transient shard errors`).
+     - `npx tsc --noEmit` & `npx vite build`: passed.
+     - **Scope note:** Verified at source, unit, and Durable Object integration levels; live installed Windows EXE-to-EXE upgrade was not executed here (per no-build/no-publish scope).
+
 1. **[P1 / Security] Arbitrary Local File Read/Write in Backup IPC Commands**
    - **Location:** `src-tauri/src/storage.rs:392-418` (`export_backup_file`, `import_backup_file`), `src-tauri/src/lib.rs:2647, 2689`.
    - **Evidence:** Both functions only verify `!path.trim().is_empty()` and payload size (`<= 10 MB`). Unlike `mpv_load` and `save_chat_image_file`, they do **not** call `validate_local_path_syntax_with_options` or enforce a `.epilodbackup` extension, allowing a compromised WebView to read or overwrite arbitrary user-writable files up to 10 MB.

@@ -91,18 +91,61 @@ impl From<&VaultWatcherIdentity> for PublicIdentityDto {
     }
 }
 
-fn read_vault_identity_from_path(path: &std::path::Path) -> Option<VaultWatcherIdentity> {
+fn read_vault_identity_from_path_checked(
+    path: &std::path::Path,
+) -> Result<Option<VaultWatcherIdentity>, String> {
     let tmp_path = path.with_extension("dpapi.tmp");
     if tmp_path.exists() {
         let _ = std::fs::remove_file(&tmp_path);
     }
-    let encoded = std::fs::read_to_string(path).ok()?;
-    let plain = crate::media_library::dpapi_unprotect_secret(encoded.trim()).ok()?;
-    let parsed: VaultWatcherIdentity = serde_json::from_str(&plain).ok()?;
-    if validate_vault_identity(&parsed).is_err() {
-        return None;
+
+    let mut last_io_err: Option<std::io::Error> = None;
+    let mut encoded_opt: Option<String> = None;
+    for attempt in 0..3 {
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                encoded_opt = Some(content);
+                last_io_err = None;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(e) => {
+                last_io_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
     }
-    Some(parsed)
+
+    if let Some(e) = last_io_err {
+        return Err(format!(
+            "Unable to read existing Epilod identity vault ({}): {e}",
+            path.display()
+        ));
+    }
+
+    let encoded = encoded_opt.unwrap_or_default();
+    let plain = crate::media_library::dpapi_unprotect_secret(encoded.trim()).map_err(|e| {
+        format!(
+            "Failed to decrypt existing Epilod identity vault ({}): {e}",
+            path.display()
+        )
+    })?;
+    let parsed: VaultWatcherIdentity = serde_json::from_str(&plain).map_err(|e| {
+        format!(
+            "Existing Epilod identity vault is corrupted ({}): {e}",
+            path.display()
+        )
+    })?;
+    validate_vault_identity(&parsed)?;
+    Ok(Some(parsed))
+}
+
+fn read_vault_identity_from_path(path: &std::path::Path) -> Option<VaultWatcherIdentity> {
+    read_vault_identity_from_path_checked(path).ok().flatten()
 }
 
 fn read_vault_identity() -> Option<VaultWatcherIdentity> {
@@ -208,7 +251,7 @@ fn load_or_create_dpapi_identity_at_path(
     legacy_invite_cap: Option<String>,
     legacy_friend_tag: Option<String>,
 ) -> Result<PublicIdentityDto, String> {
-    if let Some(existing) = read_vault_identity_from_path(path) {
+    if let Some(existing) = read_vault_identity_from_path_checked(path)? {
         return Ok(PublicIdentityDto::from(&existing));
     }
 
@@ -1973,5 +2016,53 @@ mod tests {
             &handle.notif_prefs_synced,
             NativeToastCategory::PartyInvite
         ));
+    }
+
+    #[test]
+    fn dpapi_vault_upgrade_and_corrupt_read_never_overwrites_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "epilod_identity_upgrade_test_{}_{}",
+            std::process::id(),
+            random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let vault_path = dir.join("identity.v2.dpapi");
+
+        // 1. Fresh install creates persistent vault identity
+        let first = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+            .expect("initial vault create");
+        let original_bytes = std::fs::read(&vault_path).expect("read original vault bytes");
+
+        // 2. Repeated startups / simulated installer upgrade relaunches preserve exact identity & tag
+        for _ in 0..3 {
+            let next = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+                .expect("reload existing vault");
+            assert_eq!(next.watcher_id, first.watcher_id);
+            assert_eq!(next.pubkey_hex, first.pubkey_hex);
+            assert_eq!(next.invite_cap, first.invite_cap);
+            assert_eq!(next.friend_tag, first.friend_tag);
+        }
+
+        // 3. Corrupted / unreadable existing vault MUST fail safely and NEVER overwrite with a new identity
+        std::fs::write(&vault_path, b"corrupted-or-unreadable-vault").expect("write corrupt bytes");
+        let err = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+            .expect_err("corrupt existing vault must not silently regenerate");
+        assert!(
+            err.contains("decrypt") || err.contains("corrupt") || err.contains("read"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&vault_path).expect("vault file must remain untouched"),
+            b"corrupted-or-unreadable-vault"
+        );
+
+        // 4. Restoring original vault file recovers the exact original identity
+        std::fs::write(&vault_path, &original_bytes).expect("restore original vault bytes");
+        let restored = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+            .expect("restore original identity");
+        assert_eq!(restored.watcher_id, first.watcher_id);
+        assert_eq!(restored.friend_tag, first.friend_tag);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

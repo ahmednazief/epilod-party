@@ -1,5 +1,6 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
+import { readClipboardText } from "../lib/bridge";
 import {
   AppArrowIcon,
   AppChevronIcon,
@@ -2193,7 +2194,7 @@ export function HomeScreen() {
     if (!release) return;
     let transferred = false;
     try {
-      const clip = await navigator.clipboard.readText();
+      const clip = await readClipboardText();
       if (!clip) return;
       const invite = parseInviteLink(clip);
       if (invite) {
@@ -3348,7 +3349,7 @@ export function HomeScreen() {
       {/* Main Centered Lobby */}
       <main className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4">
         {lobbyView === "entry" ? (
-          <div key="entry" className="pt-[clamp(10px,5.5vh,84px)] pb-3 w-full max-w-[392px] anim-fade-slide-up flex flex-col items-center gap-5">
+          <div key="entry" className="my-auto py-3 w-full max-w-[392px] anim-fade-slide-up flex flex-col items-center gap-5">
             <div className="flex flex-col items-center text-center gap-2.5">
               <LogoMark size={46} />
               <div className="space-y-1">

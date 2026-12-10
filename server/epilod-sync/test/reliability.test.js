@@ -937,4 +937,50 @@ describe("Batch 6 Watch Squads", () => {
     expect(squadData.messages.length).toBe(40);
     expect(squadData.messages[0].id).toBe("sqm-3");
   });
+
+  it("PresenceDO preserves Friend Tag across reconnects, profile renames, and transient shard errors", async () => {
+    const selfId = `w_${"a7".repeat(12)}`;
+    const ed = await generateEd25519Identity();
+    const friendTag = "c9".repeat(16);
+
+    const c1 = await authPresenceClient(selfId, ed, "dev_tag1", "Ahmed", { friendTag });
+    const initialHandle = c1.ready.myHandle;
+    expect(initialHandle).toMatch(/^Ahmed#\d{4}$/);
+    const originalTag = initialHandle.split("#")[1];
+    c1.client.close();
+
+    // Reconnect preserves exact same Friend Tag
+    const c2 = await authPresenceClient(selfId, ed, "dev_tag1", "Ahmed", { friendTag });
+    expect(c2.ready.myHandle).toBe(initialHandle);
+
+    // Profile rename preserves #NNNN tag
+    c2.client.send({ type: "state", username: "Mkawy", avatarId: "leo" });
+    const stub = env.PRESENCE.getByName(selfId);
+    let renamedOk = false;
+    for (let i = 0; i < 30 && !renamedOk; i++) {
+      await runInDurableObject(stub, (instance) => {
+        const meta = instance.readMeta();
+        if (meta?.handleName === "Mkawy" && meta?.handleTag === originalTag) {
+          renamedOk = true;
+        }
+      });
+      if (!renamedOk) await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(renamedOk).toBe(true);
+
+    // Transient RPC failure in ensureUserHandle preserves existing tag instead of rotating
+    await runInDurableObject(stub, async (instance) => {
+      const origGetByName = instance.env.PRESENCE.getByName;
+      instance.env.PRESENCE.getByName = () => {
+        throw new Error("Simulated transient shard error");
+      };
+      try {
+        const res = await instance.ensureUserHandle(selfId, "Mkawy", "ff".repeat(16), false);
+        expect(res).toBe(`Mkawy#${originalTag}`);
+      } finally {
+        instance.env.PRESENCE.getByName = origGetByName;
+      }
+    });
+    c2.client.close();
+  });
 });

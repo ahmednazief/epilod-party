@@ -3273,6 +3273,55 @@ mod windows_app {
         }
     }
 
+    #[tauri::command]
+    fn read_clipboard_text() -> Result<String, String> {
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        };
+        use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+        const CF_UNICODETEXT: u32 = 13;
+        const MAX_CLIPBOARD_BYTES: usize = 16 * 1024;
+
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                return Ok(String::new());
+            }
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Ok(String::new());
+            }
+
+            struct ClipboardGuard;
+            impl Drop for ClipboardGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        CloseClipboard();
+                    }
+                }
+            }
+            let _guard = ClipboardGuard;
+
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                return Ok(String::new());
+            }
+            let byte_len = GlobalSize(handle);
+            if byte_len < 2 {
+                return Ok(String::new());
+            }
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                return Ok(String::new());
+            }
+            let max_u16 = (byte_len.min(MAX_CLIPBOARD_BYTES)) / 2;
+            let slice = std::slice::from_raw_parts(ptr, max_u16);
+            let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            let text = String::from_utf16_lossy(&slice[..nul_pos]);
+            GlobalUnlock(handle);
+            Ok(text)
+        }
+    }
+
     pub fn run() {
         let initial_deep_link = extract_startup_deep_link();
         if let Some(ref invite) = initial_deep_link {
@@ -3697,6 +3746,7 @@ mod windows_app {
                 voice_get_report,
                 voice_start_diagnostic_capture,
                 voice_stop_diagnostic_capture,
+                read_clipboard_text,
             ])
             .run(tauri::generate_context!())
             .expect("error while running Epilod Party");

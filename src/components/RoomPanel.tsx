@@ -17,6 +17,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePartyFileMismatch } from "../hooks/usePartyFileMismatch";
+import { readClipboardText } from "../lib/bridge";
 import { formatUserError } from "../lib/errors";
 import { formatInviteLink, formatRoomCodeClipboardText } from "../lib/inviteLinks";
 import type { LocalMatchCandidate } from "../lib/localLibrary";
@@ -788,7 +789,7 @@ export const RoomPanel = memo(function RoomPanel({
     if (!release) return;
     let transferred = false;
     try {
-      const clip = await navigator.clipboard.readText();
+      const clip = await readClipboardText();
       if (!clip) return;
       if (literalRoom) {
         setJoinCode(sanitizeRoomCodeInput(clip, true));

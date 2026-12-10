@@ -21,6 +21,7 @@ import {
   type DirectMessageEntry,
 } from "../lib/dmHistory";
 import { decodeFriendCode, normalizeFriendHandle } from "../lib/presence";
+import { readClipboardText } from "../lib/bridge";
 import { playSoundCue } from "../lib/soundEffects";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
@@ -2620,8 +2621,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 setClipboardSuggestion(null);
                 if (next) {
                   requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
-                  void navigator.clipboard
-                    ?.readText()
+                  void readClipboardText()
                     .then((clip) => {
                       const trimmedClip = (clip || "").trim();
                       if (!trimmedClip) return;

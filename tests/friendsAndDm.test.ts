@@ -743,3 +743,84 @@ test("Batch 6: rename hint, DND/customStatus, and E2EE AES-GCM + Safety Number",
   const decrypted = await mod.decryptDmText(key, encrypted);
   assert.equal(decrypted, "Secret movie link");
 });
+
+test("Identity & Friend Tag stay immutable across restarts, synchronous startup race, and vault read errors", async () => {
+  const storage = installLocalStorageMock();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const vaultedId = {
+    watcherId: "w_abcdef0123456789abcdef01",
+    pubkeyHex: "12".repeat(32),
+    inviteCap: "34".repeat(16),
+    friendTag: "56".repeat(16),
+    hasLegacySecret: false,
+  };
+
+  try {
+    // 1. Existing post-update localStorage (pubkeyHex + 32-hex friendTag, no secret)
+    storage.setItem(
+      "ep.watcherIdentity.v1",
+      JSON.stringify({
+        watcherId: vaultedId.watcherId,
+        inviteCap: vaultedId.inviteCap,
+        friendTag: vaultedId.friendTag,
+        pubkeyHex: vaultedId.pubkeyHex,
+      }),
+    );
+
+    let vaultCalls = 0;
+    (globalThis as Record<string, unknown>).window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string) => {
+          if (cmd === "identity_get_or_create") {
+            vaultCalls += 1;
+            return vaultedId;
+          }
+          return null;
+        },
+      },
+    };
+
+    const mod1 = await loadBundle();
+    // Synchronous call before initWatcherIdentity() MUST preserve vaulted watcherId & 32-hex friendTag
+    const syncId = mod1.getOrCreateWatcherIdentity();
+    assert.equal(syncId.watcherId, vaultedId.watcherId);
+    assert.equal(syncId.friendTag, vaultedId.friendTag);
+    assert.equal(syncId.pubkeyHex, vaultedId.pubkeyHex);
+
+    const asyncId = await mod1.initWatcherIdentity();
+    assert.equal(asyncId.watcherId, vaultedId.watcherId);
+    assert.equal(asyncId.friendTag, vaultedId.friendTag);
+    assert.equal(vaultCalls, 0);
+
+    // 2. Empty localStorage on desktop: synchronous getOrCreateWatcherIdentity() MUST NOT poison localStorage
+    storage.clear();
+    const mod2 = await loadBundle();
+    const preInit = mod2.getOrCreateWatcherIdentity();
+    assert.equal(preInit.watcherId, "");
+    assert.equal(storage.getItem("ep.watcherIdentity.v1"), null);
+
+    const initialized = await mod2.initWatcherIdentity();
+    assert.equal(vaultCalls, 1);
+    assert.equal(initialized.watcherId, vaultedId.watcherId);
+    assert.equal(initialized.friendTag, vaultedId.friendTag);
+
+    // 3. Vault read failure MUST fail safely without wiping localStorage or generating a replacement tag
+    const savedBeforeError = storage.getItem("ep.watcherIdentity.v1");
+    (
+      (globalThis as Record<string, unknown>).window as {
+        __TAURI_INTERNALS__: { invoke: () => Promise<never> };
+      }
+    ).__TAURI_INTERNALS__.invoke = async () => {
+      throw new Error("Unable to read existing Epilod identity vault");
+    };
+    const mod3 = await loadBundle();
+    await assert.rejects(() => mod3.initWatcherIdentity(), /Unable to read existing Epilod identity vault/);
+    assert.equal(storage.getItem("ep.watcherIdentity.v1"), savedBeforeError);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});

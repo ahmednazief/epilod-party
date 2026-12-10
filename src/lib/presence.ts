@@ -391,7 +391,9 @@ function persistIdentityToStorage(
 }
 
 export function getOrCreateWatcherIdentity(): WatcherIdentity {
-  if (cachedIdentity && cachedIdentity.secret) return cachedIdentity;
+  if (cachedIdentity && (cachedIdentity.secret || cachedIdentity.pubkeyHex)) {
+    return cachedIdentity;
+  }
 
   let existingEncryptedSecret = "";
   if (typeof localStorage !== "undefined") {
@@ -403,13 +405,25 @@ export function getOrCreateWatcherIdentity(): WatcherIdentity {
         const secret = parsed?.secret?.trim().toLowerCase() ?? "";
         const enc = typeof parsed?.encryptedSecret === "string" ? parsed.encryptedSecret.trim() : "";
         const inviteCap = parsed?.inviteCap?.trim().toLowerCase() ?? "";
+        const pubkeyHex = typeof parsed?.pubkeyHex === "string" ? parsed.pubkeyHex.trim().toLowerCase() : "";
         let friendTag = parsed?.friendTag?.trim().toLowerCase() ?? "";
-        const tagWasMissing = !HEX6_RE.test(friendTag);
-        if (tagWasMissing) {
+        const tagWasMissing = !FRIEND_TAG_RE.test(friendTag);
+        if (tagWasMissing && !HEX64_RE.test(pubkeyHex)) {
           friendTag = randomHexBytes(3);
         }
 
         if (WATCHER_ID_RE.test(watcherId) && HEX32_RE.test(inviteCap)) {
+          if (HEX64_RE.test(pubkeyHex)) {
+            const loaded: WatcherIdentity = {
+              watcherId,
+              secret: "",
+              inviteCap,
+              friendTag,
+              pubkeyHex,
+            };
+            cachedIdentity = loaded;
+            return loaded;
+          }
           if (HEX64_RE.test(secret)) {
             const loaded: WatcherIdentity = { watcherId, secret, inviteCap, friendTag };
             cachedIdentity = loaded;
@@ -426,11 +440,11 @@ export function getOrCreateWatcherIdentity(): WatcherIdentity {
         }
       }
     } catch {
-      // Fall through to regenerate
+      // Fall through only when non-desktop or no stored identity exists
     }
   }
 
-  if (existingEncryptedSecret) {
+  if (existingEncryptedSecret || isDesktop()) {
     return cachedIdentity ?? {
       watcherId: "",
       secret: "",
@@ -480,7 +494,10 @@ export function hasPresenceBootstrapCredentials(
 }
 
 export async function initWatcherIdentity(): Promise<WatcherIdentity> {
-  if (cachedIdentity && (HEX64_RE.test(cachedIdentity.secret) || Boolean(cachedIdentity.pubkeyHex))) {
+  if (
+    cachedIdentity &&
+    (Boolean(cachedIdentity.pubkeyHex) || (!isDesktop() && HEX64_RE.test(cachedIdentity.secret)))
+  ) {
     return cachedIdentity;
   }
   if (pendingInitPromise) return pendingInitPromise;
@@ -536,18 +553,22 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
             persistPublicIdentityToStorage(vaultBacked);
             return vaultBacked;
           }
-        } catch {
-          // Do not wipe legacy localStorage identity if desktop vault IPC fails transiently.
-          if (legId && WATCHER_ID_RE.test(legId)) {
+          throw new Error("Desktop identity vault returned an invalid identity payload.");
+        } catch (err) {
+          // Never wipe localStorage or silently generate a replacement identity on desktop vault failure.
+          if (legId && WATCHER_ID_RE.test(legId) && legSecret && HEX64_RE.test(legSecret)) {
             const fallbackId: WatcherIdentity = {
               watcherId: legId,
-              secret: legSecret || "",
+              secret: legSecret,
               inviteCap: legCap || "",
               friendTag: legTag || "",
             };
             cachedIdentity = fallbackId;
             return fallbackId;
           }
+          throw err instanceof Error
+            ? err
+            : new Error("Failed to load Epilod identity vault.");
         }
       }
 

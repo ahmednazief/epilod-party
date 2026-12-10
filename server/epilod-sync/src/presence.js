@@ -659,7 +659,11 @@ export class PresenceDO extends DurableObject {
           return `${baseName}#${tag}`;
         }
       } catch {
-        // Try next candidate
+        // Transient RPC/timeout claiming the user's existing tag must NEVER silently rotate it.
+        if (!forceRotate && oldTag && tag === oldTag) {
+          return `${baseName}#${oldTag}`;
+        }
+        // Try next candidate only on confirmed collision or initial/forced generation
       }
     }
 

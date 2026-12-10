@@ -377,7 +377,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           </div>
         )}
 
-        <div className="flex items-center gap-1 pl-1">
+        <div className="flex items-center gap-1 pl-1" data-tauri-drag-region="false">
           {screen === "room" && (
             <GlassHoverTip
               label={miniMode ? "Exit Mini Mode" : "Mini Mode"}
@@ -418,38 +418,32 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             </button>
           </GlassHoverTip>
 
-          <GlassHoverTip label="Minimize" placement="bottom">
-            <button
-              type="button"
-              aria-label="Minimize window"
-              onClick={() => void handleMinimize()}
-              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
-            >
-              <AppMinimizeIcon size={14} />
-            </button>
-          </GlassHoverTip>
+          <button
+            type="button"
+            aria-label="Minimize window"
+            onClick={() => void handleMinimize()}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+          >
+            <AppMinimizeIcon size={14} />
+          </button>
 
-          <GlassHoverTip label={isMaximized ? "Restore" : "Maximize"} placement="bottom">
-            <button
-              type="button"
-              aria-label={isMaximized ? "Restore window" : "Maximize window"}
-              onClick={() => void handleToggleMaximize()}
-              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
-            >
-              <AppMaximizeIcon restored={isMaximized} size={13} />
-            </button>
-          </GlassHoverTip>
+          <button
+            type="button"
+            aria-label={isMaximized ? "Restore window" : "Maximize window"}
+            onClick={() => void handleToggleMaximize()}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+          >
+            <AppMaximizeIcon restored={isMaximized} size={13} />
+          </button>
 
-          <GlassHoverTip label="Close" placement="bottom" accent="bad">
-            <button
-              type="button"
-              aria-label="Close window"
-              onClick={() => void handleClose()}
-              className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
-            >
-              <AppCloseIcon size={14} />
-            </button>
-          </GlassHoverTip>
+          <button
+            type="button"
+            aria-label="Close window"
+            onClick={() => void handleClose()}
+            className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
+          >
+            <AppCloseIcon size={14} />
+          </button>
         </div>
       </div>
     </header>
