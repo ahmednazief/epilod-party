@@ -16,6 +16,7 @@ import {
 } from "./AppIcons";
 import { PlayerSendIcon } from "./PlayerIcons";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
+import { VerifiedBadge } from "./VerifiedBadge";
 
 const PEEK_TTL_MS = 6000;
 const PARTY_INVITE_PEEK_TTL_MS = 18000;
@@ -238,8 +239,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
           className="flex-1 min-w-0 text-left cursor-pointer"
         >
           <div className="flex items-center gap-1.5 min-w-0">
-            <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
-              {peek.fromUsername}
+            <span className="inline-flex items-center gap-[3px] min-w-0">
+              <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
+                {peek.fromUsername}
+              </span>
+              <VerifiedBadge watcherId={peek.fromWatcherId} username={peek.fromUsername} size="xs" />
             </span>
             {peek.kind === "partyInvite" && (
               <span className="text-[12.5px] font-normal text-white/52 shrink-0">

@@ -6038,7 +6038,7 @@ export function WatchRoom() {
             showWindowBar ? "top-14" : "top-4"
           }`}
         >
-        <NotificationStrip inline />
+        {!settingsOpen && !shortcutsOpen && <NotificationStrip inline />}
         {feedback && (
           <span
             key={feedback.id}
@@ -6464,6 +6464,7 @@ export function WatchRoom() {
         onClose={() => setContextMenu(null)}
       />
 
+      {(settingsOpen || shortcutsOpen) && <NotificationStrip belowTitleBar />}
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal

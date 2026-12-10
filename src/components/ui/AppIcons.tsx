@@ -2933,20 +2933,60 @@ export function AppSquadGroupIcon({ size = 14, className = "" }: AppIconProps) {
 }
 
 /**
- * Custom Sticker Spark glyph.
+ * Custom Peel-Corner Sticker glyph for Movie Stickers.
  */
 export function AppStickerSparkIcon({ size = 14, className = "" }: AppIconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <path
-        d="M12 3.5L13.9 9.1L19.5 11L13.9 12.9L12 18.5L10.1 12.9L4.5 11L10.1 9.1L12 3.5Z"
+        d="M6.8 4.2H17.2C18.64 4.2 19.8 5.36 19.8 6.8V13.8L13.8 19.8H6.8C5.36 19.8 4.2 18.64 4.2 17.2V6.8C4.2 5.36 5.36 4.2 6.8 4.2Z"
         fill="currentColor"
-        fillOpacity="0.18"
+        fillOpacity="0.14"
         stroke="currentColor"
         strokeWidth="1.7"
         strokeLinejoin="round"
       />
-      <circle cx="18.2" cy="17.8" r="1.4" fill="currentColor" />
+      <path
+        d="M13.8 19.8V15.5C13.8 14.56 14.56 13.8 15.5 13.8H19.8L13.8 19.8Z"
+        fill="currentColor"
+        fillOpacity="0.30"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+      <circle cx="9.3" cy="10.1" r="1" fill="currentColor" />
+      <circle cx="14.1" cy="10.1" r="1" fill="currentColor" />
+      <path
+        d="M9.4 13.1C10.3 14.1 11.9 14.1 12.8 13.1"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom Watch Together icon (clean watch-time ring with centered play glyph).
+ */
+export function AppWatchTogetherIcon({ size = 15, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M19.4 12A7.4 7.4 0 1 1 16.1 5.85"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+      <circle cx="18.2" cy="7.6" r="1.2" fill="currentColor" />
+      <path
+        d="M10.3 9.25C10.3 8.85 10.74 8.6 11.09 8.81L15.1 11.2C15.44 11.4 15.44 11.9 15.1 12.1L11.09 14.49C10.74 14.7 10.3 14.45 10.3 14.05V9.25Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

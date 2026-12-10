@@ -128,7 +128,13 @@ export async function runOAuthAccountAction(params: {
 
   const base = resolveOAuthHttpBase(params.serverEndpoint);
   const cfgRes = await fetch(`${base}/oauth/config`).catch(() => null);
-  const cfg = (await cfgRes?.json().catch(() => null)) as {
+  if (!cfgRes) {
+    return {
+      ok: false,
+      error: "Could not reach the sync server. Check your connection and try again.",
+    };
+  }
+  const cfg = (await cfgRes.json().catch(() => null)) as {
     ok?: boolean;
     googleEnabled?: boolean;
     discordEnabled?: boolean;
@@ -136,9 +142,16 @@ export async function runOAuthAccountAction(params: {
     discordClientId?: string;
   } | null;
 
+  if (!cfgRes.ok || !cfg?.ok) {
+    return {
+      ok: false,
+      error: `Sync server could not start sign-in (HTTP ${cfgRes.status}).`,
+    };
+  }
+
   const clientId =
-    params.provider === "google" ? cfg?.googleClientId?.trim() : cfg?.discordClientId?.trim();
-  if (!cfg?.ok || !clientId) {
+    params.provider === "google" ? cfg.googleClientId?.trim() : cfg.discordClientId?.trim();
+  if (!clientId) {
     return {
       ok: false,
       error: `${

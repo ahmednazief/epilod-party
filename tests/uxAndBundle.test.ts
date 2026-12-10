@@ -182,13 +182,18 @@ test("Animation and compositor performance invariants hold in UI primitives and 
   assert.equal(settingsSrc.includes("break-all"), false);
 });
 
-test("Built dist bundle emits strictly 3 WOFF2 fonts and includes reliability symbols", () => {
+test("Built dist bundle emits strictly 4 WOFF2 fonts and includes reliability symbols", () => {
   const assetsDir = path.join(REPO_ROOT, "dist/assets");
   assert.equal(fs.existsSync(assetsDir), true, "dist/assets must exist after npm run build");
 
   const assetFiles = fs.readdirSync(assetsDir);
   const woff2Files = assetFiles.filter((f) => f.endsWith(".woff2"));
-  assert.equal(woff2Files.length, 3, `Expected 3 .woff2 files, got: ${woff2Files.join(", ")}`);
+  assert.equal(woff2Files.length, 4, `Expected 4 .woff2 files, got: ${woff2Files.join(", ")}`);
+  assert.equal(
+    woff2Files.some((f) => f.startsWith("outfit-latin-wght-normal")),
+    true,
+    `Expected Outfit display .woff2 font, got: ${woff2Files.join(", ")}`,
+  );
 
   const jsFiles = assetFiles.filter((f) => f.endsWith(".js"));
   assert.ok(jsFiles.length >= 1);

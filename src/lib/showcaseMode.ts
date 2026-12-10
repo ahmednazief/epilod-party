@@ -12,6 +12,7 @@ import { useSubtitleStore } from "../store/useSubtitleStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { useIntroStore } from "../store/useIntroStore";
+import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
 
 export type ShowcaseScene =
   | "hero"
@@ -751,6 +752,23 @@ export function applyFriendsShowcaseIfRequested(): boolean {
   useAppStore.setState({
     username: "Ahmed",
     avatarId: "leo",
+  });
+
+  useWatchTogetherStore.setState({
+    byWatcherId: {
+      [minaId]: {
+        watcherId: minaId,
+        totalSeconds: 14 * 3600 + 25 * 60,
+        sessionsCount: 11,
+        currentSessionSeconds: 5400,
+        longestSessionSeconds: 3 * 3600 + 15 * 60,
+        recentTitleKeys: ["severance s02e01", "dune part two", "breaking bad s05e05", "interstellar"],
+        firstWatchedAt: now - 42 * 86_400_000,
+        lastWatchedAt: now - 3600_000,
+        lastTickAt: now - 3600_000,
+        lastRoomCode: "482917",
+      },
+    },
   });
 
   useFriendsStore.setState({

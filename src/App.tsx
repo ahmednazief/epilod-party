@@ -273,7 +273,7 @@ export function App() {
     const closeController = createWindowCloseFlushController({
       hasPendingSync: hasPendingUserdataSyncState,
       flushSync: flushUserdataSync,
-      closeWindow: () => getCurrentWindow().close(),
+      closeWindow: () => getCurrentWindow().destroy(),
     });
     let unlistenClose: (() => void) | null = null;
     let mounted = true;
@@ -598,9 +598,9 @@ export function App() {
       <AppLiquidGlassDefs />
       <div className="flex-1 min-w-0 h-full relative">
         <HomeScreen />
-        <NotificationStrip belowTitleBar />
       </div>
       <FriendsHomeDock />
+      <NotificationStrip belowTitleBar />
       <SocialToastStack />
       <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
       {(settingsOpen || settingsEverOpened) && (

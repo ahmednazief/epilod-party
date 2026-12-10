@@ -22,6 +22,7 @@ import {
   AppWatchlistFilmIcon,
 } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
+import { VerifiedBadge } from "./VerifiedBadge";
 
 /** Lightweight deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps). */
 function DeterministicQrMatrix({ seed }: { seed: string }) {
@@ -93,10 +94,13 @@ export function FriendProfileCardModal({
           <div className="flex items-center gap-3 min-w-0">
             <ProfileAvatar avatarId={avatarId} size={46} />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h3 dir="auto" className="text-sm font-semibold text-white truncate">
-                  {prefs.nickname?.trim() || friend.username}
-                </h3>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-[3px] min-w-0">
+                  <h3 dir="auto" className="text-sm font-semibold text-white truncate">
+                    {prefs.nickname?.trim() || friend.username}
+                  </h3>
+                  <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
+                </span>
                 {prefs.closeFriend && (
                   <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
                 )}

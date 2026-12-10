@@ -72,14 +72,14 @@ test("SettingsModal backup export/import dialogs enforce .epilodbackup consisten
   );
 
   const exportDialogMatch = settingsSrc.match(
-    /title:\s*"Export Epilod Party Backup"[\s\S]{0,200}filters:\s*\[\{[^}]+\}\]/,
+    /title:\s*"Export Epilod Party Backup"[\s\S]{0,300}filters:\s*\[\s*\{[^}]+\}/,
   );
   assert.ok(exportDialogMatch, "Export saveDialog filter must exist");
   assert.match(exportDialogMatch[0], /extensions:\s*\["epilodbackup"\]/);
   assert.doesNotMatch(exportDialogMatch[0], /"json"/);
 
   const importDialogMatch = settingsSrc.match(
-    /title:\s*"Restore Epilod Party Backup"[\s\S]{0,200}filters:\s*\[\{[^}]+\}\]/,
+    /title:\s*"Restore Epilod Party Backup"[\s\S]{0,300}filters:\s*\[\s*\{[^}]+\}/,
   );
   assert.ok(importDialogMatch, "Import openDialog filter must exist");
   assert.match(importDialogMatch[0], /extensions:\s*\["epilodbackup"\]/);

@@ -112,7 +112,7 @@ export function NotificationStrip({
       className={
         inline
           ? "pointer-events-none flex flex-col items-center gap-1.5 max-w-md w-full"
-          : `pointer-events-none fixed left-1/2 -translate-x-1/2 z-[65] flex flex-col items-center gap-1.5 max-w-md w-full px-4 transition-[top] duration-300 ${
+          : `pointer-events-none fixed left-1/2 -translate-x-1/2 z-[120] flex flex-col items-center gap-1.5 max-w-md w-full px-4 transition-[top] duration-300 ${
               belowTitleBar ? "top-14" : "top-4"
             }`
       }

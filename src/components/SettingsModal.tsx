@@ -490,6 +490,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [chatHistoryRooms, setChatHistoryRooms] = useState<ChatRoomStorageInfo[]>([]);
   const [confirmClearAllChats, setConfirmClearAllChats] = useState(false);
+  const [chatRoomsExpanded, setChatRoomsExpanded] = useState(false);
+  const [cacheDetailsExpanded, setCacheDetailsExpanded] = useState(false);
+  const [snapshotsExpanded, setSnapshotsExpanded] = useState(false);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageBusyAction, setStorageBusyAction] = useState<string | null>(null);
   const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
@@ -2373,320 +2376,27 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             })()}
 
             {tab === "storage" && (
-              <div className="anim-tab-in space-y-4">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      Disk Usage
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {isDesktop() && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void storageOpenUserdataFolder().catch((err) =>
-                              pushNote("error", formatUserError(err, "Could not open data folder."), 5000, "settings-cache"),
-                            )
-                          }
-                          className="text-[11px] text-secondary hover:text-white cursor-pointer"
-                        >
-                          Open data folder
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void refreshStorageStats()}
-                        disabled={storageLoading}
-                        className="text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
-                      >
-                        {storageLoading ? "Refreshing…" : "Refresh"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-white/[0.06]">
-                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Your Data</div>
-                        <div className="text-[11px] text-secondary truncate">
-                          Ratings, watched progress, resume &amp; preferences
-                        </div>
-                      </div>
-                      <span className="text-xs font-medium text-primary num shrink-0">
-                        {storageStats ? formatBytesCompact(storageStats.userdataBytes) : "—"}
-                      </span>
-                    </div>
-
-                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Seekbar Thumbnails</div>
-                        <div className="text-[11px] text-secondary">
-                          {storageStats
-                            ? `${storageStats.thumbsFiles} sprites · capped at ${thumbCacheCapMb} MB`
-                            : "Regenerates automatically on scrub"}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-medium text-secondary num">
-                          {storageStats ? formatBytesCompact(storageStats.thumbsBytes) : "—"}
-                        </span>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={storageBusyAction !== null}
-                          onClick={async () => {
-                            setStorageBusyAction("thumbs");
-                            try {
-                              await storageClearCache("thumbs");
-                              clearThumbnailCache();
-                              await refreshStorageStats();
-                              pushNote("info", "Cleared seekbar thumbnail cache.");
-                            } finally {
-                              setStorageBusyAction(null);
-                            }
-                          }}
-                        >
-                          Clear
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Subtitle Cache</div>
-                        <div className="text-[11px] text-secondary">
-                          {storageStats
-                            ? `${storageStats.subtitlesFiles} cached files`
-                            : "Downloaded & shared subtitle files"}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-medium text-secondary num">
-                          {storageStats ? formatBytesCompact(storageStats.subtitlesBytes) : "—"}
-                        </span>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={storageBusyAction !== null}
-                          onClick={async () => {
-                            setStorageBusyAction("subtitles");
-                            try {
-                              await storageClearCache("subtitles");
-                              await refreshStorageStats();
-                              pushNote("info", "Cleared subtitle cache.");
-                            } finally {
-                              setStorageBusyAction(null);
-                            }
-                          }}
-                        >
-                          Clear
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="px-1 py-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-white">Chat History</div>
-                          <div className="text-[11px] text-secondary">
-                            {chatHistoryRooms.length > 0
-                              ? `${chatHistoryRooms.length} ${chatHistoryRooms.length === 1 ? "room" : "rooms"} · ${formatBytesCompact(
-                                  storageStats?.chatHistoryBytes ??
-                                    chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
-                                )}`
-                              : "No saved chats"}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <div className="inline-flex items-center gap-1.5 text-[11px] text-secondary select-none">
-                            <span>Save</span>
-                            <GlassSwitch
-                              checked={saveChatHistory}
-                              onChange={() => setSaveChatHistory(!saveChatHistory)}
-                              ariaLabel="Save chat history"
-                            />
-                          </div>
-                          <Button
-                            variant={confirmClearAllChats ? "danger" : "secondary"}
-                            size="sm"
-                            disabled={chatHistoryRooms.length === 0 || storageBusyAction !== null}
-                            onClick={async () => {
-                              if (!confirmClearAllChats) {
-                                setConfirmClearAllChats(true);
-                                return;
-                              }
-                              setStorageBusyAction("chats-all");
-                              setConfirmClearAllChats(false);
-                              try {
-                                await clearAllChatHistory();
-                                await refreshStorageStats();
-                                pushNote("info", "Cleared all saved chat history.", 3400, "settings-cache");
-                              } catch (err) {
-                                pushNote("error", formatUserError(err, "Could not clear chat history."), 5000, "settings-cache");
-                              } finally {
-                                setStorageBusyAction(null);
-                              }
-                            }}
-                          >
-                            {confirmClearAllChats ? "Confirm?" : "Clear all"}
-                          </Button>
-                        </div>
-                      </div>
-
-                      {chatHistoryRooms.length > 0 && (
-                        <div className="ep-menu-scroll max-h-[190px] overflow-y-auto pl-2.5 divide-y divide-white/[0.05]">
-                          {chatHistoryRooms.map((room) => {
-                            const matchedRecent = room.roomId
-                              ? recentRooms.find((r) => r.id === room.roomId)
-                              : undefined;
-                            const nick = matchedRecent?.nickname || room.nickname;
-                            const formattedCode =
-                              room.roomName === "Unknown room"
-                                ? "Unknown room"
-                                : room.literalRoom
-                                  ? room.roomName
-                                  : formatRoomCodeDisplay(room.roomName);
-                            const label = nick || formattedCode;
-                            return (
-                              <div
-                                key={room.roomHash}
-                                className="py-1.5 flex items-center justify-between gap-2.5 text-xs"
-                              >
-                                <div className="min-w-0 flex items-center gap-1.5">
-                                  <span className="truncate font-medium text-white">
-                                    {label}
-                                  </span>
-                                  {nick && room.roomName !== "Unknown room" && (
-                                    <span className="text-[10.5px] text-muted num shrink-0">
-                                      {formattedCode}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <span className="text-[11px] font-medium text-secondary num">
-                                    {formatBytesCompact(room.sizeBytes)}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={storageBusyAction !== null}
-                                    title={`Delete chat history for ${label}`}
-                                    aria-label={`Delete chat history for ${label}`}
-                                    onClick={async () => {
-                                      setStorageBusyAction(`chat:${room.roomHash}`);
-                                      setConfirmClearAllChats(false);
-                                      try {
-                                        await deleteChatHistoryRoom(
-                                          room.roomHash,
-                                          room.roomId || undefined,
-                                        );
-                                        await refreshStorageStats();
-                                      } catch (err) {
-                                        pushNote("error", formatUserError(err, "Could not delete room chat history."), 5000, "settings-cache");
-                                      } finally {
-                                        setStorageBusyAction(null);
-                                      }
-                                    }}
-                                    className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer disabled:opacity-40"
-                                  >
-                                    <PlayerTrashIcon size={12} />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Other Cache &amp; Updates</div>
-                        <div className="text-[11px] text-secondary">
-                          Update packages &amp; temporary logs
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-medium text-secondary num">
-                          {storageStats ? formatBytesCompact(storageStats.otherCacheBytes) : "—"}
-                        </span>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={storageBusyAction !== null}
-                          onClick={async () => {
-                            setStorageBusyAction("all");
-                            try {
-                              await storageClearCache("all");
-                              clearThumbnailCache();
-                              clearLocalMatchCache();
-                              await refreshStorageStats();
-                              pushNote("success", "Cleared all regenerable caches.", 3400, "settings-cache");
-                            } finally {
-                              setStorageBusyAction(null);
-                            }
-                          }}
-                        >
-                          Clear all
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      Thumbnail Cache Limit
-                    </span>
-                    <span className="text-[11px] text-secondary">
-                      Unused sprites expire after 21 days
-                    </span>
-                  </div>
-                  <SegmentedTabs<"12" | "24" | "50" | "100">
-                    ariaLabel="Thumbnail cache limit"
-                    size="sm"
-                    fullWidth
-                    value={
-                      ([12, 24, 50, 100].includes(thumbCacheCapMb)
-                        ? String(thumbCacheCapMb)
-                        : "24") as "12" | "24" | "50" | "100"
-                    }
-                    onChange={(mbStr) => {
-                      const mb = Number(mbStr);
-                      setThumbCacheCapMb(mb);
-                      void storageSetThumbCapMb(mb)
-                        .then(() => refreshStorageStats())
-                        .catch(() => undefined);
-                    }}
-                    items={[
-                      { value: "12", label: "12 MB" },
-                      { value: "24", label: "24 MB" },
-                      { value: "50", label: "50 MB" },
-                      { value: "100", label: "100 MB" },
-                    ]}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+              <div className="anim-tab-in px-3 space-y-5">
+                <div className="rounded-2xl bg-[#5865F2]/[0.11] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-[#b4bdfb]">
                       Account Recovery
                     </span>
-                    <span className="text-[11px] text-muted">
+                    <span className="text-[11px] text-[#b4bdfb]/75">
                       {linkedAccount ? "Synced via Discord" : "Optional · No password"}
                     </span>
                   </div>
 
                   <div
                     key={linkedAccount ? "oauth-linked" : "oauth-unlinked"}
-                    className="group anim-tab-in px-2 py-2.5 -mx-1 rounded-xl flex items-center justify-between gap-3 transition-colors duration-150 hover:bg-white/[0.03]"
+                    className="group anim-tab-in px-1 py-1 rounded-xl flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
                         aria-hidden="true"
-                        className="h-8 w-8 rounded-xl bg-[#5865F2]/15 text-[#99a7f8] flex items-center justify-center shrink-0 transition-all duration-200 group-hover:bg-[#5865F2]/25 group-hover:scale-105 group-hover:text-white"
+                        className="h-9 w-9 rounded-xl bg-[#5865F2]/25 text-[#c5cdfc] flex items-center justify-center shrink-0 transition-all duration-200 group-hover:bg-[#5865F2]/35 group-hover:scale-105 group-hover:text-white"
                       >
-                        <AppDiscordBrandIcon size={16} />
+                        <AppDiscordBrandIcon size={18} />
                       </div>
                       <div className="min-w-0">
                         {linkedAccount ? (
@@ -2716,7 +2426,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       {linkedAccount ? (
                         <>
                           <Button
-                            variant="primary"
+                            variant="discord"
                             size="sm"
                             disabled={oauthBusy !== null}
                             onClick={async () => {
@@ -2771,7 +2481,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       ) : (
                         <>
                           <Button
-                            variant="primary"
+                            variant="discord"
                             size="sm"
                             disabled={oauthBusy !== null}
                             onClick={async () => {
@@ -2875,14 +2585,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   </div>
 
                   {(oauthBusy === "link-discord" || oauthBusy === "restore-discord") && (
-                    <div className="mx-1 rounded-xl bg-accent/10 px-3 py-2 text-[11px] text-accent-soft flex items-center gap-2 ep-fluid-overlay-in">
+                    <div className="rounded-xl bg-[#5865F2]/15 px-3 py-2 text-[11px] text-[#c5cdfc] flex items-center gap-2 ep-fluid-overlay-in">
                       <EpilodSpinner size={13} />
                       <span>Waiting for Discord authorization in your browser…</span>
                     </div>
                   )}
 
                   {oauthConflict && (
-                    <div className="mx-1 rounded-xl bg-warn/10 px-3 py-2 text-[11px] text-warn flex flex-wrap items-center justify-between gap-2 ep-fluid-overlay-in">
+                    <div className="rounded-xl bg-warn/10 px-3 py-2 text-[11px] text-warn flex flex-wrap items-center justify-between gap-2 ep-fluid-overlay-in">
                       <span>
                         {oauthConflict.displayHint} already has a saved Epilod account.
                       </span>
@@ -2918,268 +2628,624 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      Backup &amp; Restore
-                    </span>
-                    <span className="text-[11px] text-muted">
-                      Passwords &amp; API keys excluded
-                    </span>
-                  </div>
+                {(() => {
+                  const totalCacheBytes = storageStats
+                    ? storageStats.thumbsBytes +
+                      storageStats.subtitlesBytes +
+                      storageStats.otherCacheBytes
+                    : 0;
+                  const totalUsedBytes = storageStats
+                    ? storageStats.userdataBytes +
+                      totalCacheBytes +
+                      storageStats.chatHistoryBytes
+                    : 0;
+                  const snapshots = storageStats?.snapshots ?? [];
+                  const visibleSnapshots = snapshotsExpanded ? snapshots : snapshots.slice(0, 1);
 
-                  <div className="divide-y divide-white/[0.06]">
-                    <div className="px-1 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Manual Backup</div>
-                        <div className="text-[11px] text-secondary truncate">
-                          Save or load a .epilodbackup file
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={storageBusyAction !== null}
-                          onClick={async () => {
-                            setStorageBusyAction("export");
-                            try {
-                              const payload = buildBackupEnvelopeJson(
-                                updateStatus?.currentVersion ?? "0.1.5",
-                              );
-                              const dateTag = new Date().toISOString().slice(0, 10);
-                              const defaultName = `epilod-party-backup-${dateTag}.epilodbackup`;
-                              if (isDesktop()) {
-                                const path = await saveDialog({
-                                  title: "Export Epilod Party Backup",
-                                  defaultPath: defaultName,
-                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup"] }],
-                                });
-                                if (!path) return;
-                                await storageExportBackup(path, payload);
-                              } else {
-                                const blob = new Blob([payload], { type: "application/json" });
-                                const url = URL.createObjectURL(blob);
-                                const a = document.createElement("a");
-                                a.href = url;
-                                a.download = defaultName;
-                                document.body.appendChild(a);
-                                a.click();
-                                a.remove();
-                                URL.revokeObjectURL(url);
-                              }
-                              pushNote("success", "Backup exported cleanly.", 3400, "settings-backup");
-                            } catch (err) {
-                              pushNote("error", formatUserError(err, "Could not export backup."), 5000, "settings-backup");
-                            } finally {
-                              setStorageBusyAction(null);
-                            }
-                          }}
-                        >
-                          Export
-                        </Button>
-
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={storageBusyAction !== null}
-                          onClick={async () => {
-                            if (isDesktop()) {
-                              try {
-                                const selected = await openDialog({
-                                  title: "Restore Epilod Party Backup",
-                                  multiple: false,
-                                  filters: [{ name: "Epilod Backup", extensions: ["epilodbackup"] }],
-                                });
-                                if (typeof selected !== "string" || !selected) return;
-                                const raw = await storageImportBackup(selected);
-                                const summary = parseAndValidateBackup(raw);
-                                setPendingRestore({
-                                  summary,
-                                  sourceLabel: selected.split(/[\\/]/).pop() || selected,
-                                });
-                              } catch (err) {
-                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
-                              }
-                            } else {
-                              browserBackupInputRef.current?.click();
-                            }
-                          }}
-                        >
-                          Import
-                        </Button>
-
-                        <input
-                          ref={browserBackupInputRef}
-                          id="ep-restore-backup-file"
-                          name="restoreBackupFile"
-                          type="file"
-                          accept=".epilodbackup"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = "";
-                            if (!file) return;
-                            void file.text().then((raw) => {
-                              try {
-                                const summary = parseAndValidateBackup(raw);
-                                setPendingRestore({ summary, sourceLabel: file.name });
-                              } catch (err) {
-                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
-                              }
-                            });
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white">Restore Mode</div>
-                        <div className="text-[11px] text-secondary truncate">
-                          {restoreMode === "merge"
-                            ? "Merges with existing data (newest wins)"
-                            : "Replaces current ratings, progress & settings"}
-                        </div>
-                      </div>
-                      <div className="shrink-0">
-                        <SegmentedTabs<"merge" | "replace">
-                          ariaLabel="Backup restore mode"
-                          size="sm"
-                          value={restoreMode}
-                          onChange={setRestoreMode}
-                          items={[
-                            { value: "merge", label: "Merge" },
-                            { value: "replace", label: "Replace" },
-                          ]}
-                        />
-                      </div>
-                    </div>
-
-                    {pendingRestore && (
-                      <div className="px-3.5 py-2.5 bg-white/[0.03] flex items-center justify-between gap-3 anim-pop-in">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="text-xs font-semibold text-white truncate">
-                            Ready to {restoreMode}: {pendingRestore.sourceLabel}
-                          </div>
-                          <div className="text-[11px] text-secondary truncate">
-                            {new Date(pendingRestore.summary.envelope.createdAt).toLocaleDateString()} ·{" "}
-                            {pendingRestore.summary.ratingsCount} ratings · {pendingRestore.summary.seriesCount} shows ·{" "}
-                            {pendingRestore.summary.resumeCount} resume · {pendingRestore.summary.roomsCount} rooms
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Button
-                            variant="primary"
-                            size="sm"
+                  return (
+                    <>
+                      {/* Backup & Restore Card */}
+                      <div className="rounded-2xl bg-white/[0.035] p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                            Backup &amp; Restore
+                          </span>
+                          <button
+                            type="button"
                             disabled={storageBusyAction !== null}
                             onClick={async () => {
-                              setStorageBusyAction("restore");
+                              setStorageBusyAction("snapshot");
                               try {
-                                await applyBackupEnvelope(pendingRestore.summary.envelope, restoreMode);
-                                setPendingRestore(null);
+                                const payload = buildBackupEnvelopeJson(
+                                  updateStatus?.currentVersion ?? "0.1.5",
+                                );
+                                await storageCreateSnapshot("manual", payload);
                                 await refreshStorageStats();
+                                pushNote("success", "Saved local snapshot.", 3400, "settings-backup");
+                              } catch (err) {
                                 pushNote(
-                                  "success",
-                                  `Restored backup (${restoreMode === "merge" ? "merged" : "replaced"}).`,
-                                  3400,
+                                  "error",
+                                  formatUserError(err, "Could not save local snapshot."),
+                                  5000,
                                   "settings-backup",
                                 );
-                              } catch (err) {
-                                pushNote("error", formatUserError(err, "Could not restore backup."), 5000, "settings-backup");
                               } finally {
                                 setStorageBusyAction(null);
                               }
                             }}
+                            className="text-[11px] text-accent-soft hover:text-white cursor-pointer disabled:opacity-50"
                           >
-                            Confirm {restoreMode === "merge" ? "Merge" : "Replace"}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => setPendingRestore(null)}
-                          >
-                            Cancel
-                          </Button>
+                            Snapshot now
+                          </button>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      Automatic Snapshots (Last 3)
-                    </span>
-                    <button
-                      type="button"
-                      disabled={storageBusyAction !== null}
-                      onClick={async () => {
-                        setStorageBusyAction("snapshot");
-                        try {
-                          const payload = buildBackupEnvelopeJson(updateStatus?.currentVersion ?? "0.1.5");
-                          await storageCreateSnapshot("manual", payload);
-                          await refreshStorageStats();
-                          pushNote("success", "Saved local snapshot.", 3400, "settings-backup");
-                        } catch (err) {
-                          pushNote("error", formatUserError(err, "Could not save local snapshot."), 5000, "settings-backup");
-                        } finally {
-                          setStorageBusyAction(null);
-                        }
-                      }}
-                      className="text-[11px] text-accent-soft hover:text-white cursor-pointer disabled:opacity-50"
-                    >
-                      Snapshot now
-                    </button>
-                  </div>
-
-                  <div className="divide-y divide-white/[0.06]">
-                    {storageStats && storageStats.snapshots.length > 0 ? (
-                      storageStats.snapshots.map((snap) => (
-                        <div
-                          key={snap.fileName}
-                          className="px-1 py-2 flex items-center justify-between gap-3"
-                        >
+                        <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-medium text-white truncate">
-                                {new Date(snap.createdAtSecs * 1000).toLocaleString()}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-secondary">
-                                {snap.reason}
-                              </span>
-                            </div>
-                            <div className="text-[10.5px] text-muted num">
-                              {formatBytesCompact(snap.sizeBytes)}
+                            <div className="text-xs font-medium text-white">Local Backup File</div>
+                            <div className="text-[11px] text-secondary truncate">
+                              Save or restore a .epilodbackup file
                             </div>
                           </div>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={storageBusyAction !== null}
-                            onClick={async () => {
-                              try {
-                                const raw = await storageReadSnapshot(snap.fileName);
-                                const summary = parseAndValidateBackup(raw);
-                                setPendingRestore({ summary, sourceLabel: snap.fileName });
-                              } catch (err) {
-                                pushNote("error", formatUserError(err, "Could not import backup."), 5000, "settings-backup");
-                              }
-                            }}
-                          >
-                            Restore
-                          </Button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={storageBusyAction !== null}
+                              onClick={async () => {
+                                setStorageBusyAction("export");
+                                try {
+                                  const payload = buildBackupEnvelopeJson(
+                                    updateStatus?.currentVersion ?? "0.1.5",
+                                  );
+                                  const dateTag = new Date().toISOString().slice(0, 10);
+                                  const defaultName = `epilod-party-backup-${dateTag}.epilodbackup`;
+                                  if (isDesktop()) {
+                                    const path = await saveDialog({
+                                      title: "Export Epilod Party Backup",
+                                      defaultPath: defaultName,
+                                      filters: [
+                                        { name: "Epilod Backup", extensions: ["epilodbackup"] },
+                                      ],
+                                    });
+                                    if (!path) return;
+                                    await storageExportBackup(path, payload);
+                                  } else {
+                                    const blob = new Blob([payload], {
+                                      type: "application/json",
+                                    });
+                                    const url = URL.createObjectURL(blob);
+                                    const a = document.createElement("a");
+                                    a.href = url;
+                                    a.download = defaultName;
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    a.remove();
+                                    URL.revokeObjectURL(url);
+                                  }
+                                  pushNote("success", "Backup exported cleanly.", 3400, "settings-backup");
+                                } catch (err) {
+                                  pushNote(
+                                    "error",
+                                    formatUserError(err, "Could not export backup."),
+                                    5000,
+                                    "settings-backup",
+                                  );
+                                } finally {
+                                  setStorageBusyAction(null);
+                                }
+                              }}
+                            >
+                              Export
+                            </Button>
+
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={storageBusyAction !== null}
+                              onClick={async () => {
+                                if (isDesktop()) {
+                                  try {
+                                    const selected = await openDialog({
+                                      title: "Restore Epilod Party Backup",
+                                      multiple: false,
+                                      filters: [
+                                        { name: "Epilod Backup", extensions: ["epilodbackup"] },
+                                      ],
+                                    });
+                                    if (typeof selected !== "string" || !selected) return;
+                                    const raw = await storageImportBackup(selected);
+                                    const summary = parseAndValidateBackup(raw);
+                                    setPendingRestore({
+                                      summary,
+                                      sourceLabel: selected.split(/[\\/]/).pop() || selected,
+                                    });
+                                  } catch (err) {
+                                    pushNote(
+                                      "error",
+                                      formatUserError(err, "Could not import backup."),
+                                      5000,
+                                      "settings-backup",
+                                    );
+                                  }
+                                } else {
+                                  browserBackupInputRef.current?.click();
+                                }
+                              }}
+                            >
+                              Import
+                            </Button>
+
+                            <input
+                              ref={browserBackupInputRef}
+                              id="ep-restore-backup-file"
+                              name="restoreBackupFile"
+                              type="file"
+                              accept=".epilodbackup"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!file) return;
+                                void file.text().then((raw) => {
+                                  try {
+                                    const summary = parseAndValidateBackup(raw);
+                                    setPendingRestore({ summary, sourceLabel: file.name });
+                                  } catch (err) {
+                                    pushNote(
+                                      "error",
+                                      formatUserError(err, "Could not import backup."),
+                                      5000,
+                                      "settings-backup",
+                                    );
+                                  }
+                                });
+                              }}
+                            />
+                          </div>
                         </div>
-                      ))
-                    ) : (
-                      <div className="px-3.5 py-3 text-xs text-muted">
-                        Weekly and pre-update snapshots appear here automatically.
+
+                        {pendingRestore && (
+                          <div className="rounded-xl bg-white/[0.05] p-3 space-y-2.5 anim-pop-in">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">
+                                  Restore: {pendingRestore.sourceLabel}
+                                </div>
+                                <div className="text-[11px] text-secondary truncate">
+                                  {new Date(pendingRestore.summary.envelope.createdAt).toLocaleDateString()} ·{" "}
+                                  {pendingRestore.summary.ratingsCount} ratings ·{" "}
+                                  {pendingRestore.summary.seriesCount} shows ·{" "}
+                                  {pendingRestore.summary.resumeCount} resume
+                                </div>
+                              </div>
+                              <SegmentedTabs<"merge" | "replace">
+                                ariaLabel="Backup restore mode"
+                                size="sm"
+                                value={restoreMode}
+                                onChange={setRestoreMode}
+                                items={[
+                                  { value: "merge", label: "Merge" },
+                                  { value: "replace", label: "Replace" },
+                                ]}
+                              />
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setPendingRestore(null)}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                disabled={storageBusyAction !== null}
+                                onClick={async () => {
+                                  setStorageBusyAction("restore");
+                                  try {
+                                    await applyBackupEnvelope(
+                                      pendingRestore.summary.envelope,
+                                      restoreMode,
+                                    );
+                                    setPendingRestore(null);
+                                    await refreshStorageStats();
+                                    pushNote(
+                                      "success",
+                                      `Restored backup (${restoreMode === "merge" ? "merged" : "replaced"}).`,
+                                      3400,
+                                      "settings-backup",
+                                    );
+                                  } catch (err) {
+                                    pushNote(
+                                      "error",
+                                      formatUserError(err, "Could not restore backup."),
+                                      5000,
+                                      "settings-backup",
+                                    );
+                                  } finally {
+                                    setStorageBusyAction(null);
+                                  }
+                                }}
+                              >
+                                Confirm {restoreMode === "merge" ? "Merge" : "Replace"}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+
+                        {snapshots.length > 0 && (
+                          <div className="pt-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-muted">
+                                {snapshotsExpanded
+                                  ? `Automatic snapshots (${snapshots.length})`
+                                  : "Latest automatic snapshot"}
+                              </span>
+                              {snapshots.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSnapshotsExpanded((v) => !v)}
+                                  className="text-[11px] text-secondary hover:text-white cursor-pointer"
+                                >
+                                  {snapshotsExpanded ? "Show less" : `View all (${snapshots.length})`}
+                                </button>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              {visibleSnapshots.map((snap) => (
+                                <div
+                                  key={snap.fileName}
+                                  className="py-1 flex items-center justify-between gap-3"
+                                >
+                                  <div className="min-w-0 flex items-center gap-2">
+                                    <span className="text-xs text-white/90 truncate">
+                                      {new Date(snap.createdAtSecs * 1000).toLocaleString()}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-secondary shrink-0">
+                                      {snap.reason}
+                                    </span>
+                                    <span className="text-[10.5px] text-muted num shrink-0">
+                                      {formatBytesCompact(snap.sizeBytes)}
+                                    </span>
+                                  </div>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={storageBusyAction !== null}
+                                    onClick={async () => {
+                                      try {
+                                        const raw = await storageReadSnapshot(snap.fileName);
+                                        const summary = parseAndValidateBackup(raw);
+                                        setPendingRestore({ summary, sourceLabel: snap.fileName });
+                                      } catch (err) {
+                                        pushNote(
+                                          "error",
+                                          formatUserError(err, "Could not import backup."),
+                                          5000,
+                                          "settings-backup",
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    Restore
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </div>
+
+                      {/* Storage & Cache Card */}
+                      <div className="rounded-2xl bg-white/[0.035] p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                              Storage &amp; Cache
+                            </span>
+                            {storageStats && (
+                              <span className="text-[11px] text-secondary num">
+                                · {formatBytesCompact(totalUsedBytes)} used
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {isDesktop() && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void storageOpenUserdataFolder().catch((err) =>
+                                    pushNote(
+                                      "error",
+                                      formatUserError(err, "Could not open data folder."),
+                                      5000,
+                                      "settings-cache",
+                                    ),
+                                  )
+                                }
+                                className="text-[11px] text-secondary hover:text-white cursor-pointer"
+                              >
+                                Open folder
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void refreshStorageStats()}
+                              disabled={storageLoading}
+                              className="text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
+                            >
+                              {storageLoading ? "Refreshing…" : "Refresh"}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-white">Chat History</div>
+                              <div className="text-[11px] text-secondary">
+                                {chatHistoryRooms.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setChatRoomsExpanded((v) => !v)}
+                                    className="hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    {chatHistoryRooms.length}{" "}
+                                    {chatHistoryRooms.length === 1 ? "room" : "rooms"} ·{" "}
+                                    {formatBytesCompact(
+                                      storageStats?.chatHistoryBytes ??
+                                        chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
+                                    )}{" "}
+                                    <span className="text-accent-soft">
+                                      {chatRoomsExpanded ? "▾ Hide" : "▸ Manage"}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  "No saved chats"
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <div className="inline-flex items-center gap-1.5 text-[11px] text-secondary select-none">
+                                <span>Save</span>
+                                <GlassSwitch
+                                  checked={saveChatHistory}
+                                  onChange={() => setSaveChatHistory(!saveChatHistory)}
+                                  ariaLabel="Save chat history"
+                                />
+                              </div>
+                              {chatHistoryRooms.length > 0 && (
+                                <Button
+                                  variant={confirmClearAllChats ? "danger" : "secondary"}
+                                  size="sm"
+                                  disabled={storageBusyAction !== null}
+                                  onClick={async () => {
+                                    if (!confirmClearAllChats) {
+                                      setConfirmClearAllChats(true);
+                                      return;
+                                    }
+                                    setStorageBusyAction("chats-all");
+                                    setConfirmClearAllChats(false);
+                                    try {
+                                      await clearAllChatHistory();
+                                      await refreshStorageStats();
+                                      pushNote(
+                                        "info",
+                                        "Cleared all saved chat history.",
+                                        3400,
+                                        "settings-cache",
+                                      );
+                                    } catch (err) {
+                                      pushNote(
+                                        "error",
+                                        formatUserError(err, "Could not clear chat history."),
+                                        5000,
+                                        "settings-cache",
+                                      );
+                                    } finally {
+                                      setStorageBusyAction(null);
+                                    }
+                                  }}
+                                >
+                                  {confirmClearAllChats ? "Confirm?" : "Clear"}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+
+                          {chatHistoryRooms.length > 0 && chatRoomsExpanded && (
+                            <div className="ep-menu-scroll max-h-[160px] overflow-y-auto rounded-xl bg-white/[0.03] px-3 py-1 divide-y divide-white/[0.05]">
+                              {chatHistoryRooms.map((room) => {
+                                const matchedRecent = room.roomId
+                                  ? recentRooms.find((r) => r.id === room.roomId)
+                                  : undefined;
+                                const nick = matchedRecent?.nickname || room.nickname;
+                                const formattedCode =
+                                  room.roomName === "Unknown room"
+                                    ? "Unknown room"
+                                    : room.literalRoom
+                                      ? room.roomName
+                                      : formatRoomCodeDisplay(room.roomName);
+                                const label = nick || formattedCode;
+                                return (
+                                  <div
+                                    key={room.roomHash}
+                                    className="py-1.5 flex items-center justify-between gap-2.5 text-xs"
+                                  >
+                                    <div className="min-w-0 flex items-center gap-1.5">
+                                      <span className="truncate font-medium text-white">
+                                        {label}
+                                      </span>
+                                      {nick && room.roomName !== "Unknown room" && (
+                                        <span className="text-[10.5px] text-muted num shrink-0">
+                                          {formattedCode}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="text-[11px] font-medium text-secondary num">
+                                        {formatBytesCompact(room.sizeBytes)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={storageBusyAction !== null}
+                                        title={`Delete chat history for ${label}`}
+                                        aria-label={`Delete chat history for ${label}`}
+                                        onClick={async () => {
+                                          setStorageBusyAction(`chat:${room.roomHash}`);
+                                          setConfirmClearAllChats(false);
+                                          try {
+                                            await deleteChatHistoryRoom(
+                                              room.roomHash,
+                                              room.roomId || undefined,
+                                            );
+                                            await refreshStorageStats();
+                                          } catch (err) {
+                                            pushNote(
+                                              "error",
+                                              formatUserError(
+                                                err,
+                                                "Could not delete room chat history.",
+                                              ),
+                                              5000,
+                                              "settings-cache",
+                                            );
+                                          } finally {
+                                            setStorageBusyAction(null);
+                                          }
+                                        }}
+                                        className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer disabled:opacity-40"
+                                      >
+                                        <PlayerTrashIcon size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-white">Temporary Cache</div>
+                              <div className="text-[11px] text-secondary">
+                                {storageStats
+                                  ? `${formatBytesCompact(totalCacheBytes)} · thumbnails, subtitles & updates`
+                                  : "Thumbnails, subtitles & update packages"}
+                              </div>
+                            </div>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={storageBusyAction !== null}
+                              onClick={async () => {
+                                setStorageBusyAction("all");
+                                try {
+                                  await storageClearCache("all");
+                                  clearThumbnailCache();
+                                  clearLocalMatchCache();
+                                  await refreshStorageStats();
+                                  pushNote(
+                                    "success",
+                                    "Cleared all regenerable caches.",
+                                    3400,
+                                    "settings-cache",
+                                  );
+                                } finally {
+                                  setStorageBusyAction(null);
+                                }
+                              }}
+                            >
+                              Clear
+                            </Button>
+                          </div>
+
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setCacheDetailsExpanded((v) => !v)}
+                              className="text-[11px] text-secondary hover:text-white transition-colors cursor-pointer"
+                            >
+                              {cacheDetailsExpanded
+                                ? "▾ Hide breakdown & thumbnail limit"
+                                : "▸ Breakdown & thumbnail cache limit"}
+                            </button>
+
+                            {cacheDetailsExpanded && (
+                              <div className="mt-2.5 rounded-xl bg-white/[0.03] p-3 space-y-2.5 text-[11px]">
+                                <div className="flex items-center justify-between text-secondary">
+                                  <span>Your data (ratings, progress, settings)</span>
+                                  <span className="text-white num">
+                                    {storageStats
+                                      ? formatBytesCompact(storageStats.userdataBytes)
+                                      : "—"}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-secondary">
+                                  <span>
+                                    Seekbar thumbnails (
+                                    {storageStats ? `${storageStats.thumbsFiles} sprites` : "—"})
+                                  </span>
+                                  <span className="text-white num">
+                                    {storageStats
+                                      ? formatBytesCompact(storageStats.thumbsBytes)
+                                      : "—"}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-secondary">
+                                  <span>
+                                    Subtitle cache (
+                                    {storageStats ? `${storageStats.subtitlesFiles} files` : "—"})
+                                  </span>
+                                  <span className="text-white num">
+                                    {storageStats
+                                      ? formatBytesCompact(storageStats.subtitlesBytes)
+                                      : "—"}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between text-secondary">
+                                  <span>Other cache &amp; updates</span>
+                                  <span className="text-white num">
+                                    {storageStats
+                                      ? formatBytesCompact(storageStats.otherCacheBytes)
+                                      : "—"}
+                                  </span>
+                                </div>
+                                <div className="pt-2 flex items-center justify-between gap-3">
+                                  <span className="text-muted">Thumbnail limit</span>
+                                  <SegmentedTabs<"12" | "24" | "50" | "100">
+                                    ariaLabel="Thumbnail cache limit"
+                                    size="sm"
+                                    value={
+                                      ([12, 24, 50, 100].includes(thumbCacheCapMb)
+                                        ? String(thumbCacheCapMb)
+                                        : "24") as "12" | "24" | "50" | "100"
+                                    }
+                                    onChange={(mbStr) => {
+                                      const mb = Number(mbStr);
+                                      setThumbCacheCapMb(mb);
+                                      void storageSetThumbCapMb(mb)
+                                        .then(() => refreshStorageStats())
+                                        .catch(() => undefined);
+                                    }}
+                                    items={[
+                                      { value: "12", label: "12 MB" },
+                                      { value: "24", label: "24 MB" },
+                                      { value: "50", label: "50 MB" },
+                                      { value: "100", label: "100 MB" },
+                                    ]}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+
               </div>
             )}
 

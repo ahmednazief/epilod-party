@@ -2578,10 +2578,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                             className="shrink-0"
                           />
                         )}
-                        <span className={`text-[11.5px] font-medium max-w-[170px] truncate ${peerTint}`}>
-                          {hideParticipants ? "Friend" : msg.sender}
+                        <span className="inline-flex items-center gap-[3px] min-w-0">
+                          <span className={`text-[11.5px] font-medium max-w-[170px] truncate ${peerTint}`}>
+                            {hideParticipants ? "Friend" : msg.sender}
+                          </span>
+                          {!hideParticipants && <VerifiedBadge username={msg.sender} size="xs" />}
                         </span>
-                        {!hideParticipants && <VerifiedBadge username={msg.sender} size="xs" />}
                         {!hideParticipants && senderIsHost && (
                           <span className="text-[10px] font-medium text-accent-soft/85">
                             · Host

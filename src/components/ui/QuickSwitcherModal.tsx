@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { AppSearchIcon } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
+import { VerifiedBadge } from "./VerifiedBadge";
 
 export function QuickSwitcherModal({
   open,
@@ -132,7 +133,10 @@ export function QuickSwitcherModal({
                       )}
                     </span>
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-white truncate">{displayName}</div>
+                      <div className="flex items-center gap-[3px] min-w-0">
+                        <span className="text-xs font-medium text-white truncate">{displayName}</span>
+                        <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
+                      </div>
                       <div className="text-[10.5px] text-muted truncate">
                         {f.online && f.inRoom && f.mediaLabel
                           ? `Watching ${f.mediaLabel}`

@@ -105,7 +105,7 @@ export function WatchSquadsModal({
     const identity = await initWatcherIdentity().catch(() => null);
     if (!identity?.watcherId) return;
     const room = String(Math.floor(100000 + Math.random() * 900000));
-    app.enterRoom(room, false, false, false);
+    app.enterRoom(room, false, false, true);
     await sendSquadMessage(
       activeSquad.id,
       { watcherId: identity.watcherId, username: selfName },

@@ -9,6 +9,7 @@ import {
 } from "../../store/useRecentWatchersStore";
 import { AppCloseIcon, AppWatchInviteTicketIcon } from "./AppIcons";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
+import { VerifiedBadge } from "./VerifiedBadge";
 
 interface RenderedInvite {
   invite: IncomingPartyInvite;
@@ -128,11 +129,14 @@ const InviteCard = memo(function InviteCard({
         )}
 
         <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-          <div className="text-[12.5px] leading-snug truncate">
-            <span dir="auto" className="font-semibold text-white">
-              {invite.fromUsername}
+          <div className="flex items-center gap-1 text-[12.5px] leading-snug min-w-0">
+            <span className="inline-flex items-center gap-[3px] min-w-0">
+              <span dir="auto" className="font-semibold text-white truncate">
+                {invite.fromUsername}
+              </span>
+              <VerifiedBadge watcherId={invite.fromWatcherId} username={invite.fromUsername} size="xs" />
             </span>
-            <span className="font-normal text-white/52"> invited you</span>
+            <span className="font-normal text-white/52 shrink-0">invited you</span>
           </div>
           <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug">
             {mediaTitleClean ? (

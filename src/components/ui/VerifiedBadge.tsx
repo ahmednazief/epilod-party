@@ -17,6 +17,7 @@ interface VerifiedBadgeProps {
   username?: string | null;
   watcherId?: string | null;
   size?: VerifiedBadgeSize;
+  disableTooltip?: boolean;
   className?: string;
 }
 
@@ -29,6 +30,7 @@ export function VerifiedBadge({
   username,
   watcherId,
   size = "sm",
+  disableTooltip = false,
   className = "",
 }: VerifiedBadgeProps) {
   const gradId = useId();
@@ -48,19 +50,27 @@ export function VerifiedBadge({
 
   const px = SIZE_PX[size];
 
+  const badgeEl = (
+    <span
+      className={`group/verified relative inline-flex shrink-0 items-center justify-center align-middle select-none ${className}`}
+      aria-label="Verified"
+      tabIndex={-1}
+    >
+      <AppVerifiedSealIcon
+        size={px}
+        gradId={gradId}
+        className="drop-shadow-[0_0_6px_rgba(139,92,246,0.45)] transition-transform duration-150 group-hover/verified:scale-110"
+      />
+    </span>
+  );
+
+  if (disableTooltip) {
+    return badgeEl;
+  }
+
   return (
     <GlassHoverTip label="Verified" placement="top" delayMs={80}>
-      <span
-        className={`group/verified relative inline-flex shrink-0 items-center justify-center align-middle select-none ${className}`}
-        aria-label="Verified"
-        tabIndex={-1}
-      >
-        <AppVerifiedSealIcon
-          size={px}
-          gradId={gradId}
-          className="drop-shadow-[0_0_6px_rgba(139,92,246,0.45)] transition-transform duration-150 group-hover/verified:scale-110"
-        />
-      </span>
+      {badgeEl}
     </GlassHoverTip>
   );
 }

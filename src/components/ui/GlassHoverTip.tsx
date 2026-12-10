@@ -219,7 +219,7 @@ export function GlassHoverTip({
               <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
                 {label}
               </span>
-              {badge && <span className="inline-flex items-center shrink-0">{badge}</span>}
+              {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
               {detail && (
                 <>
                   <span className="text-[10px] text-white/30 shrink-0">·</span>

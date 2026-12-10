@@ -95,6 +95,7 @@ import {
 } from "./ui/PlayerIcons";
 import { PresenceAvatar } from "./ui/PresenceAvatar";
 import { resolvePeerAvatarId } from "./ui/ProfileAvatar";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { Scrubber } from "./ui/Scrubber";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 import { StatusDot } from "./ui/StatusDot";
@@ -2002,8 +2003,11 @@ export const RoomPanel = memo(function RoomPanel({
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center justify-between gap-2 min-w-0">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[12.5px] font-medium text-white truncate">
-                            {p.username}
+                          <span className="inline-flex items-center gap-[3px] min-w-0">
+                            <span className="text-[12.5px] font-medium text-white truncate">
+                              {p.username}
+                            </span>
+                            <VerifiedBadge username={p.username} size="xs" />
                           </span>
                           {isSelf && <span className="text-[11px] text-muted shrink-0">you</span>}
                           {isRowHost && (
@@ -2401,8 +2405,11 @@ export const RoomPanel = memo(function RoomPanel({
                     speaking={menuMeta.peerSpeaking && !menuMeta.peerLocallyMuted}
                     avatarClassName="ring-1 ring-white/20"
                   />
-                  <span className="text-[11.5px] font-medium text-white truncate">
-                    {menuPeer.username}
+                  <span className="inline-flex items-center gap-[3px] min-w-0">
+                    <span className="text-[11.5px] font-medium text-white truncate">
+                      {menuPeer.username}
+                    </span>
+                    <VerifiedBadge username={menuPeer.username} size="xs" />
                   </span>
                 </div>
                 <span className="text-[10px] font-medium text-secondary shrink-0">

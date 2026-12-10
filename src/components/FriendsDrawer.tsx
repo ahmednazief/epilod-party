@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -84,6 +85,7 @@ import {
   AppUserAddIcon,
   AppVoiceNoteMicIcon,
   AppWatchInviteTicketIcon,
+  AppWatchTogetherIcon,
 } from "./ui/AppIcons";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 import { DmPartyInviteCard } from "./ui/DmPartyInviteCard";
@@ -96,7 +98,7 @@ import {
   PlayerSendIcon,
   PlayerSmileIcon,
 } from "./ui/PlayerIcons";
-import { ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
+import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
 
 function FriendAvatar({
   avatarId,
@@ -316,6 +318,7 @@ function DmReactionBadge({
           <button
             key={emoji}
             type="button"
+            data-self={selfReacted ? "true" : "false"}
             onClick={() => onToggle(emoji)}
             className={`ep-chat-reaction-badge ep-press h-5 px-1.5 rounded-full inline-flex items-center gap-1 text-[11px] leading-none cursor-pointer ${
               selfReacted ? "ep-chat-reaction-badge-self text-white" : "text-white/90"
@@ -459,6 +462,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [replyingToMsg, setReplyingToMsg] = useState<DirectMessageEntry | null>(null);
   const [editingMsg, setEditingMsg] = useState<DirectMessageEntry | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [reactingToMsgId, setReactingToMsgId] = useState<string | null>(null);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [pulsingMsgId, setPulsingMsgId] = useState<string | null>(null);
@@ -501,21 +505,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const quietMenuRef = useRef<HTMLDivElement | null>(null);
   const privacyMenuRef = useRef<HTMLDivElement | null>(null);
   const emojiMenuRef = useRef<HTMLDivElement | null>(null);
+  const attachMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Dismiss any open popover on outside pointerdown or Escape
   useEffect(() => {
     setWatchStatsOpen(false);
+    setAttachMenuOpen(false);
   }, [activeChatPeerId]);
 
   useEffect(() => {
-    if (!peerMenuOpen && !quietMenuOpen && !privacyMenuOpen && !emojiPickerOpen && !watchStatsOpen) return;
+    if (!peerMenuOpen && !quietMenuOpen && !privacyMenuOpen && !emojiPickerOpen && !watchStatsOpen && !attachMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (peerMenuOpen && peerMenuRef.current && !peerMenuRef.current.contains(target)) {
         setPeerMenuOpen(false);
-      }
-      if (watchStatsOpen && peerMenuRef.current && !peerMenuRef.current.contains(target)) {
-        setWatchStatsOpen(false);
       }
       if (quietMenuOpen && quietMenuRef.current && !quietMenuRef.current.contains(target)) {
         setQuietMenuOpen(false);
@@ -526,6 +529,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       if (emojiPickerOpen && emojiMenuRef.current && !emojiMenuRef.current.contains(target)) {
         setEmojiPickerOpen(false);
       }
+      if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
+        setAttachMenuOpen(false);
+      }
     };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -534,6 +540,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setQuietMenuOpen(false);
         setPrivacyMenuOpen(false);
         setEmojiPickerOpen(false);
+        setAttachMenuOpen(false);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
@@ -542,7 +549,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [peerMenuOpen, watchStatsOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen]);
+  }, [peerMenuOpen, watchStatsOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen, attachMenuOpen]);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const friendsListRef = useRef<HTMLDivElement | null>(null);
@@ -1120,6 +1127,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
+    if (!activeDraft) {
+      el.style.height = "";
+      setComposerExpanded(false);
+      return;
+    }
     el.style.height = "auto";
     const nextHeight = Math.min(el.scrollHeight, 112);
     el.style.height = `${nextHeight}px`;
@@ -1249,8 +1261,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         className="ep-dm-thread flex-1 min-h-0 flex flex-col relative ep-pane-push-in"
       >
         {/* Chat Header */}
-        <header className="ep-dm-header-zone border-b border-white/[0.06] px-3.5 pt-2.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header
+          data-watch-stats-open={watchStatsOpen && Boolean(watchStats && watchStats.totalSeconds >= 60) ? "true" : "false"}
+          style={
+            {
+              "--duo-left-rgb": resolveAvatarAccentRgb(myAvatarId),
+              "--duo-right-rgb": resolveAvatarAccentRgb(peerAvatar),
+            } as CSSProperties
+          }
+          className={`ep-dm-header-zone border-b border-white/[0.06] px-3.5 pb-2.5 flex flex-col shrink-0 ${
+            standalone ? "pt-[52px]" : "pt-2.5"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-1 items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => openChat(null)}
@@ -1272,7 +1296,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 inRoom={activeFriend.inRoom}
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-[3px] min-w-0">
                   <span dir="auto" className="[unicode-bidi:isolate] text-[13px] font-semibold text-white truncate">
                     {friendPrefsByPeer[activeFriend.watcherId]?.nickname?.trim() || activeFriend.username}
                   </span>
@@ -1286,22 +1310,6 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           </div>
 
           <div ref={peerMenuRef} className="flex items-center gap-1 shrink-0 relative">
-            <GlassHoverTip label="Search messages (Ctrl+F)">
-              <button
-                type="button"
-                onClick={() => {
-                  setThreadSearchOpen((v) => !v);
-                  requestAnimationFrame(() => threadSearchInputRef.current?.focus());
-                }}
-                aria-label="Search messages"
-                className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
-                  threadSearchOpen ? "text-accent-bright bg-white/[0.09]" : "text-secondary hover:text-white"
-                }`}
-              >
-                <AppSearchIcon size={13} />
-              </button>
-            </GlassHoverTip>
-
             {(bookmarkedMsgIdsByPeer[activeFriend.watcherId]?.length ?? 0) > 0 && (
               <GlassHoverTip label={bookmarksOnly ? "Show all messages" : "Saved bookmarks"}>
                 <button
@@ -1317,20 +1325,24 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </GlassHoverTip>
             )}
             {watchStats && watchStats.totalSeconds >= 60 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPeerMenuOpen(false);
-                  setWatchStatsOpen((v) => !v);
-                }}
-                title={`${formatWatchTogetherDuration(watchStats.totalSeconds)} watched together`}
-                className="ep-watch-together-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer"
+              <GlassHoverTip
+                label="Watched together"
+                detail={formatWatchTogetherDuration(watchStats.totalSeconds)}
               >
-                <span aria-hidden="true" className="text-[11px] leading-none">
-                  🍿
-                </span>
-                <span>{formatWatchTogetherDuration(watchStats.totalSeconds)}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPeerMenuOpen(false);
+                    setWatchStatsOpen((v) => !v);
+                  }}
+                  aria-label="Watched together"
+                  className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer transition-colors ${
+                    watchStatsOpen ? "text-accent-bright" : "text-secondary hover:text-white"
+                  }`}
+                >
+                  <AppWatchTogetherIcon size={15} />
+                </button>
+              </GlassHoverTip>
             )}
 
             {/* Contextual Action: Ask to join 👋 if peer is in room, else Invite if we are in room */}
@@ -1354,7 +1366,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <span>
                   {activeKnockCooldownMs > 0
                     ? `Knocked (${Math.ceil(activeKnockCooldownMs / 1000)}s)`
-                    : "Ask to join"}
+                    : "Join"}
                 </span>
               </button>
             )}
@@ -1362,6 +1374,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             {(!activeFriend.inRoom || !activeFriend.online || !inActiveRoom) && (
               <button
                 type="button"
+                title={
+                  inActiveRoom
+                    ? `Invite ${activeFriend.username} to this party`
+                    : `Start a watch party and invite ${activeFriend.username}`
+                }
                 onClick={() => {
                   void sendPartyInviteInDm(activeFriend.watcherId).then((ok) => {
                     if (ok) {
@@ -1386,7 +1403,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 ) : (
                   <>
                     <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
-                    <span>{inActiveRoom ? "Invite" : "Start Party"}</span>
+                    <span>{inActiveRoom ? "Invite" : "Party"}</span>
                   </>
                 )}
               </button>
@@ -1404,39 +1421,24 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <AppMoreHorizontalIcon size={14} />
             </button>
 
-            {watchStatsOpen && watchStats && watchStats.totalSeconds >= 60 && (
-              <WatchTogetherStatsPopover
-                record={watchStats}
-                myName={myUsername || "You"}
-                myAvatarId={myAvatarId}
-                peerName={activeFriend.username}
-                peerAvatarId={peerAvatar}
-                sharingDisabled={watchSharedPeerId === activeFriend.watcherId}
-                sharedJustNow={watchSharedPeerId === activeFriend.watcherId}
-                onShare={() => {
-                  void sendWatchTogetherCardInDm(activeFriend.watcherId).then((ok) => {
-                    if (ok) {
-                      setWatchSharedPeerId(activeFriend.watcherId);
-                      setTimeout(
-                        () =>
-                          setWatchSharedPeerId((prev) =>
-                            prev === activeFriend.watcherId ? null : prev,
-                          ),
-                        3000,
-                      );
-                      setWatchStatsOpen(false);
-                    }
-                  });
-                }}
-              />
-            )}
-
             {peerMenuPresence.mounted && (
               <div
                 className={`ep-glass-submenu ${
                   peerMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
                 } absolute right-0 top-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl`}
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPeerMenuOpen(false);
+                    setThreadSearchOpen((v) => !v);
+                    requestAnimationFrame(() => threadSearchInputRef.current?.focus());
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <AppSearchIcon size={13} className="text-secondary" />
+                  <span>{threadSearchOpen ? "Hide search" : "Search messages"}</span>
+                </button>
                 {inActiveRoom && activeFriend.online && activeFriend.inRoom && (
                   <button
                     type="button"
@@ -1537,6 +1539,37 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </div>
             )}
           </div>
+          </div>
+
+          {watchStats && watchStats.totalSeconds >= 60 && (
+            <AnimatedCollapse open={watchStatsOpen} variant="liquid" durationMs={260}>
+              <WatchTogetherStatsPopover
+                record={watchStats}
+                myName={myUsername || "You"}
+                myAvatarId={myAvatarId}
+                peerName={activeFriend.username}
+                peerAvatarId={peerAvatar}
+                peerWatcherId={activeFriend.watcherId}
+                sharingDisabled={watchSharedPeerId === activeFriend.watcherId}
+                sharedJustNow={watchSharedPeerId === activeFriend.watcherId}
+                onShare={() => {
+                  void sendWatchTogetherCardInDm(activeFriend.watcherId).then((ok) => {
+                    if (ok) {
+                      setWatchSharedPeerId(activeFriend.watcherId);
+                      setTimeout(
+                        () =>
+                          setWatchSharedPeerId((prev) =>
+                            prev === activeFriend.watcherId ? null : prev,
+                          ),
+                        3000,
+                      );
+                      setWatchStatsOpen(false);
+                    }
+                  });
+                }}
+              />
+            </AnimatedCollapse>
+          )}
         </header>
 
         {/* In-thread Offline Banner & Search Bar */}
@@ -1893,6 +1926,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           myAvatarId={myAvatarId}
                           peerName={activeFriend.username}
                           peerAvatarId={peerAvatar}
+                          peerWatcherId={activeFriend.watcherId}
                         />
                       ) : msg.kind === "partyInvite" && msg.invite ? (
                         <DmPartyInviteCard
@@ -2177,7 +2211,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           <AnimatedCollapse open={Boolean(pendingImage)} variant="liquid" durationMs={220}>
             {pendingImage && (
               <div className="mb-2 flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl bg-white/[0.05] border border-white/[0.1]">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-1 items-center gap-2 min-w-0">
                   <img
                     src={pendingImage.objectUrl}
                     alt="Pending upload"
@@ -2279,40 +2313,60 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   setStickerPickerOpen(false);
                   setEmojiPickerOpen((v) => !v);
                 }}
-                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
                   emojiPickerOpen
                     ? "text-accent-soft bg-white/[0.09]"
                     : "text-muted hover:text-white hover:bg-white/[0.06]"
                 }`}
               >
-                <PlayerSmileIcon size={16} />
+                <PlayerSmileIcon size={15} />
               </button>
-              <button
-                type="button"
-                aria-label="Movie Stickers"
-                aria-pressed={stickerPickerOpen}
-                title="Movie Stickers"
-                onClick={() => {
-                  setEmojiPickerOpen(false);
-                  setStickerPickerOpen((v) => !v);
-                }}
-                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
-                  stickerPickerOpen
-                    ? "text-accent-soft bg-white/[0.09]"
-                    : "text-muted hover:text-white hover:bg-white/[0.06]"
-                }`}
-              >
-                <AppStickerSparkIcon size={15} />
-              </button>
-              <button
-                type="button"
-                aria-label="Attach photo"
-                title="Send ephemeral photo (max 120 KB)"
-                onClick={() => fileInputRef.current?.click()}
-                className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.06] transition-colors duration-150"
-              >
-                <AppPlusIcon size={15} />
-              </button>
+              <div ref={attachMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="More attachments"
+                  aria-expanded={attachMenuOpen}
+                  title="Send photo or Movie Stickers"
+                  onClick={() => {
+                    setEmojiPickerOpen(false);
+                    setAttachMenuOpen((v) => !v);
+                  }}
+                  className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                    attachMenuOpen || stickerPickerOpen
+                      ? "text-accent-soft bg-white/[0.09]"
+                      : "text-muted hover:text-white hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <AppPlusIcon size={14} />
+                </button>
+                {attachMenuOpen && (
+                  <div className="ep-glass-submenu anim-pop-in absolute left-0 bottom-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <AppPlusIcon size={13} className="text-accent-soft shrink-0" />
+                      <span>Send photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        setEmojiPickerOpen(false);
+                        setStickerPickerOpen((v) => !v);
+                      }}
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
+                    >
+                      <AppStickerSparkIcon size={13} className="text-accent-soft shrink-0" />
+                      <span>Movie Stickers</span>
+                    </button>
+                  </div>
+                )}
+              </div>
               <textarea
                 ref={composerRef}
                 rows={1}
@@ -2338,10 +2392,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 placeholder={
                   recordingVoice
                     ? `Recording voice… ${recordSeconds}s / 30s`
-                    : `Message ${activeFriend.username}…`
+                    : `Message ${activeFriend.username}`
                 }
                 aria-label={`Message ${activeFriend.username}`}
-                className="flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text"
+                className={`flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text ${
+                  !activeDraft ? "whitespace-nowrap overflow-hidden text-ellipsis" : ""
+                }`}
               />
               {activeDraft.length >= 800 && (
                 <span
@@ -2357,7 +2413,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 aria-label={recordingVoice ? "Stop & send voice note" : "Record voice note"}
                 title={recordingVoice ? "Stop & send (max 30s)" : "Voice note (max 30s)"}
                 onClick={() => void handleToggleVoiceRecord()}
-                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
                   recordingVoice
                     ? "text-bad bg-bad/20 animate-pulse"
                     : "text-muted hover:text-white hover:bg-white/[0.06]"
@@ -2574,7 +2630,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   return (
     <div key="friends-hub" className="flex-1 min-h-0 flex flex-col relative ep-pane-pop-in">
       {/* Header (shown in standalone HomeScreen dock; in WatchRoom, ChatSidebar hosts the top switcher) */}
-      <header className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 shrink-0">
+      <header
+        className={`px-4 pb-2 flex items-center justify-between gap-2 shrink-0 ${
+          standalone ? "pt-[52px]" : "pt-2.5"
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           {standalone && (
             <h2 className="text-[14px] font-semibold text-white tracking-tight">Friends</h2>
@@ -2841,7 +2901,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 key={req.fromWatcherId}
                 className="group ep-friend-row ep-friend-row-in rounded-xl px-1 py-1.5 flex items-center justify-between gap-2"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-1 items-center gap-2 min-w-0">
                   <FriendAvatar
                     avatarId={resolvePeerAvatarId(
                       req.fromUsername,
@@ -2852,10 +2912,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     )}
                     size={34}
                   />
-                  <span dir="auto" className="text-[12.5px] font-medium text-white truncate">
-                    {req.fromUsername}
+                  <span className="inline-flex items-center gap-[3px] min-w-0">
+                    <span dir="auto" className="text-[12.5px] font-medium text-white truncate">
+                      {req.fromUsername}
+                    </span>
+                    <VerifiedBadge watcherId={req.fromWatcherId} username={req.fromUsername} size="xs" />
                   </span>
-                  <VerifiedBadge watcherId={req.fromWatcherId} username={req.fromUsername} size="xs" />
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -2903,7 +2965,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 key={req.targetWatcherId}
                 className="rounded-2xl bg-white/[0.03] px-2.5 py-2 flex items-center justify-between gap-2"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-1 items-center gap-2 min-w-0">
                   <FriendAvatar
                     avatarId={resolvePeerAvatarId(
                       req.targetUsername,
@@ -2915,7 +2977,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     size={32}
                   />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1 min-w-0">
+                    <div className="flex items-center gap-[3px] min-w-0">
                       <span dir="auto" className="text-[12.5px] font-medium text-white truncate">
                         {req.targetUsername}
                       </span>
@@ -3082,10 +3144,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span dir="auto" className="[unicode-bidi:isolate] text-[13px] font-medium text-white truncate">
-                          {displayName}
+                        <span className="inline-flex items-center gap-[3px] min-w-0">
+                          <span dir="auto" className="[unicode-bidi:isolate] text-[13px] font-medium text-white truncate">
+                            {displayName}
+                          </span>
+                          <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
                         </span>
-                        <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
                         {prefs?.pinned && (
                           <AppPinIcon size={10} pinned className="text-accent-soft shrink-0" />
                         )}
@@ -3200,7 +3264,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 key={w.watcherId}
                 className="rounded-2xl px-2.5 py-2 flex items-center justify-between gap-2.5 hover:bg-white/[0.04] transition-colors duration-150"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-1 items-center gap-2 min-w-0">
                   <FriendAvatar
                     avatarId={resolvePeerAvatarId(
                       w.username,
@@ -3563,10 +3627,7 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
         className={`ep-chat-sidebar ep-chat-dock-panel h-full relative flex flex-col ${
           resizing ? "ep-chat-sidebar-resizing" : ""
         }`}
-        style={{
-          width,
-          paddingTop: "46px",
-        }}
+        style={{ width }}
       >
         {/* Left-edge drag resize grip */}
         <div

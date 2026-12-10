@@ -70,6 +70,7 @@ import {
 } from "./ui/PlayerIcons";
 import { PresenceAvatar } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ui/ProfileAvatar";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
 import { VoiceQuickSettingsTray } from "./ui/VoiceQuickSettingsTray";
 
@@ -760,9 +761,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
         <span
           title={p.username}
           style={{ "--ep-chip-accent": chipAccentRgb } as CSSProperties}
-          className="ep-participant-chip-pill h-5 px-2.5 rounded-full inline-flex items-center max-w-[96px] text-[10.5px] font-medium text-white/95 leading-none transition-transform duration-150 group-hover:-translate-y-0.5"
+          className="ep-participant-chip-pill h-5 px-2.5 rounded-full inline-flex items-center gap-[3px] max-w-[110px] text-[10.5px] font-medium text-white/95 leading-none transition-transform duration-150 group-hover:-translate-y-0.5"
         >
           <span className="truncate">{p.username}</span>
+          <VerifiedBadge username={p.username} size="xs" />
         </span>
       </button>
     );
@@ -1203,13 +1205,16 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
                         {/* Centered Nameplate directly below Avatar */}
                         <div className="relative z-10 w-full min-w-0 flex items-center justify-center gap-1.5 px-2">
-                          <span
-                            title={p.username}
-                            className={`min-w-0 font-medium text-white/95 truncate ${
-                              count <= 4 ? "text-[13.5px]" : "text-[12.5px]"
-                            }`}
-                          >
-                            {p.username}
+                          <span className="inline-flex items-center gap-[3px] min-w-0">
+                            <span
+                              title={p.username}
+                              className={`min-w-0 font-medium text-white/95 truncate ${
+                                count <= 4 ? "text-[13.5px]" : "text-[12.5px]"
+                              }`}
+                            >
+                              {p.username}
+                            </span>
+                            <VerifiedBadge username={p.username} size="xs" />
                           </span>
                           {meta.isSelf && (
                             <span className="text-[10.5px] font-medium text-secondary shrink-0">

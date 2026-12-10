@@ -27,6 +27,7 @@ import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { PartyAdminIcon, PartyHostIcon, PlayerEyeIcon } from "./ui/PlayerIcons";
 import { PresenceAvatar } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ui/ProfileAvatar";
+import { VerifiedBadge } from "./ui/VerifiedBadge";
 
 export const MAX_INLINE_VIEWERS = 4;
 
@@ -453,7 +454,12 @@ const ViewerCircleItem = memo(function ViewerCircleItem({
     <GlassHoverTip
       placement="top"
       label={meta.isSelf ? `${p.username} (you)` : p.username}
-      badge={roleIcon}
+      badge={
+        <>
+          <VerifiedBadge username={p.username} size="xs" disableTooltip className="-ml-0.5" />
+          {roleIcon}
+        </>
+      }
       tintRgb={accentRgb}
       delayMs={65}
       disabled={isMenuOpen}

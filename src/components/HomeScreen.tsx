@@ -246,13 +246,24 @@ function getRoomSeriesProgress(
       ? Math.max(0.05, Math.min(1, currentEp / totalEpisodes))
       : null;
 
-  const showTitle =
+  let showTitle =
     (mediaLabel || "")
       .replace(/\s*·\s*(?:S\d{1,3}E\d{1,4}|E\d{1,4})\s*$/i, "")
       .replace(/\s+(?:S\d{1,3}E\d{1,4}|E\d{1,4})\s*$/i, "")
       .trim() ||
     seriesEntry?.folderName?.trim() ||
     candidateText;
+
+  if (season !== null) {
+    const withoutSeason = showTitle
+      .replace(/\s*(?:·|-|–|—)?\s*(?:Season|S)\s*0*(\d{1,2})\s*$/i, (full, num) =>
+        Number(num) === season ? "" : full,
+      )
+      .trim();
+    if (withoutSeason) {
+      showTitle = withoutSeason;
+    }
+  }
 
   const seasonPrefix = season !== null ? `S${season} · ` : "";
   const counterText =
@@ -3210,14 +3221,16 @@ export function HomeScreen() {
               }`}
             >
               <ProfileAvatar avatarId={avatarId} size={24} />
-              <span
-                className={`text-xs font-medium max-w-[140px] truncate ${
-                  sanitizeUsername(username) ? "text-primary" : "text-warn"
-                }`}
-              >
-                {resolveDisplayNameLabel(username, "Set name")}
+              <span className="inline-flex items-center gap-[3px] min-w-0">
+                <span
+                  className={`text-xs font-medium max-w-[140px] truncate ${
+                    sanitizeUsername(username) ? "text-primary" : "text-warn"
+                  }`}
+                >
+                  {resolveDisplayNameLabel(username, "Set name")}
+                </span>
+                {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
               </span>
-              {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
               <AppEditIcon size={12} className="text-accent-soft opacity-85" />
             </button>
           }
@@ -3483,7 +3496,7 @@ export function HomeScreen() {
                           : null;
                       const seriesMetaLabel =
                         item.kind === "series"
-                          ? item.seasonLabel && (!episodeOrKindLabel || !/^S\d+/i.test(episodeOrKindLabel))
+                          ? item.seasonLabel && (!episodeOrKindLabel || !/\bS\d+/i.test(episodeOrKindLabel))
                             ? episodeOrKindLabel
                               ? `${item.seasonLabel} · ${episodeOrKindLabel}`
                               : item.seasonLabel
