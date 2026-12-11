@@ -715,7 +715,7 @@ impl ErrorReporter {
         }
         self.load_pending_on_startup();
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        let fut = async move {
             loop {
                 tokio::select! {
                     _ = this.notify.notified() => {}
@@ -723,7 +723,12 @@ impl ErrorReporter {
                 }
                 let _ = this.flush_once().await;
             }
-        });
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(fut);
+        } else {
+            tauri::async_runtime::spawn(fut);
+        }
     }
 
     pub async fn flush_once(&self) -> bool {
