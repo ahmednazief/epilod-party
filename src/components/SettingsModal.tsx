@@ -3274,7 +3274,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       {availability === "downloadedReady" && availableRelease
                         ? `Version ${availableRelease.version} is ready to install`
                         : availability === "updateAvailable" && availableRelease
-                          ? `Version ${availableRelease.version} is available · ${formatBytesCompact(availableRelease.sizeBytes)}`
+                          ? `Version ${availableRelease.version} is available · ${formatBytesCompact(
+                              updateStatus?.effectiveSizeBytes &&
+                                updateStatus.effectiveSizeBytes > 0
+                                ? updateStatus.effectiveSizeBytes
+                                : availableRelease.sizeBytes,
+                            )}${updateStatus?.isPatchUpdate ? " (Quick Patch)" : ""}`
                           : updateStatus?.message ?? "You’re on the latest version"}
                       {!availableRelease && lastCheckedLabel && (
                         <span className="text-muted"> · Checked at {lastCheckedLabel}</span>

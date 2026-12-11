@@ -16,6 +16,7 @@ const MAX_PRESENCE_MSG_BYTES = 8192;
 const MAX_PRESENCE_MEDIA_MSG_BYTES = 225 * 1024;
 const MAX_OFFLINE_MEDIA_PER_USER = 3;
 const OFFLINE_MEDIA_TTL_MS = 24 * 3_600_000;
+const VOICE_MEDIA_TTL_MS = 30 * 60_000;
 const MAX_DM_MEDIA_B64_LEN = 180_000;
 const MEDIA_MIN_RATE_LIMIT = { max: 5, windowMs: 60_000 };
 const MEDIA_HOUR_RATE_LIMIT = { max: 20, windowMs: 3_600_000 };
@@ -1111,7 +1112,8 @@ export class PresenceDO extends DurableObject {
       nowMs - OFFLINE_INBOX_TTL_MS,
     );
     this.ctx.storage.sql.exec(
-      "DELETE FROM offline_media WHERE seq IN (SELECT seq FROM offline_media WHERE sent_at < ? LIMIT 100)",
+      "DELETE FROM offline_media WHERE seq IN (SELECT seq FROM offline_media WHERE (kind = 'voice' AND sent_at < ?) OR (kind != 'voice' AND sent_at < ?) LIMIT 100)",
+      nowMs - VOICE_MEDIA_TTL_MS,
       nowMs - OFFLINE_MEDIA_TTL_MS,
     );
     this.ctx.storage.sql.exec(
@@ -1550,7 +1552,8 @@ export class PresenceDO extends DurableObject {
         .toArray();
 
       this.ctx.storage.sql.exec(
-        "DELETE FROM offline_media WHERE sent_at < ?",
+        "DELETE FROM offline_media WHERE (kind = 'voice' AND sent_at < ?) OR (kind != 'voice' AND sent_at < ?)",
+        nowMs - VOICE_MEDIA_TTL_MS,
         nowMs - OFFLINE_MEDIA_TTL_MS,
       );
       const offlineMediaRows = this.ctx.storage.sql
@@ -3770,11 +3773,13 @@ export class PresenceDO extends DurableObject {
       return { delivered: true, online: true, queued: false };
     }
 
-    // Offline peer -> strict 3-item FIFO drop-box, 24h TTL, purge on ackMedia or alarm
+    // Offline peer -> strict 3-item FIFO drop-box, 24h TTL (30m for voice), purge on ackMedia or alarm
     const metaJson = JSON.stringify(media.meta || {});
+    const mediaTtlMs = kind === "voice" ? VOICE_MEDIA_TTL_MS : OFFLINE_MEDIA_TTL_MS;
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "DELETE FROM offline_media WHERE sent_at < ?",
+        "DELETE FROM offline_media WHERE (kind = 'voice' AND sent_at < ?) OR (kind != 'voice' AND sent_at < ?)",
+        sentAt - VOICE_MEDIA_TTL_MS,
         sentAt - OFFLINE_MEDIA_TTL_MS,
       );
       const count = Number(
@@ -3802,8 +3807,8 @@ export class PresenceDO extends DurableObject {
     });
 
     const existingAlarm = await this.ctx.storage.getAlarm();
-    if (!existingAlarm || existingAlarm > sentAt + OFFLINE_MEDIA_TTL_MS) {
-      await this.ctx.storage.setAlarm(sentAt + OFFLINE_MEDIA_TTL_MS);
+    if (!existingAlarm || existingAlarm > sentAt + mediaTtlMs) {
+      await this.ctx.storage.setAlarm(sentAt + mediaTtlMs);
     }
 
     return { delivered: true, online: false, queued: true };

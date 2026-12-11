@@ -1,7 +1,11 @@
 use epilod_core::ed25519::{decode_hex_fixed, ed25519_sign, encode_hex};
-use epilod_core::updater::{manifest_signing_message, ReleaseManifest};
-use epilod_installer_core::archive::{attach_payload_sfx, hash_file, pack_directory_with_version};
-use epilod_installer_core::plan::APP_VERSION;
+use epilod_core::updater::{
+    manifest_signing_message, patch_signing_message, PatchPackageManifest, ReleaseManifest,
+};
+use epilod_installer_core::archive::{
+    attach_payload_sfx, hash_file, pack_directory_filtered,
+};
+use epilod_installer_core::plan::{ComponentId, APP_VERSION};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -71,6 +75,9 @@ fn main() {
 
         let mut notes: Option<String> = None;
         let mut sign_key_arg: Option<String> = None;
+        let mut patch_exe_arg: Option<PathBuf> = None;
+        let mut patch_url_arg: Option<String> = None;
+        let mut patch_min_ver_arg: Option<String> = None;
         let mut idx = 6;
         while idx < args.len() {
             if args[idx] == "--sign-key" {
@@ -79,6 +86,27 @@ fn main() {
                     process::exit(2);
                 };
                 sign_key_arg = Some(val.clone());
+                idx += 2;
+            } else if args[idx] == "--patch-exe" {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("--patch-exe requires a path to the CoreUpdate executable");
+                    process::exit(2);
+                };
+                patch_exe_arg = Some(PathBuf::from(val));
+                idx += 2;
+            } else if args[idx] == "--patch-url" {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("--patch-url requires a download URL");
+                    process::exit(2);
+                };
+                patch_url_arg = Some(val.clone());
+                idx += 2;
+            } else if args[idx] == "--patch-min-version" {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("--patch-min-version requires a semver string");
+                    process::exit(2);
+                };
+                patch_min_ver_arg = Some(val.trim().trim_start_matches(['v', 'V']).to_string());
                 idx += 2;
             } else if args[idx] == "--notes-file" {
                 let Some(path) = args.get(idx + 1) else {
@@ -122,6 +150,38 @@ fn main() {
                     .and_then(|s| s.to_str())
                     .unwrap_or("Epilod Party Setup.exe")
                     .to_string();
+                let patch = match (patch_exe_arg, patch_url_arg) {
+                    (Some(patch_exe), Some(patch_url)) => match hash_file(&patch_exe) {
+                        Ok((patch_size_bytes, patch_sha256)) => {
+                            let patch_file_name = patch_exe
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Epilod.Party.CoreUpdate.exe")
+                                .to_string();
+                            Some(PatchPackageManifest {
+                                download_url: patch_url,
+                                sha256: patch_sha256,
+                                size_bytes: patch_size_bytes,
+                                min_supported_version: patch_min_ver_arg
+                                    .unwrap_or_else(|| version.clone()),
+                                file_name: Some(patch_file_name),
+                                signature: None,
+                            })
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "Failed hashing patch exe {}: {err}",
+                                patch_exe.display()
+                            );
+                            process::exit(1);
+                        }
+                    },
+                    (None, None) => None,
+                    _ => {
+                        eprintln!("--patch-exe and --patch-url must be provided together");
+                        process::exit(2);
+                    }
+                };
                 let mut manifest = ReleaseManifest {
                     version,
                     released_at: format_utc_date_approx(),
@@ -132,6 +192,7 @@ fn main() {
                     min_supported_version: Some("0.1.0".to_string()),
                     file_name: Some(file_name),
                     signature: None,
+                    patch,
                 };
                 if let Some(key_spec) = signing_input {
                     match load_signing_seed(&key_spec) {
@@ -139,6 +200,11 @@ fn main() {
                             let msg = manifest_signing_message(&manifest);
                             let (pubkey, sig) = ed25519_sign(&seed, &msg);
                             manifest.signature = Some(encode_hex(&sig));
+                            if let Some(ref mut patch_pkg) = manifest.patch {
+                                let p_msg = patch_signing_message(&manifest.version, patch_pkg);
+                                let (_, p_sig) = ed25519_sign(&seed, &p_msg);
+                                patch_pkg.signature = Some(encode_hex(&p_sig));
+                            }
                             println!(
                                 "Signed update manifest with Ed25519 public key: {}",
                                 encode_hex(&pubkey)
@@ -186,23 +252,63 @@ fn main() {
     }
 
     // Standard pack usage:
-    //   epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>]
-    if args.len() != 3 && !(args.len() == 5 && args[3] == "--version") {
+    //   epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>] [--components <core,mpv,fonts,syncplay>]
+    if args.len() < 3 {
         eprintln!(
-            "Usage:\n  epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>]\n  epilod-pack --attach-sfx <base-exe> <archive.epkg> <out-setup-exe>\n  epilod-pack --write-update-manifest <setup-exe> <version> <download-url> <out-json> [notes | --notes-file <path>] [--sign-key <hex-or-file>]"
+            "Usage:\n  epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>] [--components <list>]\n  epilod-pack --attach-sfx <base-exe> <archive.epkg> <out-setup-exe>\n  epilod-pack --write-update-manifest <setup-exe> <version> <download-url> <out-json> [notes | --notes-file <path>] [--sign-key <hex-or-file>] [--patch-exe <path> --patch-url <url> [--patch-min-version <ver>]]"
         );
         process::exit(2);
     }
 
     let source_dir = PathBuf::from(&args[1]);
     let out_archive = PathBuf::from(&args[2]);
-    let version = if args.len() == 5 {
-        args[4].trim().trim_start_matches(['v', 'V'])
-    } else {
-        APP_VERSION
-    };
+    let mut version = APP_VERSION.to_string();
+    let mut components_filter: Option<Vec<ComponentId>> = None;
+    let mut idx = 3;
+    while idx < args.len() {
+        if args[idx] == "--version" {
+            let Some(val) = args.get(idx + 1) else {
+                eprintln!("--version requires a version string");
+                process::exit(2);
+            };
+            version = val.trim().trim_start_matches(['v', 'V']).to_string();
+            idx += 2;
+        } else if args[idx] == "--components" {
+            let Some(val) = args.get(idx + 1) else {
+                eprintln!("--components requires a comma-separated list (core,mpv,fonts,syncplay)");
+                process::exit(2);
+            };
+            let mut parsed = Vec::new();
+            for token in val.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+                match token.as_str() {
+                    "core" => parsed.push(ComponentId::Core),
+                    "mpv" => parsed.push(ComponentId::Mpv),
+                    "fonts" => parsed.push(ComponentId::Fonts),
+                    "syncplay" => parsed.push(ComponentId::Syncplay),
+                    other => {
+                        eprintln!("Unknown component '{other}' in --components");
+                        process::exit(2);
+                    }
+                }
+            }
+            if parsed.is_empty() {
+                eprintln!("--components list cannot be empty");
+                process::exit(2);
+            }
+            components_filter = Some(parsed);
+            idx += 2;
+        } else {
+            eprintln!("Unexpected extra argument: {}", args[idx]);
+            process::exit(2);
+        }
+    }
 
-    match pack_directory_with_version(&source_dir, &out_archive, version) {
+    match pack_directory_filtered(
+        &source_dir,
+        &out_archive,
+        &version,
+        components_filter.as_deref(),
+    ) {
         Ok(manifest) => {
             println!(
                 "Packed {} verified files ({} bytes, v{}) into {}",

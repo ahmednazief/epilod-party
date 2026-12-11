@@ -5,14 +5,16 @@ use epilod_core::updater::{
     extract_manifest_url_from_github_release, find_http_header_end,
     parse_and_validate_manifest_with_signature, parse_content_range, parse_http_head,
     resolve_redirect_url, safe_version_filename_token, validate_https_url,
-    verify_downloaded_installer, verify_manifest_signature_with_pubkey, ChunkedDecoder,
-    HttpResponseHead, ReleaseManifest, UpdateAvailability, ALLOWED_UPDATE_HOSTS,
-    CURRENT_APP_VERSION, DEFAULT_MANIFEST_URL, DEFAULT_RELEASES_API_URL,
-    EMBEDDED_UPDATE_PUBKEY_HEX, MAX_INSTALLER_BYTES, MAX_MANIFEST_BYTES, MAX_REDIRECTS,
+    verify_downloaded_installer, verify_manifest_signature_with_pubkey,
+    verify_patch_signature_with_pubkey, ChunkedDecoder, HttpResponseHead, ReleaseManifest,
+    UpdateAvailability, ALLOWED_UPDATE_HOSTS, CURRENT_APP_VERSION, DEFAULT_MANIFEST_URL,
+    DEFAULT_RELEASES_API_URL, EMBEDDED_UPDATE_PUBKEY_HEX, MAX_INSTALLER_BYTES, MAX_MANIFEST_BYTES,
+    MAX_REDIRECTS,
 };
 use epilod_installer_core::archive::{
     has_pe_authenticode_signature, read_manifest as read_sfx_manifest,
 };
+use epilod_installer_core::receipt::{read_receipt, INSTALL_RECEIPT_FILENAME};
 use native_tls::TlsConnector as NativeTlsConnector;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -73,6 +75,10 @@ pub struct AppUpdateStatusDto {
     pub cache_dir: String,
     pub checked_at_unix: Option<u64>,
     pub signature_verified: bool,
+    #[serde(default)]
+    pub effective_size_bytes: u64,
+    #[serde(default)]
+    pub is_patch_update: bool,
     pub message: String,
 }
 
@@ -93,6 +99,8 @@ struct CachedReadyMetadata {
     manifest: ReleaseManifest,
     installer_file: String,
     verified_at_unix: u64,
+    #[serde(default)]
+    is_patch: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -206,13 +214,114 @@ fn ready_meta_path(cache_dir: &Path, version: &str) -> PathBuf {
 }
 
 fn installer_exe_path(cache_dir: &Path, version: &str) -> PathBuf {
-    let token = safe_version_filename_token(version);
-    cache_dir.join(format!("Epilod Party Setup-{token}.exe"))
+    installer_exe_path_for(cache_dir, version, false)
 }
 
-fn installer_part_path(cache_dir: &Path, version: &str) -> PathBuf {
+fn installer_exe_path_for(cache_dir: &Path, version: &str, is_patch: bool) -> PathBuf {
     let token = safe_version_filename_token(version);
-    cache_dir.join(format!("Epilod Party Setup-{token}.exe.part"))
+    if is_patch {
+        cache_dir.join(format!("Epilod Party CoreUpdate-{token}.exe"))
+    } else {
+        cache_dir.join(format!("Epilod Party Setup-{token}.exe"))
+    }
+}
+
+fn installer_part_path_for(cache_dir: &Path, version: &str, is_patch: bool) -> PathBuf {
+    let token = safe_version_filename_token(version);
+    if is_patch {
+        cache_dir.join(format!("Epilod Party CoreUpdate-{token}.exe.part"))
+    } else {
+        cache_dir.join(format!("Epilod Party Setup-{token}.exe.part"))
+    }
+}
+
+fn is_patch_eligible_with_dir(release: &ReleaseManifest, install_dir: Option<&Path>) -> bool {
+    let Some(ref patch) = release.patch else {
+        return false;
+    };
+    #[cfg(not(test))]
+    let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
+    #[cfg(test)]
+    let trusted_pubkey = None;
+    if verify_patch_signature_with_pubkey(&release.version, patch, trusted_pubkey).is_err() {
+        return false;
+    }
+    if !matches!(
+        compare_semver(CURRENT_APP_VERSION, &patch.min_supported_version),
+        Some(Ordering::Greater | Ordering::Equal)
+    ) {
+        return false;
+    }
+    let Some(dir) = install_dir else {
+        return false;
+    };
+    if !dir.join(INSTALL_RECEIPT_FILENAME).is_file() {
+        return false;
+    }
+    let Some(receipt) = read_receipt(dir) else {
+        return false;
+    };
+    if receipt.schema_version < 1 || receipt.managed_files.is_empty() {
+        return false;
+    }
+
+    let has_mpv = dir.join("resources").join("mpv").join("mpv.exe").is_file()
+        || dir.join("mpv.exe").is_file();
+    if !has_mpv {
+        return false;
+    }
+
+    let has_ffmpeg = dir.join("resources").join("mpv").join("ffmpeg.exe").is_file()
+        || dir.join("ffmpeg.exe").is_file();
+    if !has_ffmpeg {
+        return false;
+    }
+
+    let fonts_dir = dir.join("resources").join("fonts");
+    if !fonts_dir.is_dir() {
+        return false;
+    }
+    let required_fonts = [
+        "Inter-Regular.ttf",
+        "Inter-Bold.ttf",
+        "NotoSansArabic-Regular.ttf",
+        "NotoSansArabic-Bold.ttf",
+    ];
+    for font in required_fonts {
+        if !fonts_dir.join(font).is_file() {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn is_patch_eligible(release: &ReleaseManifest) -> bool {
+    let install_dir = read_hkcu_install_location();
+    is_patch_eligible_with_dir(release, install_dir.as_deref())
+}
+
+fn effective_download_manifest(release: &ReleaseManifest, use_patch: bool) -> ReleaseManifest {
+    if use_patch {
+        if let Some(ref patch) = release.patch {
+            let mut cloned = release.clone();
+            cloned.download_url = patch.download_url.clone();
+            cloned.sha256 = patch.sha256.clone();
+            cloned.size_bytes = patch.size_bytes;
+            cloned.file_name = patch.file_name.clone();
+            return cloned;
+        }
+    }
+    release.clone()
+}
+
+fn effective_status_metrics(release: &ReleaseManifest) -> (u64, bool) {
+    if is_patch_eligible(release) {
+        if let Some(ref patch) = release.patch {
+            return (patch.size_bytes, true);
+        }
+    }
+    (release.size_bytes, false)
 }
 
 fn part_meta_path(part_path: &Path) -> PathBuf {
@@ -226,12 +335,14 @@ fn write_ready_metadata_atomic(
     release: &ReleaseManifest,
     final_exe: &Path,
     now_unix: u64,
+    is_patch: bool,
 ) -> Result<(), String> {
     let meta_file = ready_meta_path(cache_dir, &release.version);
     let meta = CachedReadyMetadata {
         manifest: release.clone(),
         installer_file: final_exe.to_string_lossy().into_owned(),
         verified_at_unix: now_unix,
+        is_patch,
     };
     let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
     let meta_tmp = cache_dir.join(format!(
@@ -334,12 +445,15 @@ fn find_verified_cached_update(
             else {
                 continue;
             };
+            if meta.is_patch && !is_patch_eligible(&meta.manifest) {
+                continue;
+            }
             let exe_path = {
                 let recorded = PathBuf::from(&meta.installer_file);
                 if recorded.is_file() {
                     recorded
                 } else {
-                    installer_exe_path(cache_dir, &meta.manifest.version)
+                    installer_exe_path_for(cache_dir, &meta.manifest.version, meta.is_patch)
                 }
             };
             let ok = if deep_verify {
@@ -386,7 +500,7 @@ fn find_verified_cached_update(
                     .is_ok()
                     && verify_sfx_payload_matches(&exe_path, &release.version).is_ok()
                 {
-                    let _ = write_ready_metadata_atomic(cache_dir, release, &exe_path, unix_now());
+                    let _ = write_ready_metadata_atomic(cache_dir, release, &exe_path, unix_now(), false);
                     return Some((release.clone(), exe_path, sig_verified));
                 }
             }
@@ -404,6 +518,7 @@ pub fn get_app_update_status(state: &UpdaterState) -> AppUpdateStatusDto {
     if let Some((manifest, exe_path, sig_verified)) =
         find_verified_cached_update(&cache_dir, cached_release.as_ref(), false)
     {
+        let (eff_size, is_patch) = effective_status_metrics(&manifest);
         return AppUpdateStatusDto {
             current_version: CURRENT_APP_VERSION.to_string(),
             availability: UpdateAvailability::DownloadedReady,
@@ -412,6 +527,8 @@ pub fn get_app_update_status(state: &UpdaterState) -> AppUpdateStatusDto {
             cache_dir: cache_dir.to_string_lossy().into_owned(),
             checked_at_unix: checked_at,
             signature_verified: sig_verified,
+            effective_size_bytes: eff_size,
+            is_patch_update: is_patch,
             message: format!(
                 "Epilod Party v{} downloaded and verified — ready to install",
                 manifest.version
@@ -424,6 +541,7 @@ pub fn get_app_update_status(state: &UpdaterState) -> AppUpdateStatusDto {
             let sig_verified =
                 verify_manifest_signature_with_pubkey(&release, EMBEDDED_UPDATE_PUBKEY_HEX)
                     .unwrap_or(false);
+            let (eff_size, is_patch) = effective_status_metrics(&release);
             return AppUpdateStatusDto {
                 current_version: CURRENT_APP_VERSION.to_string(),
                 availability: UpdateAvailability::UpdateAvailable,
@@ -432,6 +550,8 @@ pub fn get_app_update_status(state: &UpdaterState) -> AppUpdateStatusDto {
                 cache_dir: cache_dir.to_string_lossy().into_owned(),
                 checked_at_unix: checked_at,
                 signature_verified: sig_verified,
+                effective_size_bytes: eff_size,
+                is_patch_update: is_patch,
                 message: format!("Update available: Epilod Party v{}", release.version),
             };
         }
@@ -445,6 +565,8 @@ pub fn get_app_update_status(state: &UpdaterState) -> AppUpdateStatusDto {
         cache_dir: cache_dir.to_string_lossy().into_owned(),
         checked_at_unix: checked_at,
         signature_verified: false,
+        effective_size_bytes: 0,
+        is_patch_update: false,
         message: format!("Epilod Party v{CURRENT_APP_VERSION} is up to date"),
     }
 }
@@ -481,6 +603,8 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
                                 cache_dir: cache_dir.to_string_lossy().into_owned(),
                                 checked_at_unix: Some(now),
                                 signature_verified: false,
+                                effective_size_bytes: 0,
+                                is_patch_update: false,
                                 message: format!(
                                     "No update manifest published yet (running v{CURRENT_APP_VERSION})"
                                 ),
@@ -501,6 +625,8 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
                             cache_dir: cache_dir.to_string_lossy().into_owned(),
                             checked_at_unix: Some(now),
                             signature_verified: false,
+                            effective_size_bytes: 0,
+                            is_patch_update: false,
                             message: format!(
                                 "No public releases published yet (running v{CURRENT_APP_VERSION})"
                             ),
@@ -565,27 +691,62 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
                 };
 
                 if availability == UpdateAvailability::UpdateAvailable {
-                    let candidate = installer_exe_path(&cache_for_verify, &manifest.version);
-                    if verify_downloaded_installer(
-                        &candidate,
-                        manifest.size_bytes,
-                        &manifest.sha256,
-                    )
-                    .is_ok()
-                        && verify_sfx_payload_matches(&candidate, &manifest.version).is_ok()
-                    {
-                        let _ = write_ready_metadata_atomic(
-                            &cache_for_verify,
-                            &manifest,
+                    let patch_candidate = if is_patch_eligible(&manifest) {
+                        manifest.patch.as_ref().map(|p| {
+                            (
+                                installer_exe_path_for(&cache_for_verify, &manifest.version, true),
+                                p.size_bytes,
+                                p.sha256.clone(),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((candidate, expected_size, expected_sha)) = patch_candidate {
+                        if verify_downloaded_installer(&candidate, expected_size, &expected_sha)
+                            .is_ok()
+                            && verify_sfx_payload_matches(&candidate, &manifest.version).is_ok()
+                        {
+                            let patch_manifest = effective_download_manifest(&manifest, true);
+                            let _ = write_ready_metadata_atomic(
+                                &cache_for_verify,
+                                &patch_manifest,
+                                &candidate,
+                                now,
+                                true,
+                            );
+                            availability = UpdateAvailability::DownloadedReady;
+                            downloaded_path = Some(candidate.to_string_lossy().into_owned());
+                            message = format!(
+                                "Epilod Party v{} already downloaded and verified — ready to install",
+                                manifest.version
+                            );
+                        }
+                    }
+                    if availability == UpdateAvailability::UpdateAvailable {
+                        let candidate = installer_exe_path(&cache_for_verify, &manifest.version);
+                        if verify_downloaded_installer(
                             &candidate,
-                            now,
-                        );
-                        availability = UpdateAvailability::DownloadedReady;
-                        downloaded_path = Some(candidate.to_string_lossy().into_owned());
-                        message = format!(
-                            "Epilod Party v{} already downloaded and verified — ready to install",
-                            manifest.version
-                        );
+                            manifest.size_bytes,
+                            &manifest.sha256,
+                        )
+                        .is_ok()
+                            && verify_sfx_payload_matches(&candidate, &manifest.version).is_ok()
+                        {
+                            let _ = write_ready_metadata_atomic(
+                                &cache_for_verify,
+                                &manifest,
+                                &candidate,
+                                now,
+                                false,
+                            );
+                            availability = UpdateAvailability::DownloadedReady;
+                            downloaded_path = Some(candidate.to_string_lossy().into_owned());
+                            message = format!(
+                                "Epilod Party v{} already downloaded and verified — ready to install",
+                                manifest.version
+                            );
+                        }
                     }
                 }
                 Ok(Ok((
@@ -607,6 +768,11 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
             if let Ok(mut rel) = state.latest_release.lock() {
                 *rel = Some(manifest.clone());
             }
+            let (eff_size, is_patch) = if availability == UpdateAvailability::UpToDate {
+                (0, false)
+            } else {
+                effective_status_metrics(&manifest)
+            };
             Ok(AppUpdateStatusDto {
                 current_version: CURRENT_APP_VERSION.to_string(),
                 availability,
@@ -619,6 +785,8 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
                 cache_dir: cache_dir.to_string_lossy().into_owned(),
                 checked_at_unix: Some(now),
                 signature_verified: sig_verified,
+                effective_size_bytes: eff_size,
+                is_patch_update: is_patch,
                 message,
             })
         }
@@ -634,6 +802,8 @@ pub async fn check_for_updates(state: &UpdaterState) -> Result<AppUpdateStatusDt
             cache_dir: cache_dir.to_string_lossy().into_owned(),
             checked_at_unix: Some(now),
             signature_verified: false,
+            effective_size_bytes: 0,
+            is_patch_update: false,
             message: format!(
                 "Update v{target} requires v{min_req} or newer; download the installer directly from GitHub."
             ),
@@ -708,18 +878,59 @@ async fn download_update_inner(
     release: &ReleaseManifest,
     sig_verified: bool,
 ) -> Result<AppUpdateStatusDto, String> {
+    if is_patch_eligible(release) {
+        let patch_release = effective_download_manifest(release, true);
+        match download_package_inner(
+            app,
+            cancel_flag,
+            cancel_notify,
+            &patch_release,
+            sig_verified,
+            true,
+        )
+        .await
+        {
+            Ok(status) => return Ok(status),
+            Err(err) => {
+                if cancel_flag.load(AtomicOrdering::SeqCst) {
+                    return Err(err);
+                }
+                // Automatic fallback to full Setup.exe if CoreUpdate asset fails (e.g. 404 or hash mismatch)
+            }
+        }
+    }
+
+    download_package_inner(
+        app,
+        cancel_flag,
+        cancel_notify,
+        release,
+        sig_verified,
+        false,
+    )
+    .await
+}
+
+async fn download_package_inner(
+    app: &AppHandle,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Arc<Notify>,
+    release: &ReleaseManifest,
+    sig_verified: bool,
+    is_patch: bool,
+) -> Result<AppUpdateStatusDto, String> {
     let cache_dir = update_cache_dir();
     fs::create_dir_all(&cache_dir)
         .map_err(|e| format!("Cannot create update cache folder: {e}"))?;
 
-    let final_exe = installer_exe_path(&cache_dir, &release.version);
+    let final_exe = installer_exe_path_for(&cache_dir, &release.version, is_patch);
 
     // Return immediately if an already-verified installer for this exact version & digest is present
     if verify_downloaded_installer(&final_exe, release.size_bytes, &release.sha256).is_ok()
         && verify_sfx_payload_matches(&final_exe, &release.version).is_ok()
     {
         let now = unix_now();
-        let _ = write_ready_metadata_atomic(&cache_dir, release, &final_exe, now);
+        let _ = write_ready_metadata_atomic(&cache_dir, release, &final_exe, now, is_patch);
         cleanup_update_cache_with_keep(
             &cache_dir,
             CURRENT_APP_VERSION,
@@ -743,6 +954,8 @@ async fn download_update_inner(
             cache_dir: cache_dir.to_string_lossy().into_owned(),
             checked_at_unix: Some(now),
             signature_verified: sig_verified,
+            effective_size_bytes: release.size_bytes,
+            is_patch_update: is_patch,
             message: format!("Epilod Party v{} downloaded and verified", release.version),
         });
     }
@@ -758,7 +971,7 @@ async fn download_update_inner(
         }
     }
 
-    let part_path = installer_part_path(&cache_dir, &release.version);
+    let part_path = installer_part_path_for(&cache_dir, &release.version, is_patch);
     let p_meta_path = part_meta_path(&part_path);
     emit_progress(
         app,
@@ -882,7 +1095,7 @@ async fn download_update_inner(
     let _ = fs::remove_file(&p_meta_path);
 
     let now = unix_now();
-    write_ready_metadata_atomic(&cache_dir, release, &final_exe, now)?;
+    write_ready_metadata_atomic(&cache_dir, release, &final_exe, now, is_patch)?;
     cleanup_update_cache_with_keep(&cache_dir, CURRENT_APP_VERSION, Some(&release.version), now);
 
     emit_progress(
@@ -906,6 +1119,8 @@ async fn download_update_inner(
         cache_dir: cache_dir.to_string_lossy().into_owned(),
         checked_at_unix: Some(now),
         signature_verified: sig_verified,
+        effective_size_bytes: release.size_bytes,
+        is_patch_update: is_patch,
         message: format!("Epilod Party v{} downloaded and verified", release.version),
     })
 }
@@ -2358,6 +2573,7 @@ mod tests {
             min_supported_version: Some("0.1.0".to_string()),
             file_name: Some("Epilod Party Setup.exe".to_string()),
             signature: None,
+            patch: None,
         };
         (exe_path, manifest)
     }
@@ -2399,7 +2615,8 @@ mod tests {
         fs::create_dir_all(&cache_dir).unwrap();
 
         let (exe_path, manifest) = make_test_sfx_installer(&cache_dir, "9.9.9");
-        write_ready_metadata_atomic(&cache_dir, &manifest, &exe_path, 1_700_000_000).unwrap();
+        write_ready_metadata_atomic(&cache_dir, &manifest, &exe_path, 1_700_000_000, false)
+            .unwrap();
         let ready_meta = ready_meta_path(&cache_dir, "9.9.9");
 
         // Verified installer passes pre-launch inspection cleanly
@@ -2429,5 +2646,127 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&cache_dir);
+    }
+
+    fn make_valid_baseline_dir(root: &Path) {
+        let mpv_dir = root.join("resources").join("mpv");
+        let fonts_dir = root.join("resources").join("fonts");
+        fs::create_dir_all(&mpv_dir).unwrap();
+        fs::create_dir_all(&fonts_dir).unwrap();
+        fs::write(root.join("Epilod Party.exe"), b"exe").unwrap();
+        fs::write(mpv_dir.join("mpv.exe"), b"mpv").unwrap();
+        fs::write(mpv_dir.join("ffmpeg.exe"), b"ffmpeg").unwrap();
+        for font in [
+            "Inter-Regular.ttf",
+            "Inter-Bold.ttf",
+            "NotoSansArabic-Regular.ttf",
+            "NotoSansArabic-Bold.ttf",
+        ] {
+            fs::write(fonts_dir.join(font), b"font").unwrap();
+        }
+        let receipt = epilod_installer_core::receipt::InstallReceipt {
+            schema_version: 1,
+            app_name: "Epilod Party".into(),
+            version: CURRENT_APP_VERSION.into(),
+            installed_at_unix: 1_700_000_000,
+            install_dir: root.to_string_lossy().into_owned(),
+            exe_relative_path: "Epilod Party.exe".into(),
+            uninstaller_relative_path: "epilod-uninstall.exe".into(),
+            managed_files: vec![epilod_installer_core::receipt::ManagedFileRecord {
+                relative_path: "Epilod Party.exe".into(),
+                component: epilod_installer_core::plan::ComponentId::Core,
+                size: 3,
+                sha256: "a".repeat(64),
+            }],
+            shortcuts: Vec::new(),
+            registry_keys: Vec::new(),
+            file_associations: false,
+            desktop_shortcut: false,
+            start_menu_shortcut: false,
+            user_data_dir: None,
+        };
+        epilod_installer_core::receipt::write_receipt_atomic(root, &receipt).unwrap();
+    }
+
+    fn make_patch_release() -> ReleaseManifest {
+        ReleaseManifest {
+            version: "9.9.9".into(),
+            released_at: "2026-12-11T12:00:00Z".into(),
+            notes: "Patch".into(),
+            download_url: "https://github.com/ahmednazief/epilod-party/releases/download/v9.9.9/Epilod.Party.Setup.exe".into(),
+            sha256: "b".repeat(64),
+            size_bytes: 94_000_000,
+            min_supported_version: Some("0.1.0".into()),
+            file_name: Some("Epilod.Party.Setup.exe".into()),
+            signature: None,
+            patch: Some(epilod_core::updater::PatchPackageManifest {
+                download_url: "https://github.com/ahmednazief/epilod-party/releases/download/v9.9.9/Epilod.Party.CoreUpdate.exe".into(),
+                sha256: "c".repeat(64),
+                size_bytes: 12_000_000,
+                min_supported_version: "0.1.0".into(),
+                file_name: Some("Epilod.Party.CoreUpdate.exe".into()),
+                signature: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("epilod_patch_elig_{nanos}"));
+        let release = make_patch_release();
+
+        // 1. Complete valid installation (without optional syncplay)
+        let valid_dir = base.join("valid");
+        make_valid_baseline_dir(&valid_dir);
+        assert!(is_patch_eligible_with_dir(&release, Some(&valid_dir)));
+
+        // 2. Missing mpv.exe
+        let no_mpv = base.join("no_mpv");
+        make_valid_baseline_dir(&no_mpv);
+        fs::remove_file(no_mpv.join("resources").join("mpv").join("mpv.exe")).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&no_mpv)));
+
+        // 3. Missing ffmpeg.exe
+        let no_ffmpeg = base.join("no_ffmpeg");
+        make_valid_baseline_dir(&no_ffmpeg);
+        fs::remove_file(no_ffmpeg.join("resources").join("mpv").join("ffmpeg.exe")).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&no_ffmpeg)));
+
+        // 4. Missing required fonts directory
+        let no_fonts = base.join("no_fonts");
+        make_valid_baseline_dir(&no_fonts);
+        fs::remove_dir_all(no_fonts.join("resources").join("fonts")).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&no_fonts)));
+
+        // 5. Fonts path exists but is a file instead of a directory
+        let fonts_file = base.join("fonts_file");
+        make_valid_baseline_dir(&fonts_file);
+        fs::remove_dir_all(fonts_file.join("resources").join("fonts")).unwrap();
+        fs::write(fonts_file.join("resources").join("fonts"), b"not-a-dir").unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&fonts_file)));
+
+        // 6. Missing or malformed install receipt
+        let bad_receipt = base.join("bad_receipt");
+        make_valid_baseline_dir(&bad_receipt);
+        fs::write(bad_receipt.join(INSTALL_RECEIPT_FILENAME), b"{corrupt").unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&bad_receipt)));
+        fs::remove_file(bad_receipt.join(INSTALL_RECEIPT_FILENAME)).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&bad_receipt)));
+
+        // 7. Fallback to full Setup manifest when eligibility fails
+        let full_fallback = effective_download_manifest(&release, false);
+        assert_eq!(full_fallback.download_url, release.download_url);
+        assert_eq!(full_fallback.size_bytes, release.size_bytes);
+        let patch_selected = effective_download_manifest(&release, true);
+        assert_eq!(
+            patch_selected.download_url,
+            release.patch.as_ref().unwrap().download_url
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -7,6 +7,15 @@ export type UpdateAvailability =
   | "downloadedReady"
   | "unsupportedUpgrade";
 
+export interface PatchPackageManifest {
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes: number;
+  minSupportedVersion: string;
+  fileName?: string | null;
+  signature?: string | null;
+}
+
 export interface ReleaseManifest {
   version: string;
   releasedAt: string;
@@ -17,6 +26,7 @@ export interface ReleaseManifest {
   minSupportedVersion?: string | null;
   fileName?: string | null;
   signature?: string | null;
+  patch?: PatchPackageManifest | null;
 }
 
 export interface AppUpdateStatus {
@@ -27,6 +37,8 @@ export interface AppUpdateStatus {
   cacheDir: string;
   checkedAtUnix: number | null;
   signatureVerified?: boolean;
+  effectiveSizeBytes?: number;
+  isPatchUpdate?: boolean;
   message: string;
 }
 
@@ -221,6 +233,8 @@ function getPreviewFallbackStatus(
       cacheDir: String.raw`%LocalAppData%\EpilodParty\updates`,
       checkedAtUnix: Math.floor(Date.now() / 1000),
       signatureVerified: false,
+      effectiveSizeBytes: release.sizeBytes,
+      isPatchUpdate: false,
       message: isReady
         ? `Epilod Party v${release.version} downloaded and verified — ready to install`
         : `Update available: Epilod Party v${release.version}`,
@@ -235,6 +249,8 @@ function getPreviewFallbackStatus(
     cacheDir: String.raw`%LocalAppData%\EpilodParty\updates`,
     checkedAtUnix: null,
     signatureVerified: false,
+    effectiveSizeBytes: 0,
+    isPatchUpdate: false,
     message: "Epilod Party v0.1.0 is up to date",
   };
 }

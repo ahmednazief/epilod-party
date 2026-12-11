@@ -14,6 +14,7 @@ const LINK_PREVIEW_CACHE_CAP: usize = 50;
 
 pub const DM_MEDIA_CACHE_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const DM_MEDIA_CACHE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+pub const DM_VOICE_CACHE_TTL_MS: u64 = 30 * 60 * 1000;
 
 const ALLOWED_LINK_HOSTS: &[&str] = &[
     "imdb.com",
@@ -312,9 +313,20 @@ pub fn prune_dm_media_cache_in(dir: &Path, current_ms: u64) -> Result<(), String
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        if current_ms.saturating_sub(modified_ms) > DM_MEDIA_CACHE_TTL_MS {
+        let age = current_ms.saturating_sub(modified_ms);
+        if age > DM_MEDIA_CACHE_TTL_MS {
             let _ = fs::remove_file(&path);
             continue;
+        }
+        if age > DM_VOICE_CACHE_TTL_MS {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(env) = serde_json::from_str::<CachedMediaEnvelope>(&raw) {
+                    if env.mime.starts_with("audio/") {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                }
+            }
         }
         entries.push((path, meta.len(), modified_ms));
     }
@@ -370,7 +382,12 @@ pub fn get_dm_media_cache_in(dir: &Path, media_id: &str) -> Result<CachedMediaRe
     let env: CachedMediaEnvelope =
         serde_json::from_str(&raw).map_err(|e| format!("Corrupt media cache: {e}"))?;
     let age = now_ms().saturating_sub(env.created_at_ms);
-    if age > DM_MEDIA_CACHE_TTL_MS {
+    let ttl_ms = if env.mime.starts_with("audio/") {
+        DM_VOICE_CACHE_TTL_MS
+    } else {
+        DM_MEDIA_CACHE_TTL_MS
+    };
+    if age > ttl_ms {
         let _ = fs::remove_file(&path);
         return Ok(CachedMediaResult {
             found: false,
@@ -449,6 +466,16 @@ mod tests {
         let miss = get_dm_media_cache_in(&dir, "media-old").unwrap();
         assert!(!miss.found);
         assert!(miss.expired);
+
+        let voice_fresh_ts = fresh_ts.saturating_sub(DM_VOICE_CACHE_TTL_MS / 2);
+        put_dm_media_cache_in(&dir, "voice-fresh", "audio/webm", "GkXf", voice_fresh_ts).unwrap();
+        let vhit = get_dm_media_cache_in(&dir, "voice-fresh").unwrap();
+        assert!(vhit.found && !vhit.expired);
+
+        let voice_old_ts = fresh_ts.saturating_sub(DM_VOICE_CACHE_TTL_MS + 5000);
+        put_dm_media_cache_in(&dir, "voice-old", "audio/webm", "GkXf", voice_old_ts).unwrap();
+        let vmiss = get_dm_media_cache_in(&dir, "voice-old").unwrap();
+        assert!(!vmiss.found && vmiss.expired);
         let _ = fs::remove_dir_all(&dir);
     }
 }

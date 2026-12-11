@@ -68,6 +68,19 @@ pub enum UpdateError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PatchPackageManifest {
+    pub download_url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub min_supported_version: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReleaseManifest {
     pub version: String,
     #[serde(default)]
@@ -83,6 +96,8 @@ pub struct ReleaseManifest {
     pub file_name: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
+    #[serde(default)]
+    pub patch: Option<PatchPackageManifest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +327,65 @@ pub fn manifest_signing_message(manifest: &ReleaseManifest) -> Vec<u8> {
     .into_bytes()
 }
 
+pub fn patch_signing_message(version: &str, patch: &PatchPackageManifest) -> Vec<u8> {
+    let norm_version = match parse_semver(version) {
+        Some(parsed) => match parsed.pre {
+            Some(p) => format!("{}.{}.{}-{p}", parsed.major, parsed.minor, parsed.patch),
+            None => format!("{}.{}.{}", parsed.major, parsed.minor, parsed.patch),
+        },
+        None => version.trim().trim_start_matches(['v', 'V']).to_string(),
+    };
+    let norm_download_url = patch.download_url.trim();
+    let norm_sha256 = patch.sha256.trim().to_ascii_lowercase();
+    let norm_min_ver = patch.min_supported_version.trim();
+    let norm_file_name = patch.file_name.as_deref().map(str::trim).unwrap_or("");
+    format!(
+        "epilod-update-manifest-patch-v1\nversion={norm_version}\ndownloadUrl={norm_download_url}\nsha256={norm_sha256}\nsizeBytes={}\nminSupportedVersion={norm_min_ver}\nfileName={norm_file_name}\n",
+        patch.size_bytes
+    )
+    .into_bytes()
+}
+
+pub fn verify_patch_signature_with_pubkey(
+    version: &str,
+    patch: &PatchPackageManifest,
+    trusted_pubkey_hex: Option<&str>,
+) -> Result<bool, UpdateError> {
+    let trimmed_sig = patch
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let parsed_sig = match trimmed_sig {
+        Some(hex_sig) => Some(decode_hex_fixed::<64>(hex_sig).map_err(|e| {
+            UpdateError::VerificationFailed(format!(
+                "Malformed Ed25519 signature in patch manifest: {e}"
+            ))
+        })?),
+        None => None,
+    };
+
+    let Some(pubkey_hex) = trusted_pubkey_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+
+    let pubkey = decode_hex_fixed::<32>(pubkey_hex).map_err(|e| {
+        UpdateError::VerificationFailed(format!("Configured update public key is invalid: {e}"))
+    })?;
+    let sig = parsed_sig.ok_or_else(|| {
+        UpdateError::VerificationFailed(
+            "Patch manifest is missing required Ed25519 signature.".into(),
+        )
+    })?;
+
+    let msg = patch_signing_message(version, patch);
+    ed25519_verify(&pubkey, &msg, &sig).map_err(|e| {
+        UpdateError::VerificationFailed(format!("Patch manifest signature rejected: {e}"))
+    })?;
+    Ok(true)
+}
+
 /// Verifies an optional Ed25519 manifest signature against a trusted 32-byte hex public key.
 /// Returns `Ok(true)` if verified against `trusted_pubkey_hex`, `Ok(false)` if no key is pinned,
 /// or `Err(VerificationFailed)` if the key is pinned and signature is missing/invalid, or if a
@@ -392,6 +466,20 @@ pub fn parse_and_validate_manifest_with_pubkey(
     validate_https_url(&manifest.download_url, ALLOWED_UPDATE_HOSTS)?;
 
     let signature_verified = verify_manifest_signature_with_pubkey(&manifest, trusted_pubkey_hex)?;
+
+    if let Some(mut patch) = manifest.patch.take() {
+        patch.sha256 = patch.sha256.trim().to_ascii_lowercase();
+        let valid_patch = is_valid_sha256_hex(&patch.sha256)
+            && patch.size_bytes >= MIN_INSTALLER_BYTES
+            && patch.size_bytes <= MAX_INSTALLER_BYTES
+            && parse_semver(&patch.min_supported_version).is_some()
+            && validate_https_url(&patch.download_url, ALLOWED_UPDATE_HOSTS).is_ok()
+            && verify_patch_signature_with_pubkey(&manifest.version, &patch, trusted_pubkey_hex)
+                .is_ok();
+        if valid_patch {
+            manifest.patch = Some(patch);
+        }
+    }
 
     let cmp = compare_semver(&manifest.version, current_version)
         .ok_or_else(|| UpdateError::InvalidVersion(current_version.to_string()))?;
@@ -1042,6 +1130,7 @@ mod tests {
             min_supported_version: Some("0.1.0".into()),
             file_name: Some("Epilod.Party.Setup.exe".into()),
             signature: None,
+            patch: None,
         };
         let msg = manifest_signing_message(&manifest);
         let (pubkey, sig) = ed25519_sign(&seed, &msg);
@@ -1160,5 +1249,58 @@ mod tests {
         assert!(meta_new.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_manifest_signature_validates_independently_and_falls_back_on_tampering() {
+        let seed = [0x42u8; 32];
+        let mut patch = PatchPackageManifest {
+            download_url: "https://github.com/ahmednazief/epilod-party/releases/download/v0.2.0/Epilod.Party.CoreUpdate.exe".into(),
+            sha256: "c".repeat(64),
+            size_bytes: 12_000_000,
+            min_supported_version: "0.1.0".into(),
+            file_name: Some("Epilod.Party.CoreUpdate.exe".into()),
+            signature: None,
+        };
+        let mut manifest = ReleaseManifest {
+            version: "0.2.0".into(),
+            released_at: "2026-12-11T12:00:00Z".into(),
+            notes: "Patch test".into(),
+            download_url: "https://github.com/ahmednazief/epilod-party/releases/download/v0.2.0/Epilod.Party.Setup.exe".into(),
+            sha256: "b".repeat(64),
+            size_bytes: 94_000_000,
+            min_supported_version: Some("0.1.0".into()),
+            file_name: Some("Epilod.Party.Setup.exe".into()),
+            signature: None,
+            patch: None,
+        };
+
+        let main_msg = manifest_signing_message(&manifest);
+        let (pubkey, main_sig) = ed25519_sign(&seed, &main_msg);
+        let pubkey_hex = encode_hex(&pubkey);
+        manifest.signature = Some(encode_hex(&main_sig));
+
+        let patch_msg = patch_signing_message(&manifest.version, &patch);
+        let (_, patch_sig) = ed25519_sign(&seed, &patch_msg);
+        patch.signature = Some(encode_hex(&patch_sig));
+        manifest.patch = Some(patch.clone());
+
+        let signed_json = serde_json::to_vec(&manifest).unwrap();
+        let (parsed, avail, verified) =
+            parse_and_validate_manifest_with_pubkey(&signed_json, "0.1.0", Some(&pubkey_hex))
+                .unwrap();
+        assert_eq!(avail, UpdateAvailability::UpdateAvailable);
+        assert!(verified);
+        assert!(parsed.patch.is_some());
+
+        // Tampering with patch size drops patch cleanly while keeping full Setup fallback intact.
+        manifest.patch.as_mut().unwrap().size_bytes = 12_000_001;
+        let tampered_json = serde_json::to_vec(&manifest).unwrap();
+        let (fallback_parsed, fallback_avail, fallback_verified) =
+            parse_and_validate_manifest_with_pubkey(&tampered_json, "0.1.0", Some(&pubkey_hex))
+                .unwrap();
+        assert_eq!(fallback_avail, UpdateAvailability::UpdateAvailable);
+        assert!(fallback_verified);
+        assert!(fallback_parsed.patch.is_none());
     }
 }

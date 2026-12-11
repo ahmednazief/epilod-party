@@ -108,21 +108,25 @@ What this executes automatically:
    - Ensures `mpv.exe`, `ffmpeg.exe`, licenses, and fonts via `fetch-mpv.ps1`.
    - Builds frontend (`npm run build`).
    - Builds `epilod-party` (`--release --features custom-protocol`).
-   - Packs payload archive (`epilod-payload.epkg`) with `--version <TargetVersion>`.
-   - Builds `epilod-setup` (`--release --features custom-protocol`) and attaches SFX payload -> `target/release/Epilod Party Setup.exe`.
-   - Generates `target/release/epilod-update-manifest.json` (`--write-update-manifest`), updating custom notes and Ed25519 signature when configured.
-4. Verifies SHA-256 hash, byte size, `version`, `fileName`, and `downloadUrl` (`https://github.com/ahmednazief/epilod-party/releases/download/v<TargetVersion>/Epilod.Party.Setup.exe`).
+   - Packs full payload archive (`epilod-payload.epkg`) and Core-only patch archive (`epilod-core-payload.epkg`, `--components core`) with `--version <TargetVersion>`.
+   - Builds `epilod-setup` (`--release --features custom-protocol`) and attaches SFX payloads -> `target/release/Epilod Party Setup.exe` and `target/release/Epilod Party CoreUpdate.exe`.
+   - Automatically computes `patchMinVersion` from `git diff <last-tag>..HEAD` (inheriting the previous compatible base when `mpv`/`fonts`/`syncplay`/`onnx` are unchanged, or resetting to `<TargetVersion>` when any non-Core resource changed).
+   - Generates `target/release/epilod-update-manifest.json` (`--write-update-manifest`), including both full and `patch` metadata, custom notes, and Ed25519 signatures when configured.
+4. Verifies SHA-256 hashes, byte sizes, `version`, `fileName`, and URLs for both `Epilod.Party.Setup.exe` and `Epilod.Party.CoreUpdate.exe`.
 5. Commits the release bump, tags `v<TargetVersion>`, and pushes branch + tag to `origin`.
-6. Uploads **both** release assets as a **published** (non-draft, non-prerelease) GitHub Release on `ahmednazief/epilod-party`:
-   - `Epilod.Party.Setup.exe` (uploaded from `target/release/Epilod Party Setup.exe` — dots replace spaces to match `downloadUrl`)
+6. Uploads **all three** release assets as a **published** (non-draft, non-prerelease) GitHub Release on `ahmednazief/epilod-party` (uploading binaries first, `epilod-update-manifest.json` last):
+   - `Epilod.Party.Setup.exe` (uploaded from `target/release/Epilod Party Setup.exe`)
+   - `Epilod.Party.CoreUpdate.exe` (uploaded from `target/release/Epilod Party CoreUpdate.exe`)
    - `epilod-update-manifest.json` (uploaded from `target/release/epilod-update-manifest.json`)
 7. Verifies live public endpoints:
    - Fetches `https://github.com/ahmednazief/epilod-party/releases/latest/download/epilod-update-manifest.json` and verifies version & SHA-256.
-   - Sends HTTP `HEAD` to `downloadUrl` and confirms HTTP `200` + matching `Content-Length`.
+   - Sends HTTP `HEAD` to both `downloadUrl` and `patch.downloadUrl` and confirms HTTP `200` + matching `Content-Length`.
 
 ### Useful Flags for Edge Cases
 
-- `-SkipBuild`: Reuse already-built `target/release/Epilod Party Setup.exe` and `epilod-update-manifest.json` (still enforces exact version/SHA-256 verification) to retry only upload.
+- `-PatchMinVersion <semver>`: Override the auto-detected minimum version eligible for `CoreUpdate`.
+- `-ForceFullUpgradeOnly`: Set `patchMinVersion` to `<TargetVersion>` so all older versions download the full `Setup.exe`.
+- `-SkipBuild`: Reuse already-built `target/release/Epilod Party Setup.exe`, `Epilod Party CoreUpdate.exe`, and `epilod-update-manifest.json` (still enforces exact version/SHA-256 verification) to retry only upload.
 - `-OverwriteRelease`: Replace assets/notes on an already-published `v<TargetVersion>` release.
 - `-SigningKey <hex-or-file>`: Set `EPILOD_SIGNING_PRIVATE_KEY` for manifest signing during this release.
 - `-SkipUpload`: Stamp, test, build, and verify local release artifacts without pushing or uploading.

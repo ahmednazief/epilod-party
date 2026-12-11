@@ -21,6 +21,8 @@ param(
     [string]$Notes,
     [string]$NotesFile,
     [string]$SigningKey,
+    [string]$PatchMinVersion,
+    [switch]$ForceFullUpgradeOnly,
 
     [switch]$PreflightOnly,
     [switch]$SkipTests,
@@ -296,8 +298,10 @@ $targetVersion = if (-not [string]::IsNullOrWhiteSpace($Version)) {
 
 $releaseTag = "v$targetVersion"
 $expectedAssetName = "Epilod.Party.Setup.exe"
+$expectedPatchAssetName = "Epilod.Party.CoreUpdate.exe"
 $manifestFileName = "epilod-update-manifest.json"
 $expectedDownloadUrl = "https://github.com/$Repo/releases/download/$releaseTag/$expectedAssetName"
+$expectedPatchDownloadUrl = "https://github.com/$Repo/releases/download/$releaseTag/$expectedPatchAssetName"
 $resolvedNotes = Resolve-ReleaseNotes -NotesText $Notes -NotesFilePath $NotesFile -TargetVersion $targetVersion
 
 Write-Host "==> Epilod Party Release Preflight ($releaseTag -> $Repo)"
@@ -420,10 +424,69 @@ try {
     # 7. Build installer & manifest
     $releaseDir = Join-Path $repoRoot "target\release"
     $setupExe = Join-Path $releaseDir "Epilod Party Setup.exe"
+    $coreExe = Join-Path $releaseDir "Epilod Party CoreUpdate.exe"
     $manifestJson = Join-Path $releaseDir $manifestFileName
 
+    $resolvedPatchMinVersion = if ($ForceFullUpgradeOnly) {
+        $targetVersion
+    } elseif (-not [string]::IsNullOrWhiteSpace($PatchMinVersion)) {
+        $PatchMinVersion.Trim().TrimStart('v', 'V')
+    } else {
+        $lastTagRes = Invoke-NativeCapture -FilePath "git" -Arguments @("describe", "--tags", "--abbrev=0")
+        if ($lastTagRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($lastTagRes.Output)) {
+            $targetVersion
+        } else {
+            $lastTag = $lastTagRes.Output.Trim()
+            $diffRes = Invoke-NativeCapture -FilePath "git" -Arguments @("diff", "--name-only", "$lastTag..HEAD")
+            $changedFiles = @($diffRes.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $nonCoreChanged = $false
+            foreach ($f in $changedFiles) {
+                $normF = $f.Replace('\', '/').ToLowerInvariant()
+                if (
+                    $normF -eq "scripts/mpv.lock" -or
+                    $normF -eq "scripts/fetch-mpv.ps1" -or
+                    $normF -eq "scripts/pack_onnx_weights.py" -or
+                    $normF -eq "third_party_notices.md" -or
+                    $normF.StartsWith("scripts/syncplay/") -or
+                    $normF.StartsWith("src-tauri/resources/")
+                ) {
+                    $nonCoreChanged = $true
+                    break
+                }
+            }
+            if ($nonCoreChanged) {
+                Write-Host "==> Non-Core resources (mpv/fonts/syncplay/onnx) changed since $lastTag; requiring full Setup for older versions (patchMinVersion=$targetVersion)."
+                $targetVersion
+            } else {
+                $inherited = $null
+                $prevManifestUrl = "https://github.com/$Repo/releases/latest/download/$manifestFileName"
+                $prevRes = Invoke-NativeCapture -FilePath "curl.exe" -Arguments @("-fsSL", "--max-time", "15", $prevManifestUrl)
+                if ($prevRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($prevRes.Output)) {
+                    try {
+                        $prevObj = $prevRes.Output | ConvertFrom-Json
+                        if ($prevObj.patch -and -not [string]::IsNullOrWhiteSpace([string]$prevObj.patch.minSupportedVersion)) {
+                            $inherited = ([string]$prevObj.patch.minSupportedVersion).Trim().TrimStart('v', 'V')
+                        }
+                    } catch {
+                        $inherited = $null
+                    }
+                }
+                if ($inherited) {
+                    Write-Host "==> Core-only changes since $lastTag; inheriting patchMinVersion=$inherited."
+                    $inherited
+                } else {
+                    $fallbackMin = $lastTag.TrimStart('v', 'V')
+                    Write-Host "==> Core-only changes since $lastTag; setting patchMinVersion=$fallbackMin."
+                    $fallbackMin
+                }
+            }
+        }
+    }
+
     if (-not $SkipBuild) {
-        $buildArgs = @{}
+        $buildArgs = @{
+            PatchMinVersion = $resolvedPatchMinVersion
+        }
         if ($SkipFrontendBuild) { $buildArgs["SkipFrontendBuild"] = $true }
         & $buildScript @buildArgs
 
@@ -436,7 +499,11 @@ try {
             try {
                 Invoke-NativeChecked -FilePath "cargo" -Arguments @(
                     "run", "--release", "-p", "epilod-installer-core", "--bin", "epilod-pack", "--",
-                    "--write-update-manifest", $setupExe, $targetVersion, $expectedDownloadUrl, $manifestJson, "--notes-file", $manifestNotesFile
+                    "--write-update-manifest", $setupExe, $targetVersion, $expectedDownloadUrl, $manifestJson,
+                    "--notes-file", $manifestNotesFile,
+                    "--patch-exe", $coreExe,
+                    "--patch-url", $expectedPatchDownloadUrl,
+                    "--patch-min-version", $resolvedPatchMinVersion
                 ) -FailureMessage "epilod-pack --write-update-manifest failed"
             } finally {
                 Remove-Item -Path $manifestNotesFile -Force -ErrorAction SilentlyContinue
@@ -448,16 +515,24 @@ try {
     if (-not (Test-Path $setupExe)) {
         throw "Installer binary missing at '$setupExe'."
     }
+    if (-not (Test-Path $coreExe)) {
+        throw "CoreUpdate binary missing at '$coreExe'."
+    }
     if (-not (Test-Path $manifestJson)) {
         throw "Update manifest missing at '$manifestJson'."
     }
 
     $exeInfo = Get-Item $setupExe
+    $coreInfo = Get-Item $coreExe
     if ($exeInfo.Length -lt 10MB) {
         throw "Built setup binary looks unexpectedly small ($($exeInfo.Length) bytes): '$setupExe'."
     }
+    if ($coreInfo.Length -lt 1MB) {
+        throw "Built CoreUpdate binary looks unexpectedly small ($($coreInfo.Length) bytes): '$coreExe'."
+    }
 
     $actualSha256 = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualCoreSha256 = (Get-FileHash -Path $coreExe -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifestObj = ([System.IO.File]::ReadAllText($manifestJson)) | ConvertFrom-Json
 
     if ([string]$manifestObj.version -ne $targetVersion) {
@@ -468,6 +543,15 @@ try {
     }
     if ([string]$manifestObj.fileName -ne "Epilod Party Setup.exe") {
         throw "Manifest fileName mismatch: expected 'Epilod Party Setup.exe', got '$($manifestObj.fileName)'."
+    }
+    if (-not $manifestObj.patch) {
+        throw "Manifest is missing required 'patch' metadata."
+    }
+    if ([string]$manifestObj.patch.downloadUrl -ne $expectedPatchDownloadUrl) {
+        throw "Manifest patch.downloadUrl mismatch: expected '$expectedPatchDownloadUrl', got '$($manifestObj.patch.downloadUrl)'."
+    }
+    if ([string]$manifestObj.patch.sha256 -ne $actualCoreSha256) {
+        throw "Manifest patch.sha256 mismatch: expected '$actualCoreSha256', got '$($manifestObj.patch.sha256)'."
     }
     if ([string]$manifestObj.sha256 -ne $actualSha256) {
         throw "Manifest sha256 mismatch: expected '$actualSha256', got '$($manifestObj.sha256)'."
@@ -543,13 +627,15 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
         }
     }
 
-    # 10. Stage renamed asset (`Epilod.Party.Setup.exe`) and publish to GitHub Releases
+    # 10. Stage renamed assets (`Epilod.Party.Setup.exe`, `Epilod.Party.CoreUpdate.exe`) and publish to GitHub Releases
     $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("epilod-release-" + [System.Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
     try {
         $stagedExe = Join-Path $stageDir $expectedAssetName
+        $stagedPatchExe = Join-Path $stageDir $expectedPatchAssetName
         $notesTempFile = Join-Path $stageDir "release-notes.md"
         Copy-Item -Path $setupExe -Destination $stagedExe -Force
+        Copy-Item -Path $coreExe -Destination $stagedPatchExe -Force
         Write-Utf8NoBomFile -Path $notesTempFile -Content $resolvedNotes
 
         $releaseUrl = "https://github.com/$Repo/releases/tag/$releaseTag"
@@ -568,13 +654,17 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
                     "--notes-file", $notesTempFile
                 ) -FailureMessage "gh release edit failed"
                 Invoke-NativeChecked -FilePath $gh -Arguments @(
-                    "release", "upload", $releaseTag, $stagedExe, $manifestJson,
+                    "release", "upload", $releaseTag, $stagedExe, $stagedPatchExe,
                     "--repo", $Repo, "--clobber"
-                ) -FailureMessage "gh release upload failed"
+                ) -FailureMessage "gh release upload (binaries) failed"
+                Invoke-NativeChecked -FilePath $gh -Arguments @(
+                    "release", "upload", $releaseTag, $manifestJson,
+                    "--repo", $Repo, "--clobber"
+                ) -FailureMessage "gh release upload (manifest) failed"
             } else {
                 Write-Host "==> Creating GitHub Release $releaseTag via gh..."
                 $createArgs = @(
-                    "release", "create", $releaseTag, $stagedExe, $manifestJson,
+                    "release", "create", $releaseTag, $stagedExe, $stagedPatchExe,
                     "--repo", $Repo,
                     "--title", "Epilod Party $releaseTag",
                     "--notes-file", $notesTempFile
@@ -582,6 +672,10 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
                 if ($Draft) { $createArgs += "--draft" }
                 if ($Prerelease) { $createArgs += "--prerelease" }
                 Invoke-NativeChecked -FilePath $gh -Arguments $createArgs -FailureMessage "gh release create failed"
+                Invoke-NativeChecked -FilePath $gh -Arguments @(
+                    "release", "upload", $releaseTag, $manifestJson,
+                    "--repo", $Repo, "--clobber"
+                ) -FailureMessage "gh release upload (manifest) failed"
             }
         } else {
             $tok = $uploadTransport.Token
@@ -605,7 +699,7 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
                 $releaseObj = $patchResp.Json
 
                 foreach ($asset in @($releaseObj.assets)) {
-                    if ($asset.name -in @($expectedAssetName, $manifestFileName)) {
+                    if ($asset.name -in @($expectedAssetName, $expectedPatchAssetName, $manifestFileName)) {
                         Write-Host "  Removing existing asset '$($asset.name)' (id=$($asset.id))..."
                         $delResp = Invoke-CurlApi -Method "DELETE" -Url "https://api.github.com/repos/$Repo/releases/assets/$($asset.id)" -Token $tok
                         if ($delResp.StatusCode -ne 204) {
@@ -637,6 +731,12 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
             $exeUpload = Invoke-CurlApi -Method "POST" -Url "$uploadBase`?name=$expectedAssetName" -Token $tok -FilePath $stagedExe -ContentType "application/octet-stream" -MaxTimeSeconds 1800
             if ($exeUpload.StatusCode -lt 200 -or $exeUpload.StatusCode -ge 300) {
                 throw "Failed uploading $expectedAssetName (HTTP $($exeUpload.StatusCode)): $($exeUpload.RawBody)"
+            }
+
+            Write-Host "==> Uploading $expectedPatchAssetName ($([math]::Round($coreInfo.Length / 1MB, 1)) MB)..."
+            $patchUpload = Invoke-CurlApi -Method "POST" -Url "$uploadBase`?name=$expectedPatchAssetName" -Token $tok -FilePath $stagedPatchExe -ContentType "application/octet-stream" -MaxTimeSeconds 1800
+            if ($patchUpload.StatusCode -lt 200 -or $patchUpload.StatusCode -ge 300) {
+                throw "Failed uploading $expectedPatchAssetName (HTTP $($patchUpload.StatusCode)): $($patchUpload.RawBody)"
             }
 
             Write-Host "==> Uploading $manifestFileName..."
@@ -674,7 +774,16 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
             if ($headRes.Output -notmatch "(?mi)^content-length:\s*$($exeInfo.Length)\b") {
                 Write-Warning "HEAD response did not report expected content-length=$($exeInfo.Length). Raw headers:`n$($headRes.Output)"
             }
-            Write-Host "OK: Live manifest and installer download URL verified!"
+
+            Write-Host "==> Verifying patch asset download HEAD: $expectedPatchDownloadUrl"
+            $patchHeadRes = Invoke-NativeCapture -FilePath "curl.exe" -Arguments @("-fsSLI", "--max-time", "30", $expectedPatchDownloadUrl)
+            if ($patchHeadRes.ExitCode -ne 0) {
+                throw "Patch asset download URL check failed for '$expectedPatchDownloadUrl': $($patchHeadRes.Output)"
+            }
+            if ($patchHeadRes.Output -notmatch "(?mi)^content-length:\s*$($coreInfo.Length)\b") {
+                Write-Warning "Patch HEAD response did not report expected content-length=$($coreInfo.Length). Raw headers:`n$($patchHeadRes.Output)"
+            }
+            Write-Host "OK: Live manifest, full installer, and CoreUpdate download URLs verified!"
         }
 
         Write-Host "OK: Published Epilod Party $releaseTag -> $releaseUrl"

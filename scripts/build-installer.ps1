@@ -1,7 +1,9 @@
 param(
     [switch]$SkipMpvFetch,
     [switch]$SkipFrontendBuild,
-    [switch]$AllowUnsignedUpdates
+    [switch]$AllowUnsignedUpdates,
+    [string]$PatchMinVersion = "",
+    [switch]$SkipPatch
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,8 +133,32 @@ try {
 
     $ManifestOut = Join-Path $ReleaseDir "epilod-update-manifest.json"
     $ReleaseAssetUrl = "https://github.com/ahmednazief/epilod-party/releases/download/v$AppVersion/Epilod.Party.Setup.exe"
+    $ManifestArgs = @(
+        "run", "--release", "-p", "epilod-installer-core", "--bin", "epilod-pack", "--",
+        "--write-update-manifest", $FinalSetupExe, $AppVersion, $ReleaseAssetUrl, $ManifestOut
+    )
+
+    if (-not $SkipPatch) {
+        $CorePayloadOut = Join-Path $RepoRoot "src-installer\resources\payload\epilod-core-payload.epkg"
+        Write-Host "==> Packing Core-only patch payload archive (v$AppVersion)..."
+        cargo run --release -p epilod-installer-core --bin epilod-pack -- $StagingDir $CorePayloadOut --version $AppVersion --components core
+        if ($LASTEXITCODE -ne 0) { throw "epilod-pack core payload creation failed" }
+
+        $FinalCoreExe = Join-Path $ReleaseDir "Epilod Party CoreUpdate.exe"
+        Write-Host "==> Attaching Core-only SFX payload overlay..."
+        cargo run --release -p epilod-installer-core --bin epilod-pack -- --attach-sfx $SetupStub $CorePayloadOut $FinalCoreExe
+        if ($LASTEXITCODE -ne 0) { throw "epilod-pack --attach-sfx (CoreUpdate) failed" }
+
+        $EffectivePatchMin = if ([string]::IsNullOrWhiteSpace($PatchMinVersion)) { $AppVersion } else { $PatchMinVersion.Trim().TrimStart('v', 'V') }
+        $ReleasePatchUrl = "https://github.com/ahmednazief/epilod-party/releases/download/v$AppVersion/Epilod.Party.CoreUpdate.exe"
+        $ManifestArgs += @("--patch-exe", $FinalCoreExe, "--patch-url", $ReleasePatchUrl, "--patch-min-version", $EffectivePatchMin)
+
+        $CoreSizeMb = [Math]::Round(((Get-Item $FinalCoreExe).Length / 1MB), 2)
+        Write-Host "==> Built Core-only patch updater: $FinalCoreExe ($CoreSizeMb MB, minVersion=$EffectivePatchMin)"
+    }
+
     Write-Host "==> Generating verified release update manifest..."
-    cargo run --release -p epilod-installer-core --bin epilod-pack -- --write-update-manifest $FinalSetupExe $AppVersion $ReleaseAssetUrl $ManifestOut
+    & cargo @ManifestArgs
     if ($LASTEXITCODE -ne 0) { throw "epilod-pack --write-update-manifest failed" }
 
     $SizeMb = [Math]::Round(((Get-Item $FinalSetupExe).Length / 1MB), 2)

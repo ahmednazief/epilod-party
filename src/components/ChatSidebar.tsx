@@ -2492,7 +2492,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
                         <span
                           title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                          className="ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                          className="ep-chat-day-pill ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
                         >
                           {formatChatDayLabel(dayGroup.dayTimestampMs)}
                         </span>

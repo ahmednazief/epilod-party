@@ -139,19 +139,83 @@ export function DmImageBubble({
   );
 }
 
-export function DmVoiceNoteBubble({ mediaMeta }: { mediaMeta: DmMediaMeta }) {
+export const VOICE_NOTE_TTL_MS = 30 * 60_000;
+
+function dataUrlToBlobUrl(dataUrl: string): string | null {
+  try {
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) return null;
+    const header = dataUrl.slice(5, comma);
+    const mime = header.split(";")[0] || "audio/webm";
+    const bin = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  } catch {
+    return null;
+  }
+}
+
+export function DmVoiceNoteBubble({
+  mediaMeta,
+  timestampMs,
+}: {
+  mediaMeta: DmMediaMeta;
+  timestampMs?: number;
+}) {
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [playErr, setPlayErr] = useState(false);
+  const [ttlExpired, setTtlExpired] = useState(() =>
+    Boolean(timestampMs && Date.now() - timestampMs >= VOICE_NOTE_TTL_MS),
+  );
 
   useEffect(() => {
+    if (!timestampMs) {
+      setTtlExpired(false);
+      return;
+    }
+    const remainingMs = timestampMs + VOICE_NOTE_TTL_MS - Date.now();
+    if (remainingMs <= 0) {
+      setTtlExpired(true);
+      audioRef.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    setTtlExpired(false);
+    const timer = window.setTimeout(() => {
+      setTtlExpired(true);
+      audioRef.current?.pause();
+      setPlaying(false);
+    }, Math.min(remainingMs, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [timestampMs]);
+
+  useEffect(() => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setPlaying(false);
+    setProgress(0);
+    setPlayErr(false);
+    if (!dataUrl || ttlExpired) {
+      setBlobUrl(null);
+      return;
+    }
+    const url = dataUrlToBlobUrl(dataUrl);
+    setBlobUrl(url);
     return () => {
       audioRef.current?.pause();
+      audioRef.current = null;
+      if (url) URL.revokeObjectURL(url);
     };
-  }, []);
+  }, [dataUrl, ttlExpired]);
 
-  if (loading) {
+  if (loading && !ttlExpired) {
     return (
       <div className="w-44 h-9 rounded-xl bg-white/[0.06] animate-pulse flex items-center px-3 text-[11px] text-muted">
         Loading voice...
@@ -159,7 +223,7 @@ export function DmVoiceNoteBubble({ mediaMeta }: { mediaMeta: DmMediaMeta }) {
     );
   }
 
-  if (expired || !dataUrl) {
+  if (expired || ttlExpired || !dataUrl || !blobUrl) {
     return (
       <div className="w-48 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 flex items-center gap-2 text-[11px] text-muted">
         <AppVoiceNoteMicIcon size={14} className="shrink-0 opacity-70" />
@@ -169,25 +233,36 @@ export function DmVoiceNoteBubble({ mediaMeta }: { mediaMeta: DmMediaMeta }) {
   }
 
   const togglePlay = () => {
+    setPlayErr(false);
     if (!audioRef.current) {
-      const audio = new Audio(dataUrl);
+      const audio = new Audio(blobUrl);
       audioRef.current = audio;
+      const fallbackDurSec = Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
       audio.ontimeupdate = () => {
-        if (audio.duration > 0) {
-          setProgress(Math.min(1, audio.currentTime / audio.duration));
-        }
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : fallbackDurSec;
+        setProgress(Math.min(1, audio.currentTime / dur));
       };
       audio.onended = () => {
         setPlaying(false);
         setProgress(0);
+      };
+      audio.onerror = () => {
+        setPlaying(false);
+        setPlayErr(true);
       };
     }
     if (playing) {
       audioRef.current.pause();
       setPlaying(false);
     } else {
-      void audioRef.current.play();
       setPlaying(true);
+      void audioRef.current.play().catch(() => {
+        setPlaying(false);
+        setPlayErr(true);
+      });
     }
   };
 
@@ -207,18 +282,22 @@ export function DmVoiceNoteBubble({ mediaMeta }: { mediaMeta: DmMediaMeta }) {
         {playing ? "❚❚" : "▶"}
       </button>
       <div className="flex-1 flex items-center gap-[2px] h-6">
-        {bars.map((v, i) => {
-          const active = i / bars.length <= progress;
-          return (
-            <span
-              key={i}
-              style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
-              className={`w-[3px] rounded-full transition-colors ${
-                active ? "bg-violet-300" : "bg-white/30"
-              }`}
-            />
-          );
-        })}
+        {playErr ? (
+          <span className="text-[10.5px] text-bad">Playback failed</span>
+        ) : (
+          bars.map((v, i) => {
+            const active = i / bars.length <= progress;
+            return (
+              <span
+                key={i}
+                style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
+                className={`w-[3px] rounded-full transition-colors ${
+                  active ? "bg-violet-300" : "bg-white/30"
+                }`}
+              />
+            );
+          })
+        )}
       </div>
       <span className="text-[10px] font-mono text-secondary shrink-0">0:{sec.toString().padStart(2, "0")}</span>
     </div>

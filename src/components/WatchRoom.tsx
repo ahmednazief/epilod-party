@@ -1440,7 +1440,7 @@ export function WatchRoom() {
       jumpedFromEarlyToEndRef.current = false;
       const switchNowMs = Date.now();
       const prunedSwitches = recentLocalSwitchesRef.current.filter(
-        (sw) => switchNowMs - sw.atMs < 10_000,
+        (sw) => switchNowMs - sw.atMs < 20_000,
       );
       if (prevSelectedPath && prevSelectedPath.toLowerCase() !== path.toLowerCase()) {
         justAdvancedFromPathRef.current = prevSelectedPath;
@@ -2290,7 +2290,12 @@ export function WatchRoom() {
     if (!loaded || !segmentDetectEnabled || !selectedFilePath) {
       introDetectGenRef.current += 1;
       useIntroStore.getState().setDetecting(false);
-      void introCancelDetect();
+      // Only cancel backend intro detection when detection is disabled or media was cleared;
+      // during an episode switch (`!loaded`), `begin_run()` cancels the prior run atomically
+      // and an async `introCancelDetect()` IPC could race and abort the next episode's scan.
+      if (!segmentDetectEnabled || !selectedFilePath) {
+        void introCancelDetect();
+      }
       return;
     }
 
@@ -2847,8 +2852,6 @@ export function WatchRoom() {
               });
               if (eofCheck.advance && eofCheck.nextIndex !== null) {
                 eofHandledLoadGenRef.current = loadGenRef.current;
-                const nextEp = playlist.items[eofCheck.nextIndex];
-                pushNote("info", `Up next: ${nextEp.episodeBadge ?? nextEp.cleanTitle}`, 3200, "episode-switch");
                 void selectEpisodeAtIndexRef.current?.(eofCheck.nextIndex, "autoNext");
               } else if (
                 playlist.queue.length > 0 &&
@@ -2859,12 +2862,6 @@ export function WatchRoom() {
                 const nextQ = playlist.shiftQueue();
                 if (nextQ) {
                   eofHandledLoadGenRef.current = loadGenRef.current;
-                  pushNote(
-                    "info",
-                    `Up next from queue: ${formatCleanMediaLabel(nextQ.fileName) || nextQ.fileName}`,
-                    3200,
-                    "episode-switch",
-                  );
                   void loadVideoPath(nextQ.path);
                 }
               }
@@ -3202,7 +3199,7 @@ export function WatchRoom() {
                 if (stillNotReady) {
                   pushNote("warn", notice, 4500, peerNotReadyTag(peerName), undefined, peerName);
                 }
-              }, 1800);
+              }, 3000);
               peerNotReadyPauseTimers.add(tid);
             } else {
               pushNote("warn", notice, 4500, peerNotReadyTag(peerName), undefined, peerName);
@@ -3354,6 +3351,7 @@ export function WatchRoom() {
           }),
           onSyncAutoAligned((evt) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            if (Date.now() < episodeSwitchSettlingUntilRef.current) return;
             pushNote("info", evt.summary, 3200, "sync-auto-align");
           }),
           onSyncRoomControl((rc) => {
@@ -4418,18 +4416,6 @@ export function WatchRoom() {
         ...recentFollowTimestampsRef.current.filter((t) => nowMs - t < 10_000),
         nowMs,
       ].slice(-10);
-      const epBadge =
-        decision.target.episodeBadge ??
-        formatCleanMediaLabel(decision.target.fileName) ??
-        decision.target.cleanTitle;
-      pushNote(
-        "info",
-        playlistItems.length > 1
-          ? `Next episode · ${epBadge}`
-          : `Following ${decision.leaderUsername} to ${epBadge}`,
-        3200,
-        "episode-switch",
-      );
       void switchToPartyEpisode(decision.targetIndex, "follow");
     }
   }, [
@@ -4733,12 +4719,10 @@ export function WatchRoom() {
       effUserForAuto,
       roomControl,
     );
-    const manualSwitches = recentLocalSwitchesRef.current.filter(
-      (sw) => sw.trigger === "manual",
-    );
+    const recentSwitches = recentLocalSwitchesRef.current;
     const lastSwitchAt =
-      manualSwitches.length > 0
-        ? manualSwitches[manualSwitches.length - 1].atMs
+      recentSwitches.length > 0
+        ? recentSwitches[recentSwitches.length - 1].atMs
         : null;
     const latestManualAt = Math.max(
       lastManualMediaOpenAtRef.current ?? 0,
@@ -4785,23 +4769,21 @@ export function WatchRoom() {
       return;
     }
     if (autoOpenDecision.action === "openPlaylist") {
+      const targetPathLower = playlistItems[autoOpenDecision.index]?.path?.toLowerCase() ?? "";
+      const nowMs = Date.now();
+      const recentlyVisitedTarget =
+        Boolean(targetPathLower) &&
+        recentLocalSwitchesRef.current.some(
+          (sw) => nowMs - sw.atMs < 15_000 && sw.path.toLowerCase() === targetPathLower,
+        );
+      if (recentlyVisitedTarget) {
+        return;
+      }
       handledAutoOpenKeysRef.current.add(autoOpenDecision.autoOpenKey);
-      pushNote(
-        "info",
-        `Opened “${autoOpenDecision.title}” automatically to sync with ${autoOpenDecision.leaderUsername}.`,
-        4500,
-        "party:auto-open",
-      );
       void switchToPartyEpisode(autoOpenDecision.index, "follow");
     } else if (autoOpenDecision.action === "openLocalMatch") {
       const { autoOpenKey } = autoOpenDecision;
       handledAutoOpenKeysRef.current.add(autoOpenKey);
-      pushNote(
-        "info",
-        `Opened “${autoOpenDecision.title}” automatically to sync with ${autoOpenDecision.leaderUsername}.`,
-        4500,
-        "party:auto-open",
-      );
       void handleOpenLocalMatch(autoOpenDecision.candidate, { autoOpened: true }).then((opened) => {
         if (!opened) {
           handledAutoOpenKeysRef.current.delete(autoOpenKey);

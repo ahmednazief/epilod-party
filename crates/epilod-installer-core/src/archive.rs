@@ -129,6 +129,10 @@ pub struct PackageManifest {
     pub version: String,
     pub total_bytes: u64,
     pub entries: Vec<PackageEntry>,
+    #[serde(default)]
+    pub is_partial: bool,
+    #[serde(default)]
+    pub included_components: Vec<ComponentId>,
 }
 
 impl PackageManifest {
@@ -365,33 +369,42 @@ impl Write for Bcj2Sink {
 fn build_manifest(
     source_dir: &Path,
     version: &str,
+    allowed_components: Option<&[ComponentId]>,
 ) -> Result<(BTreeMap<String, PathBuf>, PackageManifest), ArchiveError> {
-    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
-    collect_files_sorted(source_dir, source_dir, &mut files)?;
+    let mut all_files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    collect_files_sorted(source_dir, source_dir, &mut all_files)?;
 
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut seen_lower = BTreeSet::new();
-    let mut entries = Vec::with_capacity(files.len());
+    let mut entries = Vec::with_capacity(all_files.len());
     let mut data_offset: u64 = 0;
 
-    for (rel, full_path) in &files {
-        sanitize_relative_path(rel)?;
-        let lower_rel = normalize_rel(rel).to_ascii_lowercase();
+    for (rel, full_path) in all_files {
+        sanitize_relative_path(&rel)?;
+        let component = classify_component(&rel);
+        if let Some(allowed) = allowed_components {
+            if !allowed.contains(&component) {
+                continue;
+            }
+        }
+        let lower_rel = normalize_rel(&rel).to_ascii_lowercase();
         if !seen_lower.insert(lower_rel) {
             return Err(ArchiveError::UnsafePath(format!(
                 "Case-insensitive collision in source tree: {rel}"
             )));
         }
-        let (size, sha256) = hash_file(full_path)?;
+        let (size, sha256) = hash_file(&full_path)?;
         entries.push(PackageEntry {
             relative_path: rel.clone(),
-            component: classify_component(rel),
+            component,
             size,
             offset: data_offset,
             sha256,
         });
+        files.insert(rel.clone(), full_path);
         data_offset = data_offset
             .checked_add(size)
-            .ok_or_else(|| ArchiveError::CorruptBounds(rel.clone()))?;
+            .ok_or_else(|| ArchiveError::CorruptBounds(rel))?;
     }
 
     if entries.is_empty() {
@@ -400,10 +413,17 @@ fn build_manifest(
         ));
     }
 
+    let (is_partial, included_components) = match allowed_components {
+        Some(allowed) => (true, allowed.to_vec()),
+        None => (false, Vec::new()),
+    };
+
     let manifest = PackageManifest {
         version: version.trim().to_string(),
         total_bytes: data_offset,
         entries,
+        is_partial,
+        included_components,
     };
     Ok((files, manifest))
 }
@@ -435,7 +455,16 @@ pub fn pack_directory_with_version(
     out_archive: &Path,
     version: &str,
 ) -> Result<PackageManifest, ArchiveError> {
-    let (files, manifest) = build_manifest(source_dir, version)?;
+    pack_directory_filtered(source_dir, out_archive, version, None)
+}
+
+pub fn pack_directory_filtered(
+    source_dir: &Path,
+    out_archive: &Path,
+    version: &str,
+    allowed_components: Option<&[ComponentId]>,
+) -> Result<PackageManifest, ArchiveError> {
+    let (files, manifest) = build_manifest(source_dir, version, allowed_components)?;
     let manifest_bytes = serde_json::to_vec(&manifest)?;
     if manifest_bytes.len() > MAX_MANIFEST_BYTES {
         return Err(ArchiveError::BadHeader);
@@ -543,7 +572,7 @@ pub(crate) fn pack_directory_v1(
     out_archive: &Path,
     version: &str,
 ) -> Result<PackageManifest, ArchiveError> {
-    let (files, manifest) = build_manifest(source_dir, version)?;
+    let (files, manifest) = build_manifest(source_dir, version, None)?;
     let manifest_bytes = serde_json::to_vec(&manifest)?;
     if manifest_bytes.len() > MAX_MANIFEST_BYTES {
         return Err(ArchiveError::BadHeader);
@@ -1535,6 +1564,8 @@ mod tests {
                     sha256: "b".repeat(64),
                 },
             ],
+            is_partial: false,
+            included_components: Vec::new(),
         };
         assert!(manifest.validate_layout(100, 200).is_err());
 
@@ -1548,6 +1579,8 @@ mod tests {
                 offset: 0,
                 sha256: "a".repeat(64),
             }],
+            is_partial: false,
+            included_components: Vec::new(),
         };
         assert!(oob.validate_layout(100, 105).is_err());
         assert!(oob.validate_layout(100, 110).is_ok());

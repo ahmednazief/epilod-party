@@ -43,6 +43,7 @@ import { useNotificationStore } from "../store/useNotificationStore";
 import { buildRecentRoomId } from "../store/useRecentRoomsStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { useSyncStore } from "../store/useSyncStore";
+import { useVoiceStore } from "../store/useVoiceStore";
 import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
 import { WatchTogetherCard, WatchTogetherStatsPopover } from "./ui/WatchTogetherCard";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -612,19 +613,81 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     }
     if (!activeFriend || isPeerRemoved) return;
     setMediaErr(null);
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let levelSampler: number | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      const rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 18_000 });
+      const selectedInput = useVoiceStore.getState().inputDevice?.trim();
+      let audioConstraint: MediaTrackConstraints | boolean = true;
+      if (selectedInput && selectedInput.toLowerCase() !== "default" && navigator.mediaDevices.enumerateDevices) {
+        const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const want = selectedInput.toLowerCase();
+        const match = devs.find(
+          (d) =>
+            d.kind === "audioinput" &&
+            d.deviceId &&
+            (d.label.toLowerCase().includes(want) || want.includes(d.label.toLowerCase())),
+        );
+        if (match) {
+          audioConstraint = { deviceId: { ideal: match.deviceId } };
+        }
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/ogg;codecs=opus",
+      ];
+      const preferredMime = candidates.find((c) => MediaRecorder.isTypeSupported(c));
+      const rec = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 20_000 })
+        : new MediaRecorder(stream);
+      const actualMime = (rec.mimeType || preferredMime || "audio/webm").split(";")[0];
+
+      // Sample real microphone RMS levels so we build an accurate waveform and reject dead/muted mics.
+      const rmsSamples: number[] = [];
+      let peakRms = 0;
+      try {
+        audioCtx = new AudioContext();
+        if (audioCtx.state === "suspended") {
+          await audioCtx.resume().catch(() => undefined);
+        }
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const pcmBuf = new Float32Array(analyser.fftSize);
+        levelSampler = window.setInterval(() => {
+          if (!audioCtx || audioCtx.state !== "running") return;
+          analyser.getFloatTimeDomainData(pcmBuf);
+          let sum = 0;
+          for (let i = 0; i < pcmBuf.length; i += 1) {
+            sum += pcmBuf[i] * pcmBuf[i];
+          }
+          const rms = Math.sqrt(sum / pcmBuf.length);
+          if (rms > peakRms) peakRms = rms;
+          rmsSamples.push(rms);
+        }, 120);
+      } catch {
+        // Fallback if WebAudio analyser is unavailable; still allow recording.
+        peakRms = 0.05;
+      }
+
       recordChunksRef.current = [];
       const startedAt = Date.now();
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
+        if (levelSampler !== null) {
+          window.clearInterval(levelSampler);
+          levelSampler = null;
+        }
+        if (audioCtx) {
+          void audioCtx.close().catch(() => undefined);
+          audioCtx = null;
+        }
+        stream?.getTracks().forEach((t) => t.stop());
         if (recordTimerRef.current !== null) {
           window.clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
@@ -632,9 +695,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setRecordingVoice(false);
         setRecordSeconds(0);
         const durationMs = Math.max(500, Math.min(30_000, Date.now() - startedAt));
-        const blob = new Blob(recordChunksRef.current, { type: mimeType });
-        if (blob.size < 256) return;
-        if (blob.size > 110 * 1024) {
+        const blob = new Blob(recordChunksRef.current, { type: actualMime });
+        if (blob.size < 256) {
+          setMediaErr("Voice note too short.");
+          return;
+        }
+        if (rmsSamples.length >= 2 && peakRms < 0.0005) {
+          setMediaErr("No audio detected from microphone — check your mic input.");
+          return;
+        }
+        if (blob.size > 125 * 1024) {
           setMediaErr("Voice note exceeds size cap.");
           return;
         }
@@ -642,16 +712,24 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         let binary = "";
         for (let i = 0; i < buf.length; i += 1) binary += String.fromCharCode(buf[i]);
         const dataB64 = btoa(binary);
-        const waveform = Array.from({ length: 16 }, () => Math.floor(25 + Math.random() * 68));
+        const waveform = Array.from({ length: 16 }, (_, idx) => {
+          if (rmsSamples.length === 0) return 42;
+          const bucket = Math.min(
+            rmsSamples.length - 1,
+            Math.floor((idx / 16) * rmsSamples.length),
+          );
+          const norm = Math.min(1, rmsSamples[bucket] / Math.max(0.02, peakRms));
+          return Math.round(22 + norm * 74);
+        });
         void sendDirectMedia(activeFriend.watcherId, {
           kind: "voice",
-          mime: mimeType,
+          mime: actualMime,
           dataB64,
           meta: { durationMs, waveform },
         });
       };
       mediaRecorderRef.current = rec;
-      rec.start(250);
+      rec.start();
       setRecordingVoice(true);
       setRecordSeconds(0);
       playSoundCue("dmVoiceRecStart");
@@ -661,6 +739,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         if (secs >= 30) rec.stop();
       }, 400);
     } catch {
+      if (levelSampler !== null) window.clearInterval(levelSampler);
+      if (audioCtx) void audioCtx.close().catch(() => undefined);
+      stream?.getTracks().forEach((t) => t.stop());
       setMediaErr("Microphone permission denied or unavailable.");
       setRecordingVoice(false);
     }
@@ -1739,7 +1820,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
                   <span
                     title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                    className="ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                    className="ep-chat-day-pill ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
                   >
                     {formatChatDayLabel(dayGroup.dayTimestampMs)}
                   </span>
@@ -1959,7 +2040,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             msg.isSelf ? "ep-chat-bubble-out text-white" : "ep-chat-bubble-in text-primary"
                           }`}
                         >
-                          <DmVoiceNoteBubble mediaMeta={msg.mediaMeta} />
+                          <DmVoiceNoteBubble mediaMeta={msg.mediaMeta} timestampMs={msg.timestampMs} />
                         </div>
                       ) : msg.kind === "sticker" && msg.stickerId ? (
                         <DmStickerBubble stickerId={msg.stickerId} />

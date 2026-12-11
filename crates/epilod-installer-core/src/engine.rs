@@ -111,6 +111,60 @@ pub trait SystemIntegrator {
     }
 }
 
+fn is_reparse_point_or_symlink(path: &Path) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "Failed inspecting path metadata for '{}': {e}",
+                path.display()
+            ))
+        }
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(meta.file_type().is_symlink())
+}
+
+fn validate_no_reparse_points(target_dir: &Path) -> Result<(), String> {
+    // Check target_dir and all existing ancestors without following symlinks/junctions.
+    let mut cur = Some(target_dir);
+    while let Some(p) = cur {
+        if is_reparse_point_or_symlink(p)? {
+            return Err(format!(
+                "Refusing installation: '{}' is a Windows symlink or junction (reparse point).",
+                p.display()
+            ));
+        }
+        cur = p.parent();
+    }
+
+    // Check critical subdirectories under target_dir if they already exist.
+    for rel in [
+        STAGING_DIR_NAME,
+        BACKUP_DIR_NAME,
+        "resources",
+        "resources/mpv",
+        "resources/fonts",
+    ] {
+        let sub = target_dir.join(rel);
+        if is_reparse_point_or_symlink(&sub)? {
+            return Err(format!(
+                "Refusing installation: '{}' is a Windows symlink or junction (reparse point).",
+                sub.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_install_pipeline<F>(
     archive_path: &Path,
     options: &InstallOptions,
@@ -129,6 +183,8 @@ where
     let (manifest, _) = read_manifest(archive_path).map_err(|e| e.to_string())?;
     let files_total = manifest.entries.len();
     let bytes_total = manifest.total_bytes;
+
+    validate_no_reparse_points(&target_dir)?;
 
     // 0. Recover any interrupted previous staging / transaction backup cleanly before preflight.
     let staging_dir = target_dir.join(STAGING_DIR_NAME);
@@ -190,6 +246,12 @@ where
 
     // 2. Pre-Install Existing File Verification (SHA-256 compare against target manifest)
     let previous_receipt = read_receipt(&target_dir);
+    if manifest.is_partial && previous_receipt.is_none() {
+        return Err(
+            "This is a Core-only patch update and requires an existing Epilod Party installation. Please download and run the full Epilod.Party.Setup.exe installer."
+                .to_string(),
+        );
+    }
     if let Some(ref prev) = previous_receipt {
         if crate::semver::compare_versions(&manifest.version, &prev.version)
             == Some(std::cmp::Ordering::Less)
@@ -510,6 +572,9 @@ where
     // Remove obsolete files from previous receipt safely into backup
     if let Some(ref prev) = previous_receipt {
         for old in &prev.managed_files {
+            if manifest.is_partial && !manifest.included_components.contains(&old.component) {
+                continue;
+            }
             let norm_old = old.relative_path.replace('\\', "/");
             if !incoming_lower.contains(&norm_old.to_ascii_lowercase()) {
                 let old_path = target_dir.join(&norm_old);
@@ -797,7 +862,7 @@ where
         error: None,
     });
 
-    let receipt = build_receipt(
+    let mut receipt = build_receipt(
         &manifest,
         &target_dir,
         integration.created_shortcuts,
@@ -807,6 +872,18 @@ where
         clean_options.create_start_menu_shortcut,
         integration.user_data_dir,
     );
+    if manifest.is_partial {
+        if let Some(ref prev) = previous_receipt {
+            for old in &prev.managed_files {
+                if !manifest.included_components.contains(&old.component) {
+                    receipt.managed_files.push(old.clone());
+                }
+            }
+            receipt
+                .managed_files
+                .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        }
+    }
 
     if let Err(e) = write_receipt_atomic(&target_dir, &receipt) {
         emit_rollback_status(
@@ -2523,6 +2600,163 @@ mod tests {
         assert!(dst.join("user-note.txt").is_file());
         assert!(!summary.removed_registry);
         assert_eq!(summary.warnings.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn partial_core_update_preserves_mpv_files_and_receipt_and_rejects_fresh_install() {
+        let root = unique_tmp("partial_core_update");
+        let src_v1 = root.join("src_v1");
+        let src_v2 = root.join("src_v2");
+        let dst = root.join("App");
+        let mpv_dir = src_v1.join("resources").join("mpv");
+        fs::create_dir_all(&mpv_dir).unwrap();
+        fs::create_dir_all(&src_v2).unwrap();
+
+        fs::write(src_v1.join("Epilod Party.exe"), b"core-v1").unwrap();
+        fs::write(mpv_dir.join("mpv.exe"), b"mpv-binary").unwrap();
+        fs::write(src_v2.join("Epilod Party.exe"), b"core-v2").unwrap();
+
+        let pkg_v1 = root.join("full_v1.epkg");
+        let pkg_core_v2 = root.join("core_v2.epkg");
+        pack_directory_with_version(&src_v1, &pkg_v1, "0.1.0").unwrap();
+        crate::archive::pack_directory_filtered(
+            &src_v2,
+            &pkg_core_v2,
+            "0.2.0",
+            Some(&[ComponentId::Core]),
+        )
+        .unwrap();
+
+        let opts = InstallOptions {
+            install_dir: dst.to_string_lossy().into_owned(),
+            create_desktop_shortcut: false,
+            create_start_menu_shortcut: false,
+            register_file_associations: false,
+            auto_launch: false,
+            force_reunpack: false,
+            wait_pid: None,
+            force_close_running: true,
+            allow_downgrade: false,
+        };
+        let cancel = AtomicBool::new(false);
+
+        // Partial CoreUpdate must reject fresh install with no existing installation.
+        let fresh_err = run_install_pipeline(
+            &pkg_core_v2,
+            &opts,
+            &MockIntegrator::default(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(fresh_err.contains("Core-only patch update"));
+
+        // Full v1 install followed by partial CoreUpdate v2 must update Core and preserve mpv + receipt.
+        run_install_pipeline(&pkg_v1, &opts, &MockIntegrator::default(), &cancel, |_| {}).unwrap();
+        run_install_pipeline(
+            &pkg_core_v2,
+            &opts,
+            &MockIntegrator::default(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(dst.join("Epilod Party.exe")).unwrap(), b"core-v2");
+        assert_eq!(
+            fs::read(dst.join("resources").join("mpv").join("mpv.exe")).unwrap(),
+            b"mpv-binary"
+        );
+        let receipt = read_receipt(&dst).unwrap();
+        assert_eq!(receipt.version, "0.2.0");
+        assert!(receipt
+            .managed_files
+            .iter()
+            .any(|f| f.relative_path == "resources/mpv/mpv.exe" && f.component == ComponentId::Mpv));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_point_and_junction_targets_are_rejected_before_mutation() {
+        let root = unique_tmp("reparse_guard");
+        let real_target = root.join("RealTarget");
+        let src = root.join("src");
+        fs::create_dir_all(&real_target).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("Epilod Party.exe"), b"app").unwrap();
+
+        let pkg = root.join("app.epkg");
+        pack_directory_with_version(&src, &pkg, "0.1.0").unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 1. Target directory itself is a junction
+        let junction_target = root.join("JunctionTarget");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction_target.to_string_lossy(),
+                &real_target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let opts_junction = InstallOptions {
+            install_dir: junction_target.to_string_lossy().into_owned(),
+            create_desktop_shortcut: false,
+            create_start_menu_shortcut: false,
+            register_file_associations: false,
+            auto_launch: false,
+            force_reunpack: false,
+            wait_pid: None,
+            force_close_running: true,
+            allow_downgrade: false,
+        };
+        let err = run_install_pipeline(&pkg, &opts_junction, &MockIntegrator::default(), &cancel, |_| {})
+            .unwrap_err();
+        assert!(err.contains("reparse point"), "Unexpected error: {err}");
+        assert!(!real_target.join("Epilod Party.exe").exists());
+
+        // 2. Ancestor directory is a junction
+        let ancestor_child = junction_target.join("NestedApp");
+        let opts_ancestor = InstallOptions {
+            install_dir: ancestor_child.to_string_lossy().into_owned(),
+            ..opts_junction.clone()
+        };
+        let err2 = run_install_pipeline(&pkg, &opts_ancestor, &MockIntegrator::default(), &cancel, |_| {})
+            .unwrap_err();
+        assert!(err2.contains("reparse point"), "Unexpected error: {err2}");
+
+        // 3. Subdirectory (resources) is a junction
+        let normal_app = root.join("NormalApp");
+        fs::create_dir_all(&normal_app).unwrap();
+        let sub_junction = normal_app.join("resources");
+        let status_sub = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &sub_junction.to_string_lossy(),
+                &real_target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status_sub.success(), "mklink /J sub failed");
+
+        let opts_sub = InstallOptions {
+            install_dir: normal_app.to_string_lossy().into_owned(),
+            ..opts_junction
+        };
+        let err3 = run_install_pipeline(&pkg, &opts_sub, &MockIntegrator::default(), &cancel, |_| {})
+            .unwrap_err();
+        assert!(err3.contains("reparse point"), "Unexpected error: {err3}");
+        assert!(!normal_app.join("Epilod Party.exe").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

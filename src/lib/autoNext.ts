@@ -18,9 +18,9 @@ export interface RecentEpisodeSwitch {
   trigger: EpisodeLoadTrigger;
 }
 
-const RECENT_EPISODE_GUARD_MS = 6000;
-const LOCAL_SWITCH_GRACE_MS = 2500;
-const FOLLOW_BURST_WINDOW_MS = 6000;
+const RECENT_EPISODE_GUARD_MS = 15000;
+const LOCAL_SWITCH_GRACE_MS = 5000;
+const FOLLOW_BURST_WINDOW_MS = 10000;
 const FOLLOW_BURST_LIMIT = 3;
 const HASHED_FILENAME_RE = /^[a-f0-9]{12}$/i;
 

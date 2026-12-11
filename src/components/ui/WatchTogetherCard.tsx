@@ -125,47 +125,32 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
 }) {
   const [replayKey, setReplayKey] = useState(0);
   const resolvedMyWatcherId = myWatcherId ?? getOrCreateWatcherIdentity().watcherId;
-  const leftRgb = resolveAvatarAccentRgb(myAvatarId);
-  const rightRgb = resolveAvatarAccentRgb(peerAvatarId);
   const milestone = getWatchTogetherMilestone(card.totalSeconds);
   const durationLabel = formatWatchTogetherDuration(card.totalSeconds);
-
-  const cardStyle = {
-    "--duo-left-rgb": leftRgb,
-    "--duo-right-rgb": rightRgb,
-  } as CSSProperties;
 
   return (
     <button
       type="button"
-      style={cardStyle}
       onClick={() => {
         setReplayKey((k) => k + 1);
         playSoundCue("duoHighFive");
       }}
-      title="Tap to high-five again"
-      className="ep-watch-together-card w-[238px] max-w-full rounded-2xl p-3 text-center cursor-pointer block"
+      className="ep-watch-together-card w-[236px] max-w-full rounded-2xl px-3.5 py-3 text-center cursor-pointer block"
     >
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] border border-white/[0.1] px-2 py-0.5 text-[10px] font-medium text-white/90">
-          {milestone.label}
-        </span>
-        <span className="text-[10px] text-white/45">Tap to high-five</span>
-      </div>
-
       <DuoGreetingStage
         leftAvatarId={myAvatarId}
         rightAvatarId={peerAvatarId}
         leftName={myName}
         rightName={peerName}
         replayKey={replayKey}
+        bare
       />
 
       <div className="mt-1">
-        <div className="text-[19px] font-bold tracking-tight text-white leading-tight">
+        <div className="font-display text-[22px] font-bold tracking-[-0.025em] leading-tight text-white num">
           {durationLabel}
         </div>
-        <div className="mt-0.5 flex items-center justify-center gap-1 text-[11px] text-secondary min-w-0" dir="auto">
+        <div className="mt-0.5 flex items-center justify-center gap-1 text-[11.5px] font-medium text-white/85 min-w-0" dir="auto">
           <span className="inline-flex items-center gap-[3px] min-w-0">
             <span className="truncate">{myName}</span>
             <VerifiedBadge watcherId={resolvedMyWatcherId} username={myName} size="xs" />
@@ -178,20 +163,9 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
         </div>
       </div>
 
-      <div className="mt-2 pt-2 border-t border-white/[0.07] flex items-center justify-center flex-wrap gap-x-1.5 gap-y-0.5 text-[10.5px] text-white/65">
-        <span>
-          {card.sessionsCount} {card.sessionsCount === 1 ? "session" : "sessions"}
-        </span>
-        <span className="text-white/30">·</span>
-        <span>
-          {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
-        </span>
-        {card.longestSessionSeconds >= 60 && (
-          <>
-            <span className="text-white/30">·</span>
-            <span>Best {formatWatchTogetherDuration(card.longestSessionSeconds)}</span>
-          </>
-        )}
+      <div className="mt-1.5 text-[10px] text-white/45 num truncate">
+        {milestone.label} · {card.sessionsCount} {card.sessionsCount === 1 ? "night" : "nights"} ·{" "}
+        {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
       </div>
     </button>
   );
