@@ -37,6 +37,9 @@ export interface Participant {
   buffering?: boolean;
   lagSecs?: number | null;
   rttMs?: number | null;
+  inVoice?: boolean;
+  voiceMuted?: boolean;
+  voiceDeafened?: boolean;
 }
 
 export interface SyncHealthPayload {

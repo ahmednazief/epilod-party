@@ -72,6 +72,12 @@ pub struct ParticipantDto {
     pub lag_secs: Option<f64>,
     #[serde(default)]
     pub rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub in_voice: bool,
+    #[serde(default)]
+    pub voice_muted: bool,
+    #[serde(default)]
+    pub voice_deafened: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3763,6 +3769,9 @@ fn emit_participants(
                 buffering: false,
                 lag_secs: None,
                 rtt_ms: None,
+                in_voice: false,
+                voice_muted: false,
+                voice_deafened: false,
             }
         })
         .collect();

@@ -1,6 +1,7 @@
 pub mod autosync;
 pub mod chat_history;
 pub mod dm_extras;
+pub mod error_report;
 pub mod job_object;
 
 #[cfg(windows)]
@@ -25,9 +26,13 @@ pub mod subtitles;
 pub mod syncplay;
 pub mod thumbnails;
 #[cfg(windows)]
+pub mod turn;
+#[cfg(windows)]
 pub mod updater;
 #[cfg(windows)]
 pub mod voice;
+#[cfg(windows)]
+pub mod webview_permissions;
 #[cfg(windows)]
 pub mod win_toast;
 
@@ -2237,6 +2242,21 @@ mod windows_app {
             _ => LogLevel::Info,
         };
         log_backend(&state, lvl, &target, code.as_deref(), &message);
+        if matches!(lvl, LogLevel::Error) {
+            let subsystem = if target.contains("voice") {
+                "voice_audio"
+            } else {
+                "app_runtime"
+            };
+            crate::error_report::report_error(crate::error_report::ErrorReportInput {
+                severity: "error",
+                subsystem,
+                operation: target,
+                error_code: code.unwrap_or_else(|| "ERR_FRONTEND".to_string()),
+                message,
+                ..Default::default()
+            });
+        }
         Ok(())
     }
 
@@ -3322,6 +3342,11 @@ mod windows_app {
         }
     }
 
+    #[tauri::command]
+    fn resolve_webview_permission(app: AppHandle, id: u64, allow: bool) {
+        crate::webview_permissions::resolve_permission(&app, id, allow);
+    }
+
     pub fn run() {
         let initial_deep_link = extract_startup_deep_link();
         if let Some(ref invite) = initial_deep_link {
@@ -3365,6 +3390,8 @@ mod windows_app {
                     Instant::now(),
                 );
             }
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            crate::error_report::ErrorReporter::global().write_crash_record(&msg, &bt);
             prev_hook(info);
         }));
 
@@ -3470,6 +3497,7 @@ mod windows_app {
                         }
                         watchdog_stop_for_event.store(true, Ordering::Release);
                         voice_for_destroy.shutdown();
+                        crate::error_report::ErrorReporter::global().persist_queue_bounded();
                         let sync_shutdown = Arc::clone(&sync_for_destroy);
                         tauri::async_runtime::spawn(async move {
                             sync_shutdown.disconnect().await;
@@ -3488,6 +3516,7 @@ mod windows_app {
                         return Err(format!("Blocked unexpected WebView origin: {url_str}").into());
                     }
                     let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                    crate::webview_permissions::attach_permission_handler(&win);
                 }
 
                 // Safety fallback: never leave the user with an invisible window if the WebView fails to signal readiness.
@@ -3503,6 +3532,7 @@ mod windows_app {
                 });
 
                 spawn_deep_link_pipe_listener(app.handle().clone());
+                crate::error_report::ErrorReporter::global().spawn_uploader();
 
                 let media_library_prewarm = Arc::clone(&media_library_for_setup);
                 tauri::async_runtime::spawn(async move {
@@ -3747,6 +3777,7 @@ mod windows_app {
                 voice_start_diagnostic_capture,
                 voice_stop_diagnostic_capture,
                 read_clipboard_text,
+                resolve_webview_permission,
             ])
             .run(tauri::generate_context!())
             .expect("error while running Epilod Party");

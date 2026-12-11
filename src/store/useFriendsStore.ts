@@ -31,7 +31,7 @@ import {
   type PresenceEventPayload,
   type PresenceReadyPayload,
 } from "../lib/presence";
-import { dmMediaCachePut } from "../lib/chatImages";
+import { dmMediaCacheGet, dmMediaCachePut } from "../lib/chatImages";
 import {
   decryptDmText,
   derivePairAesKey,
@@ -70,6 +70,7 @@ import { joinRoomFromInviteDetails } from "./useRecentWatchersStore";
 import { useSyncStore } from "./useSyncStore";
 
 const FRIENDS_CACHE_KEY = "ep.friendsCache.v1";
+const FRIENDS_CACHE_OWNER_KEY = "ep.friendsCacheOwner.v1";
 const MY_HANDLE_KEY = "ep.myHandle.v1";
 const MUTE_DM_KEY = "ep.muteDmNotifications";
 const MUTE_DM_SOUNDS_KEY = "ep.dmSoundsMuted.v1";
@@ -425,6 +426,13 @@ interface CachedFriendShape {
 function readCachedFriends(): FriendItem[] {
   if (typeof localStorage === "undefined") return [];
   try {
+    const owner = (localStorage.getItem(FRIENDS_CACHE_OWNER_KEY) || "").trim().toLowerCase();
+    if (owner && isValidWatcherId(owner)) {
+      const currentId = getOrCreateWatcherIdentity().watcherId.trim().toLowerCase();
+      if (currentId && isValidWatcherId(currentId) && currentId !== owner) {
+        return [];
+      }
+    }
     const raw = localStorage.getItem(FRIENDS_CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -472,8 +480,22 @@ function writeCachedFriends(friends: FriendItem[]): void {
       peerReadUpToTs: f.peerReadUpToTs,
     }));
     localStorage.setItem(FRIENDS_CACHE_KEY, JSON.stringify(compact));
+    const currentId = getOrCreateWatcherIdentity().watcherId.trim().toLowerCase();
+    if (isValidWatcherId(currentId)) {
+      localStorage.setItem(FRIENDS_CACHE_OWNER_KEY, currentId);
+    }
   } catch {
     // Ignore storage quota restrictions
+  }
+}
+
+function readSharedWatchlistFromStorage(): Record<string, string[]> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem("ep.sharedWatchlist.v1");
+    return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+  } catch {
+    return {};
   }
 }
 
@@ -656,6 +678,7 @@ interface FriendsStoreState {
   outgoingPendingIds: Record<string, boolean>;
   threadsByPeer: Record<string, DmThreadState>;
   presenceConnectionState: PresenceConnectionState;
+  hasSyncedReadyOnce: boolean;
   myHandle: string;
   drawerOpen: boolean;
   sidebarMode: "party" | "friends";
@@ -690,6 +713,7 @@ interface FriendsStoreState {
 
   handlePresenceReady: (payload: PresenceReadyPayload) => void;
   handlePresenceEvent: (event: PresenceEventPayload) => void;
+  hydrateFromStorage: () => void;
 
   rotateMyHandle: () => Promise<boolean>;
   sendFriendRequest: (input: {
@@ -844,6 +868,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   outgoingPendingIds: {},
   threadsByPeer: {},
   presenceConnectionState: "connecting",
+  hasSyncedReadyOnce: false,
   myHandle: readCachedMyHandle(),
   drawerOpen: false,
   sidebarMode: "party",
@@ -853,15 +878,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   firstUnreadMsgIdByPeer: readFirstUnreadFromStorage(),
   availabilityMode: "online",
   customStatus: "",
-  sharedWatchlistByPeer: (() => {
-    if (typeof localStorage === "undefined") return {};
-    try {
-      const raw = localStorage.getItem("ep.sharedWatchlist.v1");
-      return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
-    } catch {
-      return {};
-    }
-  })(),
+  sharedWatchlistByPeer: readSharedWatchlistFromStorage(),
   knockSentAtByPeer: {},
   activeChatPeerId: null,
   dmMuted: (() => {
@@ -1146,6 +1163,39 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     set({ dmSoundsMuted: muted });
   },
 
+  hydrateFromStorage: () => {
+    const cachedFriends = readCachedFriends();
+    const cachedHandle = readCachedMyHandle();
+    const cachedPrefs = readFriendPrefsFromStorage();
+    const cachedWatchlist = readSharedWatchlistFromStorage();
+    const cachedBookmarks = readBookmarksFromStorage();
+    const cachedDrafts = readDraftsFromStorage();
+    const cachedUnread = readFirstUnreadFromStorage();
+    const cachedPrivacy = readPrivacyFromStorage();
+    set((s) => ({
+      ...(!s.hasSyncedReadyOnce && s.friends.length === 0 && cachedFriends.length > 0
+        ? { friends: cachedFriends }
+        : {}),
+      ...(!s.myHandle && cachedHandle ? { myHandle: cachedHandle } : {}),
+      ...(Object.keys(cachedPrefs).length > 0
+        ? { friendPrefsByPeer: { ...cachedPrefs, ...s.friendPrefsByPeer } }
+        : {}),
+      ...(Object.keys(cachedWatchlist).length > 0
+        ? { sharedWatchlistByPeer: { ...cachedWatchlist, ...s.sharedWatchlistByPeer } }
+        : {}),
+      ...(Object.keys(cachedBookmarks).length > 0
+        ? { bookmarkedMsgIdsByPeer: { ...cachedBookmarks, ...s.bookmarkedMsgIdsByPeer } }
+        : {}),
+      ...(Object.keys(cachedDrafts).length > 0
+        ? { draftsByPeer: { ...cachedDrafts, ...s.draftsByPeer } }
+        : {}),
+      ...(Object.keys(cachedUnread).length > 0
+        ? { firstUnreadMsgIdByPeer: { ...cachedUnread, ...s.firstUnreadMsgIdByPeer } }
+        : {}),
+      presencePrivacy: cachedPrivacy,
+    }));
+  },
+
   handlePresenceReady: (payload) => {
     const state = get();
     if (typeof payload.serverTimeMs === "number" && Number.isFinite(payload.serverTimeMs) && payload.serverTimeMs > 0) {
@@ -1288,6 +1338,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           : null;
       return {
         presenceConnectionState: "connected",
+        hasSyncedReadyOnce: Array.isArray(payload.friends) ? true : s.hasSyncedReadyOnce,
         friends: reconciledFriends,
         blockedUsers: nextBlocked,
         incomingRequests: nextRequests,
@@ -2636,6 +2687,39 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     const cur = get().threadsByPeer[cleanId];
     const target = cur?.messages.find((m) => m.id === failedMsgId && m.delivery === "failed");
     if (!cur || !target) return false;
+
+    let mediaRetryPayload: Parameters<ReturnType<typeof get>["sendDirectMedia"]>[1] | null = null;
+    if ((target.kind === "voice" || target.kind === "image") && target.mediaMeta) {
+      let dataB64 = "";
+      let mime = target.mediaMeta.mime;
+      const extractB64 = (url: string) => {
+        const idx = url.indexOf(";base64,");
+        return idx !== -1 ? url.slice(idx + ";base64,".length) : "";
+      };
+      dataB64 = extractB64(target.mediaMeta.dataUrl || "");
+      if (!dataB64 && target.mediaMeta.mediaId) {
+        const cached = await dmMediaCacheGet(target.mediaMeta.mediaId).catch(() => null);
+        if (cached?.found && cached.dataUrl) {
+          dataB64 = extractB64(cached.dataUrl);
+          mime = cached.mime || mime;
+        }
+      }
+      if (!dataB64) return false;
+      mediaRetryPayload = {
+        kind: target.mediaMeta.kind,
+        mime,
+        dataB64,
+        meta: {
+          width: target.mediaMeta.width,
+          height: target.mediaMeta.height,
+          durationMs: target.mediaMeta.durationMs,
+          spoiler: target.mediaMeta.spoiler,
+          waveform: target.mediaMeta.waveform,
+          replyToId: target.replyToId,
+        },
+      };
+    }
+
     set((s) => {
       const thread = s.threadsByPeer[cleanId];
       if (!thread) return s;
@@ -2651,6 +2735,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     });
     if (target.kind === "partyInvite") {
       return get().sendPartyInviteInDm(cleanId);
+    }
+    if (target.kind === "watchTogetherCard") {
+      return get().sendWatchTogetherCardInDm(cleanId);
+    }
+    if (target.kind === "sticker" && target.stickerId) {
+      return get().sendMovieSticker(cleanId, target.stickerId, target.replyToId);
+    }
+    if (mediaRetryPayload) {
+      return get().sendDirectMedia(cleanId, mediaRetryPayload);
     }
     return get().sendDirectMessage(cleanId, target.text, target.replyToId);
   },

@@ -574,3 +574,54 @@ test("useVoiceStore.resetSession clears stale stream errors, warnings, and micTe
   assert.equal(after.lowBandwidthWarning, false);
   assert.equal(after.diagCaptureRecording, false);
 });
+
+test("peer voice volumes and play bar volume persist via hydrateFromStorage, resetSession, and dataBackup", async () => {
+  const backing = setupMockLocalStorage();
+  const { useVoiceStore } = await bundleAndImport<typeof import("../src/store/useVoiceStore")>(
+    "src/store/useVoiceStore.ts",
+  );
+  const { usePlayerStore } = await bundleAndImport<typeof import("../src/store/usePlayerStore")>(
+    "src/store/usePlayerStore.ts",
+  );
+
+  const peerId = "w_" + "d".repeat(24);
+  useVoiceStore.getState().setPeerVolume(peerId, 0.8, false);
+  assert.equal(useVoiceStore.getState().peerOverrides[peerId]?.volume, 0.8);
+  assert.equal(JSON.parse(backing.get("ep.voice.peerVolumes") ?? "{}")[peerId]?.volume, 0.8);
+
+  // resetSession must NOT wipe per-peer volumes
+  useVoiceStore.getState().resetSession();
+  assert.equal(useVoiceStore.getState().peerOverrides[peerId]?.volume, 0.8);
+
+  // Simulate disk recovery writing peerVolumes & player volume after module load
+  backing.set("ep.voice.peerVolumes", JSON.stringify({ [peerId]: { volume: 0.65, muted: true } }));
+  backing.set("ep.voice.masterVolume", "0.85");
+  useVoiceStore.setState({ peerOverrides: {}, masterVolume: 1.0 });
+  useVoiceStore.getState().hydrateFromStorage();
+  assert.equal(useVoiceStore.getState().peerOverrides[peerId]?.volume, 0.65);
+  assert.equal(useVoiceStore.getState().peerOverrides[peerId]?.muted, true);
+  assert.equal(useVoiceStore.getState().masterVolume, 0.85);
+
+  usePlayerStore.getState().setVolume(80);
+  usePlayerStore.getState().setMuted(true);
+  assert.equal(backing.get("ep.player.volume"), "80");
+  assert.equal(backing.get("ep.player.muted"), "true");
+
+  backing.set("ep.player.volume", "45");
+  backing.set("ep.player.muted", "false");
+  usePlayerStore.setState({ volume: 100, muted: true });
+  usePlayerStore.getState().hydrateFromStorage();
+  assert.equal(usePlayerStore.getState().volume, 45);
+  assert.equal(usePlayerStore.getState().muted, false);
+
+  const dataBackupSrc = fs.readFileSync(path.join(REPO_ROOT, "src/lib/dataBackup.ts"), "utf8");
+  for (const key of [
+    '"ep.player.volume"',
+    '"ep.player.muted"',
+    '"ep.player.aspectMode"',
+    '"ep.voice.peerVolumes"',
+    '"ep.voice.masterVolume"',
+  ]) {
+    assert.equal(dataBackupSrc.includes(key), true, `Expected ${key} in dataBackup.ts`);
+  }
+});

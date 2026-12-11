@@ -568,3 +568,22 @@ test("Duplicated and delayed media-selection events do not re-trigger auto-open 
   });
   assert.equal(d2.action, "none");
 });
+
+test("createMpvLoadLifecycleGuard accepts early file-loaded/duration when Rust load_gen > activeBackendGen + frontendGen", async () => {
+  const m = await loadModules();
+  const guard = m.createMpvLoadLifecycleGuard();
+
+  // Simulate session where Rust load_gen has already advanced to 5 from previous episodes
+  const fg1 = guard.beginLoad(); // frontendGen = 1
+  // mpv://file-loaded and mpv://duration arrive BEFORE mpvLoad() resolves noteBackendLoadGen(1, 5)
+  assert.equal(guard.acceptEvent("file-loaded", 5, undefined, fg1), true);
+  assert.equal(guard.acceptEvent("duration", 5, undefined, fg1), true);
+  assert.equal(guard.acceptEvent("error", 5, "should be active", fg1), true);
+
+  // Stale event from earlier backend gen (4) with old frontendGen (0) is still rejected
+  assert.equal(guard.acceptEvent("file-loaded", 4, undefined, 0), false);
+
+  // When mpvLoad() finally resolves with backendLoadGen = 5, it stays active and doesn't lose state
+  const status = guard.noteBackendLoadGen(fg1, 5);
+  assert.equal(status.active, true);
+});

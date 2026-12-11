@@ -3,6 +3,8 @@ import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
 import { runTransactionalRestore } from "./backupTransactional";
 import { safeInvoke } from "./bridge";
 import { getExportableWatcherIdentityJson } from "./presence";
+import { useFriendsStore } from "../store/useFriendsStore";
+import { usePlayerStore } from "../store/usePlayerStore";
 import { useRatingStore, type PersonalEpisodeRating } from "../store/useRatingStore";
 import type { PartyEpisodeRatingSummary } from "./ratings";
 import { useRecentRoomsStore, type RecentRoomEntry } from "../store/useRecentRoomsStore";
@@ -40,6 +42,11 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.recentWatchers.v1",
   "ep.mutePartyInvites",
   "ep.friendsCache.v1",
+  "ep.friendsCacheOwner.v1",
+  "ep.myHandle.v1",
+  "ep.friendPrefs.v1",
+  "ep.sharedWatchlist.v1",
+  "ep.presencePrivacy.v1",
   "ep.muteDmNotifications",
   "ep.server",
   "ep.hideViewers",
@@ -103,6 +110,10 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.voiceDuckingMode",
   "ep.voiceSelfMonitor",
   "ep.voice.peerVolumes",
+  "ep.voice.masterVolume",
+  "ep.player.volume",
+  "ep.player.muted",
+  "ep.player.aspectMode",
   "ep.subStyle.v1",
   "ep.notificationPrefs.v1",
   "ep.watchTogether.v1",
@@ -457,9 +468,11 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   if (typeof settings["ep.saveChatHistory.v1"] === "string") {
     app.setSaveChatHistory(settings["ep.saveChatHistory.v1"] !== "false");
   }
-  // Touch voice/subtitle stores cleanly if hydrated from disk
+  // Touch voice/subtitle/player/friends stores cleanly if hydrated from disk
   void useSubtitleStore.getState();
-  void useVoiceStore.getState();
+  usePlayerStore.getState().hydrateFromStorage();
+  useVoiceStore.getState().hydrateFromStorage();
+  useFriendsStore.getState().hydrateFromStorage();
 }
 
 const PREF_STORAGE_KEYS = [
@@ -765,6 +778,60 @@ export function bootstrapUserdataStorage(appVersion = "0.1.5"): Promise<void> {
           "merge",
         );
       } else {
+        // Even when core settings exist locally, recover friends cache keys from disk if missing/empty
+        // (e.g., partial WebView reset or prior crash before cache persisted) without overwriting disk with [].
+        if (hasDiskData && typeof localStorage !== "undefined") {
+          const diskSettings = safeParseDomain<Record<string, string>>(diskDomains.settings, {});
+          const localCacheRaw = localStorage.getItem("ep.friendsCache.v1");
+          const localCacheEmpty = !localCacheRaw || localCacheRaw.trim() === "[]";
+          const diskCacheRaw = diskSettings["ep.friendsCache.v1"];
+          if (localCacheEmpty && typeof diskCacheRaw === "string" && diskCacheRaw.trim().length > 2) {
+            const diskOwner = (diskSettings["ep.friendsCacheOwner.v1"] || "").trim().toLowerCase();
+            let currentId = "";
+            try {
+              const idRaw = localStorage.getItem("ep.watcherIdentity.v1");
+              if (idRaw) {
+                const parsedId = JSON.parse(idRaw) as { watcherId?: string } | null;
+                currentId = (parsedId?.watcherId || "").trim().toLowerCase();
+              }
+            } catch {}
+            if (!diskOwner || !currentId || diskOwner === currentId) {
+              for (const fk of [
+                "ep.friendsCache.v1",
+                "ep.friendsCacheOwner.v1",
+                "ep.myHandle.v1",
+                "ep.friendPrefs.v1",
+                "ep.sharedWatchlist.v1",
+                "ep.presencePrivacy.v1",
+              ] as const) {
+                if (typeof diskSettings[fk] === "string" && !localStorage.getItem(fk)) {
+                  localStorage.setItem(fk, diskSettings[fk]);
+                } else if (fk === "ep.friendsCache.v1") {
+                  localStorage.setItem(fk, diskCacheRaw);
+                }
+              }
+              useFriendsStore.getState().hydrateFromStorage();
+            }
+          }
+          let recoveredAudio = false;
+          for (const ak of [
+            "ep.player.volume",
+            "ep.player.muted",
+            "ep.player.aspectMode",
+            "ep.dialogueBoost",
+            "ep.voice.masterVolume",
+            "ep.voice.peerVolumes",
+          ] as const) {
+            if (!localStorage.getItem(ak) && typeof diskSettings[ak] === "string" && diskSettings[ak].length > 0) {
+              localStorage.setItem(ak, diskSettings[ak]);
+              recoveredAudio = true;
+            }
+          }
+          if (recoveredAudio) {
+            usePlayerStore.getState().hydrateFromStorage();
+            useVoiceStore.getState().hydrateFromStorage();
+          }
+        }
         await syncAllUserdataDomainsNow();
       }
 

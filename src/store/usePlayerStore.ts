@@ -63,6 +63,7 @@ interface PlayerState {
   clearFeedback: () => void;
   flashSeekCue: (payload: { direction: "back" | "forward"; deltaSecs: number; actor?: string | null }) => void;
   clearSeekCue: () => void;
+  hydrateFromStorage: () => void;
   resetForNewFile: () => void;
   reset: () => void;
 }
@@ -248,6 +249,15 @@ export const usePlayerStore = create<PlayerState>((set) => ({
       seekCueTimer = null;
     }
     set({ seekCue: null });
+  },
+
+  hydrateFromStorage: () => {
+    set({
+      volume: readPlayerVolumeStorage(),
+      muted: readPlayerMutedStorage(),
+      dialogueBoost: readDialogueBoostStorage(),
+      aspectMode: readPlayerAspectStorage(),
+    });
   },
 
   resetForNewFile: () => {

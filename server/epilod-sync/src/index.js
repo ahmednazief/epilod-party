@@ -1,6 +1,12 @@
 export { RoomDO } from "./room.js";
 export { PresenceDO } from "./presence.js";
 export { SquadDO } from "./squad.js";
+import {
+  constantTimeEqual,
+  renderDiagAdminAppJs,
+  renderDiagAdminDashboardHtml,
+  sanitizeAndValidateReport,
+} from "./diag.js";
 
 const MAX_PEEK_ROOMS = 8;
 const MAX_PRESENCE_PEEK = 16;
@@ -163,13 +169,16 @@ export default {
         },
       });
     }
-    const isOAuthPost =
-      request.method === "POST" &&
-      (url.pathname === "/oauth/exchange" ||
-        url.pathname === "/oauth/sync" ||
-        url.pathname === "/oauth/unlink" ||
-        url.pathname === "/squad");
-    if (request.method !== "GET" && !isOAuthPost) {
+    const isAllowedWrite =
+      (request.method === "POST" &&
+        (url.pathname === "/oauth/exchange" ||
+          url.pathname === "/oauth/sync" ||
+          url.pathname === "/oauth/unlink" ||
+          url.pathname === "/squad" ||
+          url.pathname === "/diag/report")) ||
+      (request.method === "DELETE" &&
+        (url.pathname === "/diag/admin/incident" || url.pathname === "/diag/admin/prune"));
+    if (request.method !== "GET" && !isAllowedWrite) {
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
 
@@ -568,6 +577,116 @@ export default {
       }
       const stub = env.SQUAD.getByName(squadId);
       return await stub.fetch(request);
+    }
+
+    if (url.pathname === "/diag/report" && request.method === "POST") {
+      const appHeader = request.headers.get("X-Epilod-App") || "";
+      if (!appHeader.startsWith("EpilodParty/")) {
+        return jsonResponse({ ok: false, error: "Unauthorized application identity" }, 401);
+      }
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
+      const rawText = await request.text();
+      if (TEXT_ENCODER.encode(rawText).length > 64 * 1024) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413);
+      }
+      let body;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+      const rawList = Array.isArray(body?.reports) ? body.reports : body?.report ? [body.report] : [];
+      if (rawList.length === 0 || rawList.length > 10) {
+        return jsonResponse({ ok: false, error: "Batch must contain 1..10 reports" }, 400);
+      }
+      const sanitized = [];
+      for (const item of rawList) {
+        const res = sanitizeAndValidateReport(item);
+        if (!res.ok) {
+          return jsonResponse({ ok: false, error: res.error }, 400);
+        }
+        sanitized.push(res.report);
+      }
+      const clientIpHash = await hashClientIp(request.headers.get("CF-Connecting-IP") || "unknown");
+      const diagStub = getPresenceStub(env, "__error_reports_v1__", request);
+      const maxStored = Number(env?.DIAG_MAX_REPORTS) > 0 ? Number(env.DIAG_MAX_REPORTS) : 5000;
+      const retentionDays = Number(env?.DIAG_RETENTION_DAYS) > 0 ? Number(env.DIAG_RETENTION_DAYS) : 30;
+      const out = await diagStub.ingestDiagBatch({
+        reports: sanitized,
+        diagToken: typeof body?.diagToken === "string" ? body.diagToken : "",
+        tokenSessionId: typeof body?.sessionId === "string" ? body.sessionId : "",
+        tokenWatcherId: typeof body?.watcherId === "string" ? body.watcherId : undefined,
+        clientIpHash,
+        maxStored,
+        retentionDays,
+      });
+      return jsonResponse(out, out.status || (out.ok ? 200 : 400));
+    }
+
+    if (url.pathname === "/diag/admin" && request.method === "GET") {
+      return new Response(renderDiagAdminDashboardHtml(), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (url.pathname === "/diag/admin/app.js" && request.method === "GET") {
+      return new Response(renderDiagAdminAppJs(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (url.pathname.startsWith("/diag/admin/")) {
+      const configuredToken = typeof env?.DIAG_ADMIN_TOKEN === "string" ? env.DIAG_ADMIN_TOKEN.trim() : "";
+      if (!configuredToken) {
+        return jsonResponse({ ok: false, error: "Admin dashboard not configured" }, 503);
+      }
+      const provided =
+        (request.headers.get("X-Epilod-Diag-Admin") || "").trim() ||
+        (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+      if (!provided || !constantTimeEqual(provided, configuredToken)) {
+        return jsonResponse({ ok: false, error: "Forbidden" }, 403);
+      }
+      const diagStub = getPresenceStub(env, "__error_reports_v1__", request);
+      if (url.pathname === "/diag/admin/summary" && request.method === "GET") {
+        return jsonResponse(await diagStub.diagAdminSummary());
+      }
+      if (url.pathname === "/diag/admin/incidents" && request.method === "GET") {
+        return jsonResponse(
+          await diagStub.diagAdminIncidents({
+            version: url.searchParams.get("version") || "",
+            category: url.searchParams.get("category") || "",
+            severity: url.searchParams.get("severity") || "",
+            sessionId: url.searchParams.get("sessionId") || "",
+            incidentId: url.searchParams.get("incidentId") || "",
+            limit: url.searchParams.get("limit") || "50",
+          })
+        );
+      }
+      if (url.pathname === "/diag/admin/incident" && request.method === "GET") {
+        const res = await diagStub.diagAdminIncidentDetail(url.searchParams.get("id") || "");
+        return jsonResponse(res, res.ok ? 200 : 404);
+      }
+      if (url.pathname === "/diag/admin/incident" && request.method === "DELETE") {
+        return jsonResponse(await diagStub.diagAdminDeleteIncident(url.searchParams.get("id") || ""));
+      }
+      if (url.pathname === "/diag/admin/prune" && request.method === "DELETE") {
+        return jsonResponse(await diagStub.diagAdminPrune(url.searchParams.get("days") || "30"));
+      }
     }
 
     return jsonResponse({ ok: false, error: "Not found" }, 404);

@@ -1236,9 +1236,11 @@ export const TransportBar = memo(function TransportBar({
                           const presenceStatus = resolveMemberAvatarStatus({
                             isSelf,
                             voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus),
-                            inVoice: voicePeersInCall.some(
-                              (r) => r.username.trim().toLowerCase() === p.username.trim().toLowerCase(),
-                            ),
+                            inVoice:
+                              Boolean(p.inVoice) ||
+                              voicePeersInCall.some(
+                                (r) => r.username.trim().toLowerCase() === p.username.trim().toLowerCase(),
+                              ),
                             voiceMutedOrDeafened: false,
                             locallyMuted: false,
                             isMismatch: badge.isMismatch,

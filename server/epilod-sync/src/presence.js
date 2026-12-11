@@ -1,4 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  deleteDiagIncident,
+  getOrCreateDiagSecret,
+  ingestDiagReports,
+  initDiagSchema,
+  pruneDiagReports,
+  queryDiagIncidentDetail,
+  queryDiagIncidents,
+  queryDiagSummary,
+  verifyDiagToken,
+} from "./diag.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const MAX_PRESENCE_MSG_BYTES = 8192;
@@ -395,6 +406,10 @@ export class PresenceDO extends DurableObject {
           count INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_presence_rl_window ON rate_limits(window_start);
+        CREATE TABLE IF NOT EXISTS turn_quota (
+          month_key TEXT PRIMARY KEY,
+          grants INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS device_cursors (
           device_id TEXT PRIMARY KEY,
           ack_seq INTEGER NOT NULL DEFAULT 0,
@@ -3266,6 +3281,127 @@ export class PresenceDO extends DurableObject {
       lastSeenAt,
     });
     return { online: true };
+  }
+
+  async consumeTurnQuota(monthKey, maxGrants = 10000) {
+    const cleanMonth = clampString(String(monthKey || ""), 16);
+    const cap = Math.max(0, Math.floor(Number(maxGrants) || 0));
+    if (!cleanMonth || cap <= 0) {
+      return { allowed: false, grants: 0, cap };
+    }
+    const row = this.ctx.storage.sql
+      .exec("SELECT grants FROM turn_quota WHERE month_key = ?", cleanMonth)
+      .toArray()[0];
+    const current = Number(row?.grants || 0);
+    if (current >= cap) {
+      return { allowed: false, grants: current, cap };
+    }
+    const next = current + 1;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO turn_quota (month_key, grants) VALUES (?, ?) ON CONFLICT(month_key) DO UPDATE SET grants = excluded.grants",
+      cleanMonth,
+      next,
+    );
+    return { allowed: true, grants: next, cap };
+  }
+
+  async getDiagHmacSecret() {
+    initDiagSchema(this.ctx.storage.sql);
+    return getOrCreateDiagSecret(this.ctx.storage.sql);
+  }
+
+  async ingestDiagBatch({
+    reports,
+    diagToken,
+    tokenSessionId,
+    tokenWatcherId,
+    clientIpHash,
+    maxStored,
+    retentionDays,
+  }) {
+    initDiagSchema(this.ctx.storage.sql);
+    if (!Array.isArray(reports) || reports.length === 0) {
+      return { ok: false, status: 400, error: "empty_batch" };
+    }
+    const nowMs = Date.now();
+    const rlBucket = `diag:${clientIpHash || "unknown"}`;
+    const rlRow = this.ctx.storage.sql
+      .exec("SELECT window_start, count FROM rate_limits WHERE bucket = ?", rlBucket)
+      .toArray()[0];
+    if (rlRow && nowMs - Number(rlRow.window_start) < 60_000) {
+      if (Number(rlRow.count) >= 12) {
+        return { ok: false, status: 429, error: "rate_limited" };
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE rate_limits SET count = count + 1 WHERE bucket = ?",
+        rlBucket
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 1) ON CONFLICT(bucket) DO UPDATE SET window_start = excluded.window_start, count = 1",
+        rlBucket,
+        nowMs
+      );
+    }
+
+    const secret = getOrCreateDiagSecret(this.ctx.storage.sql);
+    const first = reports[0];
+    const authSessionId = String(tokenSessionId || first?.sessionId || "");
+    const authWatcherId = String(tokenWatcherId ?? first?.watcherId ?? "").trim().toLowerCase();
+    if (!authSessionId) {
+      return { ok: false, status: 403, error: "invalid_session_membership" };
+    }
+    const valid = await verifyDiagToken(
+      secret,
+      diagToken,
+      { sessionId: authSessionId, watcherId: authWatcherId },
+      nowMs
+    );
+    if (!valid) {
+      return { ok: false, status: 403, error: "invalid_session_membership" };
+    }
+
+    const allAuthorized = reports.every((r) => {
+      const rw = String(r.watcherId || "").trim().toLowerCase();
+      if (rw !== authWatcherId) return false;
+      if (r.crashReport === true) {
+        return r.sessionId === "startup" || r.sessionId === authSessionId;
+      }
+      return r.sessionId === authSessionId;
+    });
+    if (!allAuthorized) {
+      return { ok: false, status: 403, error: "session_mismatch" };
+    }
+
+    const res = ingestDiagReports(this.ctx.storage.sql, reports, nowMs, maxStored, retentionDays);
+    return { ...res, status: 200 };
+  }
+
+  async diagAdminSummary() {
+    initDiagSchema(this.ctx.storage.sql);
+    return { ok: true, ...queryDiagSummary(this.ctx.storage.sql) };
+  }
+
+  async diagAdminIncidents(filters) {
+    initDiagSchema(this.ctx.storage.sql);
+    return { ok: true, ...queryDiagIncidents(this.ctx.storage.sql, filters) };
+  }
+
+  async diagAdminIncidentDetail(incidentId) {
+    initDiagSchema(this.ctx.storage.sql);
+    const detail = queryDiagIncidentDetail(this.ctx.storage.sql, incidentId);
+    if (!detail) return { ok: false, error: "not_found" };
+    return { ok: true, ...detail };
+  }
+
+  async diagAdminDeleteIncident(incidentId) {
+    initDiagSchema(this.ctx.storage.sql);
+    return deleteDiagIncident(this.ctx.storage.sql, incidentId);
+  }
+
+  async diagAdminPrune(olderThanDays) {
+    initDiagSchema(this.ctx.storage.sql);
+    return pruneDiagReports(this.ctx.storage.sql, olderThanDays);
   }
 
   async deliverFriendRequest(req) {

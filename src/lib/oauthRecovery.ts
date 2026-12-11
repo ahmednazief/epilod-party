@@ -1,6 +1,16 @@
 import { isDesktop, safeInvoke } from "./bridge";
 import { applyBackupEnvelope, buildBackupEnvelopeJson, parseAndValidateBackup } from "./dataBackup";
-import { presenceReconnect, resolvePresenceEndpoint } from "./presence";
+import {
+  hasPresenceBootstrapCredentials,
+  initWatcherIdentity,
+  presenceConfigure,
+  presenceReconnect,
+  resetCachedWatcherIdentity,
+  resolvePresenceEndpoint,
+} from "./presence";
+import { useAppStore } from "../store/useAppStore";
+import { useFriendsStore } from "../store/useFriendsStore";
+import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 
 export type OAuthProvider = "google" | "discord";
 
@@ -247,7 +257,32 @@ export async function runOAuthAccountAction(params: {
       const summary = parseAndValidateBackup(exJson.backupPayload);
       await applyBackupEnvelope(summary.envelope, "replace");
     }
-    await presenceReconnect().catch(() => undefined);
+    resetCachedWatcherIdentity();
+    const restoredIdentity = await initWatcherIdentity().catch(() => null);
+    if (restoredIdentity && hasPresenceBootstrapCredentials(restoredIdentity)) {
+      const appState = useAppStore.getState();
+      const friendsState = useFriendsStore.getState();
+      const invitesMuted = useRecentWatchersStore.getState().invitesMuted;
+      await presenceConfigure({
+        endpoint: resolvePresenceEndpoint(appState.serverEndpoint || params.serverEndpoint),
+        watcherId: restoredIdentity.watcherId,
+        secret: restoredIdentity.secret,
+        cap: restoredIdentity.inviteCap,
+        friendTag: restoredIdentity.friendTag,
+        username: appState.username,
+        avatarId: appState.avatarId,
+        inRoom:
+          friendsState.presencePrivacy === "public" &&
+          appState.screen === "room" &&
+          Boolean(appState.roomCode),
+        invisible: friendsState.presencePrivacy === "invisible",
+        mediaLabel: "",
+        muted: invitesMuted,
+        dmMuted: friendsState.dmMuted,
+      }).catch(() => undefined);
+    } else {
+      await presenceReconnect().catch(() => undefined);
+    }
     const linked: LinkedAccountInfo = {
       provider: params.provider,
       subject: exJson.subject || "",

@@ -1011,7 +1011,30 @@ export const RoomPanel = memo(function RoomPanel({
             healthFix: null,
           }
         : null
-      : voiceRoster.find((r) => normName(r.username) === peerKey) ?? null;
+      : p.inVoice
+        ? {
+            ...(voiceRoster.find((r) => normName(r.username) === peerKey) ?? {
+              username: p.username,
+              voiceId: 0,
+              epoch: 0,
+              inVoice: true,
+              muted: Boolean(p.voiceMuted),
+              deafened: Boolean(p.voiceDeafened),
+              transport: "unavailable",
+              relayVia: null,
+              rttMs: null,
+              lossPct: 0,
+              jitterMs: 0,
+              bitrateKbps: 0,
+              qualityBars: 0,
+              healthReason: "Connecting voice audio path…",
+              healthFix: null,
+            }),
+            inVoice: true,
+            muted: Boolean(p.voiceMuted),
+            deafened: Boolean(p.voiceDeafened),
+          }
+        : voiceRoster.find((r) => normName(r.username) === peerKey) ?? null;
     const peerInVoice = Boolean(voiceEntry?.inVoice);
     const peerVoiceBlocked =
       peerInVoice &&

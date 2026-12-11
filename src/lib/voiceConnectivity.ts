@@ -6,6 +6,44 @@ export interface VoiceConnectivityState {
   peerVoiceUsable: boolean;
 }
 
+export function mergeParticipantVoiceEntry(
+  participant: {
+    username: string;
+    inVoice?: boolean;
+    voiceMuted?: boolean;
+    voiceDeafened?: boolean;
+  },
+  voiceEntry: VoicePeerRosterDto | null,
+): VoicePeerRosterDto | null {
+  if (!participant.inVoice) return voiceEntry;
+  if (voiceEntry) {
+    if (voiceEntry.inVoice) return voiceEntry;
+    return {
+      ...voiceEntry,
+      inVoice: true,
+      muted: Boolean(participant.voiceMuted ?? voiceEntry.muted),
+      deafened: Boolean(participant.voiceDeafened ?? voiceEntry.deafened),
+    };
+  }
+  return {
+    username: participant.username,
+    voiceId: 0,
+    epoch: 0,
+    inVoice: true,
+    muted: Boolean(participant.voiceMuted),
+    deafened: Boolean(participant.voiceDeafened),
+    transport: "unavailable",
+    relayVia: null,
+    rttMs: null,
+    lossPct: 0,
+    jitterMs: 0,
+    bitrateKbps: 0,
+    qualityBars: 0,
+    healthReason: "Connecting voice audio path…",
+    healthFix: null,
+  };
+}
+
 export function resolveVoiceConnectivity(
   voiceEntry: Pick<VoicePeerRosterDto, "inVoice" | "transport"> | null,
 ): VoiceConnectivityState {

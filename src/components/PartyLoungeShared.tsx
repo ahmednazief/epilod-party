@@ -8,7 +8,10 @@ import { formatSignedOffset, isIdentityTransform } from "../lib/sourceAlignment"
 import { captureSceneAnchor, captureSecondDriftAnchor, setSceneAlignMode } from "../lib/timelineActions";
 import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import type { VoicePeerRosterDto } from "../lib/voice";
-import { resolveVoiceConnectivity } from "../lib/voiceConnectivity";
+import {
+  mergeParticipantVoiceEntry,
+  resolveVoiceConnectivity,
+} from "../lib/voiceConnectivity";
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
@@ -354,7 +357,10 @@ export function buildMemberMeta({
           healthFix: null,
         }
       : null
-    : voiceRoster.find((r) => normName(r.username) === peerKey) ?? null;
+    : mergeParticipantVoiceEntry(
+        p,
+        voiceRoster.find((r) => normName(r.username) === peerKey) ?? null,
+      );
   const { peerInVoice, peerVoiceBlocked, peerVoiceUsable } =
     resolveVoiceConnectivity(voiceEntry);
   const peerSpeaking = isSelf

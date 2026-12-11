@@ -187,15 +187,21 @@ export function createMpvLoadLifecycleGuard() {
       if (!mediaOpen || !shouldAcceptMpvLoadEvent(eventLoadGen, minAcceptableBackendGen)) {
         return false;
       }
-      // Reject events whose `loadGen` conflicts with the known backend mapping for this `frontendGen`
-      // or jumps unreasonably beyond `activeBackendGen + frontendGen`.
+      // Reject events whose `loadGen` conflicts with the known backend mapping for this `frontendGen`.
+      // If `mpv://file-loaded` (or another event) arrives before `mpvLoad()` resolves in JS,
+      // `eventFrontendGen === frontendGen` already proves it belongs to this load even when
+      // Rust's process-wide `load_gen` is > `activeBackendGen + frontendGen` (e.g. after room rejoin).
       if (typeof eventLoadGen === "number") {
         const mappedBackend = knownBackendByFrontend.get(frontendGen);
         if (mappedBackend !== undefined && eventLoadGen !== mappedBackend) {
           return false;
         }
-        if (mappedBackend === undefined && eventLoadGen > activeBackendGen + frontendGen) {
-          return false;
+        if (mappedBackend === undefined && frontendGen > 0 && eventLoadGen > 0) {
+          knownBackendByFrontend.set(frontendGen, eventLoadGen);
+          if (eventLoadGen > activeBackendGen) {
+            activeBackendGen = eventLoadGen;
+          }
+          minAcceptableBackendGen = Math.max(minAcceptableBackendGen, eventLoadGen);
         }
       }
       // Explicit sync pause updates (`source === "sync"`) are tagged by `MpvController::apply_sync_pause_for_identity`

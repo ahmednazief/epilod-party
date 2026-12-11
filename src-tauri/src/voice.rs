@@ -867,6 +867,31 @@ impl SharedVoiceRuntime {
             logs.pop_front();
         }
         logs.push_back(format!("[{ts}] {clean}"));
+        drop(logs);
+        crate::error_report::push_breadcrumb("voice.audio", &clean);
+        let lower = clean.to_ascii_lowercase();
+        let is_failure = (lower.contains("failed")
+            || lower.contains("watchdog stall")
+            || lower.contains("opus encoder")
+            || lower.contains("opus decoder"))
+            && !lower.contains("0 errors");
+        if is_failure {
+            let code = if lower.contains("watchdog stall") {
+                "ERR_AUDIO_WATCHDOG_STALL"
+            } else if lower.contains("opus") {
+                "ERR_OPUS_CODEC"
+            } else {
+                "ERR_AUDIO_PIPELINE"
+            };
+            crate::error_report::report_error(crate::error_report::ErrorReportInput {
+                severity: "error",
+                subsystem: "voice_audio",
+                operation: "voice_pipeline".to_string(),
+                error_code: code.to_string(),
+                message: clean,
+                ..Default::default()
+            });
+        }
     }
 
     fn set_stream_status(&self, status: &str, error: Option<String>) {
@@ -888,6 +913,21 @@ impl SharedVoiceRuntime {
                 *er = error.clone();
                 err_changed = true;
             }
+        }
+        if err_changed && matches!(status, "error" | "micBusy" | "permissionDenied") {
+            let code = match status {
+                "micBusy" => "ERR_MIC_BUSY",
+                "permissionDenied" => "ERR_MIC_PERMISSION",
+                _ => "ERR_AUDIO_STREAM",
+            };
+            crate::error_report::report_error(crate::error_report::ErrorReportInput {
+                severity: "error",
+                subsystem: "voice_audio",
+                operation: format!("stream_{status}"),
+                error_code: code.to_string(),
+                message: error.clone().unwrap_or_else(|| format!("Audio stream status: {status}")),
+                ..Default::default()
+            });
         }
         if st_changed || err_changed {
             if let Some(ref e) = error {
@@ -1585,6 +1625,14 @@ impl VoiceController {
         if combined_logs.len() > 200 {
             combined_logs.drain(..combined_logs.len() - 200);
         }
+        let p2p_sync_diag: Vec<String> = self
+            .shared
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.sync_diag_snapshot())
+            .unwrap_or_default();
         let report = serde_json::json!({
             "reportKind": "epilod-party-voice-health-v1",
             "generatedAtUtc": epilod_core::logging::format_utc_timestamp(SystemTime::now()),
@@ -1592,6 +1640,7 @@ impl VoiceController {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "diagnostics": diag,
+            "p2pSyncDiag": p2p_sync_diag,
             "voiceLogs": combined_logs,
         });
         serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
@@ -3696,11 +3745,20 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     })
                     .unwrap_or((0.0, 0, 1, 2000));
 
-                let room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_for_mode(
+                let turn_relayed = shared
+                    .transport
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|tr| tr.turn_relayed_active.load(Ordering::Relaxed));
+                let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_for_mode(
                     tx_targets,
                     est_up,
                     want_auto_signal,
                 );
+                if turn_relayed {
+                    room_cap = room_cap.min(28_000);
+                }
                 let low_bw =
                     tx_targets >= 5 && (room_cap <= 24_000 && est_up < (tx_targets as u32) * 40);
                 if shared.low_bandwidth_warning.swap(low_bw, Ordering::Relaxed) != low_bw {

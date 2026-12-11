@@ -785,6 +785,13 @@ impl PresenceHandle {
                 .ok_or_else(|| "Presence channel is offline".to_string())?
         };
 
+        let is_media_rpc = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            == Some("sendDirectMedia");
+        let max_rpc_bytes = if is_media_rpc { 245_760 } else { 6144 };
+        let rpc_timeout_secs = if is_media_rpc { 15 } else { 6 };
+
         let req_id = format!("rpc-{}", NEXT_INVITE_REQ.fetch_add(1, Ordering::Relaxed));
         obj.insert(
             "reqId".to_string(),
@@ -792,7 +799,7 @@ impl PresenceHandle {
         );
         let payload_json =
             serde_json::to_string(&payload).map_err(|_| "Invalid RPC payload".to_string())?;
-        if payload_json.len() > 6144 {
+        if payload_json.len() > max_rpc_bytes {
             return Err("Presence RPC payload too large".to_string());
         }
 
@@ -804,7 +811,7 @@ impl PresenceHandle {
         })
         .map_err(|_| "Presence loop unavailable".to_string())?;
 
-        tokio::time::timeout(Duration::from_secs(6), reply_rx)
+        tokio::time::timeout(Duration::from_secs(rpc_timeout_secs), reply_rx)
             .await
             .map_err(|_| "Presence request timed out".to_string())?
             .map_err(|_| "Presence request cancelled".to_string())?

@@ -660,6 +660,9 @@ fn emit_cloud_participants(
                 buffering: p.buffering,
                 lag_secs: p.lag_secs,
                 rtt_ms: p.rtt_ms,
+                in_voice: p.in_voice,
+                voice_muted: p.voice_muted,
+                voice_deafened: p.voice_deafened,
             }
         })
         .collect();
@@ -735,13 +738,15 @@ pub async fn run_cloud_sync_loop(
     let mut emitted_terminal_error = false;
 
     // Hoist P2P engine outside the WS reconnect loop so voice & direct channels survive blips (T2.2).
-    let (p2p_beacon_tx, mut p2p_beacon_rx) = mpsc::channel::<String>(16);
+    let (p2p_beacon_tx, mut p2p_beacon_rx) = mpsc::channel::<String>(64);
     let (p2p_align_tx, mut p2p_align_rx) = mpsc::channel::<P2pAutoAlignment>(8);
     let (p2p_reaction_fallback_tx, mut p2p_reaction_fallback_rx) =
         mpsc::channel::<ReactionFallbackPacket>(64);
     let (p2p_chat_fallback_tx, mut p2p_chat_fallback_rx) = mpsc::channel::<ChatFallbackPacket>(32);
     let (p2p_chat_react_fallback_tx, mut p2p_chat_react_fallback_rx) =
         mpsc::channel::<ChatReactFallbackPacket>(32);
+    let (p2p_voice_status_tx, mut p2p_voice_status_rx) = mpsc::channel::<(bool, bool, bool)>(16);
+    let (p2p_turn_req_tx, mut p2p_turn_req_rx) = mpsc::channel::<()>(8);
     let room_psk_for_wire = |wire: &str| derive_p2p_room_psk_opt(wire, password.as_deref());
     let local_ed25519_seed = crate::presence::export_dpapi_identity_for_backup()
         .ok()
@@ -767,6 +772,10 @@ pub async fn run_cloud_sync_loop(
         p2p_reaction_fallback_tx.clone(),
         p2p_chat_fallback_tx.clone(),
         p2p_chat_react_fallback_tx.clone(),
+    );
+    p2p.voice.set_cloud_channels(
+        Some(p2p_voice_status_tx.clone()),
+        Some(p2p_turn_req_tx.clone()),
     );
     if let Ok(guard) = voice.lock() {
         if let Some(ref vc) = *guard {
@@ -818,6 +827,8 @@ pub async fn run_cloud_sync_loop(
             &mut p2p_reaction_fallback_rx,
             &mut p2p_chat_fallback_rx,
             &mut p2p_chat_react_fallback_rx,
+            &mut p2p_voice_status_rx,
+            &mut p2p_turn_req_rx,
         )
         .await;
 
@@ -871,6 +882,10 @@ pub async fn run_cloud_sync_loop(
                             p2p_reaction_fallback_tx.clone(),
                             p2p_chat_fallback_tx.clone(),
                             p2p_chat_react_fallback_tx.clone(),
+                        );
+                        p2p.voice.set_cloud_channels(
+                            Some(p2p_voice_status_tx.clone()),
+                            Some(p2p_turn_req_tx.clone()),
                         );
                         if let Ok(guard) = voice.lock() {
                             if let Some(ref vc) = *guard {
@@ -1136,6 +1151,8 @@ async fn run_single_cloud_session(
     p2p_reaction_fallback_rx: &mut mpsc::Receiver<ReactionFallbackPacket>,
     p2p_chat_fallback_rx: &mut mpsc::Receiver<ChatFallbackPacket>,
     p2p_chat_react_fallback_rx: &mut mpsc::Receiver<ChatReactFallbackPacket>,
+    p2p_voice_status_rx: &mut mpsc::Receiver<(bool, bool, bool)>,
+    p2p_turn_req_rx: &mut mpsc::Receiver<()>,
 ) -> CloudSessionExit {
     let mut ws_url = build_cloud_ws_url(endpoint, wire_room);
     if reconnects > 0 {
@@ -1190,6 +1207,9 @@ async fn run_single_cloud_session(
         peek_proof_hash: Some(peek_proof_hash),
         client_ms: Some(hello_sent_at_ms),
         client_id: Some(client_id.to_string()),
+        in_voice: p2p.voice.in_voice.load(std::sync::atomic::Ordering::Acquire),
+        voice_muted: p2p.voice.muted.load(std::sync::atomic::Ordering::Acquire),
+        voice_deafened: p2p.voice.deafened.load(std::sync::atomic::Ordering::Acquire),
     };
     if let Some(frame) = send_msg(&hello) {
         if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
@@ -1710,6 +1730,33 @@ async fn run_single_cloud_session(
                 }
             }
 
+            Some((in_voice, muted, deafened)) = p2p_voice_status_rx.recv() => {
+                if was_connected {
+                    if let Some(frame) = send_msg(&CloudClientMsg::VoiceStatus {
+                        in_voice,
+                        muted,
+                        deafened,
+                    }) {
+                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                    }
+                }
+            }
+
+            Some(()) = p2p_turn_req_rx.recv() => {
+                if was_connected {
+                    if let Some(frame) = send_msg(&CloudClientMsg::RequestTurnCredentials) {
+                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                    }
+                    if let Some((_sid, wid)) = crate::error_report::ErrorReporter::global().take_diag_token_request_needed() {
+                        if let Some(frame) = send_msg(&CloudClientMsg::RequestDiagToken {
+                            watcher_id: (!wid.is_empty()).then_some(wid),
+                        }) {
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                        }
+                    }
+                }
+            }
+
             Some(auto_align) = p2p_align_rx.recv() => {
                 let current_sig = build_p2p_local_media(
                     local_file,
@@ -1896,6 +1943,7 @@ async fn run_single_cloud_session(
                         match parsed {
                             CloudServerMsg::Welcome {
                                 username: assigned,
+                                room: welcomed_room,
                                 host_token,
                                 server_time_ms,
                                 client_ms,
@@ -1907,6 +1955,11 @@ async fn run_single_cloud_session(
                                 room_control,
                                 ..
                             } => {
+                                let local_wid = crate::presence::export_dpapi_identity_for_cloud()
+                                    .map(|v| v.watcher_id)
+                                    .unwrap_or_default();
+                                crate::error_report::ErrorReporter::global()
+                                    .set_session_context(welcomed_room.clone(), local_wid);
                                 let t4 = now_epoch_ms();
                                 if let Some(c_ms) = client_ms {
                                     if let Some(r_ms) = recv_ms {
@@ -1920,6 +1973,7 @@ async fn run_single_cloud_session(
                                     // projected_position never stalls when the local PC clock is skewed.
                                     clock.record_pong(hello_sent_at_ms, t4, server_time_ms);
                                 }
+                                p2p.voice.set_server_clock_offset_ms(clock.offset_ms());
                                 was_connected = true;
                                 server_caps = caps_list.into_iter().collect();
                                 active_username = assigned.clone();
@@ -1977,6 +2031,7 @@ async fn run_single_cloud_session(
                                 if reconnects > 0 {
                                     p2p.try_send(P2pControlCmd::RefreshNetwork);
                                 }
+                                p2p.try_send(P2pControlCmd::UpdateLocalVoiceState);
 
                                 // T2.6 + T1.1: Reconcile on Welcome when retained, multi-peer, or non-zero seq,
                                 // unless we have a queued offline playback command that we are allowed to push right below.
@@ -2096,6 +2151,7 @@ async fn run_single_cloud_session(
                             }
                             CloudServerMsg::Pong { client_ms, server_time_ms } => {
                                 clock.record_pong(client_ms, now_epoch_ms(), server_time_ms);
+                                p2p.voice.set_server_clock_offset_ms(clock.offset_ms());
                                 if extra_pings_left > 0 {
                                     extra_pings_left -= 1;
                                     if let Some(frame) = send_msg(&CloudClientMsg::Ping {
@@ -2336,7 +2392,15 @@ async fn run_single_cloud_session(
                                 );
                             }
                             CloudServerMsg::P2pSignal { username: sender, payload } => {
-                                if let Some(av) = epilod_core::p2p::decode_ep2_avatar(&payload) {
+                                let trimmed_sig = payload.trim();
+                                if trimmed_sig.starts_with(epilod_core::p2p::EP2_VOICE_STATE_PREFIX) {
+                                    if !sender.eq_ignore_ascii_case(&active_username) {
+                                        p2p.try_send(P2pControlCmd::RemoteVoiceState {
+                                            username: sender,
+                                            raw_message: payload,
+                                        });
+                                    }
+                                } else if let Some(av) = epilod_core::p2p::decode_ep2_avatar(&payload) {
                                     if !sender.eq_ignore_ascii_case(&active_username) {
                                         let _ = app.emit(
                                             "sync://peer-avatar",
@@ -2583,6 +2647,35 @@ async fn run_single_cloud_session(
                                         "isTyping": is_typing,
                                     }),
                                 );
+                            }
+                            CloudServerMsg::TurnCredentials {
+                                enabled,
+                                username,
+                                credential,
+                                urls,
+                                ttl_secs,
+                                reason: _,
+                            } => {
+                                p2p.try_send(P2pControlCmd::TurnCredentialsReady {
+                                    enabled,
+                                    username,
+                                    credential,
+                                    urls,
+                                    ttl_secs,
+                                });
+                            }
+                            CloudServerMsg::DiagToken {
+                                enabled,
+                                token,
+                                session_id,
+                                exp_ms,
+                            } => {
+                                if enabled {
+                                    if let (Some(tok), Some(sid), Some(exp)) = (token, session_id, exp_ms) {
+                                        crate::error_report::ErrorReporter::global()
+                                            .set_diag_token(sid, tok, exp);
+                                    }
+                                }
                             }
                             CloudServerMsg::Error { code, message } => {
                                 if code == "ROOM_OCCUPIED" {

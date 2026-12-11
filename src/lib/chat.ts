@@ -501,6 +501,7 @@ export function computeMessageGroupPosition(
     prev.kind === "message" &&
     prev.isSelf === cur.isSelf &&
     prev.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
+    isSameCalendarDay(prev.timestampMs, cur.timestampMs) &&
     cur.timestampMs - prev.timestampMs <= GROUP_WINDOW_MS;
 
   const sameAsNext =
@@ -508,6 +509,7 @@ export function computeMessageGroupPosition(
     next.kind === "message" &&
     next.isSelf === cur.isSelf &&
     next.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
+    isSameCalendarDay(cur.timestampMs, next.timestampMs) &&
     next.timestampMs - cur.timestampMs <= GROUP_WINDOW_MS;
 
   if (!sameAsPrev && !sameAsNext) return "solo";
@@ -548,6 +550,33 @@ export function formatChatDayLabel(timestampMs: number, nowMs = Date.now()): str
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+export function formatChatFullDate(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+export function formatChatDateTime(timestampMs: number, nowMs = Date.now()): string {
+  const day = formatChatDayLabel(timestampMs, nowMs);
+  const clock = formatChatClock(timestampMs);
+  if (!day) return clock;
+  if (!clock) return day;
+  return `${day} · ${clock}`;
+}
+
+export function formatChatFullDateTime(timestampMs: number): string {
+  const date = formatChatFullDate(timestampMs);
+  const clock = formatChatClock(timestampMs);
+  if (!date) return clock;
+  if (!clock) return date;
+  return `${date} · ${clock}`;
 }
 
 export function formatMediaTimestamp(secs: number): string {
@@ -651,6 +680,50 @@ export function isPureEmojiMessage(text: string): boolean {
       : Array.from(compact);
 
   return segments.length >= 1 && segments.length <= 3 && segments.every((seg) => PURE_EMOJI_SEGMENT_RE.test(seg));
+}
+
+export interface ChatDayGroup<T extends { timestampMs: number }> {
+  dayKey: string;
+  dayTimestampMs: number;
+  items: { msg: T; index: number }[];
+}
+
+export function groupMessagesByDay<T extends { timestampMs: number }>(
+  messages: readonly T[],
+): ChatDayGroup<T>[] {
+  const groups: ChatDayGroup<T>[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    const d = new Date(msg.timestampMs);
+    const dayKey = Number.isNaN(d.getTime())
+      ? "unknown"
+      : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    const last = groups[groups.length - 1];
+    if (last && last.dayKey === dayKey) {
+      last.items.push({ msg, index: i });
+    } else {
+      groups.push({
+        dayKey,
+        dayTimestampMs: msg.timestampMs,
+        items: [{ msg, index: i }],
+      });
+    }
+  }
+  return groups;
+}
+
+export function shouldShowDayDivider(
+  messages: readonly ChatMessage[],
+  index: number,
+): boolean {
+  const cur = messages[index];
+  if (!cur || cur.kind === "system") return false;
+  for (let i = index - 1; i >= 0; i--) {
+    const prev = messages[i];
+    if (prev.kind === "system") continue;
+    return !isSameCalendarDay(prev.timestampMs, cur.timestampMs);
+  }
+  return true;
 }
 
 export function shouldShowTimeDivider(

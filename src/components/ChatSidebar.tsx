@@ -15,7 +15,12 @@ import { createPortal } from "react-dom";
 import {
   computeMessageGroupPosition,
   formatChatClock,
+  formatChatDateTime,
+  formatChatDayLabel,
+  formatChatFullDate,
+  formatChatFullDateTime,
   formatMediaTimestamp,
+  groupMessagesByDay,
   isPureEmojiMessage,
   MAX_CHAT_MESSAGE_CHARS,
   notifyPartyChatSeen,
@@ -1890,6 +1895,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     const key = p.username.trim().toLowerCase();
                     return (
                       key === effectiveUsername.trim().toLowerCase() ||
+                      Boolean(p.inVoice) ||
                       voiceRoster.some(
                         (r) => r.inVoice && r.username.trim().toLowerCase() === key,
                       )
@@ -2478,19 +2484,33 @@ export const ChatSidebar = memo(function ChatSidebar({
                   </button>
                 </div>
               )}
-              {messages.map((msg, idx) => {
-                const showUnreadDivider = unreadSinceId === msg.id;
-                const showSessionDivider = sessionDividerBeforeId === msg.id;
+              {groupMessagesByDay(messages).map((dayGroup) => {
+                const hasVisibleMsg = dayGroup.items.some(({ msg }) => msg.kind !== "system");
+                return (
+                  <div key={dayGroup.dayKey} className="relative space-y-1">
+                    {hasVisibleMsg && (
+                      <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
+                        <span
+                          title={formatChatFullDate(dayGroup.dayTimestampMs)}
+                          className="ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                        >
+                          {formatChatDayLabel(dayGroup.dayTimestampMs)}
+                        </span>
+                      </div>
+                    )}
+                    {dayGroup.items.map(({ msg, index: idx }, itemIdx) => {
+                      const showUnreadDivider = unreadSinceId === msg.id;
+                      const showSessionDivider = sessionDividerBeforeId === msg.id;
 
-                if (msg.kind === "system") {
-                  return (
-                    <div key={msg.id} className="py-2 text-center">
-                      <span className="text-[11px] text-muted/75">{msg.text}</span>
-                    </div>
-                  );
-                }
+                      if (msg.kind === "system") {
+                        return (
+                          <div key={msg.id} className="py-2 text-center">
+                            <span className="text-[11px] text-muted/75">{msg.text}</span>
+                          </div>
+                        );
+                      }
 
-                const showTimeDivider = shouldShowTimeDivider(messages, idx);
+                      const showTimeDivider = itemIdx > 0 && shouldShowTimeDivider(messages, idx);
                 const groupPos = computeMessageGroupPosition(messages, idx);
                 const showSenderHeader =
                   !msg.isSelf && (groupPos === "solo" || groupPos === "first");
@@ -2547,7 +2567,10 @@ export const ChatSidebar = memo(function ChatSidebar({
 
                     {showTimeDivider && (
                     <div className="my-2.5 text-center select-none">
-                      <span className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num">
+                      <span
+                        title={formatChatFullDateTime(msg.timestampMs)}
+                        className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num"
+                      >
                         {formatChatClock(msg.timestampMs)}
                       </span>
                     </div>
@@ -2589,8 +2612,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                             · Host
                           </span>
                         )}
-                        <span className="text-[10px] text-muted/70 num opacity-0 group-hover/msg:opacity-100 transition-opacity">
-                          {formatChatClock(msg.timestampMs)}
+                        <span
+                          title={formatChatFullDateTime(msg.timestampMs)}
+                          className="text-[10px] text-muted/70 num opacity-0 group-hover/msg:opacity-100 transition-opacity"
+                        >
+                          {formatChatDateTime(msg.timestampMs)}
                         </span>
                       </div>
                     )}
@@ -2645,7 +2671,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       }`}
                     >
                       <div
-                        title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
+                        title={`${formatChatFullDateTime(msg.timestampMs)} · Double-click to ❤️`}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -2846,7 +2872,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
                       {msg.editedAtMs && (
                         <div
-                          title={`Edited at ${formatChatClock(msg.editedAtMs)}`}
+                          title={`Edited ${formatChatFullDateTime(msg.editedAtMs)}`}
                           className={`mt-1 flex items-center gap-1 px-1 text-[10px] font-medium text-muted/70 leading-none select-none ${
                             msg.isSelf ? "justify-end" : "justify-start"
                           }`}
@@ -2954,7 +2980,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                   </div>
                 </div>
               );
-            })}
+                    })}
+                  </div>
+                );
+              })}
             </>
           )}
 

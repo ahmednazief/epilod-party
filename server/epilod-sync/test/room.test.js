@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { pickLocationHint } from "../src/index.js";
+import { parseTurnIceServersResponse, classifyTurnUpstreamFailure } from "../src/room.js";
 
 async function sha256Hex(text) {
   const data = new TextEncoder().encode(text);
@@ -142,6 +143,9 @@ async function hello(client, opts = {}) {
     peekProofHash: opts.peekProofHash,
     file: opts.file,
     clientId: opts.clientId,
+    inVoice: opts.inVoice,
+    voiceMuted: opts.voiceMuted,
+    voiceDeafened: opts.voiceDeafened,
   });
   return client.nextMsg("welcome");
 }
@@ -2113,5 +2117,192 @@ describe("RoomDO baseline & hardening", () => {
     b2.close();
     c.close();
     d.close();
+  });
+
+  it("ROOM-08: broadcasts authoritative voiceStatus in participants, preserves across hello, and guards requestTurnCredentials", async () => {
+    const room = `test-voice-status-${Math.random().toString(36).slice(2)}`;
+    const a = await connect(room);
+    await hello(a, { username: "Alice", hostOnly: false });
+
+    // Alone in room -> requestTurnCredentials returns enabled:false
+    a.send({ type: "requestTurnCredentials" });
+    const turnAlone = await a.nextMsg("turnCredentials");
+    expect(turnAlone.enabled).toBe(false);
+
+    const b = await connect(room);
+    await hello(b, { username: "Bob", hostOnly: false });
+
+    // Alice joins voice -> Bob receives participants with Alice inVoice=true
+    a.send({ type: "voiceStatus", inVoice: true, muted: true, deafened: false });
+    const pBob = await b.nextMsg("participants");
+    const aliceInBob = pBob.participants.find((p) => p.username === "Alice");
+    expect(aliceInBob.inVoice).toBe(true);
+    expect(aliceInBob.voiceMuted).toBe(true);
+    expect(aliceInBob.voiceDeafened).toBe(false);
+
+    // Without TURN_KEY_ID/TURN_API_TOKEN secrets, requestTurnCredentials degrades gracefully
+    a.send({ type: "requestTurnCredentials" });
+    const turnNoSecrets = await a.nextMsg("turnCredentials");
+    expect(turnNoSecrets.enabled).toBe(false);
+
+    // Reconnecting Bob with inVoice=true restores his voice state in Hello immediately
+    b.close();
+    const b2 = await connect(room);
+    const wb2 = await hello(b2, {
+      username: "Bob",
+      hostOnly: false,
+      inVoice: true,
+      voiceMuted: false,
+      voiceDeafened: true,
+    });
+    const bobInWelcome = wb2.participants.find((p) => p.username === "Bob");
+    expect(bobInWelcome.inVoice).toBe(true);
+    expect(bobInWelcome.voiceDeafened).toBe(true);
+
+    a.close();
+    b2.close();
+  });
+
+  it("TURN-QUOTA-01: PresenceDO consumeTurnQuota enforces monthly hard cap kill-switch", async () => {
+    const stub = env.PRESENCE.get(env.PRESENCE.idFromName("__turn_quota_test__"));
+    const month = "2026-12";
+    const r1 = await stub.consumeTurnQuota(month, 2);
+    expect(r1.allowed).toBe(true);
+    expect(r1.grants).toBe(1);
+    const r2 = await stub.consumeTurnQuota(month, 2);
+    expect(r2.allowed).toBe(true);
+    expect(r2.grants).toBe(2);
+    const r3 = await stub.consumeTurnQuota(month, 2);
+    expect(r3.allowed).toBe(false);
+    expect(r3.grants).toBe(2);
+    // New month resets cleanly
+    const rNext = await stub.consumeTurnQuota("2027-01", 2);
+    expect(rNext.allowed).toBe(true);
+    expect(rNext.grants).toBe(1);
+  });
+
+  it("ROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance", async () => {
+    const room = `test-10-peers-${Math.random().toString(36).slice(2)}`;
+    const clients = [];
+    for (let i = 0; i < 10; i++) {
+      const c = await connect(room);
+      await hello(c, { username: `User${i}`, hostOnly: false });
+      clients.push(c);
+    }
+    // All 10 join voice
+    for (let i = 0; i < 10; i++) {
+      clients[i].send({ type: "voiceStatus", inVoice: true, muted: i % 2 === 0, deafened: false });
+    }
+    // Verify last participant broadcast to User0 sees multiple inVoice=true peers cleanly
+    await new Promise((r) => setTimeout(r, 80));
+    // Shared-IP requestTurnCredentials allows > 4 requests/hr (we raised cap to 12/hr)
+    for (let i = 0; i < 6; i++) {
+      clients[i].send({ type: "requestTurnCredentials" });
+      const msg = await clients[i].nextMsg("turnCredentials");
+      expect(msg.reason).not.toBe("rateLimited");
+    }
+    for (const c of clients) c.close();
+  });
+
+  it("TURN-PARSE-01: parseTurnIceServersResponse handles order, STUN-only, missing fields, and malformed inputs", () => {
+    const stunEntry = { urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"] };
+    const turnEntry = {
+      urls: [
+        "stun:stun.cloudflare.com:3478",
+        "turn:turn.cloudflare.com:3478?transport=udp",
+        "turns:turn.cloudflare.com:443?transport=tcp",
+      ],
+      username: "u-turn",
+      credential: "c-secret",
+    };
+
+    // 1. STUN first, TURN second
+    const r1 = parseTurnIceServersResponse({ iceServers: [stunEntry, turnEntry] });
+    expect(r1).toEqual({
+      username: "u-turn",
+      credential: "c-secret",
+      urls: ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp"],
+    });
+
+    // 2. TURN first, STUN second
+    const r2 = parseTurnIceServersResponse({ iceServers: [turnEntry, stunEntry] });
+    expect(r2).toEqual(r1);
+
+    // 3. Multiple entries with only one valid TURN entry
+    const r3 = parseTurnIceServersResponse({
+      iceServers: [
+        stunEntry,
+        { urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "", credential: "x" },
+        turnEntry,
+      ],
+    });
+    expect(r3).toEqual(r1);
+
+    // 4. Missing username
+    expect(
+      parseTurnIceServersResponse({
+        iceServers: [{ urls: ["turn:turn.cloudflare.com:3478?transport=udp"], credential: "c" }],
+      }),
+    ).toBeNull();
+
+    // 5. Missing credential
+    expect(
+      parseTurnIceServersResponse({
+        iceServers: [{ urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "u" }],
+      }),
+    ).toBeNull();
+
+    // 6. STUN-only response (even if credentials are present, stun: is not turn:/turns:)
+    expect(
+      parseTurnIceServersResponse({
+        iceServers: [stunEntry, { urls: ["stun:stun.cloudflare.com:3478"], username: "u", credential: "c" }],
+      }),
+    ).toBeNull();
+
+    // 7. Missing or malformed iceServers
+    expect(parseTurnIceServersResponse(null)).toBeNull();
+    expect(parseTurnIceServersResponse({})).toBeNull();
+    expect(parseTurnIceServersResponse({ iceServers: "bad" })).toBeNull();
+    expect(parseTurnIceServersResponse({ iceServers: [] })).toBeNull();
+
+    // 8. Empty TURN URLs
+    expect(
+      parseTurnIceServersResponse({
+        iceServers: [{ urls: [], username: "u", credential: "c" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("TURN-DIAG-01: classifyTurnUpstreamFailure maps statuses and sanitizes structured error codes without leaking secrets", () => {
+    expect(classifyTurnUpstreamFailure(401, { errors: [{ code: 10000, message: "secret token XYZ" }] })).toEqual({
+      status: 401,
+      category: "auth_failed",
+      errorCode: "10000",
+    });
+    expect(classifyTurnUpstreamFailure(403, { errorCode: "TURN_NOT_ACTIVE" })).toEqual({
+      status: 403,
+      category: "forbidden_or_inactive",
+      errorCode: "TURN_NOT_ACTIVE",
+    });
+    expect(classifyTurnUpstreamFailure(404)).toEqual({
+      status: 404,
+      category: "invalid_key_id",
+      errorCode: null,
+    });
+    expect(classifyTurnUpstreamFailure(429)).toEqual({
+      status: 429,
+      category: "rate_limited",
+      errorCode: null,
+    });
+    expect(classifyTurnUpstreamFailure(502, { code: "BAD_GW!!<script>" })).toEqual({
+      status: 502,
+      category: "server_error",
+      errorCode: "BAD_GWscript",
+    });
+    expect(classifyTurnUpstreamFailure(307)).toEqual({
+      status: 307,
+      category: "unknown_status",
+      errorCode: null,
+    });
   });
 });

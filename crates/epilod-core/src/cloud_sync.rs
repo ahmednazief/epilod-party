@@ -677,6 +677,12 @@ pub struct CloudParticipant {
     pub lag_secs: Option<f64>,
     #[serde(default)]
     pub rtt_ms: Option<u32>,
+    #[serde(default)]
+    pub in_voice: bool,
+    #[serde(default)]
+    pub voice_muted: bool,
+    #[serde(default)]
+    pub voice_deafened: bool,
 }
 
 impl CloudParticipant {
@@ -762,6 +768,12 @@ pub enum CloudClientMsg {
         client_ms: Option<f64>,
         #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
+        #[serde(rename = "inVoice", default, skip_serializing_if = "std::ops::Not::not")]
+        in_voice: bool,
+        #[serde(rename = "voiceMuted", default, skip_serializing_if = "std::ops::Not::not")]
+        voice_muted: bool,
+        #[serde(rename = "voiceDeafened", default, skip_serializing_if = "std::ops::Not::not")]
+        voice_deafened: bool,
     },
     Ping {
         #[serde(rename = "clientMs")]
@@ -854,6 +866,20 @@ pub enum CloudClientMsg {
     Typing {
         #[serde(rename = "isTyping")]
         is_typing: bool,
+    },
+    #[serde(rename = "voiceStatus")]
+    VoiceStatus {
+        #[serde(rename = "inVoice")]
+        in_voice: bool,
+        muted: bool,
+        deafened: bool,
+    },
+    #[serde(rename = "requestTurnCredentials")]
+    RequestTurnCredentials,
+    #[serde(rename = "requestDiagToken")]
+    RequestDiagToken {
+        #[serde(rename = "watcherId", skip_serializing_if = "Option::is_none")]
+        watcher_id: Option<String>,
     },
 }
 
@@ -988,6 +1014,30 @@ pub enum CloudServerMsg {
     PeerNotReady {
         username: String,
         manual: bool,
+    },
+    #[serde(rename = "turnCredentials")]
+    TurnCredentials {
+        enabled: bool,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        credential: String,
+        #[serde(default)]
+        urls: Vec<String>,
+        #[serde(rename = "ttlSecs", default)]
+        ttl_secs: u64,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    #[serde(rename = "diagToken")]
+    DiagToken {
+        enabled: bool,
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(rename = "sessionId", default)]
+        session_id: Option<String>,
+        #[serde(rename = "expMs", default)]
+        exp_ms: Option<u64>,
     },
     Error {
         code: String,
@@ -1183,6 +1233,9 @@ mod tests {
             peek_proof_hash: None,
             client_ms: Some(1234.5),
             client_id: Some("abcd1234abcd1234abcd1234abcd1234".into()),
+            in_voice: false,
+            voice_muted: false,
+            voice_deafened: false,
         });
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["clientMs"], 1234.5);

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  mergeParticipantVoiceEntry,
   resolveVoiceConnectivity,
   countActiveRoomVoicePeers,
   shouldAcceptDiagnosticsRoster,
@@ -71,4 +72,19 @@ test("shouldAcceptDiagnosticsRoster rejects stale diagnostics across disconnect,
   assert.equal(shouldAcceptDiagnosticsRoster({ ...base, mounted: false }), false);
   // Room changed while request was in flight
   assert.equal(shouldAcceptDiagnosticsRoster({ ...base, currentRoomCode: "ROOM2" }), false);
+});
+
+test("RoomDO authoritative inVoice merges cleanly and turnRelayed is usable", () => {
+  const merged = mergeParticipantVoiceEntry(
+    { username: "Omar", inVoice: true, voiceMuted: true, voiceDeafened: false },
+    null,
+  );
+  assert.equal(merged?.inVoice, true);
+  assert.equal(merged?.muted, true);
+  assert.equal(merged?.deafened, false);
+
+  const turnState = resolveVoiceConnectivity({ inVoice: true, transport: "turnRelayed" });
+  assert.equal(turnState.peerInVoice, true);
+  assert.equal(turnState.peerVoiceBlocked, false);
+  assert.equal(turnState.peerVoiceUsable, true);
 });

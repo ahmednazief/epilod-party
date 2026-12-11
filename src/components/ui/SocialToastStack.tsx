@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { DirectMessagePeekToast } from "./DirectMessagePeekToast";
+import { DiscordLinkPromptToast } from "./DiscordLinkPromptToast";
 import { PartyInviteToast } from "./PartyInviteToast";
 
 /**
@@ -14,6 +15,7 @@ export const SocialToastStack = memo(function SocialToastStack() {
     >
       <PartyInviteToast />
       <DirectMessagePeekToast />
+      <DiscordLinkPromptToast />
     </div>
   );
 });

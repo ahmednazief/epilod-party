@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { isDesktop } from "../../lib/bridge";
+import {
+  AppBellStatusIcon,
+  AppCloseIcon,
+  AppE2eeShieldLockIcon,
+  AppVoiceNoteMicIcon,
+} from "./AppIcons";
+
+export type WebviewPermissionKind =
+  | "microphone"
+  | "camera"
+  | "geolocation"
+  | "notifications"
+  | "sensors"
+  | "clipboard"
+  | "downloads"
+  | "files"
+  | "autoplay"
+  | "fonts"
+  | "midi"
+  | "windowManagement"
+  | "other";
+
+interface PermissionRequestItem {
+  id: number;
+  kind: WebviewPermissionKind;
+}
+
+const STORAGE_KEY = "ep.webviewPermissions.v1";
+
+function readGrantedPermissions(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, boolean>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGrantedPermission(kind: string): void {
+  try {
+    const prev = readGrantedPermissions();
+    prev[kind] = true;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prev));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const PERMISSION_COPY: Record<
+  WebviewPermissionKind,
+  { title: string; description: string }
+> = {
+  microphone: {
+    title: "Microphone Access",
+    description: "Allow Epilod Party to use your microphone to record voice notes.",
+  },
+  camera: {
+    title: "Camera Access",
+    description: "Allow Epilod Party to access your camera.",
+  },
+  notifications: {
+    title: "Notifications",
+    description: "Allow Epilod Party to show desktop notifications.",
+  },
+  clipboard: {
+    title: "Clipboard Access",
+    description: "Allow Epilod Party to read from your clipboard.",
+  },
+  geolocation: {
+    title: "Location Access",
+    description: "Allow Epilod Party to access your location.",
+  },
+  files: {
+    title: "File Access",
+    description: "Allow Epilod Party to read and write selected files.",
+  },
+  downloads: {
+    title: "Multiple Downloads",
+    description: "Allow Epilod Party to download multiple files.",
+  },
+  fonts: {
+    title: "Local Fonts",
+    description: "Allow Epilod Party to access installed system fonts.",
+  },
+  midi: {
+    title: "MIDI Devices",
+    description: "Allow Epilod Party to access MIDI devices.",
+  },
+  sensors: {
+    title: "Device Sensors",
+    description: "Allow Epilod Party to access device sensors.",
+  },
+  windowManagement: {
+    title: "Window Management",
+    description: "Allow Epilod Party to manage window placement across displays.",
+  },
+  autoplay: {
+    title: "Media Autoplay",
+    description: "Allow Epilod Party to play media automatically.",
+  },
+  other: {
+    title: "Permission Request",
+    description: "Allow Epilod Party to use the requested system capability.",
+  },
+};
+
+function PermissionIcon({ kind }: { kind: WebviewPermissionKind }) {
+  if (kind === "microphone") return <AppVoiceNoteMicIcon size={18} />;
+  if (kind === "notifications") return <AppBellStatusIcon size={18} />;
+  return <AppE2eeShieldLockIcon size={18} />;
+}
+
+export function WebviewPermissionModal() {
+  const [queue, setQueue] = useState<PermissionRequestItem[]>([]);
+
+  const resolveRequest = useCallback(
+    (item: PermissionRequestItem, allow: boolean) => {
+      if (allow) {
+        saveGrantedPermission(item.kind);
+      }
+      setQueue((prev) => prev.filter((q) => q.id !== item.id));
+      void invoke("resolve_webview_permission", { id: item.id, allow }).catch(() => {});
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<{ id: number; kind: WebviewPermissionKind }>(
+      "webview://permission-requested",
+      (ev) => {
+        if (!active || !ev.payload) return;
+        const { id, kind } = ev.payload;
+        const granted = readGrantedPermissions();
+        if (granted[kind] === true) {
+          void invoke("resolve_webview_permission", { id, allow: true }).catch(() => {});
+          return;
+        }
+        setQueue((prev) => [...prev, { id, kind }]);
+      },
+    ).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const current = queue[0] ?? null;
+
+  useEffect(() => {
+    if (!current) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        resolveRequest(current, false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [current, resolveRequest]);
+
+  if (!current) return null;
+
+  const copy = PERMISSION_COPY[current.kind] ?? PERMISSION_COPY.other;
+
+  return (
+    <div
+      className="fixed inset-0 z-[130] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={copy.title}
+    >
+      <div
+        aria-hidden="true"
+        onClick={() => resolveRequest(current, false)}
+        className="ep-modal-backdrop anim-backdrop-in fixed inset-0"
+      />
+      <div className="ep-glass-sheet anim-modal-in relative z-10 w-full max-w-sm rounded-[24px] p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-2xl bg-accent/18 border border-accent-bright/30 text-accent-bright flex items-center justify-center shrink-0">
+              <PermissionIcon kind={current.kind} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[14px] font-semibold tracking-tight text-white">
+                {copy.title}
+              </h2>
+              <p className="text-[11px] text-muted mt-0.5">Epilod Party</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => resolveRequest(current, false)}
+            aria-label="Deny permission"
+            className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+          >
+            <AppCloseIcon size={15} />
+          </button>
+        </div>
+
+        <p className="mt-3.5 text-[12.5px] leading-relaxed text-secondary">
+          {copy.description}
+        </p>
+
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => resolveRequest(current, false)}
+            className="ep-glass-pill ep-press h-8 px-4 rounded-full text-[12px] font-medium text-secondary hover:text-white cursor-pointer"
+          >
+            Block
+          </button>
+          <button
+            type="button"
+            onClick={() => resolveRequest(current, true)}
+            className="ep-press h-8 px-4 rounded-full text-[12px] font-semibold bg-accent text-white hover:bg-accent-bright cursor-pointer shadow-sm"
+          >
+            Allow
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

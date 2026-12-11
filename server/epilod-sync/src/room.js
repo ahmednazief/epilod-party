@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { signDiagToken } from "./diag.js";
 
 const MAX_ROOM_USERS = 16;
 const MAX_WATCHERS = 32;
@@ -22,11 +23,13 @@ const RATE_LIMITS = {
   playback: { max: 12, windowMs: 2_000 },
   chat: { max: 8, windowMs: 2_000 },
   typing: { max: 2, windowMs: 2_000 },
-  p2pSignal: { max: 30, windowMs: 60_000 },
+  p2pSignal: { max: 90, windowMs: 60_000 },
   avatar: { max: 45, windowMs: 60_000 },
   ping: { max: 6, windowMs: 10_000 },
   control: { max: 16, windowMs: 5_000 },
   status: { max: 4, windowMs: 4_000 },
+  turnCreds: { max: 12, windowMs: 3_600_000 },
+  diagToken: { max: 6, windowMs: 60_000 },
 };
 
 function log(level, event, fields = {}) {
@@ -128,6 +131,61 @@ function defaultRoomState() {
     peekProofHash: null,
     roomNamePayload: null,
     roomNameBy: null,
+  };
+}
+
+export function parseTurnIceServersResponse(data) {
+  const rawList = Array.isArray(data?.iceServers)
+    ? data.iceServers
+    : data?.iceServers && typeof data.iceServers === "object"
+      ? [data.iceServers]
+      : [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const username = typeof entry.username === "string" ? entry.username.trim() : "";
+    const credential = typeof entry.credential === "string" ? entry.credential.trim() : "";
+    if (!username || !credential) continue;
+    const rawUrls = Array.isArray(entry.urls)
+      ? entry.urls
+      : typeof entry.urls === "string"
+        ? [entry.urls]
+        : [];
+    const urls = rawUrls
+      .filter((u) => typeof u === "string")
+      .map((u) => u.trim())
+      .filter((u) => {
+        const lower = u.toLowerCase();
+        return lower.startsWith("turn:") || lower.startsWith("turns:");
+      })
+      .slice(0, 8);
+    if (urls.length > 0) {
+      return { username, credential, urls };
+    }
+  }
+  return null;
+}
+
+export function classifyTurnUpstreamFailure(status, parsedBody = null) {
+  const code = Number(status);
+  let category = "unknown_status";
+  if (code === 401) category = "auth_failed";
+  else if (code === 403) category = "forbidden_or_inactive";
+  else if (code === 404) category = "invalid_key_id";
+  else if (code === 429) category = "rate_limited";
+  else if (code >= 400 && code < 500) category = "client_error";
+  else if (code >= 500 && code < 600) category = "server_error";
+
+  const rawErrCode =
+    parsedBody?.errors?.[0]?.code ?? parsedBody?.errorCode ?? parsedBody?.code ?? null;
+  const errorCode =
+    rawErrCode !== null && rawErrCode !== undefined
+      ? String(rawErrCode).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || null
+      : null;
+
+  return {
+    status: Number.isFinite(code) ? code : 0,
+    category,
+    errorCode,
   };
 }
 
@@ -311,6 +369,9 @@ export class RoomDO extends DurableObject {
           typeof att.rttMs === "number" && Number.isFinite(att.rttMs) && att.rttMs >= 0
             ? Math.round(att.rttMs)
             : null,
+        inVoice: Boolean(att.inVoice),
+        voiceMuted: Boolean(att.inVoice && att.voiceMuted),
+        voiceDeafened: Boolean(att.inVoice && att.voiceDeafened),
       };
     });
   }
@@ -661,6 +722,9 @@ export class RoomDO extends DurableObject {
       reportedPosition: null,
       buffering: false,
       rttMs: null,
+      inVoice: false,
+      voiceMuted: false,
+      voiceDeafened: false,
     });
 
     await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
@@ -1102,17 +1166,173 @@ export class RoomDO extends DurableObject {
         return;
       }
 
+      case "voiceStatus": {
+        if (!this.checkRateLimit(ws, "status")) return;
+        const nextInVoice = Boolean(msg.inVoice);
+        const nextMuted = nextInVoice && Boolean(msg.muted);
+        const nextDeafened = nextInVoice && Boolean(msg.deafened);
+        if (
+          Boolean(att.inVoice) !== nextInVoice ||
+          Boolean(att.voiceMuted) !== nextMuted ||
+          Boolean(att.voiceDeafened) !== nextDeafened
+        ) {
+          att.inVoice = nextInVoice;
+          att.voiceMuted = nextMuted;
+          att.voiceDeafened = nextDeafened;
+          this.saveAttachment(ws, att);
+          this.broadcastParticipants(att.room, state);
+        }
+        return;
+      }
+
+      case "requestDiagToken": {
+        if (!this.checkRateLimit(ws, "diagToken")) return;
+        if (!this.env?.PRESENCE) {
+          this.sendJson(ws, { type: "diagToken", enabled: false });
+          return;
+        }
+        try {
+          if (!this.diagHmacSecret) {
+            const diagStub = this.env.PRESENCE.get(
+              this.env.PRESENCE.idFromName("__error_reports_v1__")
+            );
+            this.diagHmacSecret = await Promise.race([
+              diagStub.getDiagHmacSecret(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 1500)),
+            ]);
+          }
+          const expMs = Date.now() + 3_600_000;
+          const watcherId = typeof msg.watcherId === "string" ? msg.watcherId.trim().toLowerCase() : "";
+          const token = await signDiagToken(this.diagHmacSecret, {
+            sessionId: att.room,
+            watcherId,
+            expMs,
+          });
+          this.sendJson(ws, {
+            type: "diagToken",
+            enabled: true,
+            token,
+            sessionId: att.room,
+            expMs,
+          });
+        } catch {
+          this.sendJson(ws, { type: "diagToken", enabled: false });
+        }
+        return;
+      }
+
+      case "requestTurnCredentials": {
+        if (!this.env?.TURN_KEY_ID || !this.env?.TURN_API_TOKEN) {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false });
+          return;
+        }
+        if (this.getActiveSockets().length < 2) {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "alone" });
+          return;
+        }
+        if (!this.checkRateLimit(ws, "turnCreds")) {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "rateLimited" });
+          return;
+        }
+        const rawMax = Number(this.env?.TURN_MONTHLY_MAX_GRANTS);
+        const monthlyCap = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 20000;
+        if (monthlyCap <= 0) {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaExceeded" });
+          return;
+        }
+        if (this.env?.PRESENCE) {
+          try {
+            const now = new Date();
+            const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+            const quotaStub =
+              typeof this.env.PRESENCE.getByName === "function"
+                ? this.env.PRESENCE.getByName("__turn_quota_v1__")
+                : this.env.PRESENCE.get(this.env.PRESENCE.idFromName("__turn_quota_v1__"));
+            const quotaRes = await Promise.race([
+              quotaStub.consumeTurnQuota(monthKey, monthlyCap),
+              new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 2000)),
+            ]);
+            if (!quotaRes?.allowed) {
+              this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaExceeded" });
+              return;
+            }
+          } catch {
+            this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaUnavailable" });
+            return;
+          }
+        }
+        try {
+          const resp = await fetch(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(this.env.TURN_KEY_ID)}/credentials/generate-ice-servers`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${this.env.TURN_API_TOKEN}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ ttl: 3600 }),
+              signal: AbortSignal.timeout(3000),
+            }
+          );
+          if (!resp.ok) {
+            let errBody = null;
+            try {
+              errBody = await resp.json();
+            } catch {}
+            const diag = classifyTurnUpstreamFailure(resp.status, errBody);
+            log("warn", "turn.upstream_error", {
+              room: att.room,
+              status: diag.status,
+              category: diag.category,
+              ...(diag.errorCode ? { errorCode: diag.errorCode } : {}),
+            });
+            this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "upstreamError" });
+            return;
+          }
+          const data = await resp.json();
+          const parsedTurn = parseTurnIceServersResponse(data);
+          if (!parsedTurn) {
+            this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "malformed" });
+            return;
+          }
+          this.sendJson(ws, {
+            type: "turnCredentials",
+            enabled: true,
+            username: parsedTurn.username,
+            credential: parsedTurn.credential,
+            urls: parsedTurn.urls,
+            ttlSecs: 3600,
+          });
+        } catch {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "timeout" });
+        }
+        return;
+      }
+
       case "p2pSignal": {
         const payload = clampString(msg.payload, 1024);
         if (!payload) return;
         const isAvatar = payload.startsWith("~EP2:AV:");
         const isWatcher = payload.startsWith("~EP2:WT:");
+        const isVoiceState = payload.startsWith("~EP2:VS:");
+        const isBeacon =
+          payload.startsWith("~EP2:V2:") ||
+          (payload.startsWith("~EP2:") && !isAvatar && !isWatcher && !isVoiceState);
         if (!this.checkRateLimit(ws, isAvatar || isWatcher ? "avatar" : "p2pSignal")) return;
+        const sigNowMs = Date.now();
         if (isAvatar) {
           att.avatarPayload = payload.slice(0, 48);
           this.saveAttachment(ws, att);
         } else if (isWatcher) {
           att.watcherPayload = payload.slice(0, 160);
+          this.saveAttachment(ws, att);
+        } else if (isVoiceState) {
+          att.voiceStatePayload = payload.slice(0, 260);
+          att.voiceStateSentAt = sigNowMs;
+          this.saveAttachment(ws, att);
+        } else if (isBeacon) {
+          att.beaconPayload = payload.slice(0, 384);
+          att.beaconSentAt = sigNowMs;
           this.saveAttachment(ws, att);
         }
         this.broadcastJson(
@@ -1554,6 +1774,9 @@ export class RoomDO extends DurableObject {
     att.isHost = Boolean(issuedHostToken);
     att.isReady = Boolean(msg.isReady);
     att.manualNotReady = false;
+    att.inVoice = Boolean(msg.inVoice);
+    att.voiceMuted = att.inVoice && Boolean(msg.voiceMuted);
+    att.voiceDeafened = att.inVoice && Boolean(msg.voiceDeafened);
     att.file = sanitizeFile(msg.file);
     att.lastMsgAt = nowMs;
     att.caps = sanitizeCaps(msg.caps);
@@ -1604,6 +1827,26 @@ export class RoomDO extends DurableObject {
           type: "p2pSignal",
           username: otherAtt.username,
           payload: otherAtt.watcherPayload,
+        });
+      }
+      if (
+        otherAtt.beaconPayload &&
+        (!otherAtt.beaconSentAt || sendMs - otherAtt.beaconSentAt < 240_000)
+      ) {
+        this.sendJson(ws, {
+          type: "p2pSignal",
+          username: otherAtt.username,
+          payload: otherAtt.beaconPayload,
+        });
+      }
+      if (
+        otherAtt.voiceStatePayload &&
+        (!otherAtt.voiceStateSentAt || sendMs - otherAtt.voiceStateSentAt < 240_000)
+      ) {
+        this.sendJson(ws, {
+          type: "p2pSignal",
+          username: otherAtt.username,
+          payload: otherAtt.voiceStatePayload,
         });
       }
     }

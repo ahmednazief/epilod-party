@@ -12,8 +12,11 @@ import { createPortal } from "react-dom";
 import {
   computeMessageGroupPosition,
   formatChatClock,
+  formatChatDateTime,
   formatChatDayLabel,
-  isSameCalendarDay,
+  formatChatFullDate,
+  formatChatFullDateTime,
+  groupMessagesByDay,
   isPureEmojiMessage,
   parseChatTokens,
 } from "../lib/chat";
@@ -23,6 +26,7 @@ import {
 } from "../lib/dmHistory";
 import { decodeFriendCode, normalizeFriendHandle } from "../lib/presence";
 import { readClipboardText } from "../lib/bridge";
+import { presenceReconnect } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
@@ -375,6 +379,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const knockSentAtByPeer = useFriendsStore((s) => s.knockSentAtByPeer);
   const myHandle = useFriendsStore((s) => s.myHandle);
   const presenceConnectionState = useFriendsStore((s) => s.presenceConnectionState);
+  const hasSyncedReadyOnce = useFriendsStore((s) => s.hasSyncedReadyOnce);
   const dmMuted = useFriendsStore((s) => s.dmMuted);
   const dmSoundsMuted = useFriendsStore((s) => s.dmSoundsMuted);
   const quietWhilePlaying = useFriendsStore((s) => s.quietWhilePlaying);
@@ -1628,7 +1633,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     >
                       <div className="flex items-center justify-between text-[10px] text-muted">
                         <span className="font-medium text-white/80">{res.isSelf ? "You" : res.sender}</span>
-                        <span className="num">{formatChatClock(res.timestampMs)}</span>
+                        <span
+                          title={formatChatFullDateTime(res.timestampMs)}
+                          className="num"
+                        >
+                          {formatChatDateTime(res.timestampMs)}
+                        </span>
                       </div>
                       <div dir="auto" className="[unicode-bidi:isolate] text-[11.5px] text-secondary truncate">
                         {formatMessagePreview(res) || res.text}
@@ -1724,12 +1734,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               )}
             </div>
           ) : (
-            activeMessages.map((msg, idx) => {
-              const prev = idx > 0 ? activeMessages[idx - 1] : null;
+            groupMessagesByDay(activeMessages).map((dayGroup) => (
+              <div key={dayGroup.dayKey} className="relative">
+                <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
+                  <span
+                    title={formatChatFullDate(dayGroup.dayTimestampMs)}
+                    className="ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                  >
+                    {formatChatDayLabel(dayGroup.dayTimestampMs)}
+                  </span>
+                </div>
+                {dayGroup.items.map(({ msg, index: idx }, itemIdx) => {
+                  const prev = idx > 0 ? activeMessages[idx - 1] : null;
 
-              const showDayDivider = !prev || !isSameCalendarDay(prev.timestampMs, msg.timestampMs);
-              const showTimeDivider = !prev || msg.timestampMs - prev.timestampMs > 5 * 60_000;
-              const showUnreadDivider = activeFirstUnreadId === msg.id;
+                  const showTimeDivider =
+                    itemIdx > 0 && (!prev || msg.timestampMs - prev.timestampMs > 5 * 60_000);
+                  const showUnreadDivider = activeFirstUnreadId === msg.id;
 
               const groupPos = computeMessageGroupPosition(activeMessages as never, idx);
 
@@ -1785,19 +1805,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     </div>
                   )}
 
-                  {showDayDivider && (
-                    <div className="my-2.5 flex items-center gap-2 select-none">
-                      <span className="h-px flex-1 bg-white/[0.07]" />
-                      <span className="px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[10.5px] font-medium text-secondary/90">
-                        {formatChatDayLabel(msg.timestampMs)}
-                      </span>
-                      <span className="h-px flex-1 bg-white/[0.07]" />
-                    </div>
-                  )}
-
                   {showTimeDivider && !showUnreadDivider && (
                     <div className="my-2 text-center select-none">
-                      <span className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num">
+                      <span
+                        title={formatChatFullDateTime(msg.timestampMs)}
+                        className="px-2 py-0.5 text-[10.5px] font-medium text-muted/75 num"
+                      >
                         {formatChatClock(msg.timestampMs)}
                       </span>
                     </div>
@@ -1853,6 +1866,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     )}
 
                     <div
+                      title={formatChatFullDateTime(msg.timestampMs)}
                       className={`relative max-w-[84%] ${msg.isSelf ? "self-end" : "self-start"}`}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -1951,7 +1965,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         <DmStickerBubble stickerId={msg.stickerId} />
                       ) : (
                         <div
-                          title={`${formatChatClock(msg.timestampMs)} · Double-click to ❤️`}
+                          title={`${formatChatFullDateTime(msg.timestampMs)} · Double-click to ❤️`}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest("button")) return;
                             toggleDmReaction(activeFriend.watcherId, msg.id, "❤️");
@@ -2002,7 +2016,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           msg.isSelf ? "justify-end pr-0.5" : "justify-start pl-0.5"
                         }`}
                       >
-                        {msg.editedAtMs && <span>Edited</span>}
+                        {msg.editedAtMs && (
+                          <span title={`Edited ${formatChatFullDateTime(msg.editedAtMs)}`}>
+                            Edited
+                          </span>
+                        )}
                         {msg.delivery === "failed" && (
                           <span className="inline-flex items-center gap-1.5">
                             <span className="text-bad">Failed to send</span>
@@ -2050,7 +2068,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   </div>
                 </div>
               );
-            })
+                })}
+              </div>
+            ))
           )}
 
           {isPeerTyping && (
@@ -3059,7 +3079,40 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         )}
 
         {/* Friends List */}
-        {friends.length === 0 ? (
+        {friends.length === 0 && !hasSyncedReadyOnce && presenceConnectionState !== "connected" ? (
+          <div className="py-10 px-4 text-center space-y-3">
+            <div className="inline-flex items-center gap-2 text-[13px] font-medium text-white/90">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  presenceConnectionState === "connecting"
+                    ? "bg-accent-bright animate-pulse"
+                    : "bg-warn"
+                }`}
+              />
+              <span>
+                {presenceConnectionState === "connecting"
+                  ? "Syncing your friends list…"
+                  : "Offline — waiting to sync friends"}
+              </span>
+            </div>
+            <p className="text-[11.5px] text-muted">
+              {presenceConnectionState === "connecting"
+                ? "Connecting to Epilod Friends & DMs."
+                : "Your friends list will appear automatically once reconnected."}
+            </p>
+            {presenceConnectionState === "offline" && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => void presenceReconnect().catch(() => undefined)}
+                  className="ep-glass-pill ep-press h-8 px-4 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+          </div>
+        ) : friends.length === 0 ? (
           <div className="py-10 px-4 text-center space-y-3">
             <p className="text-[13px] font-medium text-white/90">No friends added yet</p>
             <p className="text-[11.5px] text-muted">

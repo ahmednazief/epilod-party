@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { computeSafetyNumber } from "../../lib/dmCrypto";
 import { buildFriendDeepLink } from "../../lib/inviteLinks";
 import { initWatcherIdentity } from "../../lib/presence";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
 import {
   useFriendsStore,
   type FriendItem,
 } from "../../store/useFriendsStore";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import {
   AppCheckIcon,
+  AppChevronIcon,
   AppCloseFriendStarIcon,
   AppCloseIcon,
   AppDeterministicQrMatrix,
@@ -21,7 +24,11 @@ import {
   AppWatchInviteTicketIcon,
   AppWatchlistFilmIcon,
 } from "./AppIcons";
-import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
+import {
+  ProfileAvatar,
+  resolveAvatarAccentRgb,
+  resolvePeerAvatarId,
+} from "./ProfileAvatar";
 import { VerifiedBadge } from "./VerifiedBadge";
 
 /** Lightweight deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps). */
@@ -49,15 +56,20 @@ export function FriendProfileCardModal({
   const screen = useAppStore((s) => s.screen);
   const roomCode = useAppStore((s) => s.roomCode);
 
+  const { mounted, exiting } = useAnimatedPresence(open && Boolean(friend), 200);
   const [nickInput, setNickInput] = useState(
     friend ? friendPrefsByPeer[friend.watcherId]?.nickname || "" : "",
   );
   const [watchlistInput, setWatchlistInput] = useState("");
   const [savedNick, setSavedNick] = useState(false);
   const [safetyNumber, setSafetyNumber] = useState("");
+  const [safetyOpen, setSafetyOpen] = useState(false);
 
   useEffect(() => {
     if (!open || !friend) return;
+    setNickInput(friendPrefsByPeer[friend.watcherId]?.nickname || "");
+    setSafetyOpen(false);
+    setSavedNick(false);
     let active = true;
     void initWatcherIdentity().then((id) => {
       if (!active || !id?.pubkeyHex) return;
@@ -68,13 +80,25 @@ export function FriendProfileCardModal({
     return () => {
       active = false;
     };
-  }, [open, friend]);
+  }, [open, friend, friendPrefsByPeer]);
 
-  if (!open || !friend || typeof document === "undefined") return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!mounted || !friend || typeof document === "undefined") return null;
 
   const prefs = friendPrefsByPeer[friend.watcherId] ?? {};
   const watchlist = sharedWatchlistByPeer[friend.watcherId] ?? [];
   const avatarId = resolvePeerAvatarId(friend.username, undefined, undefined, undefined, friend.avatarId);
+  const accentRgb = resolveAvatarAccentRgb(avatarId);
+  const currentSavedNick = prefs.nickname || "";
+  const nickDirty = nickInput.trim() !== currentSavedNick.trim();
   const hasMatchingFile = Boolean(
     friend.mediaLabel &&
       selectedFileName &&
@@ -83,106 +107,146 @@ export function FriendProfileCardModal({
 
   return createPortal(
     <div
-      onPointerDown={onClose}
-      className="fixed inset-0 z-[108] bg-black/60 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${prefs.nickname?.trim() || friend.username} profile`}
+      className="fixed inset-0 z-[108] flex items-center justify-center p-4"
     >
+      {/* Sibling backdrop scrim keeps .ep-glass-sheet outside parent backdrop-filter root. */}
+      <div
+        onPointerDown={onClose}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+        }`}
+      />
+
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="ep-glass-submenu anim-pop-in w-full max-w-sm rounded-3xl p-4 space-y-3.5 shadow-2xl border border-white/[0.14]"
+        style={
+          {
+            "--profile-accent-rgb": accentRgb,
+          } as CSSProperties
+        }
+        className={`ep-glass-sheet ${
+          exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+        } relative z-10 w-full max-w-[360px] rounded-[28px] p-5 shadow-2xl overflow-hidden`}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <ProfileAvatar avatarId={avatarId} size={46} />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="inline-flex items-center gap-[3px] min-w-0">
-                  <h3 dir="auto" className="text-sm font-semibold text-white truncate">
-                    {prefs.nickname?.trim() || friend.username}
-                  </h3>
-                  <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
-                </span>
-                {prefs.closeFriend && (
-                  <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
-                )}
-              </div>
-              {friend.formerlyKnownAs && (
-                <p className="text-[10.5px] text-muted truncate">
-                  Formerly {friend.formerlyKnownAs}
-                </p>
-              )}
-              <p className="text-[11px] text-secondary truncate">
-                {friend.customStatus
-                  ? friend.customStatus
-                  : friend.online
-                    ? friend.inRoom && friend.mediaLabel
-                      ? `Watching ${friend.mediaLabel}`
-                      : friend.availability === "dnd"
-                        ? "Do Not Disturb"
-                        : "Online"
-                    : "Offline"}
-              </p>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-12 -top-10 h-20 rounded-full opacity-25 blur-2xl"
+          style={{ backgroundColor: "rgb(var(--profile-accent-rgb))" }}
+        />
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close profile card"
+          className="ep-bar-icon-btn absolute right-4 top-4 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+        >
+          <AppCloseIcon size={11} />
+        </button>
+
+        {/* Centered Profile Hero */}
+        <div className="flex flex-col items-center text-center pt-1">
+          <div className="relative">
+            <div
+              aria-hidden="true"
+              className="absolute -inset-2 rounded-full opacity-45 blur-md pointer-events-none"
+              style={{
+                backgroundColor: "rgba(var(--profile-accent-rgb), 0.55)",
+              }}
+            />
+            <ProfileAvatar
+              avatarId={avatarId}
+              size={60}
+              className="relative shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
+            />
+          </div>
+
+          <div className="mt-3 flex items-center justify-center gap-1.5 min-w-0 max-w-full px-4">
+            <h3
+              dir="auto"
+              className="font-display text-[17px] font-semibold tracking-tight text-white truncate"
+            >
+              {prefs.nickname?.trim() || friend.username}
+            </h3>
+            <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
+            {prefs.closeFriend && (
+              <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
+            )}
+          </div>
+
+          {friend.formerlyKnownAs && (
+            <p className="text-[11px] text-white/45 truncate mt-0.5 max-w-full">
+              Formerly {friend.formerlyKnownAs}
+            </p>
+          )}
+
+          <p className="text-[12px] text-secondary truncate mt-0.5 max-w-full">
+            {friend.customStatus
+              ? friend.customStatus
+              : friend.online
+                ? friend.inRoom && friend.mediaLabel
+                  ? `Watching ${friend.mediaLabel}`
+                  : friend.availability === "dnd"
+                    ? "Do Not Disturb"
+                    : "Online"
+                : "Offline"}
+          </p>
+
+          {hasMatchingFile && (
+            <div className="mt-2.5 rounded-full bg-ok/12 px-3 py-1 text-[11px] text-ok inline-flex items-center gap-1.5">
+              <AppCheckIcon size={12} />
+              <span>You have this file ready locally</span>
             </div>
+          )}
+
+          {/* Sleek Quick Action Pills */}
+          <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFriendPref(friend.watcherId, { closeFriend: !prefs.closeFriend })}
+              className={`ep-press h-8 px-3.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                prefs.closeFriend
+                  ? "bg-amber-400/18 text-amber-200 shadow-[inset_0_1px_0_rgba(253,224,71,0.22)]"
+                  : "ep-glass-liquid-pill text-white/85 hover:text-white"
+              }`}
+            >
+              <AppCloseFriendStarIcon size={12} />
+              <span>{prefs.closeFriend ? "Close Friend" : "Close Friend"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFriendPref(friend.watcherId, { muted: !prefs.muted })}
+              className={`ep-press h-8 px-3.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                prefs.muted
+                  ? "bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]"
+                  : "ep-glass-liquid-pill text-white/85 hover:text-white"
+              }`}
+            >
+              <AppMuteFriendIcon size={12} muted={Boolean(prefs.muted)} />
+              <span>{prefs.muted ? "Muted" : "Mute"}</span>
+            </button>
+
+            {screen === "room" && roomCode.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  void sendPartyInviteInDm(friend.watcherId);
+                  onClose();
+                }}
+                className="ep-glass-accent-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <AppWatchInviteTicketIcon size={12} className="text-accent-soft" />
+                <span>Invite</span>
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close profile card"
-            className="h-7 w-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-muted hover:text-white cursor-pointer"
-          >
-            <AppCloseIcon size={11} />
-          </button>
         </div>
 
-        {hasMatchingFile && (
-          <div className="rounded-xl bg-ok/12 border border-ok/25 px-3 py-1.5 text-[11px] text-ok flex items-center gap-1.5">
-            <AppCheckIcon size={12} />
-            <span>You have this file ready locally</span>
-          </div>
-        )}
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setFriendPref(friend.watcherId, { closeFriend: !prefs.closeFriend })}
-            className={`ep-press flex-1 h-8 rounded-xl border text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-              prefs.closeFriend
-                ? "bg-amber-400/15 border-amber-300/35 text-amber-200"
-                : "bg-white/[0.04] border-white/[0.08] text-secondary hover:text-white"
-            }`}
-          >
-            <AppCloseFriendStarIcon size={12} />
-            <span>{prefs.closeFriend ? "Close Friend" : "Mark Close Friend"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setFriendPref(friend.watcherId, { muted: !prefs.muted })}
-            className={`ep-press flex-1 h-8 rounded-xl border text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-              prefs.muted
-                ? "bg-white/[0.1] border-white/[0.16] text-white"
-                : "bg-white/[0.04] border-white/[0.08] text-secondary hover:text-white"
-            }`}
-          >
-            <AppMuteFriendIcon size={12} muted={Boolean(prefs.muted)} />
-            <span>{prefs.muted ? "Muted" : "Mute DM"}</span>
-          </button>
-        </div>
-
-        {screen === "room" && roomCode.trim() && (
-          <button
-            type="button"
-            onClick={() => {
-              void sendPartyInviteInDm(friend.watcherId);
-              onClose();
-            }}
-            className="ep-glass-primary-pill ep-press w-full h-8 rounded-xl text-[11.5px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <AppWatchInviteTicketIcon size={13} />
-            <span>Send Party Invite</span>
-          </button>
-        )}
-
-        <div className="space-y-1">
-          <label className="text-[10.5px] text-muted block">Local Nickname</label>
+        {/* Unboxed Borderless Controls */}
+        <div className="mt-5 space-y-3">
+          {/* Nickname inline capsule */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -190,103 +254,133 @@ export function FriendProfileCardModal({
               setSavedNick(true);
               setTimeout(() => setSavedNick(false), 1200);
             }}
-            className="flex items-center gap-1.5"
+            className="rounded-2xl bg-white/[0.045] focus-within:bg-white/[0.07] transition-colors px-3.5 h-9.5 flex items-center gap-2.5"
           >
+            <span className="text-[11px] font-medium text-white/45 shrink-0">Nickname</span>
             <input
               type="text"
               value={nickInput}
               maxLength={32}
               onChange={(e) => setNickInput(e.target.value)}
               placeholder={friend.username}
-              className="ep-glass-input flex-1 h-8 px-2.5 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent text-[12.5px] text-white placeholder:text-white/30 focus:outline-none"
             />
-            <button
-              type="submit"
-              className="ep-bar-pill ep-press h-8 px-3 rounded-xl text-[11px] text-white cursor-pointer"
-            >
-              {savedNick ? "Saved" : "Save"}
-            </button>
+            {(nickDirty || savedNick) && (
+              <button
+                type="submit"
+                className={`ep-press px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer shrink-0 ${
+                  savedNick
+                    ? "bg-ok/15 text-ok"
+                    : "bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white"
+                }`}
+              >
+                {savedNick ? "Saved" : "Save"}
+              </button>
+            )}
           </form>
-        </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
-            <AppWatchlistFilmIcon size={12} className="text-accent-bright" />
-            <span>Shared Watchlist</span>
-          </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!watchlistInput.trim()) return;
-              addSharedWatchlistItem(friend.watcherId, watchlistInput.trim());
-              setWatchlistInput("");
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <input
-              type="text"
-              value={watchlistInput}
-              maxLength={48}
-              onChange={(e) => setWatchlistInput(e.target.value)}
-              placeholder="Add movie / series to watch…"
-              className="ep-glass-input flex-1 h-7.5 px-2.5 rounded-xl text-[11px] text-white placeholder:text-muted focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-xl text-[11px] text-white cursor-pointer"
+          {/* Shared Watchlist */}
+          <div className="space-y-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!watchlistInput.trim()) return;
+                addSharedWatchlistItem(friend.watcherId, watchlistInput.trim());
+                setWatchlistInput("");
+              }}
+              className="rounded-2xl bg-white/[0.045] focus-within:bg-white/[0.07] transition-colors px-3.5 h-9.5 flex items-center gap-2.5"
             >
-              Add
-            </button>
-          </form>
-          {watchlist.length > 0 && (
-            <div className="flex flex-wrap gap-1 pt-0.5">
-              {watchlist.map((title) => (
-                <span
-                  key={title}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-[10.5px] text-primary"
+              <AppWatchlistFilmIcon size={13} className="text-accent-bright shrink-0" />
+              <input
+                type="text"
+                value={watchlistInput}
+                maxLength={48}
+                onChange={(e) => setWatchlistInput(e.target.value)}
+                placeholder="Add to shared watchlist…"
+                className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-white/35 focus:outline-none"
+              />
+              {watchlistInput.trim().length > 0 && (
+                <button
+                  type="submit"
+                  className="ep-press px-2.5 py-1 rounded-full bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white text-[11px] font-medium cursor-pointer shrink-0"
                 >
-                  <span className="truncate max-w-[160px]">{title}</span>
+                  Add
+                </button>
+              )}
+            </form>
+
+            {watchlist.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 px-0.5">
+                {watchlist.map((title) => (
+                  <span
+                    key={title}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.055] hover:bg-white/[0.08] transition-colors text-[11px] text-primary"
+                  >
+                    <span className="truncate max-w-[175px]">{title}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeSharedWatchlistItem(friend.watcherId, title)}
+                      className="text-white/40 hover:text-bad cursor-pointer leading-none"
+                      aria-label={`Remove ${title}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Quiet Collapsible Safety Number */}
+          {safetyNumber && (
+            <div className="pt-0.5">
+              <button
+                type="button"
+                onClick={() => setSafetyOpen((v) => !v)}
+                aria-expanded={safetyOpen}
+                className="w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] text-white/55 hover:text-white/90 hover:bg-white/[0.035] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AppE2eeShieldLockIcon
+                    size={12}
+                    className={prefs.verifiedSafetyKey ? "text-ok" : "text-white/50"}
+                  />
+                  <span>Safety Number</span>
+                  {prefs.verifiedSafetyKey && (
+                    <span className="text-[10px] text-ok font-medium">· Verified</span>
+                  )}
+                </span>
+                <AppChevronIcon
+                  size={10}
+                  direction="right"
+                  className={`transition-transform duration-200 ${safetyOpen ? "rotate-90" : ""}`}
+                />
+              </button>
+
+              <AnimatedCollapse open={safetyOpen} variant="liquid" durationMs={240} innerClassName="pt-1.5">
+                <div className="rounded-2xl bg-white/[0.035] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0 text-[10.5px] font-mono text-white/75 tracking-wider">
+                    <AppSafetyFingerprintIcon size={12} className="text-white/40 shrink-0" />
+                    <span className="truncate">{safetyNumber}</span>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => removeSharedWatchlistItem(friend.watcherId, title)}
-                    className="text-muted hover:text-bad cursor-pointer"
-                    aria-label={`Remove ${title}`}
+                    onClick={() =>
+                      setFriendPref(friend.watcherId, { verifiedSafetyKey: !prefs.verifiedSafetyKey })
+                    }
+                    className={`shrink-0 text-[10.5px] font-medium px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
+                      prefs.verifiedSafetyKey
+                        ? "bg-ok/15 text-ok"
+                        : "bg-white/[0.07] text-white/70 hover:text-white"
+                    }`}
                   >
-                    ×
+                    {prefs.verifiedSafetyKey ? "Verified ✓" : "Mark Verified"}
                   </button>
-                </span>
-              ))}
+                </div>
+              </AnimatedCollapse>
             </div>
           )}
         </div>
-
-        {safetyNumber && (
-          <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary">
-                <AppE2eeShieldLockIcon size={12} className="text-ok" />
-                <span>Safety Number</span>
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setFriendPref(friend.watcherId, { verifiedSafetyKey: !prefs.verifiedSafetyKey })
-                }
-                className={`text-[10.5px] font-medium px-2 py-0.5 rounded-full cursor-pointer ${
-                  prefs.verifiedSafetyKey
-                    ? "bg-ok/15 text-ok"
-                    : "bg-white/[0.06] text-muted hover:text-white"
-                }`}
-              >
-                {prefs.verifiedSafetyKey ? "Verified ✓" : "Mark Verified"}
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5 text-[10.5px] font-mono text-primary/90 tracking-wider">
-              <AppSafetyFingerprintIcon size={12} className="text-muted shrink-0" />
-              <span className="truncate">{safetyNumber}</span>
-            </div>
-          </div>
-        )}
       </div>
     </div>,
     document.body,

@@ -213,6 +213,7 @@ interface VoiceState {
   syncPeerIdentity: (username: string, watcherId: string) => void;
   toConfigDto: () => VoiceConfigDto;
   syncAllPeerVolumesToBackend: () => void;
+  hydrateFromStorage: () => void;
   resetSession: () => void;
 }
 
@@ -545,6 +546,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
     );
     for (const { username, volume, muted } of entries) {
       void voiceSetPeerVolume(username, volume, muted).catch(() => undefined);
+    }
+  },
+
+  hydrateFromStorage: () => {
+    const peerOverrides = readPeerOverrides();
+    const masterVolume = clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0));
+    set({ peerOverrides, masterVolume });
+    if (get().joined) {
+      get().syncAllPeerVolumesToBackend();
+      void voiceSetConfig(buildConfigDto(get())).catch(() => undefined);
     }
   },
 

@@ -123,14 +123,16 @@ pub enum P2pCandidateKind {
     Lan,
     Wan,
     Ipv6,
+    TurnRelay,
 }
 
-/// Preferred path rank: IPv6 direct > LAN direct > mapped/STUN WAN.
+/// Preferred path rank: IPv6 direct > LAN direct > mapped/STUN WAN > TURN relay.
 pub fn candidate_priority(kind: P2pCandidateKind) -> u8 {
     match kind {
         P2pCandidateKind::Ipv6 => 3,
         P2pCandidateKind::Lan => 2,
         P2pCandidateKind::Wan => 1,
+        P2pCandidateKind::TurnRelay => 0,
     }
 }
 
@@ -283,7 +285,7 @@ pub fn decode_and_verify_ep2_beacon_v2(
         let tag = bytes[pos];
         pos += 1;
         match tag {
-            1 | 2 => {
+            1 | 2 | 4 => {
                 if pos + 6 > sig_start {
                     return Err("Truncated IPv4 candidate");
                 }
@@ -294,10 +296,10 @@ pub fn decode_and_verify_ep2_beacon_v2(
                     && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v4(ip, tag == 1))
                 {
                     candidates.push(P2pCandidate {
-                        kind: if tag == 1 {
-                            P2pCandidateKind::Lan
-                        } else {
-                            P2pCandidateKind::Wan
+                        kind: match tag {
+                            1 => P2pCandidateKind::Lan,
+                            4 => P2pCandidateKind::TurnRelay,
+                            _ => P2pCandidateKind::Wan,
                         },
                         addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
                     });
@@ -498,6 +500,7 @@ fn push_candidate_bytes(out: &mut Vec<u8>, cand: P2pCandidate) {
             let tag = match cand.kind {
                 P2pCandidateKind::Lan => 1u8,
                 P2pCandidateKind::Wan | P2pCandidateKind::Ipv6 => 2u8,
+                P2pCandidateKind::TurnRelay => 4u8,
             };
             out.push(tag);
             out.extend_from_slice(&v4.ip().octets());
@@ -590,7 +593,7 @@ fn decode_ep2_beacon_inner(message: &str, allow_loopback: bool) -> Option<P2pBea
         let tag = bytes[pos];
         pos += 1;
         match tag {
-            1 | 2 => {
+            1 | 2 | 4 => {
                 if pos + 6 > bytes.len() {
                     return None;
                 }
@@ -601,10 +604,10 @@ fn decode_ep2_beacon_inner(message: &str, allow_loopback: bool) -> Option<P2pBea
                     && ((allow_loopback && ip.is_loopback()) || is_valid_beacon_v4(ip, tag == 1))
                 {
                     candidates.push(P2pCandidate {
-                        kind: if tag == 1 {
-                            P2pCandidateKind::Lan
-                        } else {
-                            P2pCandidateKind::Wan
+                        kind: match tag {
+                            1 => P2pCandidateKind::Lan,
+                            4 => P2pCandidateKind::TurnRelay,
+                            _ => P2pCandidateKind::Wan,
                         },
                         addr: SocketAddr::V4(SocketAddrV4::new(ip, port)),
                     });

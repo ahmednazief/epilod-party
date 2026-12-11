@@ -493,6 +493,11 @@ export function hasPresenceBootstrapCredentials(
   return Boolean(identity && (identity.secret || identity.pubkeyHex));
 }
 
+export function resetCachedWatcherIdentity(): void {
+  cachedIdentity = null;
+  pendingInitPromise = null;
+}
+
 export async function initWatcherIdentity(): Promise<WatcherIdentity> {
   if (
     cachedIdentity &&

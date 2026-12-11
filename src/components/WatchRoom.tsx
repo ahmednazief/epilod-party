@@ -1500,6 +1500,39 @@ export function WatchRoom() {
         }
         if (!loadStatus.active || loadGenRef.current !== gen || !mountedRef.current) return;
         if (loadStatus.alreadyErrored) return;
+        if (isDesktop()) {
+          window.setTimeout(() => {
+            if (!mountedRef.current || loadGenRef.current !== gen) return;
+            const pState = usePlayerStore.getState();
+            if (pState.playerError) return;
+            if (!pState.engineSurfaceVisible || !pState.loaded) {
+              void (async () => {
+                try {
+                  const st = await mpvGetSurfaceState();
+                  if (!mountedRef.current || loadGenRef.current !== gen) return;
+                  usePlayerStore.getState().setEngineSurfaceVisible(st.surfaceVisible);
+                  if (st.surfaceVisible && !usePlayerStore.getState().loaded) {
+                    usePlayerStore.getState().setLoaded(true);
+                  }
+                  if (st.surfaceVisible) {
+                    const el = stageRef.current;
+                    if (el) {
+                      const r = el.getBoundingClientRect();
+                      if (r.width > 1 && r.height > 1) {
+                        await safeMpvCall(
+                          mpvResize({ x: r.left, y: r.top, width: r.width, height: r.height }, true),
+                          "reconcile:mpvResize",
+                        );
+                      }
+                    }
+                  }
+                } catch {
+                  // best-effort surface reconciliation
+                }
+              })();
+            }
+          }, 450);
+        }
         if (!isDesktop()) {
           loadInFlightRef.current = false;
           setLoadingMedia(false);
@@ -2949,7 +2982,7 @@ export function WatchRoom() {
               useNotificationStore.getState().dismissByTag("sync-error");
               const appNow = useAppStore.getState();
               if (appNow.roomCode) {
-                if (useVoiceStore.getState().joined || useVoiceStore.getState().voiceEnabled) {
+                {
                   const reqSeq = ++diagnosticsReqSeqRef.current;
                   const reqRosterGen = useVoiceStore.getState().rosterGen;
                   const reqRoom = appNow.roomCode;
@@ -3080,6 +3113,7 @@ export function WatchRoom() {
                   return;
                 }
                 recentPresenceLeftAtRef.current.set(baseKey, Date.now());
+                knownPresencePeersRef.current?.delete(baseKey);
                 const didPause = handlePeerDisconnected(cleanPeer);
                 pushPresencePopup(cleanPeer, "left", didPause);
               }, graceMs);
@@ -3100,7 +3134,7 @@ export function WatchRoom() {
                 for (const p of list) {
                   const k = normalizePeerBaseKey(p.username);
                   if (!k || k === effBase || p.username.trim().startsWith("__ep_peek_")) continue;
-                  if (!knownPresencePeersRef.current.has(k)) {
+                  if (!knownPresencePeersRef.current.has(k) && !pendingPeerLeftTimers.has(k)) {
                     const leftAt = recentPresenceLeftAtRef.current.get(k);
                     if (leftAt === undefined || nowMs - leftAt >= 25_000) {
                       pushPresencePopup(p.username, "joined");
@@ -3108,7 +3142,11 @@ export function WatchRoom() {
                     recentPresenceLeftAtRef.current.delete(k);
                   }
                 }
-                knownPresencePeersRef.current = nextKeys;
+                const mergedKnown = new Set(nextKeys);
+                for (const pendingKey of pendingPeerLeftTimers.keys()) {
+                  mergedKnown.add(pendingKey);
+                }
+                knownPresencePeersRef.current = mergedKnown;
               }
             }
             const notReady = getNotReadyPeers(
@@ -3996,11 +4034,14 @@ export function WatchRoom() {
   const modalBlockingVideo = settingsOpen || shortcutsOpen || modalPresence.mounted;
   const videoSurfacePaused = modalBlockingVideo;
 
+  const wasSurfaceHiddenByOverlayRef = useRef(false);
+
   // Hide child HWND while fullscreen modals or player failure cover video (Fix 16)
   useEffect(() => {
     if (!isDesktop() || !mpvStartedRef.current) return;
     const shouldShow = !videoSurfacePaused && !playerError && !dialogOpenRef.current;
     if (!shouldShow) {
+      wasSurfaceHiddenByOverlayRef.current = true;
       ++surfaceRestoreSeqRef.current;
       if (surfaceHoldTimerRef.current !== null) {
         window.clearTimeout(surfaceHoldTimerRef.current);
@@ -4040,10 +4081,13 @@ export function WatchRoom() {
       return;
     }
 
-    if (!usePlayerStore.getState().engineSurfaceVisible) {
-      void restoreLiveMpvSurfaceAfterPause();
-    } else {
-      safeMpvCall(mpvSetVisible(true), "mpvSetVisible");
+    if (wasSurfaceHiddenByOverlayRef.current) {
+      wasSurfaceHiddenByOverlayRef.current = false;
+      if (!usePlayerStore.getState().engineSurfaceVisible) {
+        void restoreLiveMpvSurfaceAfterPause();
+      } else {
+        safeMpvCall(mpvSetVisible(true), "mpvSetVisible");
+      }
     }
   }, [videoSurfacePaused, playerError, loaded, restoreLiveMpvSurfaceAfterPause]);
 

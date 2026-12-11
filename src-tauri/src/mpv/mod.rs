@@ -82,6 +82,7 @@ fn reset_session_transient_fields(
     loading_media: &AtomicBool,
     deferred_load: &Mutex<DeferredLoadState>,
     has_media: &AtomicBool,
+    vo_warming_up: &AtomicBool,
     buffering: &AtomicBool,
     vo_nudge_pending: &AtomicBool,
     vo_nudge_in_flight: &AtomicBool,
@@ -98,6 +99,7 @@ fn reset_session_transient_fields(
         loading_media.store(false, Ordering::SeqCst);
     }
     has_media.store(false, Ordering::SeqCst);
+    vo_warming_up.store(false, Ordering::SeqCst);
     buffering.store(false, Ordering::Release);
     vo_nudge_pending.store(false, Ordering::SeqCst);
     vo_nudge_in_flight.store(false, Ordering::SeqCst);
@@ -139,6 +141,7 @@ pub struct MpvController {
     last_app: Arc<Mutex<Option<AppHandle>>>,
     capture_busy: Arc<AtomicBool>,
     freeze_capture_busy: Arc<AtomicBool>,
+    vo_warming_up: Arc<AtomicBool>,
     vo_nudge_pending: Arc<AtomicBool>,
     vo_nudge_in_flight: Arc<AtomicBool>,
     buffering: Arc<AtomicBool>,
@@ -177,6 +180,7 @@ impl MpvController {
             last_app: Arc::new(Mutex::new(None)),
             capture_busy: Arc::new(AtomicBool::new(false)),
             freeze_capture_busy: Arc::new(AtomicBool::new(false)),
+            vo_warming_up: Arc::new(AtomicBool::new(false)),
             vo_nudge_pending: Arc::new(AtomicBool::new(false)),
             vo_nudge_in_flight: Arc::new(AtomicBool::new(false)),
             buffering: Arc::new(AtomicBool::new(false)),
@@ -382,6 +386,7 @@ impl MpvController {
             }
             gen
         };
+        self.vo_warming_up.store(false, Ordering::SeqCst);
         self.vo_nudge_pending.store(true, Ordering::SeqCst);
         {
             let mut def = self.deferred_load.lock().unwrap_or_else(|e| e.into_inner());
@@ -418,6 +423,7 @@ impl MpvController {
         let mut def = self.deferred_load.lock().unwrap_or_else(|e| e.into_inner());
         *def = DeferredLoadState::default();
         self.loading_media.store(false, Ordering::SeqCst);
+        self.vo_warming_up.store(false, Ordering::SeqCst);
     }
 
     pub fn is_loading_media(&self) -> bool {
@@ -605,6 +611,7 @@ impl MpvController {
             &self.loading_media,
             &self.deferred_load,
             &self.has_media,
+            &self.vo_warming_up,
             &self.buffering,
             &self.vo_nudge_pending,
             &self.vo_nudge_in_flight,
@@ -696,6 +703,7 @@ impl MpvController {
         let ui_visible_for_file_loaded = Arc::clone(&self.ui_visible);
         let pending_resize_for_file_loaded = Arc::clone(&self.pending_resize);
         let vo_nudge_pending_for_file_loaded = Arc::clone(&self.vo_nudge_pending);
+        let vo_warming_up_for_file_loaded = Arc::clone(&self.vo_warming_up);
         let app_for_file_loaded = app.clone();
         let file_loaded_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let ui_vis = ui_visible_for_file_loaded.load(Ordering::SeqCst);
@@ -705,6 +713,9 @@ impl MpvController {
                     if rt.session_id == session_id {
                         running = !matches!(rt.child.try_wait(), Ok(Some(_)))
                             && is_child_window_alive(rt.hwnd);
+                        if !has_media_for_file_loaded.load(Ordering::SeqCst) {
+                            vo_warming_up_for_file_loaded.store(true, Ordering::SeqCst);
+                        }
                         // Keep the child HWND visible behind the still-opaque WebView2 canvas
                         // so mpv's vo configures and paints frame #1 before we punch out WebView2.
                         set_child_visible(&rt.app, rt.hwnd, ui_vis);
@@ -739,6 +750,7 @@ impl MpvController {
             let loading_fb = Arc::clone(&loading_media_for_file_loaded);
             let ui_visible_fb = Arc::clone(&ui_visible_for_file_loaded);
             let vo_nudge_fb = Arc::clone(&vo_nudge_pending_for_file_loaded);
+            let vo_warming_up_fb = Arc::clone(&vo_warming_up_for_file_loaded);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
                 if loading_fb.load(Ordering::SeqCst) || has_media_fb.load(Ordering::SeqCst) {
@@ -754,6 +766,7 @@ impl MpvController {
                                 && is_child_window_alive(rt.hwnd);
                             if running_now && !loading_fb.load(Ordering::SeqCst) {
                                 has_media_fb.store(true, Ordering::SeqCst);
+                                vo_warming_up_fb.store(false, Ordering::SeqCst);
                                 set_child_visible(&rt.app, rt.hwnd, ui_vis_now);
                                 if vo_nudge_fb.swap(false, Ordering::AcqRel) {
                                     nudge_target = rt
@@ -797,6 +810,7 @@ impl MpvController {
         let ui_visible_for_vo_ready = Arc::clone(&self.ui_visible);
         let vo_nudge_pending_cb = Arc::clone(&self.vo_nudge_pending);
         let vo_nudge_in_flight_cb = Arc::clone(&self.vo_nudge_in_flight);
+        let vo_warming_up_for_vo_ready = Arc::clone(&self.vo_warming_up);
         let vo_ready_cb: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |is_playback_restart| {
             if is_playback_restart
                 && !has_media_for_vo_ready.load(Ordering::SeqCst)
@@ -807,6 +821,9 @@ impl MpvController {
                 let has_media_reveal = Arc::clone(&has_media_for_vo_ready);
                 let loading_media_reveal = Arc::clone(&loading_media_for_vo_ready);
                 let ui_visible_reveal = Arc::clone(&ui_visible_for_vo_ready);
+                let vo_warming_up_reveal = Arc::clone(&vo_warming_up_for_vo_ready);
+                let vo_nudge_pending_reveal = Arc::clone(&vo_nudge_pending_cb);
+                let vo_nudge_in_flight_reveal = Arc::clone(&vo_nudge_in_flight_cb);
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                     if loading_media_reveal.load(Ordering::SeqCst) {
@@ -814,6 +831,7 @@ impl MpvController {
                     }
                     let ui_vis = ui_visible_reveal.load(Ordering::SeqCst);
                     let mut running = false;
+                    let mut reveal_nudge_target: Option<(AppHandle, isize, PhysicalRect)> = None;
                     if let Ok(mut guard) = runtime_reveal.lock() {
                         if let Some(ref mut rt) = *guard {
                             if rt.session_id == session_id {
@@ -821,7 +839,27 @@ impl MpvController {
                                     && is_child_window_alive(rt.hwnd);
                                 if running && !loading_media_reveal.load(Ordering::SeqCst) {
                                     has_media_reveal.store(true, Ordering::SeqCst);
+                                    vo_warming_up_reveal.store(false, Ordering::SeqCst);
                                     set_child_visible(&rt.app, rt.hwnd, ui_vis);
+                                    if ui_vis
+                                        && vo_nudge_pending_reveal.swap(false, Ordering::AcqRel)
+                                        && vo_nudge_in_flight_reveal
+                                            .compare_exchange(
+                                                false,
+                                                true,
+                                                Ordering::AcqRel,
+                                                Ordering::Acquire,
+                                            )
+                                            .is_ok()
+                                    {
+                                        reveal_nudge_target = rt
+                                            .last_rect
+                                            .filter(|r| r.width > 1 && r.height > 1)
+                                            .map(|r| (rt.app.clone(), rt.hwnd, r));
+                                        if reveal_nudge_target.is_none() {
+                                            vo_nudge_in_flight_reveal.store(false, Ordering::Release);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -836,12 +874,33 @@ impl MpvController {
                             surface_visible: running && has_media && ui_vis,
                         },
                     );
+                    if let Some((app_handle, hwnd, r)) = reveal_nudge_target {
+                        struct RevealInFlightReset(Arc<AtomicBool>);
+                        impl Drop for RevealInFlightReset {
+                            fn drop(&mut self) {
+                                self.0.store(false, Ordering::Release);
+                            }
+                        }
+                        let _reset = RevealInFlightReset(vo_nudge_in_flight_reveal);
+                        nudge_child_hwnd_redraw(&app_handle, hwnd, r);
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        if let Ok(guard) = runtime_reveal.lock() {
+                            if let Some(ref rt2) = *guard {
+                                if rt2.session_id == session_id {
+                                    if let Some(latest_r) = rt2.last_rect {
+                                        apply_child_hwnd_size(&rt2.app, rt2.hwnd, latest_r);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 });
             }
+            let has_media_now = has_media_for_vo_ready.load(Ordering::Acquire);
             let should_nudge = if is_playback_restart {
-                vo_nudge_pending_cb.swap(false, Ordering::AcqRel)
+                has_media_now && vo_nudge_pending_cb.swap(false, Ordering::AcqRel)
             } else {
-                vo_nudge_pending_cb.load(Ordering::Acquire)
+                has_media_now && vo_nudge_pending_cb.load(Ordering::Acquire)
             };
             if !should_nudge {
                 return;
@@ -902,6 +961,7 @@ impl MpvController {
         });
         let buffering_for_ipc = Arc::clone(&self.buffering);
         let buffering_for_exit = Arc::clone(&self.buffering);
+        let vo_warming_up_for_exit = Arc::clone(&self.vo_warming_up);
         let vo_nudge_pending_for_exit = Arc::clone(&self.vo_nudge_pending);
         let vo_nudge_in_flight_for_exit = Arc::clone(&self.vo_nudge_in_flight);
         let seek_lead_for_ipc = Arc::clone(&self.seek_lead_ms);
@@ -981,6 +1041,7 @@ impl MpvController {
                         &loading_clone,
                         &deferred_load_for_exit,
                         &has_media_clone,
+                        &vo_warming_up_for_exit,
                         &buffering_for_exit,
                         &vo_nudge_pending_for_exit,
                         &vo_nudge_in_flight_for_exit,
@@ -1062,7 +1123,8 @@ impl MpvController {
 
     pub fn set_visible(&self, visible: bool) -> Result<(), String> {
         self.ui_visible.store(visible, Ordering::SeqCst);
-        let effective = visible && self.has_media.load(Ordering::SeqCst);
+        let effective =
+            visible && (self.has_media.load(Ordering::SeqCst) || self.vo_warming_up.load(Ordering::SeqCst));
         let app_to_emit = {
             let guard = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref rt) = *guard {
@@ -1082,6 +1144,7 @@ impl MpvController {
 
     pub fn set_media_loaded(&self, loaded: bool) {
         self.has_media.store(loaded, Ordering::SeqCst);
+        self.vo_warming_up.store(false, Ordering::SeqCst);
         let effective = loaded && self.ui_visible.load(Ordering::SeqCst);
         let app_to_emit = {
             let guard = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -1142,6 +1205,7 @@ impl MpvController {
             &self.loading_media,
             &self.deferred_load,
             &self.has_media,
+            &self.vo_warming_up,
             &self.buffering,
             &self.vo_nudge_pending,
             &self.vo_nudge_in_flight,
@@ -1636,6 +1700,7 @@ mod tests {
             &ctrl.loading_media,
             &ctrl.deferred_load,
             &ctrl.has_media,
+            &ctrl.vo_warming_up,
             &ctrl.buffering,
             &ctrl.vo_nudge_pending,
             &ctrl.vo_nudge_in_flight,
@@ -1666,5 +1731,31 @@ mod tests {
         assert!(should_recycle_runtime(true, true, false, true));
         assert!(should_recycle_runtime(false, false, false, true));
         assert!(should_recycle_runtime(false, true, false, false));
+    }
+
+    #[test]
+    fn set_visible_preserves_warmup_and_set_media_loaded_clears_it() {
+        let ctrl = MpvController::new();
+        ctrl.vo_warming_up.store(true, Ordering::SeqCst);
+        ctrl.set_visible(true).unwrap();
+        assert!(ctrl.ui_visible.load(Ordering::SeqCst));
+        assert!(ctrl.vo_warming_up.load(Ordering::SeqCst));
+        // Clearing media loaded also clears vo_warming_up
+        ctrl.set_media_loaded(false);
+        assert!(!ctrl.has_media.load(Ordering::SeqCst));
+        assert!(!ctrl.vo_warming_up.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn prepare_for_load_clears_vo_warming_up_and_arms_vo_nudge() {
+        let ctrl = MpvController::new();
+        ctrl.vo_warming_up.store(true, Ordering::SeqCst);
+        let req = ctrl.next_request_id();
+        let _gen = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req), Some(1));
+        assert!(!ctrl.vo_warming_up.load(Ordering::SeqCst));
+        assert!(ctrl.vo_nudge_pending.load(Ordering::SeqCst));
+        ctrl.clear_loading_flag();
+        assert!(!ctrl.is_loading_media());
+        assert!(!ctrl.vo_warming_up.load(Ordering::SeqCst));
     }
 }

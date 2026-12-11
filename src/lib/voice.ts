@@ -76,6 +76,7 @@ export interface VoicePeerRosterDto {
     | "directLan"
     | "directWan"
     | "relayed"
+    | "turnRelayed"
     | "unavailable"
     | "blocked"
     | string;

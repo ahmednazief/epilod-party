@@ -824,3 +824,78 @@ test("Identity & Friend Tag stay immutable across restarts, synchronous startup 
     }
   }
 });
+
+test("useFriendsStore hydrateFromStorage restores owner-scoped cache and tracks hasSyncedReadyOnce", async () => {
+  const storage = installLocalStorageMock();
+  const myId = "w_" + "a".repeat(24);
+  const friendId = "w_" + "b".repeat(24);
+  storage.setItem(
+    "ep.watcherIdentity.v1",
+    JSON.stringify({
+      watcherId: myId,
+      inviteCap: "34".repeat(16),
+      friendTag: "56".repeat(16),
+      pubkeyHex: "12".repeat(32),
+    }),
+  );
+  storage.setItem("ep.friendsCacheOwner.v1", myId);
+  storage.setItem(
+    "ep.friendsCache.v1",
+    JSON.stringify([
+      {
+        watcherId: friendId,
+        friendTag: "Mina#1234",
+        username: "Mina",
+        avatarId: "maya",
+        online: false,
+        roomCode: null,
+        roomTitle: null,
+        activityText: null,
+        activityUpdatedAt: 0,
+        lastSeenAt: 1000,
+        lastMessagePreview: "Hey",
+        lastMessageAt: 1000,
+        unreadCount: 0,
+      },
+    ]),
+  );
+
+  const { useFriendsStore } = await loadBundle();
+
+  // Simulate store starting empty before disk hydration, then hydrateFromStorage() runs
+  useFriendsStore.setState({ friends: [], hasSyncedReadyOnce: false });
+  useFriendsStore.getState().hydrateFromStorage();
+  assert.equal(useFriendsStore.getState().friends.length, 1);
+  assert.equal(useFriendsStore.getState().friends[0]?.watcherId, friendId);
+  assert.equal(useFriendsStore.getState().hasSyncedReadyOnce, false);
+
+  // Ready payload marks hasSyncedReadyOnce = true
+  useFriendsStore.getState().handlePresenceReady({
+    watcherId: myId,
+    handle: "Mkawy#6342",
+    friends: useFriendsStore.getState().friends.map((f) => ({
+      watcherId: f.watcherId,
+      username: f.username,
+      avatarId: f.avatarId,
+      online: f.online,
+      inRoom: f.inRoom,
+      mediaLabel: f.mediaLabel,
+      lastSeenAt: f.lastSeenAt,
+    })),
+    incomingRequests: [],
+    outgoingRequests: [],
+    blocked: [],
+    inbox: [],
+  });
+  assert.equal(useFriendsStore.getState().hasSyncedReadyOnce, true);
+
+  // Disconnect preserves friends list in memory
+  useFriendsStore.getState().handlePresenceEvent({ type: "disconnected" });
+  assert.equal(useFriendsStore.getState().friends.length, 1);
+
+  // Different cache owner does NOT hydrate another user's friends
+  storage.setItem("ep.friendsCacheOwner.v1", "w_" + "c".repeat(24));
+  useFriendsStore.setState({ friends: [] });
+  useFriendsStore.getState().hydrateFromStorage();
+  assert.equal(useFriendsStore.getState().friends.length, 0);
+});

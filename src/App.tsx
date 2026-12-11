@@ -5,6 +5,7 @@ import { FriendsHomeDock } from "./components/FriendsDrawer";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
 import { SocialToastStack } from "./components/ui/SocialToastStack";
 import { QuickSwitcherModal } from "./components/ui/QuickSwitcherModal";
+import { WebviewPermissionModal } from "./components/ui/WebviewPermissionModal";
 import { AppLiquidGlassDefs } from "./components/ui/AppIcons";
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -255,7 +256,28 @@ export function App() {
       useSubtitleStore.subscribe(() => scheduleUserdataSync()),
       useNotificationPrefsStore.subscribe(() => scheduleUserdataSync()),
       useVoiceStore.subscribe(() => scheduleUserdataSync()),
+      usePlayerStore.subscribe((state, prev) => {
+        if (
+          state.volume !== prev.volume ||
+          state.muted !== prev.muted ||
+          state.dialogueBoost !== prev.dialogueBoost ||
+          state.aspectMode !== prev.aspectMode
+        ) {
+          scheduleUserdataSync();
+        }
+      }),
       useWatchTogetherStore.subscribe(() => scheduleUserdataSync()),
+      useFriendsStore.subscribe((state, prev) => {
+        if (
+          state.friends !== prev.friends ||
+          state.myHandle !== prev.myHandle ||
+          state.friendPrefsByPeer !== prev.friendPrefsByPeer ||
+          state.sharedWatchlistByPeer !== prev.sharedWatchlistByPeer ||
+          state.presencePrivacy !== prev.presencePrivacy
+        ) {
+          scheduleUserdataSync();
+        }
+      }),
     ];
     return () => {
       for (const unsub of unsubs) unsub();
@@ -584,6 +606,7 @@ export function App() {
         </Suspense>
         <SocialToastStack />
         <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+        <WebviewPermissionModal />
       </div>
     );
   }
@@ -603,6 +626,7 @@ export function App() {
       <NotificationStrip belowTitleBar />
       <SocialToastStack />
       <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+      <WebviewPermissionModal />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal open={settingsOpen} onClose={closeSettings} />
