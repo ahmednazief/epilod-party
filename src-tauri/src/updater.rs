@@ -416,6 +416,19 @@ fn find_verified_cached_update(
     fallback_release: Option<&ReleaseManifest>,
     deep_verify: bool,
 ) -> Option<(ReleaseManifest, PathBuf, bool)> {
+    #[cfg(not(test))]
+    let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
+    #[cfg(test)]
+    let trusted_pubkey = None;
+    find_verified_cached_update_with_pubkey(cache_dir, fallback_release, deep_verify, trusted_pubkey)
+}
+
+fn find_verified_cached_update_with_pubkey(
+    cache_dir: &Path,
+    fallback_release: Option<&ReleaseManifest>,
+    deep_verify: bool,
+    trusted_pubkey: Option<&str>,
+) -> Option<(ReleaseManifest, PathBuf, bool)> {
     let mut best: Option<(ReleaseManifest, PathBuf, bool)> = None;
 
     if let Ok(entries) = fs::read_dir(cache_dir) {
@@ -436,47 +449,54 @@ fn find_verified_cached_update(
             {
                 continue;
             }
-            #[cfg(not(test))]
-            let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
-            #[cfg(test)]
-            let trusted_pubkey = None;
             let Ok(sig_verified) =
                 verify_manifest_signature_with_pubkey(&meta.manifest, trusted_pubkey)
             else {
                 continue;
             };
-            if meta.is_patch && !is_patch_eligible(&meta.manifest) {
-                continue;
+            if meta.is_patch {
+                let Some(ref patch) = meta.manifest.patch else {
+                    continue;
+                };
+                if verify_patch_signature_with_pubkey(&meta.manifest.version, patch, trusted_pubkey)
+                    .is_err()
+                {
+                    continue;
+                }
+                if !is_patch_eligible(&meta.manifest) {
+                    continue;
+                }
             }
+            let effective = effective_download_manifest(&meta.manifest, meta.is_patch);
             let exe_path = {
                 let recorded = PathBuf::from(&meta.installer_file);
                 if recorded.is_file() {
                     recorded
                 } else {
-                    installer_exe_path_for(cache_dir, &meta.manifest.version, meta.is_patch)
+                    installer_exe_path_for(cache_dir, &effective.version, meta.is_patch)
                 }
             };
             let ok = if deep_verify {
                 verify_downloaded_installer(
                     &exe_path,
-                    meta.manifest.size_bytes,
-                    &meta.manifest.sha256,
+                    effective.size_bytes,
+                    &effective.sha256,
                 )
                 .is_ok()
-                    && verify_sfx_payload_matches(&exe_path, &meta.manifest.version).is_ok()
+                    && verify_sfx_payload_matches(&exe_path, &effective.version).is_ok()
             } else {
                 fs::metadata(&exe_path)
-                    .map(|m| m.is_file() && m.len() == meta.manifest.size_bytes)
+                    .map(|m| m.is_file() && m.len() == effective.size_bytes)
                     .unwrap_or(false)
             };
             if ok {
                 let replace = best
                     .as_ref()
-                    .and_then(|(b, _, _)| compare_semver(&meta.manifest.version, &b.version))
+                    .and_then(|(b, _, _)| compare_semver(&effective.version, &b.version))
                     .map(|ord| ord == Ordering::Greater)
                     .unwrap_or(true);
                 if replace {
-                    best = Some((meta.manifest, exe_path, sig_verified));
+                    best = Some((effective, exe_path, sig_verified));
                 }
             } else if deep_verify {
                 let _ = fs::remove_file(&exe_path);
@@ -879,12 +899,11 @@ async fn download_update_inner(
     sig_verified: bool,
 ) -> Result<AppUpdateStatusDto, String> {
     if is_patch_eligible(release) {
-        let patch_release = effective_download_manifest(release, true);
         match download_package_inner(
             app,
             cancel_flag,
             cancel_notify,
-            &patch_release,
+            release,
             sig_verified,
             true,
         )
@@ -915,10 +934,12 @@ async fn download_package_inner(
     app: &AppHandle,
     cancel_flag: &AtomicBool,
     cancel_notify: &Arc<Notify>,
-    release: &ReleaseManifest,
+    original_release: &ReleaseManifest,
     sig_verified: bool,
     is_patch: bool,
 ) -> Result<AppUpdateStatusDto, String> {
+    let effective = effective_download_manifest(original_release, is_patch);
+    let release = &effective;
     let cache_dir = update_cache_dir();
     fs::create_dir_all(&cache_dir)
         .map_err(|e| format!("Cannot create update cache folder: {e}"))?;
@@ -1095,7 +1116,7 @@ async fn download_package_inner(
     let _ = fs::remove_file(&p_meta_path);
 
     let now = unix_now();
-    write_ready_metadata_atomic(&cache_dir, release, &final_exe, now, is_patch)?;
+    write_ready_metadata_atomic(&cache_dir, original_release, &final_exe, now, is_patch)?;
     cleanup_update_cache_with_keep(&cache_dir, CURRENT_APP_VERSION, Some(&release.version), now);
 
     emit_progress(
