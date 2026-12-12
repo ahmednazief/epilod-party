@@ -389,6 +389,8 @@ export interface FriendItem {
   lastMessageAt: number;
   peerReadUpToTs: number;
   typingAt: number | null;
+  isCloseFriend?: boolean;
+  peerMarkedCloseFriend?: boolean;
 }
 
 export interface DmThreadState {
@@ -421,6 +423,8 @@ interface CachedFriendShape {
   lastMessagePreview: string;
   lastMessageAt: number;
   peerReadUpToTs: number;
+  isCloseFriend?: boolean;
+  peerMarkedCloseFriend?: boolean;
 }
 
 function readCachedFriends(): FriendItem[] {
@@ -457,6 +461,8 @@ function readCachedFriends(): FriendItem[] {
         lastMessageAt: typeof row.lastMessageAt === "number" ? row.lastMessageAt : 0,
         peerReadUpToTs: typeof row.peerReadUpToTs === "number" ? row.peerReadUpToTs : 0,
         typingAt: null,
+        isCloseFriend: Boolean(row.isCloseFriend),
+        peerMarkedCloseFriend: Boolean(row.peerMarkedCloseFriend),
       });
       if (out.length >= MAX_CACHED_FRIENDS) break;
     }
@@ -478,6 +484,8 @@ function writeCachedFriends(friends: FriendItem[]): void {
       lastMessagePreview: f.lastMessagePreview,
       lastMessageAt: f.lastMessageAt,
       peerReadUpToTs: f.peerReadUpToTs,
+      isCloseFriend: Boolean(f.isCloseFriend),
+      peerMarkedCloseFriend: Boolean(f.peerMarkedCloseFriend),
     }));
     localStorage.setItem(FRIENDS_CACHE_KEY, JSON.stringify(compact));
     const currentId = getOrCreateWatcherIdentity().watcherId.trim().toLowerCase();
@@ -487,6 +495,43 @@ function writeCachedFriends(friends: FriendItem[]): void {
   } catch {
     // Ignore storage quota restrictions
   }
+}
+
+let pendingCachedFriends: FriendItem[] | null = null;
+let cachedFriendsWriteTimer: ReturnType<typeof setTimeout> | null = null;
+const closeFriendToastAtByPeer = new Map<string, number>();
+const pendingCloseFriendSyncByPeer = new Map<string, boolean>();
+
+export function flushCachedFriendsWrite(): void {
+  if (cachedFriendsWriteTimer !== null) {
+    clearTimeout(cachedFriendsWriteTimer);
+    cachedFriendsWriteTimer = null;
+  }
+  if (pendingCachedFriends !== null) {
+    const toWrite = pendingCachedFriends;
+    pendingCachedFriends = null;
+    writeCachedFriends(toWrite);
+  }
+}
+
+export function scheduleWriteCachedFriends(friends: FriendItem[], delayMs = 1200): void {
+  pendingCachedFriends = friends;
+  if (cachedFriendsWriteTimer !== null) {
+    clearTimeout(cachedFriendsWriteTimer);
+  }
+  cachedFriendsWriteTimer = setTimeout(() => {
+    cachedFriendsWriteTimer = null;
+    if (pendingCachedFriends !== null) {
+      const toWrite = pendingCachedFriends;
+      pendingCachedFriends = null;
+      writeCachedFriends(toWrite);
+    }
+  }, delayMs);
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("beforeunload", flushCachedFriendsWrite);
+  window.addEventListener("pagehide", flushCachedFriendsWrite);
 }
 
 function readSharedWatchlistFromStorage(): Record<string, string[]> {
@@ -695,6 +740,7 @@ interface FriendsStoreState {
   friendPrefsByPeer: Record<string, LocalFriendPrefs>;
   bookmarkedMsgIdsByPeer: Record<string, string[]>;
   removedPeerIds: Record<string, boolean>;
+  consecutiveEmptyReadyCount: number;
 
   openDrawer: (peerId?: string | null) => void;
   closeDrawer: () => void;
@@ -891,6 +937,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   friendPrefsByPeer: readFriendPrefsFromStorage(),
   bookmarkedMsgIdsByPeer: readBookmarksFromStorage(),
   removedPeerIds: {},
+  consecutiveEmptyReadyCount: 0,
 
   openDrawer: (peerId) => {
     const app = useAppStore.getState();
@@ -1203,12 +1250,40 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     }
     const prevMap = new Map(state.friends.map((f) => [f.watcherId, f]));
 
-    const nextFriends: FriendItem[] = Array.isArray(payload.friends)
-      ? payload.friends
+    const isSuspiciousSingleEmptyReady =
+      Array.isArray(payload.friends) &&
+      payload.friends.length === 0 &&
+      state.friends.length > 0 &&
+      state.consecutiveEmptyReadyCount === 0;
+    const nextEmptyReadyCount =
+      Array.isArray(payload.friends) && payload.friends.length === 0
+        ? state.consecutiveEmptyReadyCount + 1
+        : 0;
+
+    const nextFriendPrefs: Record<string, LocalFriendPrefs> = { ...state.friendPrefsByPeer };
+    let friendPrefsChanged = false;
+    const pendingCloseFriendsToFlush: Array<{ targetId: string; enabled: boolean }> = [];
+
+    const nextFriends: FriendItem[] =
+      Array.isArray(payload.friends) && !isSuspiciousSingleEmptyReady
+        ? payload.friends
           .filter((f): f is FriendPresenceRecord => isValidWatcherId(f?.watcherId))
           .map((serverFriend) => {
             const wid = serverFriend.watcherId.trim().toLowerCase();
             const prev = prevMap.get(wid);
+            let resolvedCloseFriend: boolean;
+            if (pendingCloseFriendSyncByPeer.has(wid)) {
+              resolvedCloseFriend = Boolean(pendingCloseFriendSyncByPeer.get(wid));
+              pendingCloseFriendsToFlush.push({ targetId: wid, enabled: resolvedCloseFriend });
+            } else if (typeof serverFriend.isCloseFriend === "boolean") {
+              resolvedCloseFriend = serverFriend.isCloseFriend;
+              if (Boolean(nextFriendPrefs[wid]?.closeFriend) !== resolvedCloseFriend) {
+                nextFriendPrefs[wid] = { ...(nextFriendPrefs[wid] ?? {}), closeFriend: resolvedCloseFriend };
+                friendPrefsChanged = true;
+              }
+            } else {
+              resolvedCloseFriend = Boolean(nextFriendPrefs[wid]?.closeFriend ?? prev?.isCloseFriend);
+            }
             return {
               watcherId: wid,
               username: serverFriend.username?.trim() || prev?.username || "Friend",
@@ -1223,9 +1298,14 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               lastMessageAt: prev?.lastMessageAt ?? 0,
               peerReadUpToTs: prev?.peerReadUpToTs ?? 0,
               typingAt: null,
+              isCloseFriend: resolvedCloseFriend,
+              peerMarkedCloseFriend:
+                typeof serverFriend.peerMarkedCloseFriend === "boolean"
+                  ? serverFriend.peerMarkedCloseFriend
+                  : Boolean(prev?.peerMarkedCloseFriend),
             };
           })
-      : state.friends.map((f) => ({ ...f, online: false, inRoom: false, typingAt: null }));
+        : state.friends.map((f) => ({ ...f, online: false, inRoom: false, typingAt: null }));
 
     const nextRequests: FriendRequestRecord[] = Array.isArray(payload.requests)
       ? payload.requests.filter((r) => isValidWatcherId(r?.fromWatcherId))
@@ -1251,6 +1331,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     let playCue = false;
     const friendMap = new Map(nextFriends.map((f) => [f.watcherId, f]));
     let maxMutSeq = 0;
+    const inboxPersistPromises: Promise<unknown>[] = [];
 
     if (Array.isArray(payload.inbox) && payload.inbox.length > 0) {
       for (const rawMsg of payload.inbox) {
@@ -1272,7 +1353,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         nextThreads = updatedThreads;
         if (!added) continue;
 
-        persistDirectMessage(fromId, entry.sender, entry);
+        inboxPersistPromises.push(Promise.resolve(persistDirectMessage(fromId, entry.sender, entry)));
         const peerPub = friendMap.get(fromId)?.pubkey;
         if (entry.text.startsWith(E2EE_DM_PREFIX) && peerPub) {
           void initWatcherIdentity().then(async (id) => {
@@ -1291,7 +1372,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
                 threadsByPeer: { ...s.threadsByPeer, [fromId]: { ...cur, messages: nextMsgs } },
               };
             });
-            persistDirectMessageEdit(fromId, entry.sender, entry.id, plain, entry.timestampMs);
+            persistDirectMessageEdit(fromId, entry.sender, entry.id, plain, 0);
           });
         }
         const isViewing = isViewingPeerThread(state, fromId);
@@ -1314,7 +1395,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     }
 
     const reconciledFriends = Array.from(friendMap.values());
-    writeCachedFriends(reconciledFriends);
+    if (!isSuspiciousSingleEmptyReady) {
+      writeCachedFriends(reconciledFriends);
+    }
     const nextBlocked: BlockedUserRecord[] = Array.isArray(payload.blocked)
       ? payload.blocked
           .filter((b) => isValidWatcherId(b?.watcherId))
@@ -1330,6 +1413,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       writeCachedMyHandle(nextHandle);
     }
 
+    if (friendPrefsChanged) {
+      writeFriendPrefsToStorage(nextFriendPrefs);
+    }
     writeFirstUnreadToStorage(nextFirstUnread);
     set((s) => {
       const stillValidActive =
@@ -1338,8 +1424,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           : null;
       return {
         presenceConnectionState: "connected",
-        hasSyncedReadyOnce: Array.isArray(payload.friends) ? true : s.hasSyncedReadyOnce,
+        hasSyncedReadyOnce:
+          Array.isArray(payload.friends) && !isSuspiciousSingleEmptyReady ? true : s.hasSyncedReadyOnce,
+        consecutiveEmptyReadyCount: nextEmptyReadyCount,
         friends: reconciledFriends,
+        ...(friendPrefsChanged ? { friendPrefsByPeer: nextFriendPrefs } : {}),
         blockedUsers: nextBlocked,
         incomingRequests: nextRequests,
         outgoingRequests: nextOutgoingRequests,
@@ -1396,11 +1485,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     }
 
     if (maxInboxSeq > 0 || maxMutSeq > 0) {
-      void presenceSendEphemeral({
-        type: "ackInbox",
-        ...(maxInboxSeq > 0 ? { upToSeq: maxInboxSeq } : {}),
-        ...(maxMutSeq > 0 ? { upToMutSeq: maxMutSeq } : {}),
-      }).catch(() => undefined);
+      void Promise.allSettled(inboxPersistPromises).then((results) => {
+        const anyFailed = results.some((r) => r.status === "rejected" || r.value === false);
+        if (anyFailed) return;
+        void presenceSendEphemeral({
+          type: "ackInbox",
+          ...(maxInboxSeq > 0 ? { upToSeq: maxInboxSeq } : {}),
+          ...(maxMutSeq > 0 ? { upToMutSeq: maxMutSeq } : {}),
+        }).catch(() => undefined);
+      });
     }
     if (Array.isArray(payload.offlineMedia) && payload.offlineMedia.length > 0) {
       const ackMediaIds: string[] = [];
@@ -1413,6 +1506,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         void presenceAckMedia(ackMediaIds);
       }
     }
+    for (const item of pendingCloseFriendsToFlush) {
+      pendingCloseFriendSyncByPeer.delete(item.targetId);
+      void presenceSendEphemeral({
+        type: "setCloseFriend",
+        reqId: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        targetId: item.targetId,
+        enabled: item.enabled,
+      }).catch(() => {
+        pendingCloseFriendSyncByPeer.set(item.targetId, item.enabled);
+      });
+    }
     void drainOutboxQueue();
     if (playCue && !(state.quietWhilePlaying && isMoviePlayingNow())) {
       playSoundCue("dmReceived", { moviePlaying: isMoviePlayingNow() });
@@ -1422,6 +1526,53 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   handlePresenceEvent: (event) => {
     const state = get();
     if (!event || typeof event !== "object") return;
+
+    if (event.type === "friendCloseFriend") {
+      const wid = event.watcherId?.trim().toLowerCase();
+      if (!isValidWatcherId(wid)) return;
+      const marked = Boolean(event.peerMarkedCloseFriend);
+      const prevFriend = state.friends.find((f) => f.watcherId === wid);
+      const wasMarked = Boolean(prevFriend?.peerMarkedCloseFriend);
+      set((s) => {
+        const nextFriends = s.friends.map((f) =>
+          f.watcherId === wid ? { ...f, peerMarkedCloseFriend: marked } : f,
+        );
+        scheduleWriteCachedFriends(nextFriends);
+        return { friends: nextFriends };
+      });
+      if (marked && !wasMarked) {
+        const now = Date.now();
+        const lastNotified = closeFriendToastAtByPeer.get(wid) ?? 0;
+        const isMuted = Boolean(state.dmMuted || state.friendPrefsByPeer[wid]?.muted);
+        if (!isMuted && now - lastNotified >= 24 * 3600_000) {
+          closeFriendToastAtByPeer.set(wid, now);
+          const displayName =
+            state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || "Friend";
+          useNotificationStore.getState().push("info", `${displayName} added you to Close Friends`);
+        }
+      }
+      return;
+    }
+
+    if (event.type === "selfCloseFriendSync") {
+      const wid = event.watcherId?.trim().toLowerCase();
+      if (!isValidWatcherId(wid)) return;
+      const enabled = Boolean(event.isCloseFriend);
+      set((s) => {
+        const nextFriends = s.friends.map((f) =>
+          f.watcherId === wid ? { ...f, isCloseFriend: enabled } : f,
+        );
+        const curPref = s.friendPrefsByPeer[wid] ?? {};
+        const nextPrefs = {
+          ...s.friendPrefsByPeer,
+          [wid]: { ...curPref, closeFriend: enabled },
+        };
+        writeFriendPrefsToStorage(nextPrefs);
+        scheduleWriteCachedFriends(nextFriends);
+        return { friends: nextFriends, friendPrefsByPeer: nextPrefs };
+      });
+      return;
+    }
 
     if (event.type === "handleUpdated") {
       const next = typeof event.handle === "string" ? event.handle.trim() : "";
@@ -1483,7 +1634,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               }
             : f,
         );
-        writeCachedFriends(nextFriends);
+        scheduleWriteCachedFriends(nextFriends);
         return { friends: nextFriends };
       });
       if (
@@ -1648,7 +1799,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               threadsByPeer: { ...s.threadsByPeer, [targetId]: { ...cur, messages: nextMsgs } },
             };
           });
-          persistDirectMessageEdit(targetId, friendName, entry.id, plain, entry.timestampMs);
+          persistDirectMessageEdit(targetId, friendName, entry.id, plain, 0);
         });
       }
       let wasAdded = false;
@@ -1915,7 +2066,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
                 threadsByPeer: { ...s.threadsByPeer, [fromId]: { ...cur, messages: nextMsgs } },
               };
             });
-            persistDirectMessageEdit(fromId, entry.sender, entry.id, plain, entry.timestampMs);
+            persistDirectMessageEdit(fromId, entry.sender, entry.id, plain, 0);
           });
         }
       }
@@ -3249,7 +3400,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         const nextFriends = s.friends.map((f) =>
           f.watcherId === cleanId ? { ...f, unreadCount: 0 } : f,
         );
-        writeCachedFriends(nextFriends);
+        scheduleWriteCachedFriends(nextFriends);
         return { friends: nextFriends };
       });
     }
@@ -3315,8 +3466,32 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       }
       const next = { ...s.friendPrefsByPeer, [cleanId]: merged };
       writeFriendPrefsToStorage(next);
+      if (patch.closeFriend !== undefined) {
+        const enabled = Boolean(patch.closeFriend);
+        const nextFriends = s.friends.map((f) =>
+          f.watcherId === cleanId ? { ...f, isCloseFriend: enabled } : f,
+        );
+        scheduleWriteCachedFriends(nextFriends);
+        return { friendPrefsByPeer: next, friends: nextFriends };
+      }
       return { friendPrefsByPeer: next };
     });
+    if (patch.closeFriend !== undefined) {
+      const enabled = Boolean(patch.closeFriend);
+      if (get().presenceConnectionState !== "connected") {
+        pendingCloseFriendSyncByPeer.set(cleanId, enabled);
+      } else {
+        pendingCloseFriendSyncByPeer.delete(cleanId);
+        void presenceSendEphemeral({
+          type: "setCloseFriend",
+          reqId: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          targetId: cleanId,
+          enabled,
+        }).catch(() => {
+          pendingCloseFriendSyncByPeer.set(cleanId, enabled);
+        });
+      }
+    }
   },
 
   toggleBookmark: (peerId, msgId) => {

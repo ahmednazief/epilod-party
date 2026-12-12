@@ -557,7 +557,28 @@ export function App() {
     let active = true;
     void initWatcherIdentity()
       .then(async (identity) => {
-        if (!active || !hasPresenceBootstrapCredentials(identity)) return;
+        if (!active) return;
+        if (identity.newlyCreated) {
+          const hasLinked =
+            typeof localStorage !== "undefined" && Boolean(localStorage.getItem("ep.linkedAccount.v1"));
+          const seenKey = `ep.freshProfileNotice.${identity.watcherId}`;
+          const alreadyShown =
+            typeof localStorage !== "undefined" && Boolean(localStorage.getItem(seenKey));
+          if (!hasLinked && !alreadyShown) {
+            try {
+              localStorage.setItem(seenKey, "1");
+            } catch {}
+            useNotificationStore
+              .getState()
+              .push(
+                "info",
+                "This looks like a fresh install, so you have a new profile. Link Discord in Settings to keep your friends next time.",
+                7500,
+                "identity:fresh-install",
+              );
+          }
+        }
+        if (!hasPresenceBootstrapCredentials(identity)) return;
         await presenceSetNotificationPrefs(useNotificationPrefsStore.getState().prefs).catch(
           () => undefined,
         );
@@ -577,7 +598,17 @@ export function App() {
           dmMuted,
         });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!active) return;
+        useNotificationStore
+          .getState()
+          .push(
+            "warn",
+            "Could not unlock your saved profile vault — link Discord or restore a backup in Settings.",
+            8000,
+            "identity:vault-error",
+          );
+      });
     return () => {
       active = false;
     };

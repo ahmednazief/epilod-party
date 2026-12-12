@@ -346,3 +346,63 @@ export function reconcileWatchTogetherStats(
     },
   };
 }
+
+export interface WatchedTogetherSuggestionCandidate {
+  watcherId: string;
+  username: string;
+  inviteCap?: string;
+  lastSeenAt: number;
+}
+
+/**
+ * Filters recent co-watchers for the "Watched together" Add-friend suggestions list,
+ * excluding existing friends, blocked users, and incoming friend requests by both ID and username,
+ * and deduplicating by username (keeping the most recently seen entry).
+ */
+export function filterWatchedTogetherSuggestions<T extends WatchedTogetherSuggestionCandidate>(input: {
+  recentWatchers: readonly T[];
+  friends: ReadonlyArray<{ watcherId: string; username: string }>;
+  blockedUsers: ReadonlyArray<{ watcherId: string; username: string }>;
+  incomingRequests: ReadonlyArray<{ fromWatcherId: string; fromUsername: string }>;
+  limit?: number;
+}): T[] {
+  const friendIds = new Set(input.friends.map((f) => f.watcherId.trim().toLowerCase()));
+  const friendNames = new Set(
+    input.friends.map((f) => f.username.trim().toLowerCase()).filter(Boolean),
+  );
+  const blockedIds = new Set(input.blockedUsers.map((b) => b.watcherId.trim().toLowerCase()));
+  const blockedNames = new Set(
+    input.blockedUsers.map((b) => b.username.trim().toLowerCase()).filter(Boolean),
+  );
+  const reqIds = new Set(input.incomingRequests.map((r) => r.fromWatcherId.trim().toLowerCase()));
+  const reqNames = new Set(
+    input.incomingRequests.map((r) => r.fromUsername.trim().toLowerCase()).filter(Boolean),
+  );
+
+  const byName = new Map<string, T>();
+  for (const w of input.recentWatchers) {
+    const cleanId = w.watcherId.trim().toLowerCase();
+    const nameKey = w.username.trim().toLowerCase();
+    if (
+      !cleanId ||
+      !w.inviteCap ||
+      friendIds.has(cleanId) ||
+      (nameKey && friendNames.has(nameKey)) ||
+      blockedIds.has(cleanId) ||
+      (nameKey && blockedNames.has(nameKey)) ||
+      reqIds.has(cleanId) ||
+      (nameKey && reqNames.has(nameKey))
+    ) {
+      continue;
+    }
+    const key = nameKey || cleanId;
+    const prev = byName.get(key);
+    if (!prev || w.lastSeenAt > prev.lastSeenAt) {
+      byName.set(key, w);
+    }
+  }
+
+  return Array.from(byName.values())
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+    .slice(0, input.limit ?? 4);
+}

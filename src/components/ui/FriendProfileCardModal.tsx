@@ -29,6 +29,7 @@ import {
   resolveAvatarAccentRgb,
   resolvePeerAvatarId,
 } from "./ProfileAvatar";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { VerifiedBadge } from "./VerifiedBadge";
 
 /** Lightweight deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps). */
@@ -170,10 +171,37 @@ export function FriendProfileCardModal({
               {prefs.nickname?.trim() || friend.username}
             </h3>
             <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
-            {prefs.closeFriend && (
-              <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
+            {(friend.peerMarkedCloseFriend || friend.isCloseFriend || prefs.closeFriend) && (
+              <GlassHoverTip
+                label={
+                  friend.peerMarkedCloseFriend && (friend.isCloseFriend || prefs.closeFriend)
+                    ? "Mutual Close Friends"
+                    : friend.peerMarkedCloseFriend
+                      ? "Added you to Close Friends"
+                      : "In your Close Friends"
+                }
+              >
+                <AppCloseFriendStarIcon
+                  size={13}
+                  className={
+                    friend.peerMarkedCloseFriend
+                      ? "text-emerald-300 shrink-0 drop-shadow-[0_0_6px_rgba(52,211,153,0.6)]"
+                      : "text-amber-300 shrink-0"
+                  }
+                />
+              </GlassHoverTip>
             )}
           </div>
+          {friend.peerMarkedCloseFriend && (
+            <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/12 border border-emerald-400/25 text-[10.5px] font-medium text-emerald-200">
+              <AppCloseFriendStarIcon size={10} className="text-emerald-300" />
+              <span>
+                {friend.isCloseFriend || prefs.closeFriend
+                  ? "Mutual Close Friends"
+                  : "Added you to Close Friends"}
+              </span>
+            </div>
+          )}
 
           {friend.formerlyKnownAs && (
             <p className="text-[11px] text-white/45 truncate mt-0.5 max-w-full">

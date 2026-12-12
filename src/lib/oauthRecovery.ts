@@ -123,6 +123,18 @@ function buildAuthorizeUrl(
   return `https://discord.com/oauth2/authorize?${params.toString()}`;
 }
 
+const OAUTH_FETCH_TIMEOUT_MS = 10_000;
+
+async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OAUTH_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runOAuthAccountAction(params: {
   provider: OAuthProvider;
   mode: "link" | "restore" | "switch";
@@ -137,7 +149,7 @@ export async function runOAuthAccountAction(params: {
   }
 
   const base = resolveOAuthHttpBase(params.serverEndpoint);
-  const cfgRes = await fetch(`${base}/oauth/config`).catch(() => null);
+  const cfgRes = await fetchWithTimeout(`${base}/oauth/config`).catch(() => null);
   if (!cfgRes) {
     return {
       ok: false,
@@ -213,7 +225,7 @@ export async function runOAuthAccountAction(params: {
     backupPayload = buildBackupEnvelopeJson(params.appVersion);
   }
 
-  const exRes = await fetch(`${base}/oauth/exchange`, {
+  const exRes = await fetchWithTimeout(`${base}/oauth/exchange`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -310,7 +322,7 @@ export async function syncLinkedAccountBackup(
   const base = resolveOAuthHttpBase(serverEndpoint);
   const vault = await safeInvoke("presence_get_exportable_vault_identity");
   const backupPayload = buildBackupEnvelopeJson(appVersion);
-  const res = await fetch(`${base}/oauth/sync`, {
+  const res = await fetchWithTimeout(`${base}/oauth/sync`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -334,7 +346,7 @@ export async function unlinkLinkedAccount(serverEndpoint: string): Promise<void>
   const linked = readLinkedAccount();
   if (!linked) return;
   const base = resolveOAuthHttpBase(serverEndpoint);
-  await fetch(`${base}/oauth/unlink`, {
+  await fetchWithTimeout(`${base}/oauth/unlink`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

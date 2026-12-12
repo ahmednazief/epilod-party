@@ -363,7 +363,21 @@ export function resolveFollowPartyEpisode(
         nowMs - sw.atMs < LOCAL_SWITCH_GRACE_MS,
     );
     if (withinLocalGrace) {
-      return { action: "noop", nextPeerFile: peerFile };
+      // Keep previousPeerFile so a peer switch that arrived during local grace is re-evaluated
+      // once the grace window expires instead of being permanently suppressed.
+      return { action: "noop", nextPeerFile: input.previousPeerFile };
+    }
+    if (!input.hasControllers && matchedIdx < input.playlistIndex) {
+      const hasRecentManualSwitch = input.recentLocalSwitches.some(
+        (sw) =>
+          (sw.trigger === "manual" || sw.trigger === "autoNext") &&
+          nowMs - sw.atMs < RECENT_EPISODE_GUARD_MS,
+      );
+      if (hasRecentManualSwitch) {
+        // Simultaneous non-controller switch tie-breaker: higher playlist index holds so both
+        // peers converge deterministically on one episode instead of swapping back and forth.
+        return { action: "noop", nextPeerFile: input.previousPeerFile };
+      }
     }
   }
 

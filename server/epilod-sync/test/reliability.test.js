@@ -983,4 +983,228 @@ describe("Batch 6 Watch Squads", () => {
     });
     c2.client.close();
   });
+
+  it("Phase 4 (4.16-4.19): enforces 180k b64 voice-note cap and 30-minute VOICE_MEDIA_TTL_MS expiry on offline delivery", async () => {
+    const aliceId = `w_${"e1".repeat(12)}`;
+    const bobId = `w_${"e2".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const { client: a } = await authPresenceClient(aliceId, edA, "dev_va1", "Alice");
+    const { client: b } = await authPresenceClient(bobId, edB, "dev_vb1", "Bob");
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    const bobStub = env.PRESENCE.getByName(bobId);
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    b.close();
+    await new Promise((r) => setTimeout(r, 50));
+
+    // 1. Oversized voice note (> 180,000 b64 chars) is rejected
+    a.send({
+      type: "sendDirectMedia",
+      reqId: "vn-big",
+      targetId: bobId,
+      mediaId: "vn-big",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "A".repeat(180_001),
+      meta: { durationMs: 5000 },
+    });
+    const bigRes = await a.nextMsg("dmMediaSendResult");
+    expect(bigRes.delivered).toBe(false);
+
+    // 2. Valid voice note (<= 180,000 b64 chars) queues for offline Bob
+    a.send({
+      type: "sendDirectMedia",
+      reqId: "vn-ok",
+      targetId: bobId,
+      mediaId: "vn-ok",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "QUJDRA==",
+      meta: { durationMs: 2400 },
+    });
+    const okRes = await a.nextMsg("dmMediaSendResult");
+    expect(okRes.delivered).toBe(true);
+    expect(okRes.queued).toBe(true);
+
+    // 3. Seed an expired voice note (> 30 min old) alongside the fresh one in Bob's offline_media
+    await runInDurableObject(bobStub, (inst) => {
+      const expiredAt = Date.now() - 31 * 60_000;
+      inst.ctx.storage.sql.exec(
+        `INSERT INTO offline_media (media_id, from_id, from_username, from_avatar_id, kind, mime, data_b64, meta_json, sent_at)
+         VALUES (?, ?, 'Alice', '', 'voice', 'audio/webm', 'RVhQ', '{"durationMs":1000}', ?)`,
+        "vn-expired",
+        aliceId,
+        expiredAt,
+      );
+    });
+
+    // Bob reconnects -> receives vn-ok, while vn-expired is purged by 30-min TTL
+    const b2 = await authPresenceClient(bobId, edB, "dev_vb1", "Bob");
+    const delivered = Array.isArray(b2.ready.offlineMedia) ? b2.ready.offlineMedia : [];
+    expect(delivered.some((m) => m.mediaId === "vn-ok")).toBe(true);
+    expect(delivered.some((m) => m.mediaId === "vn-expired")).toBe(false);
+
+    // 4.20: Voice-note per-minute rate limit (5/min) allows 4 more (total 5) and rejects the 6th as rateLimited
+    for (let i = 2; i <= 5; i++) {
+      a.send({
+        type: "sendDirectMedia",
+        reqId: `vn-rl-${i}`,
+        targetId: bobId,
+        mediaId: `vn-rl-${i}`,
+        kind: "voice",
+        mime: "audio/webm",
+        dataB64: "QUJDRA==",
+        meta: { durationMs: 1200 },
+      });
+      const r = await a.nextMsg("dmMediaSendResult");
+      expect(r.delivered).toBe(true);
+    }
+    a.send({
+      type: "sendDirectMedia",
+      reqId: "vn-rl-6",
+      targetId: bobId,
+      mediaId: "vn-rl-6",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "QUJDRA==",
+      meta: { durationMs: 1200 },
+    });
+    const rl6 = await a.nextMsg("dmMediaSendResult");
+    expect(rl6.delivered).toBe(false);
+    expect(rl6.reason).toBe("rateLimited");
+
+    a.close();
+    b2.client.close();
+
+    // 4.20b / 8.3: Hourly rate limit (20/hr) rejects the 21st voice note even when per-minute bucket is empty
+    const carolId = `w_${"e3".repeat(12)}`;
+    const edC = await generateEd25519Identity();
+    const { client: c } = await authPresenceClient(carolId, edC, "dev_vc1", "Carol");
+    const carolStub = env.PRESENCE.getByName(carolId);
+    const hrNow = Date.now();
+    await runInDurableObject(carolStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        hrNow,
+        hrNow,
+      );
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO rate_limits (bucket, window_start, count) VALUES (?, ?, 20)",
+        `dm-media-hr:${carolId}`,
+        hrNow,
+      );
+      inst.persistentRlCache?.delete(`dm-media-hr:${carolId}`);
+    });
+    c.send({
+      type: "sendDirectMedia",
+      reqId: "vn-hr-21",
+      targetId: bobId,
+      mediaId: "vn-hr-21",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "QUJDRA==",
+      meta: { durationMs: 1200 },
+    });
+    const hrRes = await c.nextMsg("dmMediaSendResult");
+    expect(hrRes.delivered).toBe(false);
+    expect(hrRes.reason).toBe("rateLimited");
+    c.close();
+  });
+
+  it("Close Friends: setCloseFriend syncs mutual state, persists across ready, rejects non-friends, and rate-limits spam", async () => {
+    const aliceId = `w_${"f1".repeat(12)}`;
+    const bobId = `w_${"f2".repeat(12)}`;
+    const strangerId = `w_${"f9".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const { client: a } = await authPresenceClient(aliceId, edA, "dev_cfa", "Alice");
+    const { client: b } = await authPresenceClient(bobId, edB, "dev_cfb", "Bob");
+
+    const aliceStub = env.PRESENCE.getByName(aliceId);
+    const bobStub = env.PRESENCE.getByName(bobId);
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    // 1. Non-friend rejected
+    a.send({ type: "setCloseFriend", reqId: "cf-nf", targetId: strangerId, enabled: true });
+    const nfRes = await a.nextMsg("setCloseFriendResult");
+    expect(nfRes.ok).toBe(false);
+    expect(nfRes.reason).toBe("notFriends");
+
+    // 2. Alice marks Bob as Close Friend -> Bob receives live friendCloseFriend push
+    a.send({ type: "setCloseFriend", reqId: "cf-1", targetId: bobId, enabled: true });
+    const cfRes = await a.nextMsg("setCloseFriendResult");
+    expect(cfRes.ok).toBe(true);
+    expect(cfRes.enabled).toBe(true);
+    const bobPush = await b.nextMsg("friendCloseFriend");
+    expect(bobPush.watcherId).toBe(aliceId);
+    expect(bobPush.peerMarkedCloseFriend).toBe(true);
+
+    // 3. Reconnecting returns persisted isCloseFriend & peerMarkedCloseFriend in ready.friends
+    b.close();
+    const b2 = await authPresenceClient(bobId, edB, "dev_cfb", "Bob");
+    const aliceInBobReady = b2.ready.friends.find((f) => f.watcherId === aliceId);
+    expect(aliceInBobReady?.peerMarkedCloseFriend).toBe(true);
+    expect(aliceInBobReady?.isCloseFriend).toBe(false);
+
+    // 4. Bob removes or Alice clears -> silent false update, and rate limit caps > 15/min
+    a.send({ type: "setCloseFriend", reqId: "cf-2", targetId: bobId, enabled: false });
+    const cfOff = await a.nextMsg("setCloseFriendResult");
+    expect(cfOff.ok).toBe(true);
+    const bobOffPush = await b2.client.nextMsg("friendCloseFriend");
+    expect(bobOffPush.peerMarkedCloseFriend).toBe(false);
+
+    for (let i = 3; i <= 15; i++) {
+      a.send({ type: "setCloseFriend", reqId: `cf-${i}`, targetId: bobId, enabled: i % 2 === 1 });
+      const r = await a.nextMsg("setCloseFriendResult");
+      expect(r.ok).toBe(true);
+    }
+    a.send({ type: "setCloseFriend", reqId: "cf-16", targetId: bobId, enabled: true });
+    const rl = await a.nextMsg("setCloseFriendResult");
+    expect(rl.ok).toBe(false);
+    expect(rl.reason).toBe("rateLimited");
+
+    a.close();
+    b2.client.close();
+  });
 });

@@ -77,6 +77,8 @@ pub struct PublicIdentityDto {
     pub invite_cap: String,
     pub friend_tag: String,
     pub has_legacy_secret: bool,
+    #[serde(default)]
+    pub newly_created: bool,
 }
 
 impl From<&VaultWatcherIdentity> for PublicIdentityDto {
@@ -87,6 +89,7 @@ impl From<&VaultWatcherIdentity> for PublicIdentityDto {
             invite_cap: v.invite_cap.clone(),
             friend_tag: v.friend_tag.clone(),
             has_legacy_secret: !v.legacy_secret_hex.is_empty(),
+            newly_created: false,
         }
     }
 }
@@ -317,7 +320,9 @@ fn load_or_create_dpapi_identity_at_path(
         legacy_secret_hex: if valid_legacy { leg_sec } else { String::new() },
     };
     write_vault_identity_to_path(path, &vault)?;
-    Ok(PublicIdentityDto::from(&vault))
+    let mut dto = PublicIdentityDto::from(&vault);
+    dto.newly_created = !valid_legacy;
+    Ok(dto)
 }
 
 pub fn rotate_dpapi_friend_tag(new_tag: Option<String>) -> Result<PublicIdentityDto, String> {

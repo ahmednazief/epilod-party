@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { buildSync } from "esbuild";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -309,4 +312,82 @@ test("Close series/video action lives in the right-click context menu instead of
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
   assert.equal(watchRoom.includes('id: "close-media"'), true);
   assert.equal(watchRoom.includes('hasFolderEpisodes ? "Close Series" : "Close Video"'), true);
+});
+
+test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer menu distinct icons, and frosted date pills", async () => {
+  // 8.1: Runtime unit test of GlassHoverTip placement & horizontal edge clamping
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-tip-test-"));
+  try {
+    const outFile = path.join(outDir, "tip.mjs");
+    buildSync({
+      stdin: {
+        contents: `export { computeGlassHoverTipCoords, computeGlassHoverTipNudgeX } from "./src/components/ui/GlassHoverTip.tsx";`,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      outfile: outFile,
+      bundle: true,
+      treeShaking: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+      logLevel: "silent",
+    });
+    const tipMod = (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)) as {
+      computeGlassHoverTipCoords: typeof import("../src/components/ui/GlassHoverTip").computeGlassHoverTipCoords;
+      computeGlassHoverTipNudgeX: typeof import("../src/components/ui/GlassHoverTip").computeGlassHoverTipNudgeX;
+    };
+
+    // Normal button in middle of viewport stays above ("top")
+    const mid = tipMod.computeGlassHoverTipCoords({ left: 400, width: 40, top: 300, bottom: 332 }, 720);
+    assert.equal(mid.resolvedPlacement, "top");
+    assert.equal(mid.anchorX, 420);
+    assert.equal(mid.bottom, 720 - 300 + 9);
+
+    // Button at very top edge (top=10 < 26) flips cleanly to "bottom"
+    const topEdge = tipMod.computeGlassHoverTipCoords({ left: 100, width: 32, top: 10, bottom: 36 }, 720, "top", true);
+    assert.equal(topEdge.resolvedPlacement, "bottom");
+    assert.equal(topEdge.top, 45);
+
+    // Horizontal clamping prevents left/right viewport overflow
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(20, 120, 1280), 52); // minCenter=72 -> +52
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(1265, 120, 1280), -57); // maxCenter=1208 -> -57
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(640, 120, 1280), 0);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+
+  const tipSource = readRepoFile("src/components/ui/GlassHoverTip.tsx");
+  assert.equal(tipSource.includes('placement = "top"'), true);
+  assert.equal(tipSource.includes("allowFlip = true"), true);
+
+  const sourceFiles = listSourceFiles(path.join(REPO_ROOT, "src"));
+  for (const file of sourceFiles) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, "/");
+    if (rel === "src/components/TitleBar.tsx" || rel === "src/components/ui/GlassHoverTip.tsx") continue;
+    const content = fs.readFileSync(file, "utf8");
+    const tipMatches = content.match(/<GlassHoverTip[^>]*placement=["']bottom["']/g);
+    assert.equal(tipMatches, null, `Unexpected GlassHoverTip placement="bottom" in ${rel}`);
+  }
+
+  // 8.2: FriendsDrawer peer menu uses distinct icons for Clear chat (AppTrashIcon), Remove friend (AppUserRemoveIcon), Block user (AppShieldBlockIcon)
+  const friendsDrawer = readRepoFile("src/components/FriendsDrawer.tsx");
+  const removeIdx = friendsDrawer.indexOf("Remove friend");
+  assert.ok(removeIdx > 0, "Remove friend button must exist in FriendsDrawer.tsx");
+  const peerMenuSlice = friendsDrawer.slice(Math.max(0, removeIdx - 1400), removeIdx + 1200);
+  assert.equal(peerMenuSlice.includes("Clear chat"), true);
+  assert.equal(peerMenuSlice.includes("<AppTrashIcon"), true);
+  assert.equal(peerMenuSlice.includes("<AppUserRemoveIcon"), true);
+  assert.equal(peerMenuSlice.includes("<AppShieldBlockIcon"), true);
+
+  // 8.3: Both ChatSidebar and FriendsDrawer render formatChatDayLabel inside .ep-chat-day-pill with frosted backdrop-filter CSS
+  const chatSidebar = readRepoFile("src/components/ChatSidebar.tsx");
+  assert.match(chatSidebar, /ep-chat-day-pill[\s\S]{0,200}formatChatDayLabel\(dayGroup\.dayTimestampMs\)/);
+  assert.match(friendsDrawer, /ep-chat-day-pill[\s\S]{0,200}formatChatDayLabel\(dayGroup\.dayTimestampMs\)/);
+
+  const css = readRepoFile("src/styles/globals.css");
+  const dayPillMatch = css.match(/\.ep-chat-day-pill[\s\S]*?\}/);
+  assert.ok(dayPillMatch, ".ep-chat-day-pill rule must exist in src/styles/globals.css");
+  assert.equal(dayPillMatch[0].includes("rgba(18, 16, 28, 0.72)"), true);
+  assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(14px) saturate(160%)"), true);
 });

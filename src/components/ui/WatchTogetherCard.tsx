@@ -8,6 +8,7 @@ import {
   type WatchTogetherRecord,
 } from "../../lib/watchTogether";
 import {
+  AppCelebrationStarIcon,
   AppChevronIcon,
   AppDuoHandIcon,
   AppDuoSparkIcon,
@@ -38,12 +39,14 @@ function DuoGreetingStage({
   compact?: boolean;
   bare?: boolean;
 }) {
-  const avatarSize = bare ? 40 : compact ? 36 : 40;
+  const avatarSize = compact ? 32 : 40;
   const ringDim = avatarSize + 4;
   return (
     <div
       key={replayKey}
-      className="relative flex items-center justify-center gap-8 pt-2 pb-1 select-none"
+      className={`relative flex items-center justify-center select-none ${
+        compact ? "gap-3.5 pt-1.5 pb-0.5" : "gap-8 pt-2 pb-1"
+      }`}
       aria-hidden="true"
     >
       {/* Left Character + High-Five Hand */}
@@ -65,22 +68,34 @@ function DuoGreetingStage({
             <ProfileAvatar avatarId={leftAvatarId} size={avatarSize} className="shrink-0" />
           </div>
         )}
-        <span className="ep-duo-hand-left pointer-events-none absolute -right-3 -top-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]">
-          <AppDuoHandIcon size={17} />
+        <span
+          className={`ep-duo-hand-left pointer-events-none absolute drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)] ${
+            compact ? "-right-2 -top-1" : "-right-3 -top-1.5"
+          }`}
+        >
+          <AppDuoHandIcon size={compact ? 13 : 17} />
         </span>
         <span className="sr-only">{leftName}</span>
       </div>
 
       {/* Center High-Five Spark */}
-      <span className="ep-duo-spark pointer-events-none absolute left-1/2 top-0 -translate-x-1/2">
-        <AppDuoSparkIcon size={20} />
+      <span
+        className={`ep-duo-spark pointer-events-none absolute left-1/2 -translate-x-1/2 ${
+          compact ? "-top-0.5" : "top-0"
+        }`}
+      >
+        <AppDuoSparkIcon size={compact ? 15 : 20} />
       </span>
 
       {/* Right Character + High-Five Hand */}
       <div className="relative shrink-0 ep-duo-greet-right">
-        <span className="ep-duo-hand-right pointer-events-none absolute -left-3 -top-1.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]">
+        <span
+          className={`ep-duo-hand-right pointer-events-none absolute drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)] ${
+            compact ? "-left-2 -top-1" : "-left-3 -top-1.5"
+          }`}
+        >
           <span className="inline-block -scale-x-100">
-            <AppDuoHandIcon size={17} />
+            <AppDuoHandIcon size={compact ? 13 : 17} />
           </span>
         </span>
         {bare ? (
@@ -102,6 +117,46 @@ function DuoGreetingStage({
         )}
         <span className="sr-only">{rightName}</span>
       </div>
+    </div>
+  );
+}
+
+function CelebrationConfetti({ replayKey }: { replayKey: number }) {
+  return (
+    <div
+      key={replayKey}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 overflow-visible"
+    >
+      {/* Top-left 4-point star */}
+      <span
+        className="ep-wt-confetti absolute -left-1.5 -top-1.5 text-amber-200/90 inline-flex"
+        style={{ "--cx": "-3px", "--cy": "-4px", "--cr": "-16deg", animationDelay: "30ms" } as CSSProperties}
+      >
+        <AppCelebrationStarIcon size={12} />
+      </span>
+      {/* Top-right confetti pill */}
+      <span
+        className="ep-wt-confetti absolute right-3 -top-1.5 h-1.5 w-3 rounded-full bg-violet-300/90"
+        style={{ "--cx": "4px", "--cy": "-4px", "--cr": "26deg", animationDelay: "70ms" } as CSSProperties}
+      />
+      {/* Right-edge star */}
+      <span
+        className="ep-wt-confetti absolute -right-1.5 top-4 text-sky-300/85 inline-flex"
+        style={{ "--cx": "4px", "--cy": "-2px", "--cr": "22deg", animationDelay: "110ms" } as CSSProperties}
+      >
+        <AppCelebrationStarIcon size={11} />
+      </span>
+      {/* Bottom-right rose streamer */}
+      <span
+        className="ep-wt-confetti absolute -right-1 bottom-2 h-1.5 w-2.5 rounded-full bg-rose-300/85"
+        style={{ "--cx": "3px", "--cy": "3px", "--cr": "-28deg", animationDelay: "90ms" } as CSSProperties}
+      />
+      {/* Bottom-left gold dot */}
+      <span
+        className="ep-wt-confetti absolute left-4 -bottom-1 h-1.5 w-1.5 rounded-full bg-amber-200/85"
+        style={{ "--cx": "-3px", "--cy": "3px", "--cr": "12deg", animationDelay: "60ms" } as CSSProperties}
+      />
     </div>
   );
 }
@@ -129,45 +184,59 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
   const durationLabel = formatWatchTogetherDuration(card.totalSeconds);
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        setReplayKey((k) => k + 1);
-        playSoundCue("duoHighFive");
-      }}
-      className="ep-watch-together-card w-[236px] max-w-full rounded-2xl px-3.5 py-3 text-center cursor-pointer block"
-    >
-      <DuoGreetingStage
-        leftAvatarId={myAvatarId}
-        rightAvatarId={peerAvatarId}
-        leftName={myName}
-        rightName={peerName}
-        replayKey={replayKey}
-        bare
-      />
+    <div className="relative inline-block max-w-full py-1 px-1">
+      <CelebrationConfetti replayKey={replayKey} />
+      <button
+        type="button"
+        onClick={() => {
+          setReplayKey((k) => k + 1);
+          playSoundCue("duoHighFive");
+        }}
+        className="ep-watch-together-card relative w-[252px] max-w-full rounded-[20px] px-3 py-2.5 text-left cursor-pointer block"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="shrink-0">
+            <DuoGreetingStage
+              leftAvatarId={myAvatarId}
+              rightAvatarId={peerAvatarId}
+              leftName={myName}
+              rightName={peerName}
+              replayKey={replayKey}
+              compact
+              bare
+            />
+          </div>
 
-      <div className="mt-1">
-        <div className="font-display text-[22px] font-bold tracking-[-0.025em] leading-tight text-white num">
-          {durationLabel}
-        </div>
-        <div className="mt-0.5 flex items-center justify-center gap-1 text-[11.5px] font-medium text-white/85 min-w-0" dir="auto">
-          <span className="inline-flex items-center gap-[3px] min-w-0">
-            <span className="truncate">{myName}</span>
-            <VerifiedBadge watcherId={resolvedMyWatcherId} username={myName} size="xs" />
-          </span>
-          <span className="text-white/35 shrink-0">&amp;</span>
-          <span className="inline-flex items-center gap-[3px] min-w-0">
-            <span className="truncate">{peerName}</span>
-            <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
-          </span>
-        </div>
-      </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-1.5 flex-wrap">
+              <span className="font-display text-[19px] font-bold tracking-[-0.025em] leading-none text-white num">
+                {durationLabel}
+              </span>
+              <span className="text-[10px] font-medium text-accent-soft/90 truncate">
+                {milestone.label}
+              </span>
+            </div>
 
-      <div className="mt-1.5 text-[10px] text-white/45 num truncate">
-        {milestone.label} · {card.sessionsCount} {card.sessionsCount === 1 ? "night" : "nights"} ·{" "}
-        {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
-      </div>
-    </button>
+            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-white/85 min-w-0" dir="auto">
+              <span className="inline-flex items-center gap-[2px] min-w-0">
+                <span className="truncate">{myName}</span>
+                <VerifiedBadge watcherId={resolvedMyWatcherId} username={myName} size="xs" />
+              </span>
+              <span className="text-white/35 shrink-0">&amp;</span>
+              <span className="inline-flex items-center gap-[2px] min-w-0">
+                <span className="truncate">{peerName}</span>
+                <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
+              </span>
+            </div>
+
+            <div className="mt-0.5 text-[10px] text-white/45 num truncate">
+              {card.sessionsCount} {card.sessionsCount === 1 ? "night" : "nights"} ·{" "}
+              {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
+            </div>
+          </div>
+        </div>
+      </button>
+    </div>
   );
 });
 

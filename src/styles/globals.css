@@ -6526,6 +6526,29 @@ html[data-reduced-motion="true"] .ep-pane-pop-in {
   transform: scale(0.985);
 }
 
+@keyframes ep-wt-confetti-pop {
+  0% {
+    opacity: 0;
+    transform: translate(0, 4px) scale(0.35) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate(var(--cx, 0px), var(--cy, -8px)) scale(1.08) rotate(var(--cr, 18deg));
+  }
+  70% {
+    opacity: 0.9;
+    transform: translate(var(--cx, 0px), calc(var(--cy, -8px) - 3px)) scale(0.95) rotate(calc(var(--cr, 18deg) * 1.3));
+  }
+  100% {
+    opacity: 0.72;
+    transform: translate(var(--cx, 0px), var(--cy, -8px)) scale(0.9) rotate(var(--cr, 18deg));
+  }
+}
+
+.ep-wt-confetti {
+  animation: ep-wt-confetti-pop 950ms var(--spring-fluid) both;
+}
+
 .ep-watch-together-pill {
   background: linear-gradient(
     180deg,

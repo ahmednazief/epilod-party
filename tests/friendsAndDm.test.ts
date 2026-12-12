@@ -50,6 +50,7 @@ async function loadBundle() {
           export * from "./src/store/useFriendsStore.ts";
           export * from "./src/store/useAppStore.ts";
           export * from "./src/store/useSyncStore.ts";
+          export * from "./src/lib/watchTogether.ts";
         `,
         resolveDir: REPO_ROOT,
         loader: "ts",
@@ -72,6 +73,12 @@ async function loadBundle() {
       useFriendsStore: typeof import("../src/store/useFriendsStore").useFriendsStore;
       useAppStore: typeof import("../src/store/useAppStore").useAppStore;
       useSyncStore: typeof import("../src/store/useSyncStore").useSyncStore;
+      filterWatchedTogetherSuggestions: typeof import("../src/lib/watchTogether").filterWatchedTogetherSuggestions;
+      recordCoWatchTick: typeof import("../src/lib/watchTogether").recordCoWatchTick;
+      reconcileWatchTogetherStats: typeof import("../src/lib/watchTogether").reconcileWatchTogetherStats;
+      formatWatchTogetherDuration: typeof import("../src/lib/watchTogether").formatWatchTogetherDuration;
+      scheduleWriteCachedFriends: typeof import("../src/store/useFriendsStore").scheduleWriteCachedFriends;
+      flushCachedFriendsWrite: typeof import("../src/store/useFriendsStore").flushCachedFriendsWrite;
       computeSafetyNumber: typeof import("../src/lib/dmCrypto").computeSafetyNumber;
       derivePairAesKey: typeof import("../src/lib/dmCrypto").derivePairAesKey;
       encryptDmText: typeof import("../src/lib/dmCrypto").encryptDmText;
@@ -898,4 +905,276 @@ test("useFriendsStore hydrateFromStorage restores owner-scoped cache and tracks 
   useFriendsStore.setState({ friends: [] });
   useFriendsStore.getState().hydrateFromStorage();
   assert.equal(useFriendsStore.getState().friends.length, 0);
+});
+
+test("Phase 5 (5.2, 5.6, 5.11, 5.12): partial ready preserves friends, crossing requests reconcile, Watched Together excludes friends/blocked/requests, and stats accumulate", async () => {
+  installLocalStorageMock();
+  const {
+    useFriendsStore,
+    filterWatchedTogetherSuggestions,
+    recordCoWatchTick,
+    reconcileWatchTogetherStats,
+    formatWatchTogetherDuration,
+  } = await loadBundle();
+
+  const aliceId = "w_" + "1".repeat(24);
+  const bobId = "w_" + "2".repeat(24);
+  const blockedId = "w_" + "3".repeat(24);
+  const reqId = "w_" + "4".repeat(24);
+  const strangerId = "w_" + "5".repeat(24);
+
+  // 5.6: Partial ready (friends omitted / undefined) must NOT shrink existing friends list
+  useFriendsStore.setState({
+    friends: [
+      {
+        watcherId: aliceId,
+        username: "Alice",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 0,
+        peerReadUpToTs: 0,
+        typingAt: null,
+      },
+    ],
+    hasSyncedReadyOnce: true,
+  });
+  useFriendsStore.getState().handlePresenceReady({
+    myHandle: "Me#1234",
+    // friends omitted intentionally (partial ready)
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  } as unknown as Parameters<ReturnType<typeof useFriendsStore.getState>["handlePresenceReady"]>[0]);
+  assert.equal(useFriendsStore.getState().friends.length, 1);
+  assert.equal(useFriendsStore.getState().friends[0]?.watcherId, aliceId);
+  assert.equal(useFriendsStore.getState().friends[0]?.online, false);
+
+  // 5.6b: Single anomalous `friends: []` preserves existing friends & cache; second consecutive `friends: []` confirms empty
+  useFriendsStore.getState().handlePresenceReady({
+    myHandle: "Me#1234",
+    friends: [],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  } as unknown as Parameters<ReturnType<typeof useFriendsStore.getState>["handlePresenceReady"]>[0]);
+  assert.equal(useFriendsStore.getState().friends.length, 1, "Single anomalous friends:[] must not wipe friends list");
+  assert.equal(useFriendsStore.getState().consecutiveEmptyReadyCount, 1);
+
+  useFriendsStore.getState().handlePresenceReady({
+    myHandle: "Me#1234",
+    friends: [],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  } as unknown as Parameters<ReturnType<typeof useFriendsStore.getState>["handlePresenceReady"]>[0]);
+  assert.equal(useFriendsStore.getState().friends.length, 0, "Second consecutive friends:[] authoritatively clears friends");
+  // Restore Alice for subsequent assertions
+  useFriendsStore.getState().handlePresenceReady({
+    myHandle: "Me#1234",
+    friends: [{ watcherId: aliceId, username: "Alice", avatarId: "a1", online: true, inRoom: false, mediaLabel: "", lastSeenAt: 1500 }],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  } as unknown as Parameters<ReturnType<typeof useFriendsStore.getState>["handlePresenceReady"]>[0]);
+  assert.equal(useFriendsStore.getState().consecutiveEmptyReadyCount, 0);
+
+  // 5.2: Crossing friend requests + becoming friends clears pending request state cleanly
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "friendRequest",
+    fromWatcherId: bobId,
+    fromUsername: "Bob",
+    fromAvatarId: "b1",
+    sentAt: 2000,
+  });
+  assert.equal(useFriendsStore.getState().incomingRequests.length, 1);
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "friendAccepted",
+    friend: {
+      watcherId: bobId,
+      username: "Bob",
+      avatarId: "b1",
+      online: true,
+      inRoom: false,
+      mediaLabel: "",
+      lastSeenAt: 2100,
+    },
+  });
+  assert.equal(useFriendsStore.getState().friends.some((f) => f.watcherId === bobId), true);
+  assert.equal(useFriendsStore.getState().incomingRequests.some((r) => r.fromWatcherId === bobId), false);
+
+  // 5.11: Watched Together suggestions exclude friends (by ID and username), blocked, and incoming requests
+  const suggestions = filterWatchedTogetherSuggestions({
+    recentWatchers: [
+      { watcherId: aliceId, username: "Alice", inviteCap: "cap1", lastSeenAt: 5000 }, // friend by ID
+      { watcherId: "w_" + "9".repeat(24), username: "bob", inviteCap: "cap2", lastSeenAt: 5100 }, // friend by name
+      { watcherId: blockedId, username: "Evil", inviteCap: "cap3", lastSeenAt: 5200 }, // blocked by ID
+      { watcherId: reqId, username: "Requester", inviteCap: "cap4", lastSeenAt: 5300 }, // incoming request
+      { watcherId: strangerId, username: "Stranger", inviteCap: "cap5", lastSeenAt: 4000 },
+      { watcherId: strangerId, username: "Stranger", inviteCap: "cap5", lastSeenAt: 6000 }, // newer duplicate
+    ],
+    friends: [
+      { watcherId: aliceId, username: "Alice" },
+      { watcherId: bobId, username: "Bob" },
+    ],
+    blockedUsers: [{ watcherId: blockedId, username: "Evil" }],
+    incomingRequests: [{ fromWatcherId: reqId, fromUsername: "Requester" }],
+  });
+  assert.equal(suggestions.length, 1);
+  assert.equal(suggestions[0]?.watcherId, strangerId);
+  assert.equal(suggestions[0]?.lastSeenAt, 6000);
+
+  // 5.12: Co-watch time tracking, session rollover, and peer reconciliation
+  const selfId = "w_" + "0".repeat(24);
+  let stats = recordCoWatchTick({
+    map: {},
+    localWatcherId: selfId,
+    peerWatcherIds: [aliceId],
+    deltaSecs: 60,
+    nowMs: 100_000,
+    roomCode: "ROOM1",
+    titleKey: "Show S01E01",
+    friendIds: new Set([aliceId]),
+  });
+  stats = recordCoWatchTick({
+    map: stats,
+    localWatcherId: selfId,
+    peerWatcherIds: [aliceId],
+    deltaSecs: 120,
+    nowMs: 100_000 + 2 * 3600_000, // new session gap
+    roomCode: "ROOM2",
+    titleKey: "Show S01E02",
+    friendIds: new Set([aliceId]),
+  });
+  assert.equal(stats[aliceId]?.totalSeconds, 20);
+  assert.equal(stats[aliceId]?.sessionsCount, 2);
+
+  stats = reconcileWatchTogetherStats(stats, aliceId, {
+    totalSeconds: 3600,
+    sessionsCount: 5,
+    longestSessionSeconds: 1800,
+    recentTitlesCount: 2,
+  });
+  assert.equal(stats[aliceId]?.totalSeconds, 3600);
+  assert.equal(stats[aliceId]?.sessionsCount, 5);
+  assert.equal(formatWatchTogetherDuration(stats[aliceId]?.totalSeconds ?? 0), "1h");
+});
+
+test("Close Friends mutual sync + debounced scheduleWriteCachedFriends coalescing", async () => {
+  const storage = installLocalStorageMock();
+  let setCount = 0;
+  const origSetItem = storage.setItem.bind(storage);
+  storage.setItem = (k: string, v: string) => {
+    if (k === "ep.friendsCache.v1") setCount += 1;
+    origSetItem(k, v);
+  };
+
+  const { useFriendsStore, scheduleWriteCachedFriends, flushCachedFriendsWrite } = await loadBundle();
+  const aliceId = "w_" + "7".repeat(24);
+
+  // 1. ready payload hydrates isCloseFriend & peerMarkedCloseFriend
+  useFriendsStore.getState().handlePresenceReady({
+    serverTimeMs: Date.now(),
+    myHandle: "Me#1234",
+    friends: [
+      {
+        watcherId: aliceId,
+        username: "Alice",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+        isCloseFriend: false,
+        peerMarkedCloseFriend: false,
+      },
+    ],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  });
+  setCount = 0;
+
+  // 2. friendCloseFriend live update marks peerMarkedCloseFriend
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "friendCloseFriend",
+    watcherId: aliceId,
+    peerMarkedCloseFriend: true,
+  });
+  assert.equal(useFriendsStore.getState().friends[0]?.peerMarkedCloseFriend, true);
+
+  // 3. setFriendPref({ closeFriend: true }) updates isCloseFriend optimistically -> mutual!
+  useFriendsStore.getState().setFriendPref(aliceId, { closeFriend: true });
+  assert.equal(useFriendsStore.getState().friends[0]?.isCloseFriend, true);
+  assert.equal(useFriendsStore.getState().friendPrefsByPeer[aliceId]?.closeFriend, true);
+
+  // 4. 10 rapid scheduleWriteCachedFriends calls coalesce into 1 write on flush
+  setCount = 0;
+  const friendsSnapshot = useFriendsStore.getState().friends;
+  for (let i = 0; i < 10; i++) {
+    scheduleWriteCachedFriends(friendsSnapshot, 1200);
+  }
+  assert.equal(setCount, 0, "Debounced writes must not hit localStorage synchronously");
+  flushCachedFriendsWrite();
+  assert.equal(setCount, 1, "Flush must coalesce 10 updates into 1 localStorage write");
+
+  // 5. Multi-device consistency: ready with isCloseFriend=false clears stale local friendPrefsByPeer.closeFriend
+  useFriendsStore.getState().handlePresenceReady({
+    serverTimeMs: Date.now(),
+    myHandle: "Me#1234",
+    friends: [
+      {
+        watcherId: aliceId,
+        username: "Alice",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+        isCloseFriend: false,
+        peerMarkedCloseFriend: true,
+      },
+    ],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  });
+  assert.equal(useFriendsStore.getState().friends[0]?.isCloseFriend, false);
+  assert.equal(useFriendsStore.getState().friendPrefsByPeer[aliceId]?.closeFriend, false);
+
+  // 6. Offline toggle consistency: toggling closeFriend while disconnected survives reconnect ready
+  useFriendsStore.setState({ presenceConnectionState: "disconnected" });
+  useFriendsStore.getState().setFriendPref(aliceId, { closeFriend: true });
+  useFriendsStore.getState().handlePresenceReady({
+    serverTimeMs: Date.now(),
+    myHandle: "Me#1234",
+    friends: [
+      {
+        watcherId: aliceId,
+        username: "Alice",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1200,
+        isCloseFriend: false, // server hasn't seen offline toggle yet
+        peerMarkedCloseFriend: true,
+      },
+    ],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  });
+  assert.equal(useFriendsStore.getState().friends[0]?.isCloseFriend, true);
 });

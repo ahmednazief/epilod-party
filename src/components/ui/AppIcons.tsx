@@ -2484,6 +2484,29 @@ export function AppUserAddIcon({ size = 14, className = "" }: AppIconProps) {
 }
 
 /**
+ * Custom user-minus glyph for removing a friend.
+ */
+export function AppUserRemoveIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="9.6" cy="8.2" r="3.1" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.65" />
+      <path
+        d="M3.9 18.8C4.55 15.7 6.75 14.15 9.6 14.15C12.45 14.15 14.65 15.7 15.3 18.8"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M16 11.2H21.2"
+        stroke="currentColor"
+        strokeWidth="1.95"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * Custom rounded Liquid-Glass Direct Message chat bubble glyph.
  */
 export function AppChatBubbleDmIcon({ size = 14, active = false, className = "" }: AppIconProps) {
@@ -3236,6 +3259,17 @@ export function AppVerifiedSealIcon({
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+/**
+ * Custom 4-point celebration sparkle star glyph (used by WatchTogetherCard).
+ */
+export function AppCelebrationStarIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
+      <path d="M8 1L9.7 6.3L15 8L9.7 9.7L8 15L6.3 9.7L1 8L6.3 6.3Z" fill="currentColor" />
     </svg>
   );
 }

@@ -20,6 +20,7 @@ const VOICE_MEDIA_TTL_MS = 30 * 60_000;
 const MAX_DM_MEDIA_B64_LEN = 180_000;
 const MEDIA_MIN_RATE_LIMIT = { max: 5, windowMs: 60_000 };
 const MEDIA_HOUR_RATE_LIMIT = { max: 20, windowMs: 3_600_000 };
+const CLOSE_FRIEND_RATE_LIMIT = { max: 15, windowMs: 60_000 };
 const MAX_WATCHER_CONNECTIONS = 8;
 const MAX_FRIENDS = 60;
 const MAX_BLOCKED = 500;
@@ -48,7 +49,7 @@ const AUTH_FAIL_RATE_LIMIT = { max: 10, windowMs: 60_000 };
 const STATE_RATE_LIMIT = { max: 10, windowMs: 10_000 };
 const EPHEMERAL_RATE_LIMIT = { max: 30, windowMs: 10_000 };
 const MAX_READY_INBOX_BYTES = 180_000;
-const HELLO_PEEK_TIMEOUT_MS = 2_500;
+const HELLO_PEEK_TIMEOUT_MS = 1_000;
 const SENDER_COOLDOWN_MS = 10_000;
 const TYPING_COOLDOWN_MS = 3_000;
 const KNOCK_COOLDOWN_MS = 20_000;
@@ -476,6 +477,12 @@ export class PresenceDO extends DurableObject {
       );
       if (!friendCols.has("pubkey")) {
         this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN pubkey TEXT NOT NULL DEFAULT ''");
+      }
+      if (!friendCols.has("is_close_friend")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN is_close_friend INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!friendCols.has("peer_marked_close_friend")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN peer_marked_close_friend INTEGER NOT NULL DEFAULT 0");
       }
       const cursorCols = new Set(
         this.ctx.storage.sql
@@ -1392,7 +1399,7 @@ export class PresenceDO extends DurableObject {
 
       const friendRows = this.ctx.storage.sql
         .exec(
-          "SELECT peer_id, username, avatar_id, pubkey, updated_at FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
+          "SELECT peer_id, username, avatar_id, pubkey, updated_at, is_close_friend, peer_marked_close_friend FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
           MAX_FRIENDS,
         )
         .toArray();
@@ -1416,7 +1423,7 @@ export class PresenceDO extends DurableObject {
         )
         .toArray();
 
-      const hydratedFriends = await Promise.all(
+      const hydratedResults = await Promise.allSettled(
         friendRows.map(async (row) => {
           const peerId = String(row.peer_id);
           let username = String(row.username || "Friend");
@@ -1481,9 +1488,27 @@ export class PresenceDO extends DurableObject {
             inRoom,
             mediaLabel,
             lastSeenAt,
+            isCloseFriend: Boolean(row.is_close_friend),
+            peerMarkedCloseFriend: Boolean(row.peer_marked_close_friend),
           };
         }),
       );
+      const hydratedFriends = hydratedResults.map((r, idx) => {
+        if (r.status === "fulfilled") return r.value;
+        const row = friendRows[idx];
+        return {
+          watcherId: String(row.peer_id),
+          username: String(row.username || "Friend"),
+          avatarId: String(row.avatar_id || ""),
+          pubkey: HEX64_RE.test(String(row.pubkey || "")) ? String(row.pubkey).toLowerCase() : "",
+          online: false,
+          inRoom: false,
+          mediaLabel: "",
+          lastSeenAt: Number(row.updated_at || 0),
+          isCloseFriend: Boolean(row.is_close_friend),
+          peerMarkedCloseFriend: Boolean(row.peer_marked_close_friend),
+        };
+      });
 
       this.flushSubscribersToAttachment();
 
@@ -2502,6 +2527,74 @@ export class PresenceDO extends DurableObject {
         blocked: block,
       });
       await this.triggerCapacityRecoveryReconcile(nowMs);
+      return;
+    }
+
+    if (msg.type === "setCloseFriend") {
+      const reqId = clampString(msg.reqId || "", 36);
+      const targetId = typeof msg.targetId === "string" ? msg.targetId.trim().toLowerCase() : "";
+      const enabled = Boolean(msg.enabled);
+      if (!WATCHER_ID_RE.test(selfId) || !WATCHER_ID_RE.test(targetId) || targetId === selfId) {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "setCloseFriendResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "invalid",
+          });
+        }
+        return;
+      }
+      const friendRow = this.getFriendRow(targetId);
+      if (!friendRow || friendRow.status !== "friend") {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "setCloseFriendResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "notFriends",
+          });
+        }
+        return;
+      }
+      if (!this.checkPersistentRateLimit(`close_friend:${selfId}`, CLOSE_FRIEND_RATE_LIMIT, nowMs)) {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "setCloseFriendResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "rateLimited",
+          });
+        }
+        return;
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE friends SET is_close_friend = ? WHERE peer_id = ? AND status = 'friend'",
+        enabled ? 1 : 0,
+        targetId,
+      );
+      try {
+        await withTimeout(
+          this.env.PRESENCE.getByName(targetId).notifyPeerCloseFriend(selfId, enabled),
+          HELLO_PEEK_TIMEOUT_MS,
+        );
+      } catch {}
+      this.broadcastToAuthed(
+        { type: "selfCloseFriendSync", watcherId: targetId, isCloseFriend: enabled },
+        ws,
+      );
+      if (reqId) {
+        this.sendJson(ws, {
+          type: "setCloseFriendResult",
+          reqId,
+          targetId,
+          ok: true,
+          enabled,
+        });
+      }
       return;
     }
 
@@ -3624,6 +3717,25 @@ export class PresenceDO extends DurableObject {
     }
     this.broadcastToAuthed({ type: "friendRemoved", watcherId: cleanId });
     await this.triggerCapacityRecoveryReconcile(Date.now());
+    return { ok: true };
+  }
+
+  async notifyPeerCloseFriend(peerId, enabled) {
+    const cleanId = typeof peerId === "string" ? peerId.trim().toLowerCase() : "";
+    if (!WATCHER_ID_RE.test(cleanId)) return { ok: false };
+    const friendRow = this.getFriendRow(cleanId);
+    if (!friendRow || friendRow.status !== "friend") return { ok: false };
+    const nextVal = Boolean(enabled);
+    this.ctx.storage.sql.exec(
+      "UPDATE friends SET peer_marked_close_friend = ? WHERE peer_id = ? AND status = 'friend'",
+      nextVal ? 1 : 0,
+      cleanId,
+    );
+    this.broadcastToAuthed({
+      type: "friendCloseFriend",
+      watcherId: cleanId,
+      peerMarkedCloseFriend: nextVal,
+    });
     return { ok: true };
   }
 

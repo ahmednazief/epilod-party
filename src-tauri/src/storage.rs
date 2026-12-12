@@ -100,18 +100,45 @@ pub fn write_userdata_domain_in(root: &Path, domain: &str, json_str: &str) -> Re
         return Err(format!("Domain '{domain}' exceeds max size limit"));
     }
     let path = resolve_domain_path(root, domain)?;
+    if path.is_file() {
+        if let Ok(prev) = fs::read(&path) {
+            if !prev.is_empty() && serde_json::from_slice::<serde_json::Value>(&prev).is_ok() {
+                let bak_path = path.with_extension("json.bak");
+                let _ = write_atomic(&bak_path, &prev);
+            }
+        }
+    }
     write_atomic(&path, json_str.as_bytes())
 }
 
 pub fn read_userdata_domain_in(root: &Path, domain: &str) -> Result<Option<String>, String> {
     let path = resolve_domain_path(root, domain)?;
+    let bak_path = path.with_extension("json.bak");
+    if path.is_file() {
+        let meta =
+            fs::metadata(&path).map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
+        if meta.len() > MAX_DOMAIN_BYTES as u64 {
+            return Err(format!("Domain '{domain}' file exceeds max size"));
+        }
+        if let Ok(content) = fs::read_to_string(&path) {
+            if serde_json::from_str::<serde_json::Value>(&content).is_ok() {
+                return Ok(Some(content));
+            }
+        }
+    }
+    if bak_path.is_file() {
+        if let Ok(meta) = fs::metadata(&bak_path) {
+            if meta.len() <= MAX_DOMAIN_BYTES as u64 {
+                if let Ok(bak_content) = fs::read_to_string(&bak_path) {
+                    if serde_json::from_str::<serde_json::Value>(&bak_content).is_ok() {
+                        return Ok(Some(bak_content));
+                    }
+                }
+            }
+        }
+    }
     if !path.is_file() {
         return Ok(None);
-    }
-    let meta =
-        fs::metadata(&path).map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
-    if meta.len() > MAX_DOMAIN_BYTES as u64 {
-        return Err(format!("Domain '{domain}' file exceeds max size"));
     }
     let content =
         fs::read_to_string(&path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
@@ -741,6 +768,26 @@ mod tests {
             assert!(export_backup_file(&ext_valid, payload).is_ok());
             assert_eq!(import_backup_file(&ext_valid).unwrap(), payload);
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn userdata_domain_bak_recovers_from_corrupt_primary() {
+        let root = std::env::temp_dir().join(format!("epilod-bak-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let v1 = r#"{"friends":["alice"]}"#;
+        let v2 = r#"{"friends":["alice","bob"]}"#;
+        write_userdata_domain_in(&root, "prefs", v1).unwrap();
+        write_userdata_domain_in(&root, "prefs", v2).unwrap();
+
+        // Corrupt primary prefs.json; reader must recover v1 from prefs.json.bak
+        let primary = resolve_domain_path(&root, "prefs").unwrap();
+        fs::write(&primary, "{corrupt_json").unwrap();
+        let recovered = read_userdata_domain_in(&root, "prefs").unwrap();
+        assert_eq!(recovered.as_deref(), Some(v1));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -26,11 +26,49 @@ interface GlassHoverTipProps {
   children: ReactNode;
 }
 
-interface TipCoords {
+export interface TipCoords {
   anchorX: number;
   top?: number;
   bottom?: number;
   resolvedPlacement: "top" | "bottom";
+}
+
+export function computeGlassHoverTipCoords(
+  rect: { left: number; width: number; top: number; bottom: number },
+  vh: number,
+  placement: "top" | "bottom" = "top",
+  allowFlip = true,
+): TipCoords {
+  const resolvedPlacement = !allowFlip
+    ? placement
+    : placement === "top"
+      ? rect.top < 26 && vh - rect.bottom > rect.top
+        ? "bottom"
+        : "top"
+      : vh - rect.bottom < 26 && rect.top > vh - rect.bottom
+        ? "top"
+        : "bottom";
+
+  return {
+    anchorX: rect.left + rect.width / 2,
+    resolvedPlacement,
+    ...(resolvedPlacement === "top"
+      ? { bottom: Math.min(vh - 32, Math.max(12, vh - rect.top + 9)) }
+      : { top: Math.min(vh - 12, rect.bottom + 9) }),
+  };
+}
+
+export function computeGlassHoverTipNudgeX(
+  anchorX: number,
+  tipWidth: number,
+  vw: number,
+  margin = 12,
+): number {
+  const halfW = tipWidth / 2;
+  const minCenter = margin + halfW;
+  const maxCenter = Math.max(minCenter, vw - margin - halfW);
+  const clampedCenter = Math.min(maxCenter, Math.max(minCenter, anchorX));
+  return Math.round(clampedCenter - anchorX);
 }
 
 const ACCENT_DOT_CLASS: Record<NonNullable<GlassHoverTipProps["accent"]>, string> = {
@@ -107,23 +145,7 @@ export function GlassHoverTip({
       if (!el) return;
       const r = el.getBoundingClientRect();
       const vh = window.innerHeight || 720;
-      const resolvedPlacement = !allowFlip
-        ? placement
-        : placement === "top"
-          ? r.top < 54 && vh - r.bottom > r.top
-            ? "bottom"
-            : "top"
-          : vh - r.bottom < 54 && r.top > vh - r.bottom
-            ? "top"
-            : "bottom";
-
-      setCoords({
-        anchorX: r.left + r.width / 2,
-        resolvedPlacement,
-        ...(resolvedPlacement === "top"
-          ? { bottom: Math.max(12, vh - r.top + 9) }
-          : { top: Math.min(vh - 12, r.bottom + 9) }),
-      });
+      setCoords(computeGlassHoverTipCoords(r, vh, placement, allowFlip));
     };
 
     update();
@@ -139,14 +161,8 @@ export function GlassHoverTip({
 
   useLayoutEffect(() => {
     if (!payload.mounted || !tipRef.current || !payload.value) return;
-    const halfW = tipRef.current.offsetWidth / 2;
     const vw = window.innerWidth || 1280;
-    const margin = 12;
-    const minCenter = margin + halfW;
-    const maxCenter = Math.max(minCenter, vw - margin - halfW);
-    const clampedCenter = Math.min(maxCenter, Math.max(minCenter, payload.value.anchorX));
-    const nextNudge = Math.round(clampedCenter - payload.value.anchorX);
-    setNudgeX(nextNudge);
+    setNudgeX(computeGlassHoverTipNudgeX(payload.value.anchorX, tipRef.current.offsetWidth, vw));
   }, [payload.mounted, payload.value, label, detail, badge]);
 
   const dotClass = ACCENT_DOT_CLASS[accent];

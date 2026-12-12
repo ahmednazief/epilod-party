@@ -26,6 +26,7 @@ export interface WatcherIdentity {
   inviteCap: string;
   friendTag: string;
   pubkeyHex?: string;
+  newlyCreated?: boolean;
 }
 
 export interface PresencePeekEntry {
@@ -70,6 +71,8 @@ export interface FriendPresenceRecord {
   availability?: "online" | "dnd" | "idle" | "offline";
   customStatus?: string;
   lastSeenAt: number;
+  isCloseFriend?: boolean;
+  peerMarkedCloseFriend?: boolean;
 }
 
 export interface FriendRequestRecord {
@@ -166,6 +169,8 @@ export type PresenceEventPayload =
   | { type: "outboundRequestCancelled"; targetWatcherId: string }
   | { type: "friendAccepted"; friend: FriendPresenceRecord }
   | { type: "friendRemoved"; watcherId: string }
+  | { type: "friendCloseFriend"; watcherId: string; peerMarkedCloseFriend: boolean }
+  | { type: "selfCloseFriendSync"; watcherId: string; isCloseFriend: boolean }
   | { type: "handleUpdated"; handle: string }
   | { type: "keyChanged"; watcherId: string }
   | ({ type: "directMessage" } & IncomingDirectMessagePayload)
@@ -360,6 +365,7 @@ interface PublicIdentityDto {
   inviteCap: string;
   friendTag: string;
   hasLegacySecret: boolean;
+  newlyCreated?: boolean;
 }
 
 let cachedIdentity: WatcherIdentity | null = null;
@@ -552,6 +558,7 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
               inviteCap: dto.inviteCap,
               friendTag: dto.friendTag,
               pubkeyHex: dto.pubkeyHex,
+              newlyCreated: Boolean(dto.newlyCreated),
             };
             cachedIdentity = vaultBacked;
             // Strip any legacy plaintext/DPAPI secret from localStorage once vaulted in Rust DPAPI.

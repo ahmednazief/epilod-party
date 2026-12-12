@@ -1858,27 +1858,32 @@ export const ChatSidebar = memo(function ChatSidebar({
 
         <div ref={optionsMenuRef} className="relative flex items-center gap-1.5 shrink-0">
           {!editingRoomName && (syncStatus.state !== "connected" ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (syncStatus.state === "error") {
-                  void triggerActiveRoomRetry(roomCode).catch(() => undefined);
-                }
-              }}
-              title={syncStatus.state === "error" ? "Click to retry connection" : "Connecting…"}
-              className={`transition-opacity duration-150 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium ${
-                syncStatus.state === "error"
-                  ? "text-bad hover:bg-white/[0.08] cursor-pointer"
-                  : "text-warn cursor-default"
-              }`}
+            <GlassHoverTip
+              label={syncStatus.state === "error" ? "Retry connection" : "Connecting…"}
+              accent={syncStatus.state === "error" ? "bad" : "warn"}
             >
-              {syncStatus.state === "error" ? (
-                <PlayerResyncIcon tone="warn" size={11} />
-              ) : (
-                <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
-              )}
-              <span>{syncStatus.state === "error" ? "Retry" : "Sync…"}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (syncStatus.state === "error") {
+                    void triggerActiveRoomRetry(roomCode).catch(() => undefined);
+                  }
+                }}
+                aria-label={syncStatus.state === "error" ? "Click to retry connection" : "Connecting…"}
+                className={`transition-opacity duration-150 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.04] text-[10.5px] font-medium ${
+                  syncStatus.state === "error"
+                    ? "text-bad hover:bg-white/[0.08] cursor-pointer"
+                    : "text-warn cursor-default"
+                }`}
+              >
+                {syncStatus.state === "error" ? (
+                  <PlayerResyncIcon tone="warn" size={11} />
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
+                )}
+                <span>{syncStatus.state === "error" ? "Retry" : "Sync…"}</span>
+              </button>
+            </GlassHoverTip>
           ) : voiceEnabled && voiceJoined && voiceExpanded ? (
             <button
               type="button"
@@ -3489,23 +3494,24 @@ export const ChatSidebar = memo(function ChatSidebar({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}
-            onClick={() => handleSend()}
-            data-ready={canSend && trimmedDraftLen <= MAX_CHAT_MESSAGE_CHARS ? "true" : "false"}
-            aria-label={editTarget ? "Save edit" : "Send message"}
-            title={editTarget ? "Save" : "Send"}
-            className={`ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 ${
-              sendRecoil ? "ep-chat-send-recoil" : ""
-            } ${
-              canSend && trimmedDraftLen <= MAX_CHAT_MESSAGE_CHARS
-                ? "text-white cursor-pointer"
-                : "text-muted/55 cursor-default"
-            }`}
-          >
-            <PlayerSendIcon size={18} />
-          </button>
+          <GlassHoverTip label={editTarget ? "Save" : "Send"} disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}>
+            <button
+              type="button"
+              disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}
+              onClick={() => handleSend()}
+              data-ready={canSend && trimmedDraftLen <= MAX_CHAT_MESSAGE_CHARS ? "true" : "false"}
+              aria-label={editTarget ? "Save edit" : "Send message"}
+              className={`ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 ${
+                sendRecoil ? "ep-chat-send-recoil" : ""
+              } ${
+                canSend && trimmedDraftLen <= MAX_CHAT_MESSAGE_CHARS
+                  ? "text-white cursor-pointer"
+                  : "text-muted/55 cursor-default"
+              }`}
+            >
+              <PlayerSendIcon size={18} />
+            </button>
+          </GlassHoverTip>
         </div>
       </div>
       </div>

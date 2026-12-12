@@ -791,3 +791,52 @@ test("chat image cache populates on base64ToObjectUrl, cleans up on unregister, 
   assert.match(chatSidebarSrc, /aria-label="Download image"/);
   assert.match(chatSidebarSrc, /handleSaveChatImage\(lightboxImage\.objectUrl\)/);
 });
+
+test("Phase 4 (4.1-4.12): idempotent message delivery, delete/edit/reaction race safety, and midnight/RTL grouping", async () => {
+  setupMockLocalStorage();
+  const { appStore, chatStore, chat } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+  appStore.useAppStore.setState({ roomCode: "482917", username: "Alice" });
+
+  const baseNow = new Date(2026, 11, 12, 12, 0, 0).getTime();
+  // 1. Idempotent append/receive for same message ID
+  store.getState().appendLocalMessage({
+    id: "dup-1",
+    sender: "Alice",
+    avatarId: "1",
+    text: "مرحبا بكم",
+    timestampMs: baseNow,
+  });
+  store.getState().receiveRemoteMessage({
+    id: "dup-1",
+    sender: "Alice",
+    avatarId: "1",
+    text: "مرحبا بكم",
+    timestampMs: baseNow,
+    isSelf: true,
+  });
+  assert.equal(store.getState().messages.filter((m) => m.id === "dup-1").length, 1);
+
+  // 2. Delete wins over late edit/reaction race
+  assert.equal(store.getState().applyMessageDelete("dup-1", "Alice", { isSelf: true }), true);
+  assert.equal(
+    store.getState().applyMessageEdit("dup-1", "Alice", "late edit", {
+      isSelf: true,
+      editedAtMs: baseNow + 5000,
+    }),
+    false,
+  );
+  assert.equal(store.getState().messages.filter((m) => m.id === "dup-1").length, 0);
+
+  // 3. Midnight day divider labels (Today / Yesterday / older) & RTL token parsing
+  assert.equal(chat.formatChatDayLabel(baseNow, baseNow), "Today");
+  assert.equal(chat.formatChatDayLabel(baseNow - 24 * 3600_000, baseNow), "Yesterday");
+  const olderLabel = chat.formatChatDayLabel(baseNow - 5 * 24 * 3600_000, baseNow);
+  assert.notEqual(olderLabel, "Today");
+  assert.notEqual(olderLabel, "Yesterday");
+
+  const rtlTokens = chat.parseChatTokens("السلام عليكم @Bob 12:34");
+  assert.equal(rtlTokens.some((t: { type: string }) => t.type === "mention"), true);
+  assert.equal(rtlTokens.some((t: { type: string }) => t.type === "timestamp"), true);
+});

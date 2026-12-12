@@ -88,9 +88,21 @@ export function getCachedMediaPoster(
   return rec.posterUrl;
 }
 
+const POSTER_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(url: string, timeoutMs = POSTER_FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchTvMazeSeriesPoster(cleanQuery: string): Promise<string | null> {
   const url = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanQuery)}`;
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url);
   if (!res.ok) return null;
 
   const hits = (await res.json()) as Array<{
@@ -127,7 +139,7 @@ async function fetchCinemetaPoster(
   preferredYear: number | null,
 ): Promise<string | null> {
   const url = `https://v3-cinemeta.strem.io/catalog/${kind}/top/search=${encodeURIComponent(cleanQuery)}.json`;
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url);
   if (!res.ok) return null;
 
   const data = (await res.json()) as {

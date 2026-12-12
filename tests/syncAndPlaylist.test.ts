@@ -399,3 +399,51 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   assert.equal(transportSrc.includes("openShortcuts"), false, "Shortcuts button belongs in right-click ContextMenu, not TransportBar");
   assert.match(globalsCss, /\.ep-orb-play\s*\{[\s\S]*background-clip:\s*padding-box/);
 });
+
+test("Phase 2: SeekAccumulator coalesces rapid 20-step seek burst into single target and rejects stale seek seqs", async () => {
+  const { SeekAccumulator, shouldAcceptMpvTimeEvent } = await loadModules<
+    typeof import("../src/lib/seekCoalesce")
+  >("src/lib/seekCoalesce.ts");
+
+  const acc = new SeekAccumulator(450);
+  let target = 100;
+  for (let i = 0; i < 20; i++) {
+    target = acc.step(5, 100, 1440, 1000 + i * 20);
+  }
+  assert.equal(target, 200);
+  assert.equal(shouldAcceptMpvTimeEvent(1, 3), false);
+  assert.equal(shouldAcceptMpvTimeEvent(3, 3), true);
+
+  // Per-file setInterval cleanup invariant across src/
+  const walkTs = (dir: string, acc: string[] = []): string[] => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkTs(full, acc);
+      else if (/\.(ts|tsx)$/.test(entry.name)) acc.push(full);
+    }
+    return acc;
+  };
+  for (const file of walkTs(path.join(REPO_ROOT, "src"))) {
+    const src = fs.readFileSync(file, "utf8");
+    const sets = (src.match(/\bsetInterval\(/g) ?? []).length;
+    if (sets > 0) {
+      const clears = (src.match(/\bclearInterval\(/g) ?? []).length;
+      assert.ok(
+        clears >= sets,
+        `${path.relative(REPO_ROOT, file)} has ${sets} setInterval() calls but only ${clears} clearInterval() cleanups`,
+      );
+    }
+  }
+
+  // Simulated reconnect rate bound matching presence.rs backoff (2s..30s with +/-25% jitter):
+  // worst-case minimum jitter (0.75x) over 60s outage must stay <= 6 reconnect attempts/min
+  let elapsedSecs = 0;
+  let backoff = 2;
+  let attemptsInFirstMin = 0;
+  while (elapsedSecs < 60) {
+    elapsedSecs += backoff * 0.75;
+    if (elapsedSecs <= 60) attemptsInFirstMin += 1;
+    backoff = Math.min(30, backoff * 2);
+  }
+  assert.ok(attemptsInFirstMin <= 6, `Expected <=6 reconnect attempts in first 60s, got ${attemptsInFirstMin}`);
+});

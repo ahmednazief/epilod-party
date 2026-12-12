@@ -53,6 +53,18 @@ function squadBaseUrl(): string {
   return `https://${host}/squad`;
 }
 
+const SQUAD_FETCH_TIMEOUT_MS = 10_000;
+
+async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SQUAD_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const useSquadsStore = create<{
   squadIds: string[];
   squadsById: Record<string, SquadRecord>;
@@ -79,7 +91,7 @@ export const useSquadsStore = create<{
     if (get().squadIds.length >= MAX_USER_SQUADS) return null;
     const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     try {
-      const res = await fetch(`${squadBaseUrl()}?id=${encodeURIComponent(id)}`, {
+      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -105,7 +117,7 @@ export const useSquadsStore = create<{
     const clean = squadId.trim();
     if (!clean) return false;
     try {
-      const res = await fetch(`${squadBaseUrl()}?id=${encodeURIComponent(clean)}`, {
+      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(clean)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -128,7 +140,7 @@ export const useSquadsStore = create<{
 
   fetchSquad: async (squadId) => {
     try {
-      const res = await fetch(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`);
+      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`);
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -153,7 +165,7 @@ export const useSquadsStore = create<{
 
   sendSquadMessage: async (squadId, self, text, roomCode = "") => {
     try {
-      const res = await fetch(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
+      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

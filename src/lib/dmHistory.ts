@@ -258,6 +258,11 @@ export function persistDirectMessageReaction(
 
 function mapPersistedDtoToDmEntry(dto: PersistedChatMessageDto): DirectMessageEntry {
   const decoded = decodeDmStorageText(dto.text || "");
+  const rawEditedAt = dto.editedAtMs ?? null;
+  const editedAtMs =
+    rawEditedAt !== null && rawEditedAt > 0 && rawEditedAt !== dto.timestampMs
+      ? rawEditedAt
+      : null;
   return {
     id: dto.id,
     sender: dto.sender,
@@ -266,7 +271,7 @@ function mapPersistedDtoToDmEntry(dto: PersistedChatMessageDto): DirectMessageEn
     replyToId: dto.replyToId ?? null,
     isSelf: dto.isSelf,
     timestampMs: dto.timestampMs,
-    editedAtMs: dto.editedAtMs ?? null,
+    editedAtMs,
     reactions: dto.reactions ?? {},
     kind: decoded.kind,
     invite: decoded.invite,

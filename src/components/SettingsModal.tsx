@@ -1050,30 +1050,32 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 }`}
               >
                 <AnimatedCollapse open={!avatarStudioOpen} durationMs={220} className="-mx-2" innerClassName="px-2 pt-0.5 pb-1">
-                  <div className="flex items-end gap-3">
-                    <ProfileAvatar
-                      avatarId={avatarId}
-                      size={40}
-                      className="ring-2 ring-accent/55 shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <TextField
-                        label="Display Name"
-                        value={username}
-                        maxLength={48}
-                        placeholder="Enter your name..."
-                        onChange={(e) => setUsernameDraft(e.target.value)}
-                        onBlur={() => commitUsername()}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            commitUsername();
-                          }
-                        }}
+                  <div>
+                    <div className="flex items-end gap-3">
+                      <ProfileAvatar
+                        avatarId={avatarId}
+                        size={40}
+                        className="ring-2 ring-accent/55 shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
                       />
-                      <p className="mt-1 text-[10.5px] text-muted leading-snug">
-                        Friends stay connected; changing your name updates your shareable Name#1234 tag.
-                      </p>
+                      <div className="flex-1 min-w-0">
+                        <TextField
+                          label="Display Name"
+                          value={username}
+                          maxLength={48}
+                          placeholder="Enter your name..."
+                          onChange={(e) => setUsernameDraft(e.target.value)}
+                          onBlur={() => commitUsername()}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              commitUsername();
+                            }
+                          }}
+                        />
+                      </div>
                     </div>
+                    <p className="mt-1.5 pl-[52px] text-[10.5px] text-muted leading-snug">
+                      Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                    </p>
                   </div>
                 </AnimatedCollapse>
 

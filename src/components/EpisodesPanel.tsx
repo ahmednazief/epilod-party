@@ -634,27 +634,28 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     </span>
                   )}
                   {trackWatchedEpisodes && seriesKey && (
-                    <button
-                      type="button"
-                      aria-label={isWatched ? "Mark unwatched" : "Mark watched"}
-                      title={isWatched ? "Watched (click to unmark)" : "Mark as watched"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        upsertSeries({
-                          folderPath: seriesFolderPath,
-                          folderName: cleanFolderTitle,
-                          totalEpisodes: items.length,
-                        });
-                        markWatched(seriesKey, epKey, !isWatched);
-                      }}
-                      className={`w-5 h-5 rounded-full flex items-center justify-center transition-opacity cursor-pointer ${
-                        isWatched
-                          ? "opacity-100"
-                          : "text-white/55 hover:text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                      }`}
-                    >
-                      <PlayerWatchedCheckIcon watched={isWatched} size={16} />
-                    </button>
+                    <GlassHoverTip label={isWatched ? "Watched" : "Mark as watched"} detail={isWatched ? "Click to unmark" : undefined}>
+                      <button
+                        type="button"
+                        aria-label={isWatched ? "Mark unwatched" : "Mark watched"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          upsertSeries({
+                            folderPath: seriesFolderPath,
+                            folderName: cleanFolderTitle,
+                            totalEpisodes: items.length,
+                          });
+                          markWatched(seriesKey, epKey, !isWatched);
+                        }}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center transition-opacity cursor-pointer ${
+                          isWatched
+                            ? "opacity-100"
+                            : "text-white/55 hover:text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        }`}
+                      >
+                        <PlayerWatchedCheckIcon watched={isWatched} size={16} />
+                      </button>
+                    </GlassHoverTip>
                   )}
                 </div>
               </div>

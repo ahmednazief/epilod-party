@@ -31,7 +31,7 @@ import { playSoundCue } from "../lib/soundEffects";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
-import { formatWatchTogetherDuration } from "../lib/watchTogether";
+import { filterWatchedTogetherSuggestions, formatWatchTogetherDuration } from "../lib/watchTogether";
 import { useAppStore } from "../store/useAppStore";
 import {
   formatMessagePreview,
@@ -67,6 +67,7 @@ import {
   AppBookmarkStarIcon,
   AppCheckIcon,
   AppChevronIcon,
+  AppCloseFriendStarIcon,
   AppCloseIcon,
   AppEditIcon,
   AppExternalLinkSafeIcon,
@@ -88,6 +89,7 @@ import {
   AppTrashIcon,
   AppUndoArrowIcon,
   AppUserAddIcon,
+  AppUserRemoveIcon,
   AppVoiceNoteMicIcon,
   AppWatchInviteTicketIcon,
   AppWatchTogetherIcon,
@@ -830,31 +832,17 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const inActiveRoom = Boolean(screen === "room" && roomCode.trim());
   const parsedMyHandle = useMemo(() => splitHandleParts(myHandle), [myHandle]);
 
-  const recentSuggestions = useMemo(() => {
-    const friendIds = new Set(friends.map((f) => f.watcherId));
-    const blockedIds = new Set(blockedUsers.map((b) => b.watcherId));
-    const reqIds = new Set(incomingRequests.map((r) => r.fromWatcherId));
-    const byName = new Map<string, (typeof recentWatchers)[number]>();
-    for (const w of recentWatchers) {
-      if (
-        !w.watcherId ||
-        !w.inviteCap ||
-        friendIds.has(w.watcherId) ||
-        blockedIds.has(w.watcherId) ||
-        reqIds.has(w.watcherId)
-      ) {
-        continue;
-      }
-      const key = w.username.trim().toLowerCase() || w.watcherId;
-      const prev = byName.get(key);
-      if (!prev || w.lastSeenAt > prev.lastSeenAt) {
-        byName.set(key, w);
-      }
-    }
-    return Array.from(byName.values())
-      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
-      .slice(0, 4);
-  }, [recentWatchers, friends, blockedUsers, incomingRequests]);
+  const recentSuggestions = useMemo(
+    () =>
+      filterWatchedTogetherSuggestions({
+        recentWatchers,
+        friends,
+        blockedUsers,
+        incomingRequests,
+        limit: 4,
+      }),
+    [recentWatchers, friends, blockedUsers, incomingRequests],
+  );
 
   const latestSelfMsgId = useMemo(() => {
     for (let i = activeMessages.length - 1; i >= 0; i--) {
@@ -1387,6 +1375,27 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     {friendPrefsByPeer[activeFriend.watcherId]?.nickname?.trim() || activeFriend.username}
                   </span>
                   <VerifiedBadge watcherId={activeFriend.watcherId} username={activeFriend.username} size="xs" />
+                  {(activeFriend.peerMarkedCloseFriend || activeFriend.isCloseFriend || friendPrefsByPeer[activeFriend.watcherId]?.closeFriend) && (
+                    <GlassHoverTip
+                      label={
+                        activeFriend.peerMarkedCloseFriend &&
+                        (activeFriend.isCloseFriend || friendPrefsByPeer[activeFriend.watcherId]?.closeFriend)
+                          ? "Mutual Close Friends"
+                          : activeFriend.peerMarkedCloseFriend
+                            ? "Added you to Close Friends"
+                            : "In your Close Friends"
+                      }
+                    >
+                      <AppCloseFriendStarIcon
+                        size={12}
+                        className={
+                          activeFriend.peerMarkedCloseFriend
+                            ? "text-emerald-300 shrink-0 drop-shadow-[0_0_6px_rgba(52,211,153,0.55)]"
+                            : "text-amber-300/90 shrink-0"
+                        }
+                      />
+                    </GlassHoverTip>
+                  )}
                 </div>
                 <div className="text-[11px] text-secondary truncate leading-tight">
                   {activeFriend.customStatus || subtitle}
@@ -1599,7 +1608,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       : "text-white/90 hover:bg-white/[0.08]"
                   }`}
                 >
-                  <AppTrashIcon size={13} className={confirmPeerAction === "remove" ? "text-warn" : "text-muted"} />
+                  <AppUserRemoveIcon size={13} className={confirmPeerAction === "remove" ? "text-warn" : "text-muted"} />
                   <span>{confirmPeerAction === "remove" ? "Confirm remove?" : "Remove friend"}</span>
                 </button>
                 <button
@@ -2127,9 +2136,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             {msg.delivery === "sending" && <span>Sending…</span>}
                             {msg.delivery !== "sending" &&
                               (isPeerSeen ? (
-                                <span className="inline-flex items-center gap-1 text-accent-bright/90">
-                                  <ProfileAvatar avatarId={peerAvatar} size={13} />
-                                  <span>Seen by {activeFriend.username}</span>
+                                <span className="text-accent-bright/90">
+                                  Seen by {activeFriend.username}
                                 </span>
                               ) : msg.delivery === "queued" ? (
                                 <span className="inline-flex items-center gap-1 text-secondary">
@@ -3284,6 +3292,26 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           </span>
                           <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
                         </span>
+                        {(f.peerMarkedCloseFriend || f.isCloseFriend || prefs?.closeFriend) && (
+                          <GlassHoverTip
+                            label={
+                              f.peerMarkedCloseFriend && (f.isCloseFriend || prefs?.closeFriend)
+                                ? "Mutual Close Friends"
+                                : f.peerMarkedCloseFriend
+                                  ? "Added you to Close Friends"
+                                  : "In your Close Friends"
+                            }
+                          >
+                            <AppCloseFriendStarIcon
+                              size={11}
+                              className={
+                                f.peerMarkedCloseFriend
+                                  ? "text-emerald-300 shrink-0 drop-shadow-[0_0_5px_rgba(52,211,153,0.55)]"
+                                  : "text-amber-300/85 shrink-0"
+                              }
+                            />
+                          </GlassHoverTip>
+                        )}
                         {prefs?.pinned && (
                           <AppPinIcon size={10} pinned className="text-accent-soft shrink-0" />
                         )}

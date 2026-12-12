@@ -461,9 +461,9 @@ function LivePresencePill({
     ? {
         position: "fixed" as const,
         right: Math.max(12, vw - waveRect.right),
-        ...(vh - waveRect.bottom >= 44
-          ? { top: waveRect.bottom + 14 }
-          : { bottom: vh - waveRect.top + 14 }),
+        ...(waveRect.top >= 32
+          ? { bottom: vh - waveRect.top + 8 }
+          : { top: waveRect.bottom + 14 }),
         zIndex: 70,
       }
     : undefined;

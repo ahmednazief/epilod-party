@@ -263,7 +263,9 @@ fn replay_room_file(path: &Path) -> Result<ReplayOutcome, String> {
                 if let Some(&idx) = id_to_slot.get(&id) {
                     if let Some(Some(msg)) = slots.get_mut(idx) {
                         msg.text = text;
-                        msg.edited_at_ms = Some(edited_at_ms);
+                        if edited_at_ms > 0 {
+                            msg.edited_at_ms = Some(edited_at_ms);
+                        }
                     }
                 }
             }

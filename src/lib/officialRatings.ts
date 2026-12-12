@@ -103,9 +103,24 @@ function normalizeTitleForMatch(raw: string): string {
     .trim();
 }
 
+const RATINGS_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(url: string, signal?: AbortSignal, timeoutMs = RATINGS_FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
 async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise<ShowOfficialRatings | null> {
   const searchUrl = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(showTitle)}`;
-  const searchRes = await fetch(searchUrl, { signal });
+  const searchRes = await fetchWithTimeout(searchUrl, signal);
   if (!searchRes.ok) return null;
 
   const hits = (await searchRes.json()) as TvMazeSearchHit[];
@@ -127,7 +142,7 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
 
   for (const { show } of ranked.slice(0, 3)) {
     const epUrl = `https://api.tvmaze.com/shows/${show.id}/episodes`;
-    const epRes = await fetch(epUrl, { signal });
+    const epRes = await fetchWithTimeout(epUrl, signal);
     if (!epRes.ok) continue;
     const epList = (await epRes.json()) as TvMazeEpisodeDto[];
     if (!Array.isArray(epList)) continue;
@@ -163,7 +178,7 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
 
 async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promise<ShowOfficialRatings | null> {
   const url = `https://v3-cinemeta.strem.io/catalog/series/top/search=${encodeURIComponent(showTitle)}.json`;
-  const res = await fetch(url, { signal });
+  const res = await fetchWithTimeout(url, signal);
   if (!res.ok) return null;
   const data = (await res.json()) as {
     metas?: Array<{ name?: string; imdbRating?: string | number }>;
