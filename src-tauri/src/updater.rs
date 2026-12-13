@@ -429,6 +429,25 @@ fn find_verified_cached_update_with_pubkey(
     deep_verify: bool,
     trusted_pubkey: Option<&str>,
 ) -> Option<(ReleaseManifest, PathBuf, bool)> {
+    find_verified_cached_update_inner(
+        cache_dir,
+        fallback_release,
+        deep_verify,
+        trusted_pubkey,
+        is_patch_eligible,
+    )
+}
+
+fn find_verified_cached_update_inner<F>(
+    cache_dir: &Path,
+    fallback_release: Option<&ReleaseManifest>,
+    deep_verify: bool,
+    trusted_pubkey: Option<&str>,
+    patch_eligible_fn: F,
+) -> Option<(ReleaseManifest, PathBuf, bool)>
+where
+    F: Fn(&ReleaseManifest) -> bool,
+{
     let mut best: Option<(ReleaseManifest, PathBuf, bool)> = None;
 
     if let Ok(entries) = fs::read_dir(cache_dir) {
@@ -463,7 +482,7 @@ fn find_verified_cached_update_with_pubkey(
                 {
                     continue;
                 }
-                if !is_patch_eligible(&meta.manifest) {
+                if !patch_eligible_fn(&meta.manifest) {
                     continue;
                 }
             }
@@ -1272,6 +1291,19 @@ pub fn spawn_elevated_updater(
     install_dir: &Path,
     _cache_dir: &Path,
 ) -> Result<(), String> {
+    // SEC-004 (CWE-362): Hold a read-only FILE_SHARE_READ handle (denying write/delete sharing)
+    // across the ShellExecuteW("runas") UAC transition so an unprivileged process cannot swap
+    // the verified setup executable in %LOCALAPPDATA% before Windows launches it.
+    let _read_lock_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_ONLY: u32 = 0x0000_0001;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_ONLY)
+            .open(setup_exe)
+            .map_err(|e| format!("Failed to lock verified updater binary before elevation: {e}"))?
+    };
+
     let pid = std::process::id();
     let quoted_dir = quote_windows_arg(&install_dir.to_string_lossy());
     let params = format!("--update --dir {quoted_dir} --wait-pid {pid} --relaunch");
@@ -2786,6 +2818,84 @@ mod tests {
         assert_eq!(
             patch_selected.download_url,
             release.patch.as_ref().unwrap().download_url
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cached_patch_update_with_real_ed25519_pubkey_verifies_end_to_end() {
+        use epilod_core::ed25519::{ed25519_sign, encode_hex};
+        use epilod_core::updater::{
+            manifest_signing_message, patch_signing_message, PatchPackageManifest,
+        };
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("epilod_patch_ed25519_{nanos}"));
+        let cache_dir = base.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        // Create a real SFX CoreUpdate-9.9.9.exe
+        let (full_exe, mut full_manifest) = make_test_sfx_installer(&cache_dir, "9.9.9");
+        let patch_exe = installer_exe_path_for(&cache_dir, "9.9.9", true);
+        fs::rename(&full_exe, &patch_exe).unwrap();
+        let (patch_size, patch_sha) = compute_file_sha256_hex(&patch_exe).unwrap();
+
+        // Give full_manifest distinct Setup.exe size/sha256 so any mixup fails signature or digest checks
+        full_manifest.size_bytes = patch_size + 33_000_000;
+        full_manifest.sha256 = "ab".repeat(32);
+
+        let mut patch = PatchPackageManifest {
+            download_url: "https://github.com/ahmednazief/epilod-party/releases/download/v9.9.9/Epilod.Party.CoreUpdate.exe".to_string(),
+            sha256: patch_sha,
+            size_bytes: patch_size,
+            min_supported_version: "0.4.2".to_string(),
+            file_name: Some("Epilod Party CoreUpdate.exe".to_string()),
+            signature: None,
+        };
+
+        let seed = [0x42u8; 32];
+        let (pubkey_bytes, full_sig) =
+            ed25519_sign(&seed, &manifest_signing_message(&full_manifest));
+        let (_, patch_sig) = ed25519_sign(&seed, &patch_signing_message("9.9.9", &patch));
+        let pubkey_hex = encode_hex(&pubkey_bytes);
+        full_manifest.signature = Some(encode_hex(&full_sig));
+        patch.signature = Some(encode_hex(&patch_sig));
+        full_manifest.patch = Some(patch);
+
+        // Store the unmutated signed manifest + is_patch=true (just like fixed download_package_inner)
+        write_ready_metadata_atomic(&cache_dir, &full_manifest, &patch_exe, 1_700_000_000, true)
+            .unwrap();
+
+        let found = find_verified_cached_update_inner(
+            &cache_dir,
+            None,
+            true,
+            Some(&pubkey_hex),
+            |_| true,
+        );
+        let (effective, resolved_exe, sig_verified) =
+            found.expect("Signed cached CoreUpdate must verify cleanly with real Ed25519 pubkey");
+        assert!(sig_verified);
+        assert_eq!(resolved_exe, patch_exe);
+        assert_eq!(effective.size_bytes, patch_size);
+
+        // Regression proof: storing the mutated manifest (the old v0.4.0 bug) MUST fail Ed25519 verification
+        let mutated = effective_download_manifest(&full_manifest, true);
+        write_ready_metadata_atomic(&cache_dir, &mutated, &patch_exe, 1_700_000_000, true).unwrap();
+        let rejected = find_verified_cached_update_inner(
+            &cache_dir,
+            None,
+            true,
+            Some(&pubkey_hex),
+            |_| true,
+        );
+        assert!(
+            rejected.is_none(),
+            "Mutated manifest must fail Ed25519 signature verification"
         );
 
         let _ = fs::remove_dir_all(&base);

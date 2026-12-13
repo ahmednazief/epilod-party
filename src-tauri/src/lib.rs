@@ -3347,7 +3347,37 @@ mod windows_app {
         crate::webview_permissions::resolve_permission(&app, id, allow);
     }
 
+    pub(crate) fn is_allowed_webview_navigation_url(url: &tauri::Url) -> bool {
+        let scheme = url.scheme();
+        if scheme == "about" {
+            return true;
+        }
+        let host = url.host_str().unwrap_or("");
+        if scheme == "tauri" && host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        if (scheme == "https" || scheme == "http") && host.eq_ignore_ascii_case("tauri.localhost") {
+            return true;
+        }
+        #[cfg(debug_assertions)]
+        if scheme == "http"
+            && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+            && url.port() == Some(1420)
+        {
+            return true;
+        }
+        false
+    }
+
     pub fn run() {
+        // SEC-006 (CWE-427): Restrict Windows DLL search order to System32 + application directory
+        // to mitigate DLL planting from CWD or untrusted PATH entries.
+        unsafe {
+            let _ = windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+                windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32
+                    | windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+            );
+        }
         let initial_deep_link = extract_startup_deep_link();
         if let Some(ref invite) = initial_deep_link {
             if try_forward_deep_link_to_running_instance(invite) {
@@ -3432,6 +3462,11 @@ mod windows_app {
         };
 
         tauri::Builder::default()
+            .plugin(
+                tauri::plugin::Builder::<tauri::Wry, ()>::new("epilod-nav-guard")
+                    .on_navigation(|_webview, url| is_allowed_webview_navigation_url(url))
+                    .build(),
+            )
             .plugin(tauri_plugin_dialog::init())
             .plugin(
                 tauri_plugin_global_shortcut::Builder::new()
@@ -4093,5 +4128,37 @@ mod tests {
         let err_open =
             read_bounded_subtitle_file(&missing, 128, SUBTITLE_TOO_LARGE_MSG).unwrap_err();
         assert!(err_open.contains("Failed reading subtitle file"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn webview_navigation_guard_blocks_external_origins() {
+        let allowed = [
+            "tauri://localhost/index.html",
+            "https://tauri.localhost/",
+            "http://tauri.localhost/toast.html",
+            "about:blank",
+        ];
+        for raw in allowed {
+            let url = tauri::Url::parse(raw).unwrap();
+            assert!(
+                super::windows_app::is_allowed_webview_navigation_url(&url),
+                "expected allowed URL: {raw}"
+            );
+        }
+        let blocked = [
+            "https://evil.example.com/",
+            "http://example.com/phish",
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "https://tauri.localhost.evil.com/",
+        ];
+        for raw in blocked {
+            let url = tauri::Url::parse(raw).unwrap();
+            assert!(
+                !super::windows_app::is_allowed_webview_navigation_url(&url),
+                "expected blocked URL: {raw}"
+            );
+        }
     }
 }

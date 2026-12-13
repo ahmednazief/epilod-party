@@ -15,9 +15,40 @@ function jsonResp(body, status = 200) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
     },
   });
+}
+
+function randomHex(byteCount = 32) {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function constantTimeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length === 0) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function extractSquadToken(request, body = null) {
+  const hdr =
+    (request.headers.get("X-Squad-Token") || "").trim() ||
+    (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (hdr) return hdr;
+  return typeof body?.memberToken === "string" ? body.memberToken.trim() : "";
 }
 
 export class SquadDO extends DurableObject {
@@ -33,12 +64,14 @@ export class SquadDO extends DurableObject {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         name TEXT NOT NULL DEFAULT 'Watch Squad',
         owner_id TEXT NOT NULL DEFAULT '',
+        invite_code_hash TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS squad_members (
         watcher_id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
         avatar_id TEXT NOT NULL DEFAULT '',
+        member_token_hash TEXT NOT NULL DEFAULT '',
         joined_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS squad_messages (
@@ -67,6 +100,20 @@ export class SquadDO extends DurableObject {
     const nowMs = Date.now();
 
     if (request.method === "GET") {
+      const token = extractSquadToken(request);
+      if (!token) {
+        return jsonResp({ ok: false, reason: "unauthorized" }, 401);
+      }
+      const tokenHash = await sha256Hex(token);
+      const memberRows = this.ctx.storage.sql
+        .exec("SELECT watcher_id, member_token_hash FROM squad_members WHERE member_token_hash != ''")
+        .toArray();
+      const authedMember = memberRows.find((r) =>
+        constantTimeEqualHex(tokenHash, String(r.member_token_hash || "")),
+      );
+      if (!authedMember) {
+        return jsonResp({ ok: false, reason: "unauthorized" }, 401);
+      }
       const meta = this.ctx.storage.sql.exec("SELECT name, owner_id, created_at FROM squad_meta WHERE id = 1").toArray()[0];
       const members = this.ctx.storage.sql
         .exec("SELECT watcher_id, username, avatar_id, joined_at FROM squad_members ORDER BY joined_at ASC")
@@ -117,26 +164,54 @@ export class SquadDO extends DurableObject {
     }
 
     if (action === "create") {
+      const existingMeta = this.ctx.storage.sql
+        .exec("SELECT 1 FROM squad_meta WHERE id = 1")
+        .toArray();
+      if (existingMeta.length > 0) {
+        return jsonResp({ ok: false, reason: "alreadyExists" }, 409);
+      }
       const name = clampText(body?.name || "Watch Squad", 36) || "Watch Squad";
+      const memberToken = randomHex(32);
+      const inviteCode = randomHex(16);
+      const [memberTokenHash, inviteCodeHash] = await Promise.all([
+        sha256Hex(memberToken),
+        sha256Hex(inviteCode),
+      ]);
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO squad_meta (id, name, owner_id, created_at) VALUES (1, ?, ?, ?)",
+          "INSERT INTO squad_meta (id, name, owner_id, invite_code_hash, created_at) VALUES (1, ?, ?, ?, ?)",
           name,
           actorId,
+          inviteCodeHash,
           nowMs,
         );
         this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO squad_members (watcher_id, username, avatar_id, joined_at) VALUES (?, ?, ?, ?)",
+          "INSERT INTO squad_members (watcher_id, username, avatar_id, member_token_hash, joined_at) VALUES (?, ?, ?, ?, ?)",
           actorId,
           actorName,
           actorAvatar,
+          memberTokenHash,
           nowMs,
         );
       });
-      return jsonResp({ ok: true, name });
+      return jsonResp({ ok: true, name, memberToken, inviteCode });
     }
 
     if (action === "join") {
+      const meta = this.ctx.storage.sql
+        .exec("SELECT invite_code_hash FROM squad_meta WHERE id = 1")
+        .toArray()[0];
+      if (!meta) {
+        return jsonResp({ ok: false, reason: "notFound" }, 404);
+      }
+      const providedInvite = clampText(body?.inviteCode || "", 64);
+      if (!providedInvite || !meta.invite_code_hash) {
+        return jsonResp({ ok: false, reason: "unauthorized" }, 403);
+      }
+      const providedInviteHash = await sha256Hex(providedInvite);
+      if (!constantTimeEqualHex(providedInviteHash, String(meta.invite_code_hash))) {
+        return jsonResp({ ok: false, reason: "unauthorized" }, 403);
+      }
       const exists = this.ctx.storage.sql
         .exec("SELECT 1 FROM squad_members WHERE watcher_id = ?", actorId)
         .toArray();
@@ -147,15 +222,34 @@ export class SquadDO extends DurableObject {
         if (count >= MAX_SQUAD_MEMBERS) {
           return jsonResp({ ok: false, reason: "squadFull" }, 409);
         }
-        this.ctx.storage.sql.exec(
-          "INSERT INTO squad_members (watcher_id, username, avatar_id, joined_at) VALUES (?, ?, ?, ?)",
-          actorId,
-          actorName,
-          actorAvatar,
-          nowMs,
-        );
       }
-      return jsonResp({ ok: true });
+      const memberToken = randomHex(32);
+      const memberTokenHash = await sha256Hex(memberToken);
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO squad_members (watcher_id, username, avatar_id, member_token_hash, joined_at) VALUES (?, ?, ?, ?, ?)",
+        actorId,
+        actorName,
+        actorAvatar,
+        memberTokenHash,
+        nowMs,
+      );
+      return jsonResp({ ok: true, memberToken });
+    }
+
+    const token = extractSquadToken(request, body);
+    if (!token) {
+      return jsonResp({ ok: false, reason: "unauthorized" }, 401);
+    }
+    const tokenHash = await sha256Hex(token);
+    const memberRow = this.ctx.storage.sql
+      .exec("SELECT member_token_hash FROM squad_members WHERE watcher_id = ?", actorId)
+      .toArray()[0];
+    if (
+      !memberRow ||
+      !memberRow.member_token_hash ||
+      !constantTimeEqualHex(tokenHash, String(memberRow.member_token_hash))
+    ) {
+      return jsonResp({ ok: false, reason: "unauthorized" }, 403);
     }
 
     if (action === "leave") {
@@ -164,12 +258,6 @@ export class SquadDO extends DurableObject {
     }
 
     if (action === "send") {
-      const isMember = this.ctx.storage.sql
-        .exec("SELECT 1 FROM squad_members WHERE watcher_id = ?", actorId)
-        .toArray();
-      if (isMember.length === 0) {
-        return jsonResp({ ok: false, reason: "notMember" }, 403);
-      }
       const text = clampText(body?.text || "", 800);
       const roomCode = clampText(body?.roomCode || "", 24);
       const msgId = clampText(body?.msgId || `sq-${nowMs}-${Math.random().toString(36).slice(2, 7)}`, 36);

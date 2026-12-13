@@ -2882,7 +2882,8 @@ export class PresenceDO extends DurableObject {
       msg.type === "dmTyping" ||
       msg.type === "dmRead" ||
       msg.type === "dmReaction" ||
-      msg.type === "dmKnock"
+      msg.type === "dmKnock" ||
+      msg.type === "dmEcdhKey"
     ) {
       if (!this.checkRateLimit(this.ephemeralRateState, ws, EPHEMERAL_RATE_LIMIT, nowMs)) {
         return;
@@ -2893,6 +2894,25 @@ export class PresenceDO extends DurableObject {
       }
       const friendRow = this.getFriendRow(targetId);
       if (!friendRow || friendRow.status !== "friend") return;
+
+      let sanitizedJwk;
+      if (msg.type === "dmEcdhKey") {
+        const rawJwk = msg.jwk;
+        const B64U_RE = /^[A-Za-z0-9_-]{32,64}$/;
+        if (
+          !rawJwk ||
+          typeof rawJwk !== "object" ||
+          rawJwk.kty !== "EC" ||
+          rawJwk.crv !== "P-256" ||
+          typeof rawJwk.x !== "string" ||
+          typeof rawJwk.y !== "string" ||
+          !B64U_RE.test(rawJwk.x) ||
+          !B64U_RE.test(rawJwk.y)
+        ) {
+          return;
+        }
+        sanitizedJwk = { kty: "EC", crv: "P-256", x: rawJwk.x, y: rawJwk.y };
+      }
 
       if (msg.type === "dmTyping") {
         const prev = this.typingCooldowns.get(targetId) || 0;
@@ -2927,6 +2947,7 @@ export class PresenceDO extends DurableObject {
         msgId: msg.type === "dmReaction" ? clampString(msg.msgId || "", 36) : undefined,
         emoji: msg.type === "dmReaction" ? clampString(msg.emoji || "", 16) : undefined,
         added: msg.type === "dmReaction" ? Boolean(msg.added) : undefined,
+        jwk: sanitizedJwk,
         sentAt: nowMs,
       };
       if (msg.type === "dmReaction" && (!payload.msgId || !payload.emoji)) return;

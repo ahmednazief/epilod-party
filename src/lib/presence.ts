@@ -226,6 +226,12 @@ export type PresenceEventPayload =
       fromAvatarId?: string;
       sentAt: number;
     }
+  | {
+      type: "dmEcdhKey";
+      fromWatcherId: string;
+      jwk: JsonWebKey;
+      sentAt: number;
+    }
   | ({ type: "directMedia" } & OfflineMediaPayload)
   | {
       type: "selfDirectMediaEcho";

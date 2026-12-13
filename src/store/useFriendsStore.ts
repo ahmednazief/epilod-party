@@ -33,11 +33,32 @@ import {
 } from "../lib/presence";
 import { dmMediaCacheGet, dmMediaCachePut } from "../lib/chatImages";
 import {
-  decryptDmText,
-  derivePairAesKey,
-  E2EE_DM_PREFIX,
-  encryptDmText,
+  decryptDmFromPeer,
+  encryptDmForPeer,
+  getOrCreateLocalDmEcdhKeyPair,
+  getPeerEcdhPublicKey,
+  isEncryptedDmText,
+  rememberPeerEcdhPublicKey,
 } from "../lib/dmCrypto";
+
+const ecdhKeySentToPeers = new Set<string>();
+
+function advertiseDmEcdhKeyToPeer(targetId: string): void {
+  const clean = targetId.trim().toLowerCase();
+  if (!clean || ecdhKeySentToPeers.has(clean)) return;
+  ecdhKeySentToPeers.add(clean);
+  void getOrCreateLocalDmEcdhKeyPair()
+    .then((kp) =>
+      presenceSendEphemeral({
+        type: "dmEcdhKey",
+        targetId: clean,
+        jwk: kp.publicKeyJwk,
+      }),
+    )
+    .catch(() => {
+      ecdhKeySentToPeers.delete(clean);
+    });
+}
 import { findDmSticker } from "../lib/dmStickers";
 import { initWatcherIdentity } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
@@ -616,7 +637,7 @@ export function formatMessagePreview(msg: {
     const sticker = findDmSticker(msg.stickerId);
     return sticker ? `${sticker.emoji} ${sticker.label}` : "Sent a sticker";
   }
-  if (msg.text.startsWith(E2EE_DM_PREFIX)) {
+  if (isEncryptedDmText(msg.text)) {
     return "Encrypted message";
   }
   return msg.text.replace(/\s+/g, " ").trim().slice(0, 96);
@@ -1355,11 +1376,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
 
         inboxPersistPromises.push(Promise.resolve(persistDirectMessage(fromId, entry.sender, entry)));
         const peerPub = friendMap.get(fromId)?.pubkey;
-        if (entry.text.startsWith(E2EE_DM_PREFIX) && peerPub) {
+        if (isEncryptedDmText(entry.text) && peerPub) {
           void initWatcherIdentity().then(async (id) => {
             if (!id?.pubkeyHex) return;
-            const key = await derivePairAesKey(id.pubkeyHex, peerPub, "epilod-e2ee-pair-v1");
-            const plain = await decryptDmText(key, entry.text);
+            const plain = await decryptDmFromPeer({
+              myId: id.watcherId,
+              peerId: fromId,
+              myEdPubHex: id.pubkeyHex,
+              peerEdPubHex: peerPub,
+              encoded: entry.text,
+            });
             if (!plain) return;
             useFriendsStore.setState((s) => {
               const cur = s.threadsByPeer[fromId];
@@ -1603,6 +1629,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (!isValidWatcherId(wid)) return;
       const prevFriend = state.friends.find((f) => f.watcherId === wid);
       const justCameOnline = Boolean(event.online) && Boolean(prevFriend && !prevFriend.online);
+      if (event.online) {
+        advertiseDmEcdhKeyToPeer(wid);
+      } else {
+        ecdhKeySentToPeers.delete(wid);
+      }
       if (!event.online) {
         const timer = typingClearTimers.get(wid);
         if (timer !== undefined && typeof window !== "undefined") {
@@ -1781,12 +1812,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         watchCard: event.watchCard ?? null,
         delivery: event.delivery || "delivered",
       };
-      if (entry.text.startsWith(E2EE_DM_PREFIX) && targetFriend?.pubkey) {
+      if (isEncryptedDmText(entry.text) && targetFriend?.pubkey) {
         const peerPub = targetFriend.pubkey;
         void initWatcherIdentity().then(async (id) => {
           if (!id?.pubkeyHex) return;
-          const key = await derivePairAesKey(id.pubkeyHex, peerPub, "epilod-e2ee-pair-v1");
-          const plain = await decryptDmText(key, entry.text);
+          const plain = await decryptDmFromPeer({
+            myId: id.watcherId,
+            peerId: targetId,
+            myEdPubHex: id.pubkeyHex,
+            peerEdPubHex: peerPub,
+            encoded: entry.text,
+          });
           if (!plain) return;
           set((s) => {
             const cur = s.threadsByPeer[targetId];
@@ -2045,13 +2081,18 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (entry.kind === "watchTogetherCard" && entry.watchCard) {
         useWatchTogetherStore.getState().reconcileFromPeerCard(fromId, entry.watchCard);
       }
-      if (entry.text.startsWith(E2EE_DM_PREFIX)) {
+      if (isEncryptedDmText(entry.text)) {
         const peerPub = state.friends.find((f) => f.watcherId === fromId)?.pubkey;
         if (peerPub) {
           void initWatcherIdentity().then(async (id) => {
             if (!id?.pubkeyHex) return;
-            const key = await derivePairAesKey(id.pubkeyHex, peerPub, "epilod-e2ee-pair-v1");
-            const plain = await decryptDmText(key, entry.text);
+            const plain = await decryptDmFromPeer({
+              myId: id.watcherId,
+              peerId: fromId,
+              myEdPubHex: id.pubkeyHex,
+              peerEdPubHex: peerPub,
+              encoded: entry.text,
+            });
             if (!plain) return;
             set((s) => {
               const cur = s.threadsByPeer[fromId];
@@ -2111,6 +2152,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           msgId: entry.id,
         });
       }
+      return;
+    }
+
+    if (event.type === "dmEcdhKey") {
+      const fromId = event.fromWatcherId?.trim().toLowerCase();
+      if (!isValidWatcherId(fromId)) return;
+      const friend = state.friends.find((f) => f.watcherId === fromId);
+      if (!friend || !event.jwk) return;
+      rememberPeerEcdhPublicKey(fromId, event.jwk);
+      advertiseDmEcdhKeyToPeer(fromId);
       return;
     }
 
@@ -2633,11 +2684,19 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
 
     const rpcText = await (async () => {
       if (parsedStickerId || !friend?.pubkey) return text;
+      if (!getPeerEcdhPublicKey(cleanId)) {
+        advertiseDmEcdhKeyToPeer(cleanId);
+      }
       try {
         const id = await initWatcherIdentity();
         if (!id?.pubkeyHex) return text;
-        const key = await derivePairAesKey(id.pubkeyHex, friend.pubkey, "epilod-e2ee-pair-v1");
-        return await encryptDmText(key, text);
+        return await encryptDmForPeer({
+          myId: id.watcherId,
+          peerId: cleanId,
+          myEdPubHex: id.pubkeyHex,
+          peerEdPubHex: friend.pubkey,
+          plaintext: text,
+        });
       } catch {
         return text;
       }

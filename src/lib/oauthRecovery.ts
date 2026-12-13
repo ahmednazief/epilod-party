@@ -19,6 +19,7 @@ export interface LinkedAccountInfo {
   subject: string;
   displayHint: string;
   watcherId: string;
+  syncToken?: string;
   updatedAt: number;
 }
 
@@ -43,6 +44,7 @@ export function readLinkedAccount(): LinkedAccountInfo | null {
       subject: String(parsed.subject),
       displayHint: String(parsed.displayHint || ""),
       watcherId: String(parsed.watcherId),
+      syncToken: typeof parsed.syncToken === "string" ? parsed.syncToken : undefined,
       updatedAt: Number(parsed.updatedAt || Date.now()),
     };
   } catch {
@@ -248,6 +250,7 @@ export async function runOAuthAccountAction(params: {
     provider?: OAuthProvider;
     subject?: string;
     watcherId?: string;
+    syncToken?: string;
     vaultPayload?: unknown;
     backupPayload?: string | null;
     updatedAt?: number;
@@ -300,6 +303,7 @@ export async function runOAuthAccountAction(params: {
       subject: exJson.subject || "",
       displayHint: exJson.displayHint || "",
       watcherId: exJson.watcherId || "",
+      syncToken: typeof exJson.syncToken === "string" ? exJson.syncToken : undefined,
       updatedAt: exJson.updatedAt || Date.now(),
     };
     writeLinkedAccount(linked);
@@ -324,11 +328,15 @@ export async function syncLinkedAccountBackup(
   const backupPayload = buildBackupEnvelopeJson(appVersion);
   const res = await fetchWithTimeout(`${base}/oauth/sync`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(linked.syncToken ? { "X-Epilod-OAuth-Token": linked.syncToken } : {}),
+    },
     body: JSON.stringify({
       provider: linked.provider,
       subject: linked.subject,
       watcherId: linked.watcherId,
+      syncToken: linked.syncToken,
       vaultPayload: vault,
       backupPayload,
     }),
@@ -348,11 +356,15 @@ export async function unlinkLinkedAccount(serverEndpoint: string): Promise<void>
   const base = resolveOAuthHttpBase(serverEndpoint);
   await fetchWithTimeout(`${base}/oauth/unlink`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(linked.syncToken ? { "X-Epilod-OAuth-Token": linked.syncToken } : {}),
+    },
     body: JSON.stringify({
       provider: linked.provider,
       subject: linked.subject,
       watcherId: linked.watcherId,
+      syncToken: linked.syncToken,
     }),
   }).catch(() => undefined);
   writeLinkedAccount(null);

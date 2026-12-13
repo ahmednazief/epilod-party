@@ -26,7 +26,28 @@ export interface SquadRecord {
 }
 
 const SQUADS_STORAGE_KEY = "ep.watchSquads.v1";
+const SQUAD_TOKENS_STORAGE_KEY = "ep.watchSquadTokens.v1";
 const MAX_USER_SQUADS = 5;
+
+function loadSquadTokens(): Record<string, string> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(SQUAD_TOKENS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSquadToken(squadId: string, token: string): void {
+  if (typeof localStorage === "undefined" || !token) return;
+  try {
+    const map = loadSquadTokens();
+    map[squadId] = token;
+    localStorage.setItem(SQUAD_TOKENS_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 function loadSquadIds(): string[] {
   if (typeof localStorage === "undefined") return [];
@@ -75,6 +96,7 @@ export const useSquadsStore = create<{
   joinSquad: (
     squadId: string,
     self: { watcherId: string; username: string; avatarId: string },
+    inviteCode?: string,
   ) => Promise<boolean>;
   fetchSquad: (squadId: string) => Promise<void>;
   sendSquadMessage: (
@@ -103,6 +125,10 @@ export const useSquadsStore = create<{
         }),
       });
       if (!res.ok) return null;
+      const created = (await res.json().catch(() => null)) as { ok?: boolean; memberToken?: string } | null;
+      if (created?.memberToken) {
+        saveSquadToken(id, created.memberToken);
+      }
       const nextIds = [id, ...get().squadIds].slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
       set({ squadIds: nextIds });
@@ -113,7 +139,7 @@ export const useSquadsStore = create<{
     }
   },
 
-  joinSquad: async (squadId, self) => {
+  joinSquad: async (squadId, self, inviteCode = "") => {
     const clean = squadId.trim();
     if (!clean) return false;
     try {
@@ -122,12 +148,17 @@ export const useSquadsStore = create<{
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "join",
+          inviteCode: inviteCode.trim(),
           watcherId: self.watcherId,
           username: self.username,
           avatarId: self.avatarId,
         }),
       });
       if (!res.ok) return false;
+      const joined = (await res.json().catch(() => null)) as { ok?: boolean; memberToken?: string } | null;
+      if (joined?.memberToken) {
+        saveSquadToken(clean, joined.memberToken);
+      }
       const nextIds = Array.from(new Set([clean, ...get().squadIds])).slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
       set({ squadIds: nextIds });
@@ -140,7 +171,10 @@ export const useSquadsStore = create<{
 
   fetchSquad: async (squadId) => {
     try {
-      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`);
+      const token = loadSquadTokens()[squadId] || "";
+      const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
+        headers: token ? { "X-Squad-Token": token } : undefined,
+      });
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -165,9 +199,13 @@ export const useSquadsStore = create<{
 
   sendSquadMessage: async (squadId, self, text, roomCode = "") => {
     try {
+      const token = loadSquadTokens()[squadId] || "";
       const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "X-Squad-Token": token } : {}),
+        },
         body: JSON.stringify({
           action: "send",
           watcherId: self.watcherId,

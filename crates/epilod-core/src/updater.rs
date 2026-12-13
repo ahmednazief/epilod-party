@@ -367,6 +367,13 @@ pub fn verify_patch_signature_with_pubkey(
     };
 
     let Some(pubkey_hex) = trusted_pubkey_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        #[cfg(not(debug_assertions))]
+        {
+            return Err(UpdateError::VerificationFailed(
+                "Release build is missing embedded update public key (fail-closed).".into(),
+            ));
+        }
+        #[cfg(debug_assertions)]
         return Ok(false);
     };
 
@@ -410,6 +417,13 @@ pub fn verify_manifest_signature_with_pubkey(
     };
 
     let Some(pubkey_hex) = trusted_pubkey_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        #[cfg(not(debug_assertions))]
+        {
+            return Err(UpdateError::VerificationFailed(
+                "Release build is missing embedded update public key (fail-closed).".into(),
+            ));
+        }
+        #[cfg(debug_assertions)]
         return Ok(false);
     };
 

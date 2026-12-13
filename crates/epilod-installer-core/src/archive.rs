@@ -404,7 +404,7 @@ fn build_manifest(
         files.insert(rel.clone(), full_path);
         data_offset = data_offset
             .checked_add(size)
-            .ok_or_else(|| ArchiveError::CorruptBounds(rel))?;
+            .ok_or(ArchiveError::CorruptBounds(rel))?;
     }
 
     if entries.is_empty() {

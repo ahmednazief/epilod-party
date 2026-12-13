@@ -612,6 +612,13 @@ mod windows_app {
     }
 
     pub fn run() {
+        // SEC-006 (CWE-427): Restrict Windows DLL search order to System32 + application directory.
+        unsafe {
+            let _ = windows_sys::Win32::System::LibraryLoader::SetDefaultDllDirectories(
+                windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32
+                    | windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+            );
+        }
         let args: Vec<String> = std::env::args().collect();
         let exe_path = std::env::current_exe().ok();
         let cli = parse_setup_cli_args_with_exe(&args, exe_path.as_deref());

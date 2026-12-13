@@ -906,32 +906,35 @@ describe("Batch 6 Watch Squads", () => {
       body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice" }),
     });
     expect(cResp.status).toBe(200);
+    const cData = await cResp.json();
 
     for (let i = 1; i <= 5; i++) {
       const uid = `w_${String(i).padStart(24, "0")}`;
       const j = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join", watcherId: uid, username: `User${i}` }),
+        body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: uid, username: `User${i}` }),
       });
       expect(j.status).toBe(200);
     }
     const extraJoin = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "join", watcherId: `w_${"9".repeat(24)}`, username: "Extra" }),
+      body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: `w_${"9".repeat(24)}`, username: "Extra" }),
     });
     expect(extraJoin.status).toBe(409);
 
     for (let m = 1; m <= 42; m++) {
       const s = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Squad-Token": cData.memberToken },
         body: JSON.stringify({ action: "send", watcherId: aliceId, username: "Alice", msgId: `sqm-${m}`, text: `Msg ${m}` }),
       });
       expect(s.status).toBe(200);
     }
-    const getResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`);
+    const getResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
+      headers: { "X-Squad-Token": cData.memberToken },
+    });
     const squadData = await getResp.json();
     expect(squadData.members.length).toBe(6);
     expect(squadData.messages.length).toBe(40);
