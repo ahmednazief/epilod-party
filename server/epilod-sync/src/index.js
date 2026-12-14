@@ -12,7 +12,26 @@ const MAX_PEEK_ROOMS = 8;
 const PEEK_CACHE_TTL_MS = 15_000;
 const PEEK_CACHE_MAX_ENTRIES = 500;
 const peekCache = new Map();
+const presencePeekCache = new Map();
 const MAX_PRESENCE_PEEK = 16;
+
+function isQuotaExceededError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return msg.includes("exceeded") || msg.includes("quota") || msg.includes("free tier");
+}
+
+function setBoundedCache(cache, key, value, nowMs) {
+  if (cache.size >= PEEK_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, { value, cachedAt: nowMs });
+}
+
+export function _resetPeekCachesForTests() {
+  peekCache.clear();
+  presencePeekCache.clear();
+}
 const MAX_OAUTH_BODY_BYTES = 1024 * 1024;
 const MAX_OAUTH_DEVICES = 8;
 const OAUTH_SIG_MAX_SKEW_MS = 5 * 60_000;
@@ -329,20 +348,15 @@ export default {
           const cacheKey = `${room}:${proof || ""}`;
           const cached = peekCache.get(cacheKey);
           if (cached && nowMs - cached.cachedAt < PEEK_CACHE_TTL_MS) {
-            return [room, cached.info];
+            return [room, cached.value];
           }
           try {
             const stub = getRoomStub(env, room, request);
             const info = await stub.peek(proof);
-            if (peekCache.size >= PEEK_CACHE_MAX_ENTRIES) {
-              const oldestKey = peekCache.keys().next().value;
-              if (oldestKey !== undefined) peekCache.delete(oldestKey);
-            }
-            peekCache.set(cacheKey, { info, cachedAt: nowMs });
+            setBoundedCache(peekCache, cacheKey, info, nowMs);
             return [room, info];
           } catch (err) {
-            const msg = String(err?.message || err || "").toLowerCase();
-            if (msg.includes("exceeded") || msg.includes("quota") || msg.includes("free tier")) {
+            if (isQuotaExceededError(err)) {
               quotaExceeded = true;
             }
             return [
@@ -395,17 +409,37 @@ export default {
         return jsonResponse({ ok: true, peers: {} });
       }
 
+      const nowMs = Date.now();
+      let quotaExceeded = false;
       const entries = await Promise.all(
         validPairs.map(async ([id, cap]) => {
+          const cacheKey = `${id}:${cap}`;
+          const cached = presencePeekCache.get(cacheKey);
+          if (cached && nowMs - cached.cachedAt < PEEK_CACHE_TTL_MS) {
+            return [id, cached.value];
+          }
           try {
             const stub = getPresenceStub(env, id, request);
             const info = await stub.peekPresence(cap);
-            return [id, { online: Boolean(info?.online), inRoom: Boolean(info?.inRoom) }];
-          } catch {
+            const val = { online: Boolean(info?.online), inRoom: Boolean(info?.inRoom) };
+            setBoundedCache(presencePeekCache, cacheKey, val, nowMs);
+            return [id, val];
+          } catch (err) {
+            if (isQuotaExceededError(err)) {
+              quotaExceeded = true;
+            }
             return [id, { online: false, inRoom: false }];
           }
         })
       );
+
+      if (quotaExceeded) {
+        return jsonResponse(
+          { ok: false, error: "Service capacity temporarily exceeded" },
+          503,
+          { "Retry-After": "60" },
+        );
+      }
 
       return jsonResponse({ ok: true, peers: Object.fromEntries(entries) });
     }
@@ -427,8 +461,19 @@ export default {
       if (await isRateLimited(request, env, "ws")) {
         return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
       }
-      const stub = getPresenceStub(env, id, request);
-      return stub.fetch(request);
+      try {
+        const stub = getPresenceStub(env, id, request);
+        return await stub.fetch(request);
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          return jsonResponse(
+            { ok: false, error: "Service capacity temporarily exceeded" },
+            503,
+            { "Retry-After": "60" },
+          );
+        }
+        throw err;
+      }
     }
 
     if (url.pathname === "/ws" || url.pathname === "/watch") {
@@ -455,8 +500,19 @@ export default {
       headers.set("X-Epilod-Client", clientIpHash);
       const fwdReq = new Request(request.url, { headers, method: request.method });
 
-      const stub = getRoomStub(env, room, request);
-      return stub.fetch(fwdReq);
+      try {
+        const stub = getRoomStub(env, room, request);
+        return await stub.fetch(fwdReq);
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          return jsonResponse(
+            { ok: false, error: "Service capacity temporarily exceeded" },
+            503,
+            { "Retry-After": "60" },
+          );
+        }
+        throw err;
+      }
     }
 
     if (url.pathname === "/oauth/config" && request.method === "GET") {
@@ -801,7 +857,19 @@ export default {
       } else {
         fwdHeaders.delete("X-Epilod-Cors-Origin");
       }
-      return await stub.fetch(new Request(request, { headers: fwdHeaders }));
+      try {
+        return await stub.fetch(new Request(request, { headers: fwdHeaders }));
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          return jsonResponse(
+            { ok: false, error: "Service capacity temporarily exceeded" },
+            503,
+            { "Retry-After": "60" },
+            corsOrigin,
+          );
+        }
+        throw err;
+      }
     }
 
     if (url.pathname === "/diag/report" && request.method === "POST") {
@@ -838,16 +906,27 @@ export default {
       const diagStub = getPresenceStub(env, "__error_reports_v1__", request);
       const maxStored = Number(env?.DIAG_MAX_REPORTS) > 0 ? Number(env.DIAG_MAX_REPORTS) : 5000;
       const retentionDays = Number(env?.DIAG_RETENTION_DAYS) > 0 ? Number(env.DIAG_RETENTION_DAYS) : 30;
-      const out = await diagStub.ingestDiagBatch({
-        reports: sanitized,
-        diagToken: typeof body?.diagToken === "string" ? body.diagToken : "",
-        tokenSessionId: typeof body?.sessionId === "string" ? body.sessionId : "",
-        tokenWatcherId: typeof body?.watcherId === "string" ? body.watcherId : undefined,
-        clientIpHash,
-        maxStored,
-        retentionDays,
-      });
-      return jsonResponse(out, out.status || (out.ok ? 200 : 400));
+      try {
+        const out = await diagStub.ingestDiagBatch({
+          reports: sanitized,
+          diagToken: typeof body?.diagToken === "string" ? body.diagToken : "",
+          tokenSessionId: typeof body?.sessionId === "string" ? body.sessionId : "",
+          tokenWatcherId: typeof body?.watcherId === "string" ? body.watcherId : undefined,
+          clientIpHash,
+          maxStored,
+          retentionDays,
+        });
+        return jsonResponse(out, out.status || (out.ok ? 200 : 400));
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          return jsonResponse(
+            { ok: false, error: "Service capacity temporarily exceeded" },
+            503,
+            { "Retry-After": "60" },
+          );
+        }
+        throw err;
+      }
     }
 
     if (url.pathname === "/diag/admin" && request.method === "GET") {

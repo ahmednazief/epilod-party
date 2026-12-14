@@ -91,10 +91,13 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
 
   useEffect(() => {
     if (!open) return;
-    void refreshOnlineStatuses(serverEndpoint);
-    const id = window.setInterval(() => {
+    if (document.visibilityState === "visible") {
       void refreshOnlineStatuses(serverEndpoint);
-    }, 12_000);
+    }
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      void refreshOnlineStatuses(serverEndpoint);
+    }, 30_000);
     return () => window.clearInterval(id);
   }, [open, refreshOnlineStatuses, serverEndpoint]);
 

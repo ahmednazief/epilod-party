@@ -1368,3 +1368,97 @@ describe("Batch 6 Watch Squads", () => {
     b.client.close();
   });
 });
+
+describe("Quota & Caching Hardening", () => {
+  it("caches /peek and /presence-peek for 15s and returns 503 Retry-After: 60 on DO quota errors", async () => {
+    const mod = await import("../src/index.js");
+    const worker = mod.default;
+    mod._resetPeekCachesForTests();
+
+    let roomPeekCalls = 0;
+    let presencePeekCalls = 0;
+    let throwQuota = false;
+    const quotaErr = () => new Error("Exceeded allowed volume of requests in Durable Objects free tier.");
+
+    const mockEnv = {
+      ROOMS: {
+        idFromName: (name) => name,
+        getByName: (name) => mockEnv.ROOMS.get(name),
+        get: () => ({
+          peek: async () => {
+            if (throwQuota) throw quotaErr();
+            roomPeekCalls += 1;
+            return {
+              onlineCount: 2,
+              usernamesPreview: ["A", "B"],
+              peersPreview: [],
+              activeMediaHint: "Movie.mkv",
+              locked: false,
+            };
+          },
+          fetch: async () => {
+            if (throwQuota) throw quotaErr();
+            return new Response("ok", { status: 200 });
+          },
+        }),
+      },
+      PRESENCE: {
+        idFromName: (name) => name,
+        getByName: (name) => mockEnv.PRESENCE.get(name),
+        get: () => ({
+          peekPresence: async () => {
+            if (throwQuota) throw quotaErr();
+            presencePeekCalls += 1;
+            return { online: true, inRoom: false };
+          },
+          fetch: async () => {
+            if (throwQuota) throw quotaErr();
+            return new Response("ok", { status: 200 });
+          },
+        }),
+      },
+    };
+
+    // 1. /peek caches for 15s
+    const p1 = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest1"), mockEnv);
+    expect(p1.status).toBe(200);
+    const p2 = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest1"), mockEnv);
+    expect(p2.status).toBe(200);
+    expect(roomPeekCalls).toBe(1);
+
+    // 2. /presence-peek caches for 15s
+    const peerPair = `w_${"ab".repeat(12)}:${"cd".repeat(16)}`;
+    const pp1 = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(pp1.status).toBe(200);
+    const pp2 = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(pp2.status).toBe(200);
+    expect(presencePeekCalls).toBe(1);
+
+    // 3. DO quota errors return 503 + Retry-After: 60 across /peek, /presence-peek, /presence, /ws
+    mod._resetPeekCachesForTests();
+    throwQuota = true;
+
+    const qPeek = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest2"), mockEnv);
+    expect(qPeek.status).toBe(503);
+    expect(qPeek.headers.get("Retry-After")).toBe("60");
+
+    const qPresPeek = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(qPresPeek.status).toBe(503);
+    expect(qPresPeek.headers.get("Retry-After")).toBe("60");
+
+    const wsHeaders = { Upgrade: "websocket", Origin: "https://tauri.localhost" };
+    const qPres = await worker.fetch(
+      new Request(`https://epilod.test/presence?v=1&id=w_${"ab".repeat(12)}`, { headers: wsHeaders }),
+      mockEnv,
+    );
+    expect(qPres.status).toBe(503);
+    expect(qPres.headers.get("Retry-After")).toBe("60");
+
+    const qWs = await worker.fetch(
+      new Request("https://epilod.test/ws?v=1&room=ep-cachetest2", { headers: wsHeaders }),
+      mockEnv,
+    );
+    expect(qWs.status).toBe(503);
+    expect(qWs.headers.get("Retry-After")).toBe("60");
+  });
+});
