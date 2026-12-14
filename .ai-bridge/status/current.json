@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "state": "completed",
   "active_task_id": null,
-  "last_task_id": "task-20261214-003",
+  "last_task_id": "task-20261214-004",
   "last_status": "completed",
-  "started_at": "2026-12-14T14:00:15+02:00",
-  "updated_at": "2026-12-14T14:01:00+02:00",
-  "notes": "Completed task-20261214-003 (sequential workflow hardening)."
+  "started_at": "2026-12-14T14:03:00+02:00",
+  "updated_at": "2026-12-14T14:04:00+02:00",
+  "notes": "Completed task-20261214-004 (read-only feasibility investigation on automatic bridge discovery)."
 }
