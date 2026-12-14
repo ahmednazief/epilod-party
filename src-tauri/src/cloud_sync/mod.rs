@@ -219,7 +219,7 @@ where
 }
 const STALL_RECOVERY_THRESHOLD: Duration = Duration::from_secs(4);
 const FAST_CLOCK_CALIBRATION_INTERVAL: Duration = Duration::from_secs(15);
-const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(20);
+const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(180);
 const HEALTH_EMIT_INTERVAL: Duration = Duration::from_secs(5);
 const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const SEEK_COOLDOWN: Duration = Duration::from_secs(4);

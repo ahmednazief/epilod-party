@@ -1130,6 +1130,8 @@ export function HomeScreen() {
   }, []);
   const [missingFilePaths, setMissingFilePaths] = useState<Record<string, boolean>>({});
   const lastProbeAtRef = useRef(0);
+  const probeBackoffMsRef = useRef(60_000);
+  const nextAllowedProbeAtRef = useRef(0);
   const liveWatchCountRef = useRef(0);
   const probingPinnedRef = useRef(false);
   const probeTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
@@ -1276,7 +1278,9 @@ export function HomeScreen() {
   ) => {
     if (!isDesktop() || targetRooms.length === 0 || probingPinnedRef.current) return;
     const now = Date.now();
-    if (!force && now - lastProbeAtRef.current < 2_500) return;
+    if (!force && (now < nextAllowedProbeAtRef.current || now - lastProbeAtRef.current < 30_000)) {
+      return;
+    }
     lastProbeAtRef.current = now;
     probingPinnedRef.current = true;
     try {
@@ -1288,6 +1292,14 @@ export function HomeScreen() {
           literalRoom: r.literalRoom,
         })),
       );
+      const anyOk = results.some((item) => item.ok);
+      if (anyOk) {
+        probeBackoffMsRef.current = 60_000;
+        nextAllowedProbeAtRef.current = now + 60_000;
+      } else {
+        probeBackoffMsRef.current = Math.min(300_000, probeBackoffMsRef.current * 2);
+        nextAllowedProbeAtRef.current = now + probeBackoffMsRef.current;
+      }
       setOccupancyById((prev) => {
         const next = { ...prev };
         for (const item of results) {
@@ -1296,7 +1308,9 @@ export function HomeScreen() {
         return next;
       });
     } catch {
-      // Probe failures are non-fatal (rate limit or offline)
+      // Exponential backoff on probe failures (rate limit, quota, or offline)
+      probeBackoffMsRef.current = Math.min(300_000, probeBackoffMsRef.current * 2);
+      nextAllowedProbeAtRef.current = now + probeBackoffMsRef.current;
     } finally {
       probingPinnedRef.current = false;
     }
@@ -1315,16 +1329,22 @@ export function HomeScreen() {
   useEffect(() => {
     if (!isDesktop() || !probeTargetKey) return;
     const pollId = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       if (probeTargetRoomsRef.current.length === 0) return;
-      if (liveWatchCountRef.current > 0 && Date.now() - lastProbeAtRef.current < 25_000) {
-        return;
-      }
+      // Skip redundant HTTP /peek polling completely while live /watch sockets are open.
+      if (liveWatchCountRef.current > 0) return;
+      if (Date.now() < nextAllowedProbeAtRef.current) return;
       void refreshAllOccupancy(false);
-    }, 4_000);
+    }, 15_000);
     const onWake = () => {
-      if (document.visibilityState === "visible" && probeTargetRoomsRef.current.length > 0) {
-        void refreshAllOccupancy(true);
+      if (
+        document.visibilityState === "visible" &&
+        document.hasFocus() &&
+        probeTargetRoomsRef.current.length > 0 &&
+        liveWatchCountRef.current === 0 &&
+        Date.now() - lastProbeAtRef.current >= 30_000
+      ) {
+        void refreshAllOccupancy(false);
       }
     };
     window.addEventListener("focus", onWake);
@@ -1411,12 +1431,38 @@ export function HomeScreen() {
       }
     };
 
+    let blurCloseTimer: number | null = null;
+    const clearBlurCloseTimer = () => {
+      if (blurCloseTimer !== null) {
+        window.clearTimeout(blurCloseTimer);
+        blurCloseTimer = null;
+      }
+    };
+
     const onVisibility = () => {
+      clearBlurCloseTimer();
       if (document.visibilityState === "visible") {
         void connectAll();
       } else {
         socketManager.closeAllSockets();
       }
+    };
+
+    const onFocus = () => {
+      clearBlurCloseTimer();
+      if (document.visibilityState === "visible") {
+        void connectAll();
+      }
+    };
+
+    const onBlur = () => {
+      clearBlurCloseTimer();
+      blurCloseTimer = window.setTimeout(() => {
+        blurCloseTimer = null;
+        if (!document.hasFocus()) {
+          socketManager.closeAllSockets();
+        }
+      }, 30_000);
     };
 
     const onOnline = () => {
@@ -1429,11 +1475,16 @@ export function HomeScreen() {
       void connectAll();
     }
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     window.addEventListener("online", onOnline);
 
     return () => {
       disposed = true;
+      clearBlurCloseTimer();
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("online", onOnline);
       socketManager.dispose();
     };

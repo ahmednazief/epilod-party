@@ -9,6 +9,9 @@ import {
 } from "./diag.js";
 
 const MAX_PEEK_ROOMS = 8;
+const PEEK_CACHE_TTL_MS = 15_000;
+const PEEK_CACHE_MAX_ENTRIES = 500;
+const peekCache = new Map();
 const MAX_PRESENCE_PEEK = 16;
 const MAX_OAUTH_BODY_BYTES = 1024 * 1024;
 const MAX_OAUTH_DEVICES = 8;
@@ -318,14 +321,30 @@ export default {
         return jsonResponse({ ok: true, rooms: {} });
       }
 
+      const nowMs = Date.now();
+      let quotaExceeded = false;
       const entries = await Promise.all(
         rooms.map(async (room) => {
+          const proof = roomProofMap.get(room) || null;
+          const cacheKey = `${room}:${proof || ""}`;
+          const cached = peekCache.get(cacheKey);
+          if (cached && nowMs - cached.cachedAt < PEEK_CACHE_TTL_MS) {
+            return [room, cached.info];
+          }
           try {
             const stub = getRoomStub(env, room, request);
-            const proof = roomProofMap.get(room) || null;
             const info = await stub.peek(proof);
+            if (peekCache.size >= PEEK_CACHE_MAX_ENTRIES) {
+              const oldestKey = peekCache.keys().next().value;
+              if (oldestKey !== undefined) peekCache.delete(oldestKey);
+            }
+            peekCache.set(cacheKey, { info, cachedAt: nowMs });
             return [room, info];
-          } catch {
+          } catch (err) {
+            const msg = String(err?.message || err || "").toLowerCase();
+            if (msg.includes("exceeded") || msg.includes("quota") || msg.includes("free tier")) {
+              quotaExceeded = true;
+            }
             return [
               room,
               {
@@ -339,6 +358,14 @@ export default {
           }
         })
       );
+
+      if (quotaExceeded) {
+        return jsonResponse(
+          { ok: false, error: "Service capacity temporarily exceeded" },
+          503,
+          { "Retry-After": "60" },
+        );
+      }
 
       return jsonResponse({ ok: true, rooms: Object.fromEntries(entries) });
     }

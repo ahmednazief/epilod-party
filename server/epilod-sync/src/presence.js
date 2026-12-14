@@ -979,6 +979,8 @@ export class PresenceDO extends DurableObject {
     }
     if (candidates.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...candidates));
+    } else {
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
