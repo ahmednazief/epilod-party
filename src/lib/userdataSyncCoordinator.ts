@@ -116,6 +116,8 @@ export interface WindowCloseFlushControllerOptions {
   closeWindow: () => Promise<void>;
   flushTimeoutMs?: number;
   onIncompleteFlush?: () => void;
+  setTimeoutFn?: typeof setTimeout;
+  clearTimeoutFn?: typeof clearTimeout;
 }
 
 export interface WindowCloseFlushController {
@@ -134,6 +136,8 @@ export function createWindowCloseFlushController(
   let authorizedFinalClose = false;
   let activeCloseFlush: Promise<void> | null = null;
   const flushTimeoutMs = options.flushTimeoutMs ?? 1500;
+  const setTimeoutFn = options.setTimeoutFn ?? setTimeout;
+  const clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout;
 
   const handleCloseRequested = async (event: {
     preventDefault: () => void;
@@ -154,7 +158,7 @@ export function createWindowCloseFlushController(
           const ok = await Promise.race([
             options.flushSync().catch(() => false),
             new Promise<boolean>((resolve) => {
-              timerId = setTimeout(() => resolve(false), flushTimeoutMs);
+              timerId = setTimeoutFn(() => resolve(false), flushTimeoutMs);
             }),
           ]);
           if (!ok || options.hasPendingSync()) {
@@ -164,7 +168,7 @@ export function createWindowCloseFlushController(
           options.onIncompleteFlush?.();
         } finally {
           if (timerId !== null) {
-            clearTimeout(timerId);
+            clearTimeoutFn(timerId);
           }
           authorizedFinalClose = true;
           activeCloseFlush = null;

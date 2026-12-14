@@ -306,3 +306,65 @@ test("9: failed flush still authorizes bounded close, reports incomplete flush, 
   });
   assert.equal(prevented2, false);
 });
+
+test("11: close-flush timeout fires deterministically, calls onIncompleteFlush, authorizes final close, and preserves pending state", async () => {
+  const coordTimers = createFakeTimers();
+  const closeTimers = createFakeTimers();
+  const stalledWrite = createDeferred();
+  let closeCalls = 0;
+  let incompleteCalls = 0;
+
+  const coord = createUserdataSyncCoordinator({
+    setTimeoutFn: coordTimers.setTimeoutFn,
+    clearTimeoutFn: coordTimers.clearTimeoutFn,
+    writeDomains: () => stalledWrite.promise,
+  });
+
+  const controller = createWindowCloseFlushController({
+    hasPendingSync: coord.hasPendingState,
+    flushSync: coord.flush,
+    closeWindow: async () => {
+      closeCalls += 1;
+    },
+    onIncompleteFlush: () => {
+      incompleteCalls += 1;
+    },
+    flushTimeoutMs: 1500,
+    setTimeoutFn: closeTimers.setTimeoutFn,
+    clearTimeoutFn: closeTimers.clearTimeoutFn,
+  });
+
+  coord.schedule();
+
+  let prevented = false;
+  const closePromise = controller.handleCloseRequested({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+
+  // Yield microtasks so Promise.race registers the 1500ms timeout
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(prevented, true);
+  assert.equal(closeCalls, 0);
+  assert.equal(incompleteCalls, 0);
+  assert.equal(controller.isFinalCloseAuthorized(), false);
+  assert.equal(closeTimers.activeCount(), 1);
+
+  // Fire the 1500ms close-flush timeout deterministically
+  assert.equal(closeTimers.fireNext(), true);
+  await closePromise;
+
+  assert.equal(incompleteCalls, 1);
+  assert.equal(closeCalls, 1);
+  assert.equal(controller.isFinalCloseAuthorized(), true);
+  assert.equal(coord.hasPendingState(), true);
+
+  // If the still-pending flush later resolves, closeWindow is not called again
+  stalledWrite.resolve(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(closeCalls, 1);
+});
