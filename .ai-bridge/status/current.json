@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
-  "state": "pending",
+  "state": "completed",
   "active_task_id": null,
-  "last_task_id": "task-20261214-010",
+  "last_task_id": "task-20261214-011",
   "last_status": "completed",
-  "started_at": "2026-12-14T15:35:00+02:00",
-  "updated_at": "2026-12-14T15:35:00+02:00",
-  "notes": "Queued task-20261214-011 (exact backend voice payload assertions, flush rejection, late timeout completion, and restore orchestration coverage)."
+  "started_at": "2026-12-14T14:37:00+02:00",
+  "updated_at": "2026-12-14T14:38:00+02:00",
+  "notes": "Completed task-20261214-011: exact backend voice payload assertions, flush rejection, late timeout completion, and restore wiring review; 13/13 tests, tsc, and build pass."
 }

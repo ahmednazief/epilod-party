@@ -362,9 +362,42 @@ test("11: close-flush timeout fires deterministically, calls onIncompleteFlush, 
   assert.equal(controller.isFinalCloseAuthorized(), true);
   assert.equal(coord.hasPendingState(), true);
 
-  // If the still-pending flush later resolves, closeWindow is not called again
+  // If the still-pending flush later resolves, pending state clears and no duplicate close/incomplete occurs
   stalledWrite.resolve(true);
   await Promise.resolve();
   await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(coord.hasPendingState(), false);
   assert.equal(closeCalls, 1);
+  assert.equal(incompleteCalls, 1);
+});
+
+test("12: close-flush controller handles flushSync rejection without unhandled rejection", async () => {
+  let closeCalls = 0;
+  let incompleteCalls = 0;
+
+  const controller = createWindowCloseFlushController({
+    hasPendingSync: () => true,
+    flushSync: async () => {
+      throw new Error("flush boom");
+    },
+    closeWindow: async () => {
+      closeCalls += 1;
+    },
+    onIncompleteFlush: () => {
+      incompleteCalls += 1;
+    },
+  });
+
+  let prevented = false;
+  await controller.handleCloseRequested({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(incompleteCalls, 1);
+  assert.equal(closeCalls, 1);
+  assert.equal(controller.isFinalCloseAuthorized(), true);
 });

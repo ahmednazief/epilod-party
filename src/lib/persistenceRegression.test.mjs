@@ -246,14 +246,17 @@ test("runtime: useVoiceStore.hydrateFromStorage preserves transient session fiel
   const sharedUrl = `data:text/javascript;base64,${Buffer.from(shared.outputFiles[0].text, "utf8").toString("base64")}`;
   const { useVoiceStore: sharedVoiceStore, useAppStore } = await import(sharedUrl);
 
+  const watcherId = "w_0123456789abcdef01234567";
   storage.setItem("ep.voice.masterVolume", "1.25");
+  storage.setItem("ep.voice.inputDevice", "mic-joined");
+  storage.setItem("ep.voice.noiseMode", "strong");
   storage.setItem(
     "ep.voice.peerVolumes",
-    JSON.stringify({ "peer-a": { volume: 0.6, muted: false } }),
+    JSON.stringify({ [watcherId]: { volume: 0.6, muted: true } }),
   );
 
   useAppStore.setState({
-    peerWatcherIds: { "peer-a": "watcher-a" },
+    peerWatcherIds: { ActiveUser: watcherId },
   });
 
   sharedVoiceStore.setState({
@@ -261,7 +264,7 @@ test("runtime: useVoiceStore.hydrateFromStorage preserves transient session fiel
     muted: true,
     deafened: true,
     streamStatus: "connected",
-    roster: [{ peerId: "peer-a", displayName: "Peer A", muted: false, deafened: false, speaking: false }],
+    roster: [{ peerId: "peer-a", displayName: "ActiveUser", muted: false, deafened: false, speaking: false }],
   });
 
   sharedVoiceStore.getState().hydrateFromStorage();
@@ -273,12 +276,23 @@ test("runtime: useVoiceStore.hydrateFromStorage preserves transient session fiel
   assert.equal(state.deafened, true);
   assert.equal(state.streamStatus, "connected");
   assert.equal(state.roster.length, 1);
-  assert.equal(state.roster[0].peerId, "peer-a");
+  assert.equal(state.roster[0].displayName, "ActiveUser");
 
-  // Backend config and peer volume sync invoked
-  const cmds = recordedInvokes.map((entry) => entry.cmd);
-  assert.ok(cmds.includes("voice_set_peer_volume"), "expected voice_set_peer_volume invoke");
-  assert.ok(cmds.includes("voice_set_config"), "expected voice_set_config invoke");
+  // Exact backend peer volume payload with watcherId -> active username resolution
+  const peerVolCall = recordedInvokes.find((entry) => entry.cmd === "voice_set_peer_volume");
+  assert.ok(peerVolCall, "expected voice_set_peer_volume invoke");
+  assert.deepEqual(peerVolCall.args, {
+    username: "ActiveUser",
+    volume: 0.6,
+    muted: true,
+  });
+
+  // Exact backend voice_set_config payload reflects newly hydrated values
+  const configCall = recordedInvokes.find((entry) => entry.cmd === "voice_set_config");
+  assert.ok(configCall, "expected voice_set_config invoke");
+  assert.equal(configCall.args.config.masterVolume, 1.25);
+  assert.equal(configCall.args.config.inputDevice, "mic-joined");
+  assert.equal(configCall.args.config.noiseMode, "strong");
 });
 
 // --- Runtime tests: useNotificationPrefsStore.hydrateFromStorage() ---
