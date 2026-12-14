@@ -325,10 +325,12 @@ pub fn classify_component(relative_path: &str) -> ComponentId {
     } else if lower.contains("ffmpeg")
         || lower.starts_with("resources/fonts/")
         || lower.starts_with("resources/licenses/")
+        || lower.starts_with("resources/weights/")
     {
+        // Keep ONNX weights in the `fonts` component so generated .epkg manifests remain
+        // backward-compatible with v0.4.3 updaters (which reject unknown component IDs)
+        // while still being excluded from `CoreUpdate --components core`.
         ComponentId::Fonts
-    } else if lower.starts_with("resources/weights/") {
-        ComponentId::Weights
     } else if lower.contains("syncplay") || lower.contains("tls") {
         ComponentId::Syncplay
     } else {

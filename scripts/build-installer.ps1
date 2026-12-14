@@ -148,11 +148,11 @@ try {
     if (-not $SkipPatch) {
         $EffectivePatchMin = if ([string]::IsNullOrWhiteSpace($PatchMinVersion)) { $AppVersion } else { $PatchMinVersion.Trim().TrimStart('v', 'V') }
         $patchTokens = @($CorePatchComponents.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-        $patchHasWeights = $patchTokens -contains "weights"
+        $patchHasWeights = ($patchTokens -contains "weights") -or ($patchTokens -contains "fonts")
         $minVerParsed = $null
         if ([Version]::TryParse(($EffectivePatchMin -replace '-.*$', ''), [ref]$minVerParsed)) {
             if (-not $patchHasWeights -and $minVerParsed -lt [Version]"0.4.4") {
-                throw "Unsafe CoreUpdate configuration: -CorePatchComponents '$CorePatchComponents' omits 'weights' while -PatchMinVersion is '$EffectivePatchMin' (< 0.4.4). Existing <=0.4.3 installs lack resources/weights/*.epcw. Pass -CorePatchComponents 'core,weights' for the transition release or set -PatchMinVersion >= 0.4.4."
+                throw "Unsafe CoreUpdate configuration: -CorePatchComponents '$CorePatchComponents' omits 'fonts' (which includes resources/weights/*.epcw) while -PatchMinVersion is '$EffectivePatchMin' (< 0.4.4). Existing <=0.4.3 installs lack resources/weights/*.epcw. Pass -CorePatchComponents 'core,fonts' for the transition release or set -PatchMinVersion >= 0.4.4."
             }
         }
 
