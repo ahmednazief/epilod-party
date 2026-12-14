@@ -20,7 +20,7 @@ ChatGPT submits task (.ai-bridge/inbox/<task-id>.md)
   → ChatGPT reads status/current.json and outbox/<task-id>.md via GitHub
 ```
 
-> **Important:** Antigravity does **not** continuously poll GitHub in the background. Bridge processing is agent-triggered when the user opens Antigravity or instructs it to check `.ai-bridge/inbox/`.
+> **Important:** Antigravity does **not** continuously poll GitHub in the background. A project-local `SessionStart` hook runs at the start of a new Antigravity conversation session, fetches and inspects the remote `ai-bridge/setup` branch, and injects a discovery message into the Agent context (for example: `[AI Bridge] Remote status='completed'. No pending inbox tasks on origin/ai-bridge/setup.`). It does not run merely because the workspace is opened, and it does not execute tasks by itself—after discovery, the Agent still follows `AGENTS.md` and `.ai-bridge/protocol.md` to validate and process one pending task.
 
 ## Troubleshooting
 
