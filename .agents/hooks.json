@@ -1,0 +1,12 @@
+{
+  "ai-bridge-discovery": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File ../.ai-bridge/scripts/session-start-check.ps1",
+        "timeout": 15
+      }
+    ]
+  }
+}
