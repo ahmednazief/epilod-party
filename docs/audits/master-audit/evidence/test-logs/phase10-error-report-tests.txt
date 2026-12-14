@@ -1,0 +1,13 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.29s
+     Running unittests src\lib.rs (target\debug\deps\epilod_party_lib-61f7360dade6852b.exe)
+
+running 6 tests
+test error_report::tests::strengthened_redaction_covers_prefixed_json_url_and_multiline_secrets ... ok
+test error_report::tests::secret_and_stack_trace_redaction ... ok
+test error_report::tests::healthy_session_breadcrumbs_generate_zero_uploads_and_errors_deduplicate ... ok
+test error_report::tests::offline_retry_and_backend_failure_isolation ... ok
+test error_report::tests::dedup_distinguishes_peers_and_sessions_and_handles_corrupt_startup_files ... ok
+test error_report::tests::crash_record_write_and_startup_recovery ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 231 filtered out; finished in 0.01s
+

@@ -3223,7 +3223,7 @@ export function HomeScreen() {
               <ProfileAvatar avatarId={avatarId} size={24} />
               <span className="inline-flex items-center gap-[3px] min-w-0">
                 <span
-                  className={`text-xs font-medium max-w-[140px] truncate ${
+                  className={`text-xs font-medium max-w-[96px] sm:max-w-[140px] truncate ${
                     sanitizeUsername(username) ? "text-primary" : "text-warn"
                   }`}
                 >
@@ -3255,7 +3255,7 @@ export function HomeScreen() {
                 className="ep-glass-pill ep-press h-[26px] inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
                 <PlayerSettingsIcon size={14} />
-                <span>Preferences</span>
+                <span className="hidden min-[900px]:inline">Preferences</span>
               </button>
             </>
           }
@@ -3324,7 +3324,8 @@ export function HomeScreen() {
                     autoFocus
                     value={username}
                     spellCheck={false}
-                    maxLength={48}
+                    maxLength={24}
+                    dir="auto"
                     placeholder="Enter your name..."
                     aria-label="Your display name"
                     onChange={(e) => {

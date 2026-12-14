@@ -262,11 +262,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     if (!openMemberUser) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      const anchor = memberAnchorRefs.current[openMemberUser];
+      const clickedAnyAnchor = Object.values(memberAnchorRefs.current).some(
+        (el) => Boolean(el && el.contains(target)),
+      );
       if (
         memberMenuBoxRef.current &&
         !memberMenuBoxRef.current.contains(target) &&
-        (!anchor || !anchor.contains(target))
+        !clickedAnyAnchor
       ) {
         setOpenMemberUser(null);
       }

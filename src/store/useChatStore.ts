@@ -439,7 +439,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ? m.isSelf
         : !m.isSelf && m.sender.trim().toLowerCase() === actorLower;
       if (!matchesOwner) return m;
-      if (options?.isSelf && editedAt - m.timestampMs > CHAT_EDIT_WINDOW_MS) return m;
+      if (editedAt - m.timestampMs > CHAT_EDIT_WINDOW_MS) return m;
       if (m.text === newText) return m;
       updated = true;
       return {

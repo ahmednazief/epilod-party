@@ -1,0 +1,4 @@
+=== ROOT NPM AUDIT PROD (exit 0) ===
+found 0 vulnerabilities
+=== ROOT NPM AUDIT ALL (exit 0) ===
+found 0 vulnerabilities

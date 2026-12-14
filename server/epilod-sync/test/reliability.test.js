@@ -895,32 +895,46 @@ describe("Batch 4 Ephemeral DM Media", () => {
 });
 
 describe("Batch 6 Watch Squads", () => {
+  async function signSquadPayload(ed, action, squadId, watcherId) {
+    const ts = Date.now();
+    const msg = new TextEncoder().encode(`epilod-squad-v1:${action}:${squadId}:${watcherId}:${ts}`);
+    const sig = bytesToHex(await crypto.subtle.sign("Ed25519", ed.privateKey, msg));
+    return { pubkey: ed.pubkeyHex, sig, ts };
+  }
+
   it("enforces SquadDO 6-member & 40-msg ring-buffer caps", async () => {
     const aliceId = `w_${"e6".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
 
     // SquadDO: create, join 6 members, 7th fails, 42 messages keep newest 40
     const squadId = `sq_test_${Date.now().toString(36)}`;
+    const aliceAuth = await signSquadPayload(aliceEd, "create", squadId, aliceId);
     const cResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice" }),
+      body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice", ...aliceAuth }),
     });
     expect(cResp.status).toBe(200);
     const cData = await cResp.json();
 
     for (let i = 1; i <= 5; i++) {
       const uid = `w_${String(i).padStart(24, "0")}`;
+      const uEd = await generateEd25519Identity();
+      const uAuth = await signSquadPayload(uEd, "join", squadId, uid);
       const j = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: uid, username: `User${i}` }),
+        body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: uid, username: `User${i}`, ...uAuth }),
       });
       expect(j.status).toBe(200);
     }
+    const extraId = `w_${"9".repeat(24)}`;
+    const extraEd = await generateEd25519Identity();
+    const extraAuth = await signSquadPayload(extraEd, "join", squadId, extraId);
     const extraJoin = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: `w_${"9".repeat(24)}`, username: "Extra" }),
+      body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: extraId, username: "Extra", ...extraAuth }),
     });
     expect(extraJoin.status).toBe(409);
 
@@ -1209,5 +1223,148 @@ describe("Batch 6 Watch Squads", () => {
 
     a.close();
     b2.client.close();
+  });
+
+  it("DEF-020: deliverDirectMessage and deliverDirectMedia preserve earliest pending DO alarm", async () => {
+    const targetId = `w_${"20".repeat(12)}`;
+    const senderId = `w_${"21".repeat(12)}`;
+    const stub = env.PRESENCE.get(env.PRESENCE.idFromName(targetId));
+    const nowMs = Date.now();
+
+    await runInDurableObject(stub, async (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Sender', '', ?, 'friend', ?, ?)",
+        senderId,
+        "aa".repeat(32),
+        nowMs,
+        nowMs,
+      );
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, created_at, updated_at, retry_count, next_retry_at) VALUES (?, 'Pending', '', 'accepting', ?, ?, 0, ?)",
+        `w_${"22".repeat(12)}`,
+        nowMs,
+        nowMs,
+        nowMs + 15_000,
+      );
+      await inst.scheduleNextAlarm(nowMs);
+    });
+
+    // Deliver offline voice media (30m TTL) and offline DM (14d TTL) -> earliest 15s alarm must be preserved
+    await stub.deliverDirectMedia({
+      fromId: senderId,
+      mediaId: "vm-20",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "AAAA",
+      sentAt: nowMs,
+    });
+    await stub.deliverDirectMessage({
+      fromId: senderId,
+      msgId: "dm-20",
+      text: "hello offline",
+      sentAt: nowMs,
+    });
+
+    const alarmMs = await runInDurableObject(stub, async (inst) => inst.ctx.storage.getAlarm());
+    expect(alarmMs).toBeGreaterThan(nowMs);
+    expect(alarmMs).toBeLessThanOrEqual(nowMs + 20_000);
+  });
+
+  it("DEF-011: PresenceDO enforces 7-day friend request decline cooldown", async () => {
+    const targetId = `w_${"30".repeat(12)}`;
+    const senderId = `w_${"31".repeat(12)}`;
+    const edTarget = await generateEd25519Identity();
+    const { client: targetClient } = await authPresenceClient(targetId, edTarget, "dev_dec", "Target");
+
+    const targetStub = env.PRESENCE.get(env.PRESENCE.idFromName(targetId));
+    const nowMs = Date.now();
+    await runInDurableObject(targetStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, created_at, updated_at, retry_count, next_retry_at) VALUES (?, 'Spammer', '', 'pending', ?, ?, 0, 0)",
+        senderId,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    targetClient.send({ type: "respondFriendRequest", reqId: "dec-1", fromWatcherId: senderId, action: "decline" });
+    const decRes = await targetClient.nextMsg("respondFriendResult");
+    expect(decRes.ok).toBe(true);
+    expect(decRes.action).toBe("decline");
+
+    const cooldownRes = await targetStub.deliverFriendRequest({
+      fromId: senderId,
+      fromUsername: "Spammer",
+      fromAvatarId: "",
+      fromPubkey: "bb".repeat(32),
+      friendTag: "ff".repeat(16),
+    });
+    expect(cooldownRes.ok).toBe(false);
+    expect(cooldownRes.reason).toBe("unavailable");
+
+    targetClient.close();
+  });
+
+  it("W4-01: PresenceDO persists signed dmEcdhKey and delivers it in ready.friends while peer is offline", async () => {
+    const aliceId = `w_${"41".repeat(12)}`;
+    const bobId = `w_${"42".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const { client: a } = await authPresenceClient(aliceId, edA, "dev_ecdh_a", "Alice");
+    const ecdh = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const jwk = await crypto.subtle.exportKey("jwk", ecdh.publicKey);
+    const sigBytes = await crypto.subtle.sign(
+      "Ed25519",
+      edA.privateKey,
+      new TextEncoder().encode(`epilod-dm-ecdh-v2:${aliceId}:${jwk.x}:${jwk.y}`),
+    );
+    const sigHex = bytesToHex(sigBytes);
+
+    // Publish signed ECDH key, then Alice goes offline
+    a.send({ type: "publishDmEcdhKey", jwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y }, sig: sigHex });
+    const pubAck = await a.nextMsg("publishDmEcdhKeyResult");
+    expect(pubAck.ok).toBe(true);
+    a.close();
+
+    // Wire mutual friendship, then Bob connects while Alice is offline
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    const b = await authPresenceClient(bobId, edB, "dev_ecdh_b", "Bob");
+    const aliceInReady = b.ready.friends.find((f) => f.watcherId === aliceId);
+    expect(aliceInReady?.dmEcdhKey?.jwk?.x).toBe(jwk.x);
+    expect(aliceInReady?.dmEcdhKey?.sig).toBe(sigHex);
+
+    // Also verify long E2EE v2 ciphertext (>1000 chars) is preserved without truncation
+    const longCipher = `__EP_E2EE_V2__:${"A".repeat(2000)}`;
+    await bobStub.deliverDirectMessage({
+      fromId: aliceId,
+      msgId: "dm-long-e2ee",
+      text: longCipher,
+      sentAt: Date.now(),
+    });
+    const received = await b.client.nextMsg("directMessage");
+    expect(received.text.length).toBe(longCipher.length);
+    b.client.close();
   });
 });

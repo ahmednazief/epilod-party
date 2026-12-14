@@ -153,6 +153,7 @@ fn validate_no_reparse_points(target_dir: &Path) -> Result<(), String> {
         "resources",
         "resources/mpv",
         "resources/fonts",
+        "resources/weights",
     ] {
         let sub = target_dir.join(rel);
         if is_reparse_point_or_symlink(&sub)? {
@@ -389,7 +390,7 @@ where
                     StepState::Active,
                     StepState::Pending,
                 ),
-                ComponentId::Fonts => (
+                ComponentId::Fonts | ComponentId::Weights => (
                     InstallPhase::UnpackingFonts,
                     Some(TileId::AutoSync),
                     vec![TileId::Mpv],

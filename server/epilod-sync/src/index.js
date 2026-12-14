@@ -10,9 +10,14 @@ import {
 
 const MAX_PEEK_ROOMS = 8;
 const MAX_PRESENCE_PEEK = 16;
+const MAX_OAUTH_BODY_BYTES = 1024 * 1024;
+const MAX_OAUTH_DEVICES = 8;
+const OAUTH_SIG_MAX_SKEW_MS = 5 * 60_000;
 const TEXT_ENCODER = new TextEncoder();
 const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
 const HEX32_RE = /^[0-9a-f]{32}$/i;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+const HEX128_RE = /^[0-9a-f]{128}$/i;
 
 const CONTINENT_TO_HINT = {
   EU: "weur",
@@ -86,18 +91,83 @@ function sanitizeRoomId(raw) {
   return clean;
 }
 
-function jsonResponse(body, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
-      "Access-Control-Allow-Origin": "*",
-      ...extraHeaders,
-    },
-  });
+function resolveAllowedCorsOrigin(request) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return null;
+  return isAllowedWsOrigin(request) ? origin.trim() : null;
+}
+
+async function verifyOAuthEd25519({ pubkeyHex, sigHex, mode, provider, watcherId, ts, nowMs }) {
+  if (
+    !HEX64_RE.test(pubkeyHex) ||
+    !HEX128_RE.test(sigHex) ||
+    !WATCHER_ID_RE.test(watcherId) ||
+    !Number.isFinite(ts) ||
+    Math.abs(nowMs - ts) > OAUTH_SIG_MAX_SKEW_MS
+  ) {
+    return false;
+  }
+  try {
+    const bytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) {
+      bytes[i] = parseInt(pubkeyHex.slice(i * 2, i * 2 + 2), 16);
+    }
+    const sigBytes = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      sigBytes[i] = parseInt(sigHex.slice(i * 2, i * 2 + 2), 16);
+    }
+    const key = await crypto.subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]);
+    const msg = TEXT_ENCODER.encode(`epilod-oauth-v1:${mode}:${provider}:${watcherId}:${ts}`);
+    return await crypto.subtle.verify("Ed25519", key, sigBytes, msg);
+  } catch {
+    return false;
+  }
+}
+
+function addOAuthDeviceToken(existing, deviceId, tokenHash, nowMs) {
+  const prevMap =
+    existing && existing.syncTokenHashes && typeof existing.syncTokenHashes === "object"
+      ? { ...existing.syncTokenHashes }
+      : {};
+  if (existing?.syncTokenHash && !prevMap.legacy) {
+    prevMap.legacy = { hash: existing.syncTokenHash, updatedAt: existing.updatedAt || nowMs };
+  }
+  prevMap[deviceId] = { hash: tokenHash, updatedAt: nowMs };
+  const entries = Object.entries(prevMap)
+    .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+    .slice(0, MAX_OAUTH_DEVICES);
+  return Object.fromEntries(entries);
+}
+
+function verifyOAuthDeviceToken(existing, providedHash) {
+  if (!existing || !providedHash) return false;
+  if (existing.syncTokenHash && constantTimeEqualHex(providedHash, existing.syncTokenHash)) {
+    return true;
+  }
+  const map = existing.syncTokenHashes;
+  if (map && typeof map === "object") {
+    for (const entry of Object.values(map)) {
+      if (entry?.hash && constantTimeEqualHex(providedHash, String(entry.hash))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function jsonResponse(body, status = 200, extraHeaders = {}, corsOrigin = null) {
+  const headers = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    ...extraHeaders,
+  };
+  if (corsOrigin) {
+    headers["Access-Control-Allow-Origin"] = corsOrigin;
+    headers["Vary"] = "Origin";
+  }
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
 // Per-IP edge rate limit (Workers Rate Limiting binding) with bounded in-isolate fallback
@@ -183,15 +253,21 @@ async function isRateLimited(request, env, kind) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === "OPTIONS" && url.pathname.startsWith("/oauth/")) {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type",
-        },
-      });
+    const corsOrigin = resolveAllowedCorsOrigin(request);
+    if (request.method === "OPTIONS" && (url.pathname.startsWith("/oauth/") || url.pathname === "/squad")) {
+      if (request.headers.get("Origin") && !corsOrigin) {
+        return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
+      }
+      const headers = {
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, X-Epilod-OAuth-Token, X-Squad-Token, Authorization",
+        "Access-Control-Max-Age": "86400",
+      };
+      if (corsOrigin) {
+        headers["Access-Control-Allow-Origin"] = corsOrigin;
+        headers["Vary"] = "Origin";
+      }
+      return new Response(null, { status: 204, headers });
     }
     const isAllowedWrite =
       (request.method === "POST" &&
@@ -365,18 +441,22 @@ export default {
         discordEnabled: Boolean(discordClientId),
         googleClientId,
         discordClientId,
-      });
+      }, 200, {}, corsOrigin);
     }
 
     if (url.pathname === "/oauth/exchange" && request.method === "POST") {
       if (await isRateLimited(request, env, "peek")) {
-        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
+      }
+      const rawText = await request.text();
+      if (TEXT_ENCODER.encode(rawText).length > MAX_OAUTH_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413, {}, corsOrigin);
       }
       let body;
       try {
-        body = await request.json();
+        body = JSON.parse(rawText);
       } catch {
-        return jsonResponse({ ok: false, error: "Invalid JSON payload" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid JSON payload" }, 400, {}, corsOrigin);
       }
       const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
       const mode =
@@ -389,10 +469,10 @@ export default {
       const watcherId = typeof body?.watcherId === "string" ? body.watcherId.trim().toLowerCase() : "";
 
       if (!provider || !code || !codeVerifier) {
-        return jsonResponse({ ok: false, error: "Missing OAuth parameters" }, 400);
+        return jsonResponse({ ok: false, error: "Missing OAuth parameters" }, 400, {}, corsOrigin);
       }
       if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/auth\/callback$/i.test(redirectUri)) {
-        return jsonResponse({ ok: false, error: "Invalid redirect URI" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid redirect URI" }, 400, {}, corsOrigin);
       }
 
       const clientId =
@@ -412,6 +492,8 @@ export default {
             error: `${provider === "google" ? "Google" : "Discord"} sign-in is not configured on this server yet.`,
           },
           501,
+          {},
+          corsOrigin,
         );
       }
 
@@ -435,7 +517,7 @@ export default {
           const tokenJson = await tokenRes.json().catch(() => null);
           const accessToken = tokenJson?.access_token;
           if (!tokenRes.ok || !accessToken) {
-            return jsonResponse({ ok: false, error: "Google token exchange failed" }, 401);
+            return jsonResponse({ ok: false, error: "Google token exchange failed" }, 401, {}, corsOrigin);
           }
           const userRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -463,7 +545,7 @@ export default {
           const tokenJson = await tokenRes.json().catch(() => null);
           const accessToken = tokenJson?.access_token;
           if (!tokenRes.ok || !accessToken) {
-            return jsonResponse({ ok: false, error: "Discord token exchange failed" }, 401);
+            return jsonResponse({ ok: false, error: "Discord token exchange failed" }, 401, {}, corsOrigin);
           }
           const userRes = await fetch("https://discord.com/api/users/@me", {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -475,11 +557,11 @@ export default {
           displayHint = globalName || uname || "Discord account";
         }
       } catch {
-        return jsonResponse({ ok: false, error: "OAuth provider request failed" }, 502);
+        return jsonResponse({ ok: false, error: "OAuth provider request failed" }, 502, {}, corsOrigin);
       }
 
       if (!subject) {
-        return jsonResponse({ ok: false, error: "Could not verify account identity" }, 401);
+        return jsonResponse({ ok: false, error: "Could not verify account identity" }, 401, {}, corsOrigin);
       }
 
       const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
@@ -490,13 +572,21 @@ export default {
           return jsonResponse(
             { ok: false, error: "No Epilod account is linked to this sign-in yet." },
             404,
+            {},
+            corsOrigin,
           );
         }
+        const nowMs = Date.now();
         const syncToken = randomHexBytes(32);
         const syncTokenHash = await sha256Hex(syncToken);
+        const deviceId = typeof body?.deviceId === "string" && body.deviceId.trim()
+          ? body.deviceId.trim().slice(0, 64)
+          : `dev_${syncTokenHash.slice(0, 12)}`;
+        const syncTokenHashes = addOAuthDeviceToken(existing, deviceId, syncTokenHash, nowMs);
         await bindingStub.oauthSetBinding({
           ...existing,
           syncTokenHash,
+          syncTokenHashes,
         });
         return jsonResponse({
           ok: true,
@@ -508,12 +598,33 @@ export default {
           syncToken,
           vaultPayload: existing.vaultPayload,
           backupPayload: existing.backupPayload ?? null,
-          updatedAt: existing.updatedAt ?? Date.now(),
-        });
+          updatedAt: existing.updatedAt ?? nowMs,
+        }, 200, {}, corsOrigin);
       }
 
       if (!WATCHER_ID_RE.test(watcherId) || !body?.vaultPayload || typeof body.vaultPayload !== "object") {
-        return jsonResponse({ ok: false, error: "Invalid local watcher identity" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid local watcher identity" }, 400, {}, corsOrigin);
+      }
+      if (typeof body.vaultPayload.ed25519_seed_hex === "string" || typeof body.vaultPayload.ed25519SeedHex === "string") {
+        return jsonResponse({ ok: false, error: "Unencrypted vault payloads are rejected" }, 400, {}, corsOrigin);
+      }
+      const nowMs = Date.now();
+      const validSig = await verifyOAuthEd25519({
+        pubkeyHex: typeof body?.pubkey === "string" ? body.pubkey.trim().toLowerCase() : "",
+        sigHex: typeof body?.sig === "string" ? body.sig.trim().toLowerCase() : "",
+        mode,
+        provider,
+        watcherId,
+        ts: Number(body?.ts),
+        nowMs,
+      });
+      if (!validSig) {
+        return jsonResponse({ ok: false, error: "Invalid watcher signature proof" }, 403, {}, corsOrigin);
+      }
+      const pubkeyHex = typeof body?.pubkey === "string" ? body.pubkey.trim().toLowerCase() : "";
+      const boundPubkey = await getPresenceStub(env, watcherId, request).getBoundPubkey().catch(() => null);
+      if (boundPubkey && !constantTimeEqualHex(boundPubkey, pubkeyHex)) {
+        return jsonResponse({ ok: false, error: "Watcher identity key mismatch" }, 403, {}, corsOrigin);
       }
       if (existing && existing.watcherId && existing.watcherId !== watcherId && mode !== "switch") {
         return jsonResponse(
@@ -525,18 +636,24 @@ export default {
             existingWatcherId: existing.watcherId,
           },
           409,
+          {},
+          corsOrigin,
         );
       }
 
-      const nowMs = Date.now();
       const syncToken = randomHexBytes(32);
       const syncTokenHash = await sha256Hex(syncToken);
+      const deviceId = typeof body?.deviceId === "string" && body.deviceId.trim()
+        ? body.deviceId.trim().slice(0, 64)
+        : `dev_${syncTokenHash.slice(0, 12)}`;
+      const syncTokenHashes = addOAuthDeviceToken(existing, deviceId, syncTokenHash, nowMs);
       await bindingStub.oauthSetBinding({
         provider,
         subject,
         displayHint,
         watcherId,
         syncTokenHash,
+        syncTokenHashes,
         vaultPayload: body.vaultPayload,
         backupPayload: body.backupPayload ?? null,
         updatedAt: nowMs,
@@ -553,18 +670,22 @@ export default {
           syncToken,
           updatedAt: nowMs,
         },
-      });
+      }, 200, {}, corsOrigin);
     }
 
     if (url.pathname === "/oauth/sync" && request.method === "POST") {
       if (await isRateLimited(request, env, "peek")) {
-        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
+      }
+      const rawText = await request.text();
+      if (TEXT_ENCODER.encode(rawText).length > MAX_OAUTH_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413, {}, corsOrigin);
       }
       let body;
       try {
-        body = await request.json();
+        body = JSON.parse(rawText);
       } catch {
-        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400, {}, corsOrigin);
       }
       const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
       const subject = typeof body?.subject === "string" ? body.subject.trim() : "";
@@ -573,19 +694,22 @@ export default {
         (request.headers.get("X-Epilod-OAuth-Token") || "").trim() ||
         (typeof body?.syncToken === "string" ? body.syncToken.trim() : "");
       if (!provider || !subject || !WATCHER_ID_RE.test(watcherId)) {
-        return jsonResponse({ ok: false, error: "Invalid sync request" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid sync request" }, 400, {}, corsOrigin);
       }
       if (!syncToken) {
-        return jsonResponse({ ok: false, error: "Missing OAuth sync token" }, 401);
+        return jsonResponse({ ok: false, error: "Missing OAuth sync token" }, 401, {}, corsOrigin);
+      }
+      if (body?.vaultPayload && (typeof body.vaultPayload.ed25519_seed_hex === "string" || typeof body.vaultPayload.ed25519SeedHex === "string")) {
+        return jsonResponse({ ok: false, error: "Unencrypted vault payloads are rejected" }, 400, {}, corsOrigin);
       }
       const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
       const existing = await bindingStub.oauthGetBinding();
       if (!existing || existing.watcherId !== watcherId) {
-        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403);
+        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403, {}, corsOrigin);
       }
       const providedHash = await sha256Hex(syncToken);
-      if (!existing.syncTokenHash || !constantTimeEqualHex(providedHash, existing.syncTokenHash)) {
-        return jsonResponse({ ok: false, error: "Invalid OAuth sync token" }, 403);
+      if (!verifyOAuthDeviceToken(existing, providedHash)) {
+        return jsonResponse({ ok: false, error: "Invalid OAuth sync token" }, 403, {}, corsOrigin);
       }
       const nowMs = Date.now();
       await bindingStub.oauthSetBinding({
@@ -594,18 +718,18 @@ export default {
         backupPayload: body?.backupPayload ?? existing.backupPayload,
         updatedAt: nowMs,
       });
-      return jsonResponse({ ok: true, updatedAt: nowMs });
+      return jsonResponse({ ok: true, updatedAt: nowMs }, 200, {}, corsOrigin);
     }
 
     if (url.pathname === "/oauth/unlink" && request.method === "POST") {
       if (await isRateLimited(request, env, "peek")) {
-        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
       }
       let body;
       try {
         body = await request.json();
       } catch {
-        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400, {}, corsOrigin);
       }
       const provider = body?.provider === "google" || body?.provider === "discord" ? body.provider : "";
       const subject = typeof body?.subject === "string" ? body.subject.trim() : "";
@@ -614,37 +738,43 @@ export default {
         (request.headers.get("X-Epilod-OAuth-Token") || "").trim() ||
         (typeof body?.syncToken === "string" ? body.syncToken.trim() : "");
       if (!provider || !subject || !WATCHER_ID_RE.test(watcherId)) {
-        return jsonResponse({ ok: false, error: "Invalid unlink request" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid unlink request" }, 400, {}, corsOrigin);
       }
       const bindingStub = getPresenceStub(env, `oauth:${provider}:${subject}`, request);
       const existing = await bindingStub.oauthGetBinding();
       if (!existing) {
-        return jsonResponse({ ok: true });
+        return jsonResponse({ ok: true }, 200, {}, corsOrigin);
       }
       if (existing.watcherId !== watcherId) {
-        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403);
+        return jsonResponse({ ok: false, error: "Account binding mismatch" }, 403, {}, corsOrigin);
       }
-      if (!syncToken || !existing.syncTokenHash) {
-        return jsonResponse({ ok: false, error: "Missing OAuth sync token" }, 401);
+      if (!syncToken || (!existing.syncTokenHash && !existing.syncTokenHashes)) {
+        return jsonResponse({ ok: false, error: "Missing OAuth sync token" }, 401, {}, corsOrigin);
       }
       const providedHash = await sha256Hex(syncToken);
-      if (!constantTimeEqualHex(providedHash, existing.syncTokenHash)) {
-        return jsonResponse({ ok: false, error: "Invalid OAuth sync token" }, 403);
+      if (!verifyOAuthDeviceToken(existing, providedHash)) {
+        return jsonResponse({ ok: false, error: "Invalid OAuth sync token" }, 403, {}, corsOrigin);
       }
       await bindingStub.oauthClearBinding();
-      return jsonResponse({ ok: true });
+      return jsonResponse({ ok: true }, 200, {}, corsOrigin);
     }
 
     if (url.pathname === "/squad") {
       if (await isRateLimited(request, env, "peek")) {
-        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
       }
       const squadId = (url.searchParams.get("id") || "").trim();
       if (!/^[a-z0-9_-]{4,40}$/i.test(squadId)) {
-        return jsonResponse({ ok: false, error: "Invalid squad id" }, 400);
+        return jsonResponse({ ok: false, error: "Invalid squad id" }, 400, {}, corsOrigin);
       }
       const stub = env.SQUAD.getByName(squadId);
-      return await stub.fetch(request);
+      const fwdHeaders = new Headers(request.headers);
+      if (corsOrigin) {
+        fwdHeaders.set("X-Epilod-Cors-Origin", corsOrigin);
+      } else {
+        fwdHeaders.delete("X-Epilod-Cors-Origin");
+      }
+      return await stub.fetch(new Request(request, { headers: fwdHeaders }));
     }
 
     if (url.pathname === "/diag/report" && request.method === "POST") {
@@ -719,6 +849,9 @@ export default {
     }
 
     if (url.pathname.startsWith("/diag/admin/")) {
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
       const configuredToken = typeof env?.DIAG_ADMIN_TOKEN === "string" ? env.DIAG_ADMIN_TOKEN.trim() : "";
       if (!configuredToken) {
         return jsonResponse({ ok: false, error: "Admin dashboard not configured" }, 503);

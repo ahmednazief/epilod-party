@@ -9,10 +9,12 @@ export interface ShowOfficialRatings {
   /** Keyed by canonical badge like "S02E04" */
   episodes: Record<string, number>;
   updatedAt: number;
+  isMiss?: boolean;
 }
 
 const CACHE_KEY = "officialRatingsV2";
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_SHOWS = 80;
 
 const inFlightRequests = new Map<string, Promise<ShowOfficialRatings | null>>();
@@ -59,14 +61,15 @@ export function deriveShowTitleForRatings(
   return "";
 }
 
-export function getCachedShowRatings(showTitle: string): ShowOfficialRatings | null {
+export function getCachedShowRatings(showTitle: string): ShowOfficialRatings | null | undefined {
   const key = showTitle.trim().toLowerCase();
   if (!key) return null;
   const cache = loadCache();
   const entry = cache[key];
-  if (!entry) return null;
-  if (Date.now() - entry.updatedAt > CACHE_TTL_MS) return null;
-  return entry;
+  if (!entry) return undefined;
+  const ttl = entry.isMiss ? MISS_TTL_MS : CACHE_TTL_MS;
+  if (Date.now() - entry.updatedAt > ttl) return undefined;
+  return entry.isMiss ? null : entry;
 }
 
 export function seedOfficialRatingsCache(entry: ShowOfficialRatings): void {
@@ -121,7 +124,7 @@ async function fetchWithTimeout(url: string, signal?: AbortSignal, timeoutMs = R
 async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise<ShowOfficialRatings | null> {
   const searchUrl = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(showTitle)}`;
   const searchRes = await fetchWithTimeout(searchUrl, signal);
-  if (!searchRes.ok) return null;
+  if (!searchRes.ok) throw new Error(`HTTP ${searchRes.status}`);
 
   const hits = (await searchRes.json()) as TvMazeSearchHit[];
   if (!Array.isArray(hits) || hits.length === 0) return null;
@@ -179,7 +182,7 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
 async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promise<ShowOfficialRatings | null> {
   const url = `https://v3-cinemeta.strem.io/catalog/series/top/search=${encodeURIComponent(showTitle)}.json`;
   const res = await fetchWithTimeout(url, signal);
-  if (!res.ok) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as {
     metas?: Array<{ name?: string; imdbRating?: string | number }>;
   };
@@ -212,26 +215,52 @@ export async function fetchShowOfficialRatings(
   if (!key) return null;
 
   const cached = getCachedShowRatings(cleanTitle);
-  if (cached) return cached;
+  if (cached !== undefined) return cached;
 
   const existingPromise = inFlightRequests.get(key);
   if (existingPromise) return existingPromise;
 
   const promise = (async () => {
     try {
-      const tvmaze = await fetchFromTvMaze(cleanTitle).catch(() => null);
+      let tvMazeCleanMiss = false;
+      let cinemetaCleanMiss = false;
+
+      const tvmaze = await fetchFromTvMaze(cleanTitle)
+        .then((res) => {
+          if (!res) tvMazeCleanMiss = true;
+          return res;
+        })
+        .catch(() => null);
       if (tvmaze) {
         const cache = loadCache();
         cache[key] = tvmaze;
         saveCache(cache);
         return tvmaze;
       }
-      const cinemeta = await fetchFromCinemeta(cleanTitle).catch(() => null);
+      const cinemeta = await fetchFromCinemeta(cleanTitle)
+        .then((res) => {
+          if (!res) cinemetaCleanMiss = true;
+          return res;
+        })
+        .catch(() => null);
       if (cinemeta) {
         const cache = loadCache();
         cache[key] = cinemeta;
         saveCache(cache);
         return cinemeta;
+      }
+      if (tvMazeCleanMiss && cinemetaCleanMiss) {
+        const cache = loadCache();
+        cache[key] = {
+          showKey: key,
+          showTitle: cleanTitle,
+          source: "tvmaze",
+          showRating: null,
+          episodes: {},
+          updatedAt: Date.now(),
+          isMiss: true,
+        };
+        saveCache(cache);
       }
       return null;
     } finally {

@@ -463,6 +463,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const voiceUseWindowsCommAec = useVoiceStore((s) => s.useWindowsCommAec);
   const voiceAllowRelayForOthers = useVoiceStore((s) => s.allowRelayForOthers);
   const voiceAllowRelayedVoice = useVoiceStore((s) => s.allowRelayedVoice);
+  const voiceDataSaverMode = useVoiceStore((s) => s.dataSaverMode);
   const voiceMasterVolume = useVoiceStore((s) => s.masterVolume);
   const voiceDevices = useVoiceStore((s) => s.devices);
   const voiceJoined = useVoiceStore((s) => s.joined);
@@ -504,6 +505,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     readLinkedAccount(),
   );
   const [oauthBusy, setOauthBusy] = useState<string | null>(null);
+  const [oauthPassphrase, setOauthPassphrase] = useState("");
+  const [oauthUnlinkForceAvailable, setOauthUnlinkForceAvailable] = useState(false);
   const [oauthConflict, setOauthConflict] = useState<{
     provider: OAuthProvider;
     displayHint: string;
@@ -1228,7 +1231,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     onChange={setOutroRatingEnabled}
                   />
 
-                  <div className="flex items-center justify-between gap-2 pr-3">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <ComfortSwitchRow
                         title="Seekbar thumbnail previews"
@@ -2230,6 +2233,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         }
                       />
 
+                      <ComfortSwitchRow
+                        flush
+                        title="Voice Data Saver (28 kbps)"
+                        tip="Caps speech bitrate at 28 kbps and avoids relaying other peers' voice (auto-enabled on metered connections)"
+                        checked={voiceDataSaverMode}
+                        onChange={(v) => updateVoiceConfig({ dataSaverMode: v })}
+                      />
+
                       <div className="rounded-xl bg-white/[0.03] p-3 space-y-2 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-white text-xs">Voice Health</span>
@@ -2436,7 +2447,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               try {
                                 const next = await syncLinkedAccountBackup(
                                   serverEndpoint,
-                                  updateStatus?.currentVersion ?? "0.1.5",
+                                  updateStatus?.currentVersion ?? "0.4.3",
+                                  oauthPassphrase,
                                 );
                                 setLinkedAccount(next);
                                 playSoundCue("codeCopied");
@@ -2468,10 +2480,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             disabled={oauthBusy !== null}
                             onClick={async () => {
                               setOauthBusy("unlink");
+                              const providerLabel =
+                                linkedAccount?.provider === "google" ? "Google" : "Discord";
                               try {
                                 await unlinkLinkedAccount(serverEndpoint);
                                 setLinkedAccount(null);
-                                pushNote("info", "Discord unlinked.", 3200, "settings-backup");
+                                setOauthUnlinkForceAvailable(false);
+                                pushNote("info", `${providerLabel} unlinked.`, 3200, "settings-backup");
+                              } catch (err) {
+                                setOauthUnlinkForceAvailable(true);
+                                pushNote(
+                                  "error",
+                                  formatUserError(err, "Could not unlink account on server."),
+                                  5000,
+                                  "settings-backup",
+                                );
                               } finally {
                                 setOauthBusy(null);
                               }
@@ -2479,6 +2502,26 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           >
                             Unlink
                           </Button>
+                          {oauthUnlinkForceAvailable && (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              disabled={oauthBusy !== null}
+                              onClick={async () => {
+                                setOauthBusy("force-unlink");
+                                try {
+                                  await unlinkLinkedAccount(serverEndpoint, { forceLocal: true });
+                                  setLinkedAccount(null);
+                                  setOauthUnlinkForceAvailable(false);
+                                  pushNote("info", "Local account link cleared.", 3200, "settings-backup");
+                                } finally {
+                                  setOauthBusy(null);
+                                }
+                              }}
+                            >
+                              Disconnect locally
+                            </Button>
+                          )}
                         </>
                       ) : (
                         <>
@@ -2494,7 +2537,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   provider: "discord",
                                   mode: "link",
                                   serverEndpoint,
-                                  appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                                  appVersion: updateStatus?.currentVersion ?? "0.4.3",
+                                  passphrase: oauthPassphrase,
                                 });
                                 if (res.ok) {
                                   setLinkedAccount(res.linked);
@@ -2546,7 +2590,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   provider: "discord",
                                   mode: "restore",
                                   serverEndpoint,
-                                  appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                                  appVersion: updateStatus?.currentVersion ?? "0.4.3",
+                                  passphrase: oauthPassphrase,
                                 });
                                 if (res.ok) {
                                   setLinkedAccount(res.linked);
@@ -2586,6 +2631,17 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                   </div>
 
+                  <div className="px-1 pt-1">
+                    <input
+                      type="password"
+                      value={oauthPassphrase}
+                      onChange={(e) => setOauthPassphrase(e.target.value)}
+                      placeholder="Recovery passphrase (min 6 chars, encrypts cloud vault)…"
+                      aria-label="Cloud recovery passphrase"
+                      className="ep-glass-input w-full h-8 px-3 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
+                    />
+                  </div>
+
                   {(oauthBusy === "link-discord" || oauthBusy === "restore-discord") && (
                     <div className="rounded-xl bg-[#5865F2]/15 px-3 py-2 text-[11px] text-[#c5cdfc] flex items-center gap-2 ep-fluid-overlay-in">
                       <EpilodSpinner size={13} />
@@ -2609,7 +2665,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               provider: "discord",
                               mode: "restore",
                               serverEndpoint,
-                              appVersion: updateStatus?.currentVersion ?? "0.1.5",
+                              appVersion: updateStatus?.currentVersion ?? "0.4.3",
+                              passphrase: oauthPassphrase,
                             });
                             if (res.ok) {
                               setLinkedAccount(res.linked);

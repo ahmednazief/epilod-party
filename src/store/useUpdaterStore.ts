@@ -24,12 +24,14 @@ interface UpdaterStoreState {
   isApplying: boolean;
   hasCheckedStartup: boolean;
   userPausedVersion: string | null;
+  sessionPaused: boolean;
   autoDownloadedVersion: string | null;
   error: string | null;
   init: () => Promise<void>;
   checkForUpdates: (quiet?: boolean) => Promise<void>;
   startDownload: () => Promise<void>;
   cancelDownload: () => Promise<void>;
+  pauseForSession: () => Promise<void>;
   applyAndRestart: () => Promise<void>;
   markAutoDownloadAttempted: (version: string) => void;
 }
@@ -53,6 +55,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   isApplying: false,
   hasCheckedStartup: false,
   userPausedVersion: null,
+  sessionPaused: false,
   autoDownloadedVersion: null,
   error: null,
 
@@ -60,11 +63,14 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     if (!unlistenProgressPromise) {
       unlistenProgressPromise = onUpdateProgress((evt) => {
         if (evt.stage === "paused") {
+          const isSessionPause = get().sessionPaused;
           set({
             progress: evt,
             isDownloading: false,
             isPaused: true,
-            userPausedVersion: get().status?.availableRelease?.version ?? null,
+            userPausedVersion: isSessionPause
+              ? get().userPausedVersion
+              : (get().status?.availableRelease?.version ?? null),
             error: null,
           });
           return;
@@ -140,6 +146,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       isDownloading: true,
       isPaused: false,
       userPausedVersion: null,
+      sessionPaused: false,
       autoDownloadedVersion: manifest.version,
       error: null,
       progress: {
@@ -165,10 +172,11 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     } catch (err) {
       const msg = toErrorMessage(err);
       if (msg.toLowerCase().includes("paused")) {
+        const isSessionPause = get().sessionPaused;
         set({
           isDownloading: false,
           isPaused: true,
-          userPausedVersion: manifest.version,
+          userPausedVersion: isSessionPause ? get().userPausedVersion : manifest.version,
           error: null,
         });
       } else {
@@ -185,7 +193,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   cancelDownload: async () => {
     if (!get().isDownloading) return;
     const ver = get().status?.availableRelease?.version ?? null;
-    set({ userPausedVersion: ver });
+    set({ userPausedVersion: ver, sessionPaused: false });
     if (!isDesktop()) {
       set({ isDownloading: false, isPaused: true, error: null });
       return;
@@ -194,6 +202,20 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       await cancelUpdateDownload();
     } catch (err) {
       set({ error: toErrorMessage(err) });
+    }
+  },
+
+  pauseForSession: async () => {
+    if (!get().isDownloading) return;
+    set({ sessionPaused: true });
+    if (!isDesktop()) {
+      set({ isDownloading: false, isPaused: true, error: null });
+      return;
+    }
+    try {
+      await cancelUpdateDownload();
+    } catch {
+      // Best-effort pause during active room/voice
     }
   },
 

@@ -1,0 +1,928 @@
+
+> epilod-sync@1.0.0 test
+> vitest run
+
+System.Management.Automation.RemoteException
+=======================================================================================
+WARNING: @cloudflare/vitest-pool-workers has been renamed to @cloudflare/vitest-plugin.
+This package will not receive future updates.
+Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` to migrate.
+=======================================================================================
+System.Management.Automation.RemoteException
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.12 [39m[90mD:/My Projects/Applications/Epilod-Party/server/epilod-sync[39m
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mwelcomes first joiner, increments seq, and handles legacy hello without caps
+[22m[39m{"level":"info","event":"state.reset","room":"test-basic-yq65xzd576o","ts":1797253146409}
+{"level":"info","event":"hello.ok","room":"test-basic-yq65xzd576o","username":"Alice","retained":false,"host":false,"ts":1797253146410}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mretains state across empty window (T1.1) and seeds from resume when pristine
+[22m[39m{"level":"info","event":"state.reset","room":"test-retain-pwykpa7v7k","ts":1797253146428}
+{"level":"info","event":"hello.ok","room":"test-retain-pwykpa7v7k","username":"Alice","retained":false,"host":false,"ts":1797253146429}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mretains state across empty window (T1.1) and seeds from resume when pristine
+[22m[39m{"level":"info","event":"hello.ok","room":"test-retain-pwykpa7v7k","username":"Bob","retained":false,"host":false,"ts":1797253146436}
+
+ [32m?[39m test/security_audit.test.js [2m([22m[2m2 tests[22m[2m)[22m[32m 92[2mms[22m[39m
+ [32m?[39m test/diag.test.js [2m([22m[2m7 tests[22m[2m)[22m[32m 91[2mms[22m[39m
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mretains state across empty window (T1.1) and seeds from resume when pristine
+[22m[39m{"level":"info","event":"state.retained","room":"test-retain-pwykpa7v7k","seq":1,"ts":1797253146491}
+{"level":"info","event":"hello.ok","room":"test-retain-pwykpa7v7k","username":"Alice","retained":true,"host":false,"ts":1797253146491}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mretains state across empty window (T1.1) and seeds from resume when pristine
+[22m[39m{"level":"info","event":"hello.ok","room":"test-retain-pwykpa7v7k","username":"Bob","retained":false,"host":false,"ts":1797253146497}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.reset","room":"test-takeover-hvmg71zldu","ts":1797253146510}
+{"level":"info","event":"hello.ok","room":"test-takeover-hvmg71zldu","username":"Host","retained":false,"host":true,"ts":1797253146510}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146570}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146570}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146577}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146577}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146584}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146584}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146591}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146591}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146598}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146598}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146605}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146605}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146612}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146612}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146619}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146619}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146625}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146625}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146632}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146632}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146639}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"BAD_PASSWORD","ts":1797253146639}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146646}
+{"level":"warn","event":"hello.reject","room":"test-takeover-hvmg71zldu","code":"RATE_LIMITED","ts":1797253146646}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"state.retained","room":"test-takeover-hvmg71zldu","seq":0,"ts":1797253146653}
+{"level":"info","event":"hello.ok","room":"test-takeover-hvmg71zldu","username":"Bob","retained":true,"host":false,"ts":1797253146653}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mblocks password/host takeover during empty grace window (T1.2) and scopes lockout per IP (T1.6)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-takeover-hvmg71zldu","username":"Host","retained":false,"host":true,"ts":1797253146658}
+
+[90mstdout[2m | test/reliability.test.js[2m > [22m[2mWorker Presence & RoomDO Network Reliability[2m > [22m[2mNET-12: RoomDO prevents concurrent hello race across sha256Hex and clears helloInFlight on failure
+[22m[39m{"level":"info","event":"state.reset","room":"test-net12-q4ad42ujkzc","ts":1797253146659}
+{"level":"info","event":"hello.ok","room":"test-net12-q4ad42ujkzc","username":"Host","retained":false,"host":true,"ts":1797253146660}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents guest impersonating absent host username during reconnect grace period
+[22m[39m{"level":"info","event":"state.reset","room":"test-host-impersonation-tqgfk1bm1wn","ts":1797253146669}
+{"level":"info","event":"hello.ok","room":"test-host-impersonation-tqgfk1bm1wn","username":"Alice","retained":false,"host":true,"ts":1797253146669}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents guest impersonating absent host username during reconnect grace period
+[22m[39m{"level":"info","event":"hello.ok","room":"test-host-impersonation-tqgfk1bm1wn","username":"Bob","retained":false,"host":false,"ts":1797253146674}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents guest impersonating absent host username during reconnect grace period
+[22m[39m{"level":"info","event":"hello.ok","room":"test-host-impersonation-tqgfk1bm1wn","username":"Alice (2)","retained":false,"host":false,"ts":1797253146681}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents guest impersonating absent host username during reconnect grace period
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-host-impersonation-tqgfk1bm1wn","username":"Alice (2)","by":"ipAndName","ts":1797253146694}
+{"level":"info","event":"hello.ok","room":"test-host-impersonation-tqgfk1bm1wn","username":"Alice","retained":false,"host":true,"ts":1797253146694}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2menforces Ready-Play Gate server-side for readygate-capable clients (T1.4)
+[22m[39m{"level":"info","event":"state.reset","room":"test-ready-3ubd89ki85a","ts":1797253146706}
+{"level":"info","event":"hello.ok","room":"test-ready-3ubd89ki85a","username":"Alice","retained":false,"host":false,"ts":1797253146706}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2menforces Ready-Play Gate server-side for readygate-capable clients (T1.4)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-ready-3ubd89ki85a","username":"Bob","retained":false,"host":false,"ts":1797253146712}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents concurrent claimEmpty race (T1.5)
+[22m[39m{"level":"info","event":"state.reset","room":"test-race-op2ykjvkhk","ts":1797253146730}
+{"level":"info","event":"hello.ok","room":"test-race-op2ykjvkhk","username":"A","retained":false,"host":false,"ts":1797253146730}
+
+[90mstdout[2m | test/reliability.test.js[2m > [22m[2mWorker Presence & RoomDO Network Reliability[2m > [22m[2mNET-12: RoomDO prevents concurrent hello race across sha256Hex and clears helloInFlight on failure
+[22m[39m{"level":"info","event":"state.reset","room":"test-net12-pw-da88b0c3r8t","ts":1797253146731}
+{"level":"info","event":"hello.ok","room":"test-net12-pw-da88b0c3r8t","username":"G","retained":false,"host":false,"ts":1797253146731}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mprevents concurrent claimEmpty race (T1.5)
+[22m[39m{"level":"info","event":"hello.reject","room":"test-race-op2ykjvkhk","code":"ROOM_OCCUPIED","ts":1797253146732}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mgives rateLimited feedback + authoritative state on playback burst (T1.7)
+[22m[39m{"level":"info","event":"state.reset","room":"test-rl-yydfnxkzg8","ts":1797253146744}
+{"level":"info","event":"hello.ok","room":"test-rl-yydfnxkzg8","username":"Alice","retained":false,"host":false,"ts":1797253146744}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mgives rateLimited feedback + authoritative state on playback burst (T1.7)
+[22m[39m{"level":"warn","event":"rate.limited","room":"test-rl-yydfnxkzg8","username":"Alice","bucket":"playback","ts":1797253146763}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"warn","event":"rate.limited","room":"test-rl-yydfnxkzg8","username":"Alice","bucket":"playback","ts":1797253146765}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"warn","event":"rate.limited","room":"test-rl-yydfnxkzg8","username":"Alice","bucket":"playback","ts":1797253146770}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"warn","event":"rate.limited","room":"test-rl-yydfnxkzg8","username":"Alice","bucket":"playback","ts":1797253146774}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"state.reset","room":"test-full-jk0dzwvoamp","ts":1797253146775}
+{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User0","retained":false,"host":false,"ts":1797253146775}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User1","retained":false,"host":false,"ts":1797253146781}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User2","retained":false,"host":false,"ts":1797253146786}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User3","retained":false,"host":false,"ts":1797253146791}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User4","retained":false,"host":false,"ts":1797253146799}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User5","retained":false,"host":false,"ts":1797253146805}
+
+[90mstdout[2m | test/reliability.test.js[2m > [22m[2mWorker Presence & RoomDO Network Reliability[2m > [22m[2mNET-13: PresenceDO reaps expired unauthed sockets without disconnecting authed idle users; RoomDO FIFO-evicts /watch at MAX_WATCHERS
+[22m[39m{"level":"info","event":"state.reset","room":"test-net13-watch-vvaugkyb36","ts":1797253146808}
+{"level":"info","event":"hello.ok","room":"test-net13-watch-vvaugkyb36","username":"Host","retained":false,"host":false,"ts":1797253146808}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User6","retained":false,"host":false,"ts":1797253146809}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User7","retained":false,"host":false,"ts":1797253146814}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User8","retained":false,"host":false,"ts":1797253146820}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User9","retained":false,"host":false,"ts":1797253146825}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User10","retained":false,"host":false,"ts":1797253146830}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User11","retained":false,"host":false,"ts":1797253146836}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User12","retained":false,"host":false,"ts":1797253146841}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User13","retained":false,"host":false,"ts":1797253146847}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User14","retained":false,"host":false,"ts":1797253146853}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.ok","room":"test-full-jk0dzwvoamp","username":"User15","retained":false,"host":false,"ts":1797253146858}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns 409 ROOM_FULL for 17th connection (T1.8)
+[22m[39m{"level":"info","event":"hello.reject","room":"test-full-jk0dzwvoamp","code":"ROOM_FULL","ts":1797253146866}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mcompensates sender latency with clientServerMs (T3.6)
+[22m[39m{"level":"info","event":"state.reset","room":"test-ts-f4w08hc79vb","ts":1797253146889}
+{"level":"info","event":"hello.ok","room":"test-ts-f4w08hc79vb","username":"Alice","retained":false,"host":false,"ts":1797253146890}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mtracks peer status/lag/buffering (T3.7) and hardens /peek (T4.1)
+[22m[39m{"level":"info","event":"state.reset","room":"test-peek-xcp9rjsoz8o","ts":1797253146906}
+{"level":"info","event":"hello.ok","room":"test-peek-xcp9rjsoz8o","username":"Alice","retained":false,"host":false,"ts":1797253146906}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mhandles forward-compat unknown messages without disconnecting newer clients (T4.5) and alarm cleanup
+[22m[39m{"level":"info","event":"state.reset","room":"test-fwd-r22lq6sye0d","ts":1797253146934}
+{"level":"info","event":"hello.ok","room":"test-fwd-r22lq6sye0d","username":"Alice","retained":false,"host":false,"ts":1797253146934}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mdelivers adminGranted/adminRevoked notices only to the target user
+[22m[39m{"level":"info","event":"state.reset","room":"test-admin-notice-6z6qi5ilt3r","ts":1797253146950}
+{"level":"info","event":"hello.ok","room":"test-admin-notice-6z6qi5ilt3r","username":"Alice","retained":false,"host":true,"ts":1797253146950}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mdelivers adminGranted/adminRevoked notices only to the target user
+[22m[39m{"level":"info","event":"hello.ok","room":"test-admin-notice-6z6qi5ilt3r","username":"Bob","retained":false,"host":false,"ts":1797253146956}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mdelivers adminGranted/adminRevoked notices only to the target user
+[22m[39m{"level":"info","event":"hello.ok","room":"test-admin-notice-6z6qi5ilt3r","username":"Charlie","retained":false,"host":false,"ts":1797253146961}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mevicts ghost socket across IP/VPN change when clientId matches, preventing Viewer (2) duplicates
+[22m[39m{"level":"info","event":"state.reset","room":"test-vpn-reconn-z8eockr6sbg","ts":1797253146975}
+{"level":"info","event":"hello.ok","room":"test-vpn-reconn-z8eockr6sbg","username":"HostUser","retained":false,"host":false,"ts":1797253146975}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mevicts ghost socket across IP/VPN change when clientId matches, preventing Viewer (2) duplicates
+[22m[39m{"level":"info","event":"hello.ok","room":"test-vpn-reconn-z8eockr6sbg","username":"Viewer","retained":false,"host":false,"ts":1797253146981}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mevicts ghost socket across IP/VPN change when clientId matches, preventing Viewer (2) duplicates
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-vpn-reconn-z8eockr6sbg","username":"Viewer","by":"clientId","ts":1797253146987}
+{"level":"info","event":"hello.ok","room":"test-vpn-reconn-z8eockr6sbg","username":"Viewer","retained":false,"host":false,"ts":1797253146987}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpreserves exact host username and control when host reconnects from new IP with clientId
+[22m[39m{"level":"info","event":"state.reset","room":"test-host-vpn-87km598yl3c","ts":1797253147000}
+{"level":"info","event":"hello.ok","room":"test-host-vpn-87km598yl3c","username":"Viewer","retained":false,"host":true,"ts":1797253147000}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpreserves exact host username and control when host reconnects from new IP with clientId
+[22m[39m{"level":"info","event":"hello.ok","room":"test-host-vpn-87km598yl3c","username":"Bob","retained":false,"host":false,"ts":1797253147006}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpreserves exact host username and control when host reconnects from new IP with clientId
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-host-vpn-87km598yl3c","username":"Viewer","by":"clientId","ts":1797253147012}
+{"level":"info","event":"hello.ok","room":"test-host-vpn-87km598yl3c","username":"Viewer","retained":false,"host":true,"ts":1797253147012}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mkeeps distinct Viewer and Viewer (2) users separate when their clientIds differ
+[22m[39m{"level":"info","event":"state.reset","room":"test-two-viewers-wrurkqas6p","ts":1797253147024}
+{"level":"info","event":"hello.ok","room":"test-two-viewers-wrurkqas6p","username":"Viewer","retained":false,"host":false,"ts":1797253147024}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mkeeps distinct Viewer and Viewer (2) users separate when their clientIds differ
+[22m[39m{"level":"info","event":"hello.ok","room":"test-two-viewers-wrurkqas6p","username":"Viewer (2)","retained":false,"host":false,"ts":1797253147030}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mkeeps distinct Viewer and Viewer (2) users separate when their clientIds differ
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-two-viewers-wrurkqas6p","username":"Viewer (2)","by":"clientId","ts":1797253147036}
+{"level":"info","event":"hello.ok","room":"test-two-viewers-wrurkqas6p","username":"Viewer (2)","retained":false,"host":false,"ts":1797253147036}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-0-1797253146686","ts":1797253147023}
+{"level":"info","event":"hello.ok","room":"load-room-0-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147024}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpreserves newlines, ZWNJ, and ZWJ emojis in chat/reactions while stripping control/bidi chars
+[22m[39m{"level":"info","event":"state.reset","room":"test-unicode-84s6j18isgq","ts":1797253147049}
+{"level":"info","event":"hello.ok","room":"test-unicode-84s6j18isgq","username":"Alice","retained":false,"host":false,"ts":1797253147049}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-1-1797253146686","ts":1797253147026}
+{"level":"info","event":"hello.ok","room":"load-room-1-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147026}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-2-1797253146686","ts":1797253147028}
+{"level":"info","event":"hello.ok","room":"load-room-2-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147028}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpreserves newlines, ZWNJ, and ZWJ emojis in chat/reactions while stripping control/bidi chars
+[22m[39m{"level":"info","event":"hello.ok","room":"test-unicode-84s6j18isgq","username":"Bob","retained":false,"host":false,"ts":1797253147055}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-3-1797253146686","ts":1797253147029}
+{"level":"info","event":"hello.ok","room":"load-room-3-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147029}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-4-1797253146686","ts":1797253147031}
+{"level":"info","event":"hello.ok","room":"load-room-4-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147031}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-5-1797253146686","ts":1797253147032}
+{"level":"info","event":"hello.ok","room":"load-room-5-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147032}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-6-1797253146686","ts":1797253147033}
+{"level":"info","event":"hello.ok","room":"load-room-6-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147034}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-7-1797253146686","ts":1797253147035}
+{"level":"info","event":"hello.ok","room":"load-room-7-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147035}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-8-1797253146686","ts":1797253147036}
+{"level":"info","event":"hello.ok","room":"load-room-8-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147036}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-9-1797253146686","ts":1797253147038}
+{"level":"info","event":"hello.ok","room":"load-room-9-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147038}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-10-1797253146686","ts":1797253147039}
+{"level":"info","event":"hello.ok","room":"load-room-10-1797253146686","username":"User0","retained":false,"host":false,"ts":1797253147039}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-11-1797253146687","ts":1797253147041}
+{"level":"info","event":"hello.ok","room":"load-room-11-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147041}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-12-1797253146687","ts":1797253147042}
+{"level":"info","event":"hello.ok","room":"load-room-12-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147042}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-13-1797253146687","ts":1797253147043}
+{"level":"info","event":"hello.ok","room":"load-room-13-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147043}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-14-1797253146687","ts":1797253147046}
+{"level":"info","event":"hello.ok","room":"load-room-14-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147046}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-15-1797253146687","ts":1797253147047}
+{"level":"info","event":"hello.ok","room":"load-room-15-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147047}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mrevokes admin when an admin disconnects so a new joiner with the same name cannot inherit admin
+[22m[39m{"level":"info","event":"state.reset","room":"test-admin-leave-g00zf5te5ad","ts":1797253147073}
+{"level":"info","event":"hello.ok","room":"test-admin-leave-g00zf5te5ad","username":"Alice","retained":false,"host":true,"ts":1797253147074}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-16-1797253146687","ts":1797253147048}
+{"level":"info","event":"hello.ok","room":"load-room-16-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147048}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-17-1797253146687","ts":1797253147050}
+{"level":"info","event":"hello.ok","room":"load-room-17-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147050}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-18-1797253146687","ts":1797253147051}
+{"level":"info","event":"hello.ok","room":"load-room-18-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147051}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mrevokes admin when an admin disconnects so a new joiner with the same name cannot inherit admin
+[22m[39m{"level":"info","event":"hello.ok","room":"test-admin-leave-g00zf5te5ad","username":"Bob","retained":false,"host":false,"ts":1797253147079}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-19-1797253146687","ts":1797253147053}
+{"level":"info","event":"hello.ok","room":"load-room-19-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147053}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-0-1797253146686","ts":1797253147054}
+{"level":"info","event":"hello.ok","room":"load-room-0-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147054}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-1-1797253146686","ts":1797253147055}
+{"level":"info","event":"hello.ok","room":"load-room-1-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147055}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-2-1797253146686","ts":1797253147057}
+{"level":"info","event":"hello.ok","room":"load-room-2-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147057}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-3-1797253146686","ts":1797253147058}
+{"level":"info","event":"hello.ok","room":"load-room-3-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147058}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-4-1797253146686","ts":1797253147059}
+{"level":"info","event":"hello.ok","room":"load-room-4-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147060}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mrevokes admin when an admin disconnects so a new joiner with the same name cannot inherit admin
+[22m[39m{"level":"info","event":"hello.ok","room":"test-admin-leave-g00zf5te5ad","username":"Bob","retained":false,"host":false,"ts":1797253147087}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-5-1797253146686","ts":1797253147061}
+{"level":"info","event":"hello.ok","room":"load-room-5-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147061}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-6-1797253146686","ts":1797253147062}
+{"level":"info","event":"hello.ok","room":"load-room-6-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147062}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-7-1797253146686","ts":1797253147064}
+{"level":"info","event":"hello.ok","room":"load-room-7-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147064}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-8-1797253146686","ts":1797253147065}
+{"level":"info","event":"hello.ok","room":"load-room-8-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147065}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-9-1797253146686","ts":1797253147066}
+{"level":"info","event":"hello.ok","room":"load-room-9-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147066}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-10-1797253146686","ts":1797253147067}
+{"level":"info","event":"hello.ok","room":"load-room-10-1797253146686","username":"User1","retained":false,"host":false,"ts":1797253147067}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-11-1797253146687","ts":1797253147071}
+{"level":"info","event":"hello.ok","room":"load-room-11-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147071}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-12-1797253146687","ts":1797253147073}
+{"level":"info","event":"hello.ok","room":"load-room-12-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147073}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-13-1797253146687","ts":1797253147074}
+{"level":"info","event":"hello.ok","room":"load-room-13-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147074}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2misolates avatar presence rate limits from p2pSignal and replays cached avatars to new joiners
+[22m[39m{"level":"info","event":"state.reset","room":"test-avatar-replay-z7qqdxhys5","ts":1797253147099}
+{"level":"info","event":"hello.ok","room":"test-avatar-replay-z7qqdxhys5","username":"Alice","retained":false,"host":false,"ts":1797253147099}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-14-1797253146687","ts":1797253147075}
+{"level":"info","event":"hello.ok","room":"load-room-14-1797253146687","username":"User0","retained":false,"host":false,"ts":1797253147075}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-15-1797253146687","ts":1797253147077}
+{"level":"info","event":"hello.ok","room":"load-room-15-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147077}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-16-1797253146687","ts":1797253147078}
+{"level":"info","event":"hello.ok","room":"load-room-16-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147078}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2misolates avatar presence rate limits from p2pSignal and replays cached avatars to new joiners
+[22m[39m{"level":"info","event":"hello.ok","room":"test-avatar-replay-z7qqdxhys5","username":"Bob","retained":false,"host":false,"ts":1797253147104}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-17-1797253146687","ts":1797253147079}
+{"level":"info","event":"hello.ok","room":"load-room-17-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147079}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-18-1797253146687","ts":1797253147083}
+{"level":"info","event":"hello.ok","room":"load-room-18-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147083}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-19-1797253146687","ts":1797253147084}
+{"level":"info","event":"hello.ok","room":"load-room-19-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147085}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-0-1797253146686","ts":1797253147086}
+{"level":"info","event":"hello.ok","room":"load-room-0-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147086}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-1-1797253146686","ts":1797253147087}
+{"level":"info","event":"hello.ok","room":"load-room-1-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147087}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-2-1797253146686","ts":1797253147088}
+{"level":"info","event":"hello.ok","room":"load-room-2-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147088}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-3-1797253146686","ts":1797253147090}
+{"level":"info","event":"hello.ok","room":"load-room-3-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147090}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-4-1797253146686","ts":1797253147091}
+{"level":"info","event":"hello.ok","room":"load-room-4-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147091}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-5-1797253146686","ts":1797253147092}
+{"level":"info","event":"hello.ok","room":"load-room-5-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147092}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-6-1797253146686","ts":1797253147093}
+{"level":"info","event":"hello.ok","room":"load-room-6-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147093}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-7-1797253146686","ts":1797253147095}
+{"level":"info","event":"hello.ok","room":"load-room-7-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147095}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-8-1797253146686","ts":1797253147096}
+{"level":"info","event":"hello.ok","room":"load-room-8-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147096}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-9-1797253146686","ts":1797253147097}
+{"level":"info","event":"hello.ok","room":"load-room-9-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147097}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-10-1797253146686","ts":1797253147098}
+{"level":"info","event":"hello.ok","room":"load-room-10-1797253146686","username":"User2","retained":false,"host":false,"ts":1797253147098}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-11-1797253146687","ts":1797253147100}
+{"level":"info","event":"hello.ok","room":"load-room-11-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147100}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-12-1797253146687","ts":1797253147101}
+{"level":"info","event":"hello.ok","room":"load-room-12-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147101}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2misolates avatar presence rate limits from p2pSignal and replays cached avatars to new joiners
+[22m[39m{"level":"info","event":"hello.ok","room":"test-avatar-replay-z7qqdxhys5","username":"Charlie","retained":false,"host":false,"ts":1797253147122}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-13-1797253146687","ts":1797253147102}
+{"level":"info","event":"hello.ok","room":"load-room-13-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147102}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-14-1797253146687","ts":1797253147103}
+{"level":"info","event":"hello.ok","room":"load-room-14-1797253146687","username":"User1","retained":false,"host":false,"ts":1797253147104}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-15-1797253146687","ts":1797253147105}
+{"level":"info","event":"hello.ok","room":"load-room-15-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147105}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-16-1797253146687","ts":1797253147106}
+{"level":"info","event":"hello.ok","room":"load-room-16-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147106}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-17-1797253146687","ts":1797253147107}
+{"level":"info","event":"hello.ok","room":"load-room-17-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147107}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-18-1797253146687","ts":1797253147108}
+{"level":"info","event":"hello.ok","room":"load-room-18-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147108}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-19-1797253146687","ts":1797253147110}
+{"level":"info","event":"hello.ok","room":"load-room-19-1797253146687","username":"User2","retained":false,"host":false,"ts":1797253147110}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-0-1797253146686","ts":1797253147111}
+{"level":"info","event":"hello.ok","room":"load-room-0-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147111}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-1-1797253146686","ts":1797253147112}
+{"level":"info","event":"hello.ok","room":"load-room-1-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147112}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mcaches room name updates, replays to late joiners, and clears on reset
+[22m[39m{"level":"info","event":"state.reset","room":"test-room-name-28k5k47rpb4","ts":1797253147134}
+{"level":"info","event":"hello.ok","room":"test-room-name-28k5k47rpb4","username":"Alice","retained":false,"host":false,"ts":1797253147134}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-2-1797253146686","ts":1797253147113}
+{"level":"info","event":"hello.ok","room":"load-room-2-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147113}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-3-1797253146686","ts":1797253147115}
+{"level":"info","event":"hello.ok","room":"load-room-3-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147115}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-4-1797253146686","ts":1797253147116}
+{"level":"info","event":"hello.ok","room":"load-room-4-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147116}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-5-1797253146686","ts":1797253147117}
+{"level":"info","event":"hello.ok","room":"load-room-5-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147117}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mcaches room name updates, replays to late joiners, and clears on reset
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room-name-28k5k47rpb4","username":"Bob","retained":false,"host":false,"ts":1797253147140}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-6-1797253146686","ts":1797253147118}
+{"level":"info","event":"hello.ok","room":"load-room-6-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147118}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-7-1797253146686","ts":1797253147119}
+{"level":"info","event":"hello.ok","room":"load-room-7-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147119}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-8-1797253146686","ts":1797253147120}
+{"level":"info","event":"hello.ok","room":"load-room-8-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147120}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-9-1797253146686","ts":1797253147122}
+{"level":"info","event":"hello.ok","room":"load-room-9-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147122}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-10-1797253146686","ts":1797253147123}
+{"level":"info","event":"hello.ok","room":"load-room-10-1797253146686","username":"User3","retained":false,"host":false,"ts":1797253147123}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-11-1797253146687","ts":1797253147124}
+{"level":"info","event":"hello.ok","room":"load-room-11-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147124}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mcaches room name updates, replays to late joiners, and clears on reset
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room-name-28k5k47rpb4","username":"Charlie","retained":false,"host":false,"ts":1797253147147}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-12-1797253146687","ts":1797253147125}
+{"level":"info","event":"hello.ok","room":"load-room-12-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147125}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-13-1797253146687","ts":1797253147127}
+{"level":"info","event":"hello.ok","room":"load-room-13-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147127}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-14-1797253146687","ts":1797253147128}
+{"level":"info","event":"hello.ok","room":"load-room-14-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147128}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-15-1797253146687","ts":1797253147129}
+{"level":"info","event":"hello.ok","room":"load-room-15-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147129}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-16-1797253146687","ts":1797253147131}
+{"level":"info","event":"hello.ok","room":"load-room-16-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147131}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-17-1797253146687","ts":1797253147132}
+{"level":"info","event":"hello.ok","room":"load-room-17-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147132}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-18-1797253146687","ts":1797253147133}
+{"level":"info","event":"hello.ok","room":"load-room-18-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147133}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-19-1797253146687","ts":1797253147134}
+{"level":"info","event":"hello.ok","room":"load-room-19-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147134}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-0-1797253146686","ts":1797253147136}
+{"level":"info","event":"hello.ok","room":"load-room-0-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147136}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-1-1797253146686","ts":1797253147137}
+{"level":"info","event":"hello.ok","room":"load-room-1-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147137}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-2-1797253146686","ts":1797253147138}
+{"level":"info","event":"hello.ok","room":"load-room-2-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147138}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-3-1797253146686","ts":1797253147139}
+{"level":"info","event":"hello.ok","room":"load-room-3-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147139}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-4-1797253146686","ts":1797253147141}
+{"level":"info","event":"hello.ok","room":"load-room-4-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147141}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-5-1797253146686","ts":1797253147142}
+{"level":"info","event":"hello.ok","room":"load-room-5-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147142}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-6-1797253146686","ts":1797253147143}
+{"level":"info","event":"hello.ok","room":"load-room-6-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147143}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-7-1797253146686","ts":1797253147145}
+{"level":"info","event":"hello.ok","room":"load-room-7-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147145}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-8-1797253146686","ts":1797253147146}
+{"level":"info","event":"hello.ok","room":"load-room-8-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147146}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-9-1797253146686","ts":1797253147147}
+{"level":"info","event":"hello.ok","room":"load-room-9-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147147}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-10-1797253146686","ts":1797253147148}
+{"level":"info","event":"hello.ok","room":"load-room-10-1797253146686","username":"User4","retained":false,"host":false,"ts":1797253147148}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-11-1797253146687","ts":1797253147149}
+{"level":"info","event":"hello.ok","room":"load-room-11-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147150}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-12-1797253146687","ts":1797253147151}
+{"level":"info","event":"hello.ok","room":"load-room-12-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147151}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-13-1797253146687","ts":1797253147152}
+{"level":"info","event":"hello.ok","room":"load-room-13-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147152}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-14-1797253146687","ts":1797253147153}
+{"level":"info","event":"hello.ok","room":"load-room-14-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147153}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-15-1797253146687","ts":1797253147155}
+{"level":"info","event":"hello.ok","room":"load-room-15-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147155}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-16-1797253146687","ts":1797253147156}
+{"level":"info","event":"hello.ok","room":"load-room-16-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147156}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-17-1797253146687","ts":1797253147157}
+{"level":"info","event":"hello.ok","room":"load-room-17-1797253146687","username":"User3","retained":false,"host":false,"ts":1797253147157}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-18-1797253146687","ts":1797253147158}
+{"level":"info","event":"hello.ok","room":"load-room-18-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147158}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"level":"info","event":"state.reset","room":"load-room-19-1797253146687","ts":1797253147160}
+{"level":"info","event":"hello.ok","room":"load-room-19-1797253146687","username":"User4","retained":false,"host":false,"ts":1797253147160}
+
+[90mstdout[2m | test/security.test.js[2m > [22m[2mSecurity & Scalability Hardening (EP-01..EP-10)[2m > [22m[2mLoad benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement
+[22m[39m{"benchmark":"isolated-miniflare-100-concurrent-joins","connections":100,"totalMs":475,"p50Ms":413,"p95Ms":468,"p99Ms":474}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mcaches room name updates, replays to late joiners, and clears on reset
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room-name-28k5k47rpb4","username":"Dave","retained":false,"host":false,"ts":1797253147154}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"state.reset","room":"test-peek-avatars-ydq08h1f62","ts":1797253147374}
+{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer1","retained":false,"host":false,"ts":1797253147374}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer2","retained":false,"host":false,"ts":1797253147381}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer3","retained":false,"host":false,"ts":1797253147387}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer4","retained":false,"host":false,"ts":1797253147392}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer5","retained":false,"host":false,"ts":1797253147398}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer6","retained":false,"host":false,"ts":1797253147405}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer7","retained":false,"host":false,"ts":1797253147411}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer8","retained":false,"host":false,"ts":1797253147417}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer9","retained":false,"host":false,"ts":1797253147423}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer10","retained":false,"host":false,"ts":1797253147428}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer11","retained":false,"host":false,"ts":1797253147434}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer12","retained":false,"host":false,"ts":1797253147440}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreturns up to 12 peersPreview entries with cached avatarIds when peek is authorized
+[22m[39m{"level":"info","event":"hello.ok","room":"test-peek-avatars-ydq08h1f62","username":"Peer13","retained":false,"host":false,"ts":1797253147447}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mpushes instant occupancy updates to /watch sockets on join, avatar, file, and leave
+[22m[39m{"level":"info","event":"state.reset","room":"test-watch-ugrwb4qygk","ts":1797253147476}
+{"level":"info","event":"hello.ok","room":"test-watch-ugrwb4qygk","username":"Alice","retained":false,"host":false,"ts":1797253147476}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreplays watcher identity cards (~EP2:WT:) to newly joined peers
+[22m[39m{"level":"info","event":"state.reset","room":"test-wt-2pj767f5ow","ts":1797253147497}
+{"level":"info","event":"hello.ok","room":"test-wt-2pj767f5ow","username":"Alice","retained":false,"host":false,"ts":1797253147498}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mreplays watcher identity cards (~EP2:WT:) to newly joined peers
+[22m[39m{"level":"info","event":"hello.ok","room":"test-wt-2pj767f5ow","username":"Bob","retained":false,"host":false,"ts":1797253147506}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mresets room timeline to 0:00 paused only when all participants close their media
+[22m[39m{"level":"info","event":"state.reset","room":"test-close-reset-dyayz00x5d6","ts":1797253147815}
+{"level":"info","event":"hello.ok","room":"test-close-reset-dyayz00x5d6","username":"Alice","retained":false,"host":false,"ts":1797253147815}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mresets room timeline to 0:00 paused only when all participants close their media
+[22m[39m{"level":"info","event":"hello.ok","room":"test-close-reset-dyayz00x5d6","username":"Bob","retained":false,"host":false,"ts":1797253147821}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace
+[22m[39m{"level":"info","event":"state.reset","room":"test-room01-evict-8cvmmmne0nq","ts":1797253148024}
+{"level":"info","event":"hello.ok","room":"test-room01-evict-8cvmmmne0nq","username":"Alice","retained":false,"host":true,"ts":1797253148024}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room01-evict-8cvmmmne0nq","username":"Bob","retained":false,"host":false,"ts":1797253148031}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-room01-evict-8cvmmmne0nq","username":"Alice","by":"clientId","ts":1797253148037}
+{"level":"info","event":"hello.ok","room":"test-room01-evict-8cvmmmne0nq","username":"Alice (2)","retained":false,"host":false,"ts":1797253148038}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-room01-evict-8cvmmmne0nq","username":"Alice (2)","by":"clientId","ts":1797253148045}
+{"level":"info","event":"hello.ok","room":"test-room01-evict-8cvmmmne0nq","username":"Alice (2)","retained":false,"host":false,"ts":1797253148045}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: ghost-evicting active host without hostToken records hostDisconnectedAt, blocks hijack, and unlocks after grace
+[22m[39m{"level":"info","event":"host.expired","room":"test-room01-evict-8cvmmmne0nq","ts":1797253148048}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: valid hostToken reclaim during ghost eviction preserves host authority without unlocking
+[22m[39m{"level":"info","event":"state.reset","room":"test-room01-reclaim-nq63b352y6i","ts":1797253148063}
+{"level":"info","event":"hello.ok","room":"test-room01-reclaim-nq63b352y6i","username":"Alice","retained":false,"host":true,"ts":1797253148063}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: valid hostToken reclaim during ghost eviction preserves host authority without unlocking
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room01-reclaim-nq63b352y6i","username":"Bob","retained":false,"host":false,"ts":1797253148070}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-01: valid hostToken reclaim during ghost eviction preserves host authority without unlocking
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-room01-reclaim-nq63b352y6i","username":"Alice","by":"clientId","ts":1797253148076}
+{"level":"info","event":"hello.ok","room":"test-room01-reclaim-nq63b352y6i","username":"Alice","retained":false,"host":true,"ts":1797253148076}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"state.reset","room":"test-room04-hostonly-t1qbdw1ncoe","ts":1797253148090}
+{"level":"info","event":"hello.ok","room":"test-room04-hostonly-t1qbdw1ncoe","username":"Alice","retained":false,"host":true,"ts":1797253148090}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room04-hostonly-t1qbdw1ncoe","username":"Bob","retained":false,"host":false,"ts":1797253148098}
+
+ [32m?[39m test/security.test.js [2m([22m[2m12 tests[22m[2m)[22m[33m 2017[2mms[22m[39m
+     [33m[2m?[22m[39m Load benchmark (isolated Miniflare): 100 concurrent room joins and latency measurement [33m 475[2mms[22m[39m
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"state.reset","room":"test-room04-retained-resume-hng7y5atbbi","ts":1797253148589}
+{"level":"info","event":"hello.ok","room":"test-room04-retained-resume-hng7y5atbbi","username":"Alice","retained":false,"host":true,"ts":1797253148589}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"state.retained","room":"test-room04-retained-resume-hng7y5atbbi","seq":0,"ts":1797253148631}
+{"level":"info","event":"hello.ok","room":"test-room04-retained-resume-hng7y5atbbi","username":"Bob","retained":true,"host":false,"ts":1797253148631}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"state.retained","room":"test-room04-retained-resume-hng7y5atbbi","seq":0,"ts":1797253148679}
+{"level":"info","event":"hello.ok","room":"test-room04-retained-resume-hng7y5atbbi","username":"Alice","retained":true,"host":true,"ts":1797253148679}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"state.reset","room":"test-room04-open-piy795wzp7","ts":1797253148692}
+{"level":"info","event":"hello.ok","room":"test-room04-open-piy795wzp7","username":"Host","retained":false,"host":false,"ts":1797253148692}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room04-open-piy795wzp7","username":"Guest","retained":false,"host":false,"ts":1797253148699}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-07: evaluates expired host grace during handleHello before reserving username or enforcing hostOnly
+[22m[39m{"level":"info","event":"state.reset","room":"test-room07-expire-ycqpzxv6j3j","ts":1797253148717}
+{"level":"info","event":"hello.ok","room":"test-room07-expire-ycqpzxv6j3j","username":"Alice","retained":false,"host":true,"ts":1797253148717}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-07: evaluates expired host grace during handleHello before reserving username or enforcing hostOnly
+[22m[39m{"level":"info","event":"hello.ok","room":"test-room07-expire-ycqpzxv6j3j","username":"Bob","retained":false,"host":false,"ts":1797253148737}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-07: evaluates expired host grace during handleHello before reserving username or enforcing hostOnly
+[22m[39m{"level":"info","event":"host.expired","room":"test-room07-expire-ycqpzxv6j3j","ts":1797253148748}
+{"level":"info","event":"hello.ok","room":"test-room07-expire-ycqpzxv6j3j","username":"Alice","retained":false,"host":false,"ts":1797253148748}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-07: evaluates expired host grace during handleHello before reserving username or enforcing hostOnly
+[22m[39m{"level":"info","event":"socket.evicted_ghost","room":"test-room07-expire-ycqpzxv6j3j","username":"Alice","by":"ipAndName","ts":1797253148756}
+{"level":"info","event":"hello.ok","room":"test-room07-expire-ycqpzxv6j3j","username":"Alice","retained":false,"host":false,"ts":1797253148756}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-07: enforces readygate server-side and allows host/admin override without letting guests bypass
+[22m[39m{"level":"info","event":"state.reset","room":"test-media07-readygate-eua7qshadxq","ts":1797253148770}
+{"level":"info","event":"hello.ok","room":"test-media07-readygate-eua7qshadxq","username":"Host","retained":false,"host":true,"ts":1797253148770}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-07: enforces readygate server-side and allows host/admin override without letting guests bypass
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media07-readygate-eua7qshadxq","username":"Guest","retained":false,"host":false,"ts":1797253148778}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-07: enforces readygate server-side and allows host/admin override without letting guests bypass
+[22m[39m{"level":"info","event":"state.reset","room":"test-media07-open-bi91kjna8qr","ts":1797253148797}
+{"level":"info","event":"hello.ok","room":"test-media07-open-bi91kjna8qr","username":"P1","retained":false,"host":false,"ts":1797253148797}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-07: enforces readygate server-side and allows host/admin override without letting guests bypass
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media07-open-bi91kjna8qr","username":"P2","retained":false,"host":false,"ts":1797253148804}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-09: rejects invalid positions and stale baseSeq while preserving legacy clients
+[22m[39m{"level":"info","event":"state.reset","room":"test-media09-validation-j8a0yt0heb","ts":1797253148822}
+{"level":"info","event":"hello.ok","room":"test-media09-validation-j8a0yt0heb","username":"Alice","retained":false,"host":false,"ts":1797253148823}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-09: rejects invalid positions and stale baseSeq while preserving legacy clients
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media09-validation-j8a0yt0heb","username":"Bob","retained":false,"host":false,"ts":1797253148830}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch
+[22m[39m{"level":"info","event":"state.reset","room":"test-media10-cntfdmghfmi","ts":1797253148850}
+{"level":"info","event":"hello.ok","room":"test-media10-cntfdmghfmi","username":"Alice","retained":false,"host":false,"ts":1797253148850}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media10-cntfdmghfmi","username":"Bob","retained":false,"host":false,"ts":1797253148858}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media10-cntfdmghfmi","username":"Charlie","retained":false,"host":false,"ts":1797253148866}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media10-cntfdmghfmi","username":"Dana","retained":false,"host":false,"ts":1797253148882}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mMEDIA-10: handles 4-peer media switching, partial close, late join, reconnect, and rapid 10-item switch
+[22m[39m{"level":"info","event":"hello.ok","room":"test-media10-cntfdmghfmi","username":"Bob","retained":false,"host":false,"ts":1797253148898}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-08: broadcasts authoritative voiceStatus in participants, preserves across hello, and guards requestTurnCredentials
+[22m[39m{"level":"info","event":"state.reset","room":"test-voice-status-9rcaf1o9h7d","ts":1797253148914}
+{"level":"info","event":"hello.ok","room":"test-voice-status-9rcaf1o9h7d","username":"Alice","retained":false,"host":false,"ts":1797253148914}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-08: broadcasts authoritative voiceStatus in participants, preserves across hello, and guards requestTurnCredentials
+[22m[39m{"level":"info","event":"hello.ok","room":"test-voice-status-9rcaf1o9h7d","username":"Bob","retained":false,"host":false,"ts":1797253148924}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-08: broadcasts authoritative voiceStatus in participants, preserves across hello, and guards requestTurnCredentials
+[22m[39m{"level":"info","event":"hello.ok","room":"test-voice-status-9rcaf1o9h7d","username":"Bob","retained":false,"host":false,"ts":1797253148936}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"state.reset","room":"test-10-peers-rzywsd0afde","ts":1797253148962}
+{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User0","retained":false,"host":false,"ts":1797253148962}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User1","retained":false,"host":false,"ts":1797253148971}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User2","retained":false,"host":false,"ts":1797253148979}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User3","retained":false,"host":false,"ts":1797253148987}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User4","retained":false,"host":false,"ts":1797253148994}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User5","retained":false,"host":false,"ts":1797253149002}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User6","retained":false,"host":false,"ts":1797253149011}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User7","retained":false,"host":false,"ts":1797253149019}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User8","retained":false,"host":false,"ts":1797253149027}
+
+[90mstdout[2m | test/room.test.js[2m > [22m[2mRoomDO baseline & hardening[2m > [22m[2mROOM-09: 10-peer concurrent voiceStatus & shared-IP requestTurnCredentials allowance
+[22m[39m{"level":"info","event":"hello.ok","room":"test-10-peers-rzywsd0afde","username":"User9","retained":false,"host":false,"ts":1797253149035}
+
+ [32m?[39m test/room.test.js [2m([22m[2m39 tests[22m[2m)[22m[33m 2766[2mms[22m[39m
+     [33m[2m?[22m[39m ROOM-04: blocks guest file:null playback reset and ~EPN:1: room name overwrite in hostOnly rooms [33m 624[2mms[22m[39m
+ [32m?[39m test/reliability.test.js [2m([22m[2m13 tests[22m[2m)[22m[33m 4629[2mms[22m[39m
+     [33m[2m?[22m[39m NET-14: pushFriendPresence enforces lastSeenAt ordering and pushStateToOnlineSubscribers bounds stalled RPCs [33m 2564[2mms[22m[39m
+     [33m[2m?[22m[39m relays online media with zero SQLite writes, caps offline media at 3 FIFO, and purges on ackMedia [33m 556[2mms[22m[39m
+uncaught exception; source = Uncaught (in promise); stack = EnvironmentTeardownError: [vitest-worker]: Closing rpc while "resolve" was pending
+    at D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/init.k9zZ9sLh.js:133:12
+    at D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/index.Chj8NDwU.js:139:11
+    at Array.map (<anonymous>)
+    at Proxy.$rejectPendingCalls (D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/index.Chj8NDwU.js:137:62)
+    at D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/init.k9zZ9sLh.js:132:26
+    at D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/init.k9zZ9sLh.js:161:42
+    at Array.map (<anonymous>)
+    at execute (D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/init.k9zZ9sLh.js:161:30)
+    at onMessage (D:/My Projects/Applications/Epilod-Party/server/epilod-sync/node_modules/vitest/dist/chunks/init.k9zZ9sLh.js:287:14)
+
+[2m Test Files [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m      Tests [22m [1m[32m73 passed[39m[22m[90m (73)[39m
+[2m   Start at [22m 14:59:04
+[2m   Duration [22m 6.19s[2m (transform 361ms, setup 0ms, import 953ms, tests 9.60s, environment 0ms)[22m
+

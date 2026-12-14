@@ -140,9 +140,9 @@ pub fn read_userdata_domain_in(root: &Path, domain: &str) -> Result<Option<Strin
     if !path.is_file() {
         return Ok(None);
     }
-    let content =
-        fs::read_to_string(&path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-    Ok(Some(content))
+    Err(format!(
+        "Domain '{domain}' JSON corrupted in both primary and backup"
+    ))
 }
 
 pub fn read_all_userdata_domains_in(root: &Path) -> Result<HashMap<String, String>, String> {
@@ -481,6 +481,94 @@ fn validate_backup_file_path(raw_path: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+pub fn save_validated_file(
+    raw_path: &str,
+    allowed_exts: &[&str],
+    bytes: &[u8],
+) -> Result<(), String> {
+    let clean = validate_local_path_syntax_with_options(
+        raw_path,
+        LocalPathOptions {
+            allow_network_shares: false,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    let p = PathBuf::from(&clean);
+    if !p.is_absolute() {
+        return Err("Destination path must be an absolute path.".to_string());
+    }
+    for comp in p.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err(
+                    "Destination path cannot contain parent directory traversal.".to_string(),
+                );
+            }
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or_else(|| "Invalid destination file path.".to_string())?;
+                if s.is_empty()
+                    || s.chars()
+                        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+                {
+                    return Err("Destination path contains invalid characters.".to_string());
+                }
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let has_stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_stem
+        || !allowed_exts
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    {
+        return Err("Unsupported destination file extension.".to_string());
+    }
+
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(parent_meta) = fs::symlink_metadata(parent) {
+                if is_symlink_or_reparse_point(&parent_meta) {
+                    return Err(
+                        "Destination folder cannot be a symbolic link or reparse point."
+                            .to_string(),
+                    );
+                }
+                if !parent_meta.is_dir() {
+                    return Err("Destination parent is not a directory.".to_string());
+                }
+            } else {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating target folder: {e}"))?;
+            }
+        }
+    }
+    if let Ok(dest_meta) = fs::symlink_metadata(&p) {
+        if is_symlink_or_reparse_point(&dest_meta) {
+            return Err(
+                "Destination cannot be a symbolic link or reparse point.".to_string(),
+            );
+        }
+        if !dest_meta.is_file() {
+            return Err("Destination is not a regular file.".to_string());
+        }
+    }
+
+    write_atomic(&p, bytes).map_err(|e| format!("Failed writing file: {e}"))
+}
+
 pub fn export_backup_file(path: &str, payload_json: &str) -> Result<u64, String> {
     if payload_json.len() > MAX_BACKUP_BYTES {
         return Err("Backup payload exceeds max size limit".to_string());
@@ -791,4 +879,188 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn save_validated_file_rejects_traversal_relative_and_bad_ext() {
+        let root = std::env::temp_dir().join(format!("epilod-save-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        assert!(save_validated_file("relative.png", &["png"], b"123").is_err());
+        let traversal = format!("{}\\..\\evil.png", root.to_string_lossy());
+        assert!(save_validated_file(&traversal, &["png"], b"123").is_err());
+        let bad_ext = root.join("script.exe");
+        assert!(save_validated_file(&bad_ext.to_string_lossy(), &["png"], b"123").is_err());
+
+        let ok_path = root.join("chat.png");
+        save_validated_file(&ok_path.to_string_lossy(), &["png"], b"PNGDATA").unwrap();
+        assert_eq!(fs::read(&ok_path).unwrap(), b"PNGDATA");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_primary_and_backup_returns_err_instead_of_raw_text() {
+        let root = std::env::temp_dir().join(format!("epilod-corrupt-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let primary = resolve_domain_path(&root, "prefs").unwrap();
+        if let Some(parent) = primary.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let bak = primary.with_extension("json.bak");
+        fs::write(&primary, "{bad_primary").unwrap();
+        fs::write(&bak, "{bad_backup").unwrap();
+
+        let res = read_userdata_domain_in(&root, "prefs");
+        assert!(res.is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn window_bounds_clamp_enforces_minimum_and_work_area() {
+        let clamped = clamp_window_bounds(
+            WindowBounds {
+                width: 400,
+                height: 300,
+                x: Some(3000),
+                y: Some(-500),
+                maximized: false,
+            },
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(clamped.width, 1024);
+        assert_eq!(clamped.height, 640);
+        assert_eq!(clamped.x, Some(1920 - 1024));
+        assert_eq!(clamped.y, Some(0));
+    }
+
+    #[test]
+    fn merge_window_bounds_ignores_minimized_and_preserves_normal_size_when_maximized() {
+        let prev = WindowBounds {
+            width: 1400,
+            height: 860,
+            x: Some(120),
+            y: Some(80),
+            maximized: false,
+        };
+        // Minimized close (-32000, -32000, 160x28) must be ignored
+        assert!(merge_window_bounds_on_close(
+            Some(prev),
+            WindowBounds {
+                width: 160,
+                height: 28,
+                x: Some(-32000),
+                y: Some(-32000),
+                maximized: false,
+            },
+            true,
+        )
+        .is_none());
+
+        // Maximized close preserves previous normal width/height/position and sets maximized = true
+        let merged = merge_window_bounds_on_close(
+            Some(prev),
+            WindowBounds {
+                width: 1920,
+                height: 1080,
+                x: Some(0),
+                y: Some(0),
+                maximized: true,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(merged.width, 1400);
+        assert_eq!(merged.height, 860);
+        assert_eq!(merged.x, Some(120));
+        assert_eq!(merged.y, Some(80));
+        assert!(merged.maximized);
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+pub fn clamp_window_bounds(
+    mut b: WindowBounds,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+) -> WindowBounds {
+    let max_w = work_w.max(1024);
+    let max_h = work_h.max(640);
+    b.width = b.width.clamp(1024, max_w);
+    b.height = b.height.clamp(640, max_h);
+    if let (Some(x), Some(y)) = (b.x, b.y) {
+        let max_x = work_x + (work_w as i32 - b.width as i32).max(0);
+        let max_y = work_y + (work_h as i32 - b.height as i32).max(0);
+        b.x = Some(x.clamp(work_x, max_x));
+        b.y = Some(y.clamp(work_y, max_y));
+    }
+    b
+}
+
+pub fn merge_window_bounds_on_close(
+    prev: Option<WindowBounds>,
+    current: WindowBounds,
+    is_minimized: bool,
+) -> Option<WindowBounds> {
+    if is_minimized {
+        return None;
+    }
+    if current.maximized {
+        let base = prev.unwrap_or(WindowBounds {
+            width: 1360,
+            height: 820,
+            x: None,
+            y: None,
+            maximized: true,
+        });
+        return Some(WindowBounds {
+            width: base.width.max(1024),
+            height: base.height.max(640),
+            x: base.x,
+            y: base.y,
+            maximized: true,
+        });
+    }
+    Some(WindowBounds {
+        width: current.width.max(1024),
+        height: current.height.max(640),
+        x: current.x,
+        y: current.y,
+        maximized: false,
+    })
+}
+
+pub fn load_window_bounds() -> Option<WindowBounds> {
+    let dir = userdata_root_dir()?;
+    let path = dir.join("window_bounds.json");
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<WindowBounds>(&raw).ok()
+}
+
+pub fn save_window_bounds(bounds: WindowBounds) -> Result<(), String> {
+    let Some(dir) = userdata_root_dir() else {
+        return Ok(());
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating userdata dir: {e}"))?;
+    let path = dir.join("window_bounds.json");
+    let json = serde_json::to_string(&bounds)
+        .map_err(|e| format!("Failed serializing window bounds: {e}"))?;
+    write_atomic(&path, json.as_bytes())
 }

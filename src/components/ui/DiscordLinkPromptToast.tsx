@@ -39,6 +39,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
   const [exiting, setExiting] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [passphrase, setPassphrase] = useState("");
 
   const dismiss = useCallback(() => {
     markPromptSeen();
@@ -71,13 +72,21 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
 
   const handleConnect = async () => {
     if (connecting) return;
+    if (passphrase.trim().length < 6) {
+      pushNote(
+        "warn",
+        "Enter a recovery passphrase (min 6 chars) to encrypt your cloud backup.",
+      );
+      return;
+    }
     setConnecting(true);
     try {
       const res = await runOAuthAccountAction({
         provider: "discord",
         mode: "link",
         serverEndpoint,
-        appVersion: currentVersion || "0.3.7",
+        appVersion: currentVersion || "0.4.3",
+        passphrase,
       });
       if (res.ok) {
         playSoundCue("codeCopied");
@@ -136,6 +145,15 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
           <p className="mt-1 text-[11.5px] leading-snug text-white/68">
             Connect Discord to keep your friends, chats, and watch stats safe — you can also link anytime in Settings → Account.
           </p>
+
+          <input
+            type="password"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            placeholder="Recovery passphrase (min 6 chars)"
+            disabled={connecting}
+            className="mt-2 w-full h-7 px-2.5 rounded-lg bg-black/30 border border-white/15 text-[11px] text-white placeholder:text-white/40 focus:outline-none focus:border-[#5865F2]/70"
+          />
 
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
             <button

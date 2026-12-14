@@ -327,6 +327,8 @@ pub fn classify_component(relative_path: &str) -> ComponentId {
         || lower.starts_with("resources/licenses/")
     {
         ComponentId::Fonts
+    } else if lower.starts_with("resources/weights/") {
+        ComponentId::Weights
     } else if lower.contains("syncplay") || lower.contains("tls") {
         ComponentId::Syncplay
     } else {

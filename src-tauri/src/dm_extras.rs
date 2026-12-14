@@ -250,6 +250,12 @@ pub async fn fetch_link_preview(url: String) -> Result<LinkPreview, String> {
             }
             let take = n.min(LINK_PREVIEW_MAX_BYTES - buf.len());
             buf.extend_from_slice(&chunk[..take]);
+            if buf
+                .windows(7)
+                .any(|w| w.eq_ignore_ascii_case(b"</head>"))
+            {
+                break;
+            }
         }
 
         let raw = String::from_utf8_lossy(&buf);

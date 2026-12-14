@@ -15,6 +15,8 @@ pub mod mpv;
 #[cfg(windows)]
 pub mod p2p;
 #[cfg(windows)]
+pub mod power;
+#[cfg(windows)]
 pub mod presence;
 pub mod oauth;
 #[cfg(windows)]
@@ -449,6 +451,55 @@ mod windows_app {
     ) -> Result<u64, String> {
         let valid_url =
             epilod_core::validation::validate_stream_url(&url).map_err(|e| e.to_string())?;
+        // DEF-025: Resolve stream host and block private/loopback/CGNAT/link-local IPs
+        {
+            let after_scheme = valid_url
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or("");
+            let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            let host_port = authority.rsplit('@').next().unwrap_or("");
+            let default_port: u16 = if valid_url.starts_with("https://") || valid_url.starts_with("wss://") {
+                443
+            } else {
+                80
+            };
+            let (host, port) = if host_port.starts_with('[') {
+                if let Some(end) = host_port.find(']') {
+                    let h = &host_port[1..end];
+                    let p = host_port[end + 1..]
+                        .strip_prefix(':')
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(default_port);
+                    (h.to_string(), p)
+                } else {
+                    return Err("Invalid stream URL host.".to_string());
+                }
+            } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+                let p = p_str.parse::<u16>().unwrap_or(default_port);
+                (h.to_string(), p)
+            } else {
+                (host_port.to_string(), default_port)
+            };
+            if host.is_empty() {
+                return Err("Invalid stream URL host.".to_string());
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| "Timed out resolving stream host.".to_string())?
+            .map_err(|e| format!("Failed resolving stream host: {e}"))?
+            .collect();
+            if addrs.is_empty()
+                || addrs
+                    .iter()
+                    .any(|a| crate::dm_extras::is_private_or_disallowed_ip(a.ip()))
+            {
+                return Err("Blocked stream URL resolving to a non-public IP address.".to_string());
+            }
+        }
         state.autosync.cancel();
         state.intro_detect.cancel();
         let _load_guard = state.mpv.acquire_load_lock().await;
@@ -1045,6 +1096,13 @@ mod windows_app {
         window
             .is_fullscreen()
             .map_err(|e| format!("Could not read fullscreen state: {e}"))
+    }
+
+    #[tauri::command]
+    async fn network_is_metered() -> bool {
+        tokio::task::spawn_blocking(crate::power::is_connection_metered_blocking)
+            .await
+            .unwrap_or(false)
     }
 
     #[tauri::command]
@@ -1668,6 +1726,20 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn backup_decrypt_envelope_readonly(
+        encrypted_json: String,
+        passphrase: String,
+    ) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            let plain = epilod_core::backup_crypto::decrypt_backup_json(&encrypted_json, &passphrase)?;
+            epilod_core::backup_crypto::validate_decrypted_backup_envelope(&plain)?;
+            epilod_core::backup_crypto::remove_top_level_json_field(&plain, "vaultIdentity")
+        })
+        .await
+        .map_err(|_| "Backup validation task failed.".to_string())?
+    }
+
+    #[tauri::command]
     async fn backup_decrypt_envelope(
         encrypted_json: String,
         passphrase: String,
@@ -1713,15 +1785,56 @@ mod windows_app {
     }
 
     #[tauri::command]
-    fn presence_get_exportable_vault_identity() -> Result<Option<crate::presence::VaultWatcherIdentity>, String> {
-        Ok(crate::presence::export_dpapi_identity_for_cloud())
+    fn presence_sign_payload(
+        payload: String,
+    ) -> Result<crate::presence::SignedPayloadDto, String> {
+        crate::presence::sign_domain_payload(&payload)
     }
 
     #[tauri::command]
-    fn presence_restore_vault_identity(
-        vault: crate::presence::VaultWatcherIdentity,
+    async fn presence_export_encrypted_cloud_vault(
+        passphrase: String,
+        app_version: String,
+    ) -> Result<crate::presence::CloudVaultExportDto, String> {
+        tokio::task::spawn_blocking(move || {
+            crate::presence::export_encrypted_cloud_vault(&passphrase, &app_version)
+        })
+        .await
+        .map_err(|e| format!("Failed exporting encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn presence_validate_encrypted_cloud_vault(
+        encrypted_vault_json: String,
+        passphrase: String,
     ) -> Result<crate::presence::PublicIdentityDto, String> {
-        crate::presence::restore_dpapi_identity_from_backup(vault)
+        tokio::task::spawn_blocking(move || {
+            crate::presence::validate_encrypted_cloud_vault(&encrypted_vault_json, &passphrase)
+        })
+        .await
+        .map_err(|e| format!("Failed validating encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn presence_restore_encrypted_cloud_vault(
+        encrypted_vault_json: String,
+        passphrase: String,
+    ) -> Result<crate::presence::PublicIdentityDto, String> {
+        tokio::task::spawn_blocking(move || {
+            crate::presence::restore_encrypted_cloud_vault(&encrypted_vault_json, &passphrase)
+        })
+        .await
+        .map_err(|e| format!("Failed restoring encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    fn presence_rollback_vault_restore() -> Result<bool, String> {
+        crate::presence::rollback_vault_restore()
+    }
+
+    #[tauri::command]
+    fn presence_commit_vault_restore() {
+        crate::presence::commit_vault_restore();
     }
 
     #[tauri::command]
@@ -2759,25 +2872,8 @@ mod windows_app {
         if bytes.len() > MAX_IMAGE_SAVE_BYTES {
             return Err("Image exceeds maximum 20 MB save limit.".to_string());
         }
-        let clean = epilod_core::validation::validate_local_path_syntax(&path)
-            .map_err(|e| e.to_string())?;
         tokio::task::spawn_blocking(move || {
-            let p = std::path::Path::new(&clean);
-            let ext = p
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
-                return Err("Unsupported image file extension.".to_string());
-            }
-            if let Some(parent) = p.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed creating target folder: {e}"))?;
-                }
-            }
-            std::fs::write(p, &bytes).map_err(|e| format!("Failed writing image file: {e}"))
+            crate::storage::save_validated_file(&path, &["png", "jpg", "jpeg", "webp", "gif"], &bytes)
         })
         .await
         .map_err(|e| format!("Save image task failed: {e}"))?
@@ -3294,7 +3390,8 @@ mod windows_app {
     }
 
     #[tauri::command]
-    fn read_clipboard_text() -> Result<String, String> {
+    fn read_clipboard_text(state: State<'_, AppState>) -> Result<String, String> {
+        check_rate(&state, "read_clipboard_text", 20, Duration::from_secs(5))?;
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
         };
@@ -3439,6 +3536,7 @@ mod windows_app {
         sync.set_trusted_friends(presence.trusted_friends_map());
         let voice_for_destroy = Arc::clone(&voice);
         let sync_for_destroy = Arc::clone(&sync);
+        let mpv_for_destroy = Arc::clone(&mpv);
 
         let media_library = Arc::new(MediaLibraryState::default());
         let media_library_for_setup = Arc::clone(&media_library);
@@ -3518,6 +3616,30 @@ mod windows_app {
                         }
                     }
                     tauri::WindowEvent::CloseRequested { .. } => {
+                        let is_fs = window.is_fullscreen().unwrap_or(false);
+                        if !is_fs {
+                            if let (Ok(sz), Ok(maximized), Ok(minimized)) = (
+                                window.outer_size(),
+                                window.is_maximized(),
+                                window.is_minimized(),
+                            ) {
+                                let pos = window.outer_position().ok();
+                                let prev = crate::storage::load_window_bounds();
+                                if let Some(bounds) = crate::storage::merge_window_bounds_on_close(
+                                    prev,
+                                    crate::storage::WindowBounds {
+                                        width: sz.width,
+                                        height: sz.height,
+                                        x: pos.map(|p| p.x),
+                                        y: pos.map(|p| p.y),
+                                        maximized,
+                                    },
+                                    minimized,
+                                ) {
+                                    let _ = crate::storage::save_window_bounds(bounds);
+                                }
+                            }
+                        }
                         if let Some(toast_win) =
                             window.app_handle().get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
                         {
@@ -3534,7 +3656,9 @@ mod windows_app {
                         voice_for_destroy.shutdown();
                         crate::error_report::ErrorReporter::global().persist_queue_bounded();
                         let sync_shutdown = Arc::clone(&sync_for_destroy);
+                        let mpv_shutdown = Arc::clone(&mpv_for_destroy);
                         tauri::async_runtime::spawn(async move {
+                            mpv_shutdown.stop_and_clear().await;
                             sync_shutdown.disconnect().await;
                         });
                     }
@@ -3552,7 +3676,59 @@ mod windows_app {
                     }
                     let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
                     crate::webview_permissions::attach_permission_handler(&win);
+                    if let Some(saved_bounds) = crate::storage::load_window_bounds() {
+                        let target_mon = win
+                            .available_monitors()
+                            .ok()
+                            .and_then(|mons| {
+                                let (sx, sy) = (saved_bounds.x?, saved_bounds.y?);
+                                mons.into_iter().find(|m| {
+                                    let wa = m.work_area();
+                                    sx >= wa.position.x
+                                        && sx < wa.position.x + wa.size.width as i32
+                                        && sy >= wa.position.y
+                                        && sy < wa.position.y + wa.size.height as i32
+                                })
+                            })
+                            .or_else(|| {
+                                win.current_monitor()
+                                    .ok()
+                                    .flatten()
+                                    .or_else(|| win.primary_monitor().ok().flatten())
+                            });
+                        if let Some(mon) = target_mon {
+                            let wa = mon.work_area();
+                            let clamped = crate::storage::clamp_window_bounds(
+                                saved_bounds,
+                                wa.position.x,
+                                wa.position.y,
+                                wa.size.width,
+                                wa.size.height,
+                            );
+                            let _ = win.set_size(tauri::PhysicalSize::new(
+                                clamped.width,
+                                clamped.height,
+                            ));
+                            if let (Some(x), Some(y)) = (clamped.x, clamped.y) {
+                                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+                            }
+                            if clamped.maximized {
+                                let _ = win.maximize();
+                            }
+                        }
+                    }
                 }
+                crate::power::spawn_power_resume_listener(app.handle().clone(), |app_handle| {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        state.presence.wake_reconnect();
+                        let sync = Arc::clone(&state.sync);
+                        let mpv = Arc::clone(&state.mpv);
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = sync.reconnect(handle, mpv).await;
+                        });
+                    }
+                });
 
                 // Safety fallback: never leave the user with an invisible window if the WebView fails to signal readiness.
                 let app_for_reveal = app.handle().clone();
@@ -3691,6 +3867,7 @@ mod windows_app {
                 intro_cancel_detect,
                 window_set_fullscreen,
                 window_is_fullscreen,
+                network_is_metered,
                 window_drag_from_maximized,
                 set_allow_network_shares,
                 sync_connect,
@@ -3721,11 +3898,16 @@ mod windows_app {
                 identity_rotate_friend_tag,
                 backup_encrypt_envelope,
                 backup_decrypt_envelope,
+                backup_decrypt_envelope_readonly,
                 oauth_start_loopback,
                 oauth_await_loopback_callback,
                 oauth_open_url,
-                presence_get_exportable_vault_identity,
-                presence_restore_vault_identity,
+                presence_sign_payload,
+                presence_export_encrypted_cloud_vault,
+                presence_validate_encrypted_cloud_vault,
+                presence_restore_encrypted_cloud_vault,
+                presence_rollback_vault_restore,
+                presence_commit_vault_restore,
                 presence_configure,
                 presence_reconnect,
                 presence_set_notification_prefs,

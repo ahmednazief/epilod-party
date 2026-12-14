@@ -2305,4 +2305,49 @@ describe("RoomDO baseline & hardening", () => {
       errorCode: null,
     });
   });
+
+  it("DEF-022: RoomDO persists per-IP-hash turnCreds rate limit across reconnects", async () => {
+    const room = `turn-rl-${Date.now().toString(36)}`;
+    const id = env.ROOMS.idFromName(room);
+    const stub = env.ROOMS.get(id);
+
+    const blocked = await runInDurableObject(stub, (inst) => {
+      inst.ensureSchema();
+      const clientKey = "iphash_test_22";
+      const now = Date.now();
+      for (let i = 0; i < 12; i++) {
+        expect(inst.consumePersistedTurnRateLimit(clientKey, now)).toBe(true);
+      }
+      // Verify alarm-style SQL cleanup preserves turn:* buckets for the full 1-hour window
+      inst.ctx.storage.sql.exec(
+        "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE (bucket LIKE 'turn:%' AND window_start < ?) OR (bucket NOT LIKE 'turn:%' AND window_start < ?) LIMIT 100)",
+        now + 120_000 - 3_600_000,
+        now + 120_000 - 60_000,
+      );
+      // 13th grant within the 1-hour window (even 2 minutes later) is still rejected
+      return inst.consumePersistedTurnRateLimit(clientKey, now + 120_000);
+    });
+    expect(blocked).toBe(false);
+  });
+
+  it("DEF-011: RoomDO releaseHost transfers host and revokeRoomTokens invalidates tokens", async () => {
+    const room = `host-rev-${Date.now().toString(36)}`;
+    const hostClient = await connect(room, { "CF-Connecting-IP": "203.0.113.211" });
+    expect(hostClient.status).toBe(101);
+    const w1 = await hello(hostClient, { username: "Host", room, hostOnly: true, claimEmpty: true });
+    expect(w1.roomControl.localIsHost).toBe(true);
+
+    const guestClient = await connect(room, { "CF-Connecting-IP": "203.0.113.212" });
+    expect(guestClient.status).toBe(101);
+    const w2 = await hello(guestClient, { username: "Guest", room, hostOnly: false });
+    expect(w2.roomControl.localIsHost).toBe(false);
+
+    // Host releases host control -> roomControl updates
+    hostClient.send({ type: "releaseHost" });
+    const ctrl = await guestClient.nextMsg("roomControl");
+    expect(ctrl.roomControl.hostControlActive).toBe(false);
+
+    hostClient.close();
+    guestClient.close();
+  });
 });

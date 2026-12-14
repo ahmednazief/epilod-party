@@ -193,6 +193,13 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
       muted: listenOnly,
       deafened: false,
       preDeafenMuted: listenOnly,
+      micTestActive: false,
+      streamError: null,
+      bluetoothHfpDropped: false,
+      speakerLeakDetected: false,
+      localGateOpen: false,
+      localSpeaking: false,
+      speakingPeers: [],
     });
     useVoiceStore.getState().setJoined(true);
     playSoundCue("voiceJoined", { moviePlaying: isMovieActivelyPlaying() });
@@ -218,6 +225,13 @@ export async function leaveVoiceSession(): Promise<void> {
     deafened: false,
     preDeafenMuted: false,
     pttActive: false,
+    streamStatus: "idle",
+    streamError: null,
+    bluetoothHfpDropped: false,
+    speakerLeakDetected: false,
+    localGateOpen: false,
+    localSpeaking: false,
+    speakingPeers: [],
   });
   useNotificationStore.getState().dismissByTag(VOICE_HEALTH_NOTE_TAG);
   useNotificationStore.getState().dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);

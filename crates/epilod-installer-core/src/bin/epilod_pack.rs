@@ -284,6 +284,7 @@ fn main() {
                     "core" => parsed.push(ComponentId::Core),
                     "mpv" => parsed.push(ComponentId::Mpv),
                     "fonts" => parsed.push(ComponentId::Fonts),
+                    "weights" => parsed.push(ComponentId::Weights),
                     "syncplay" => parsed.push(ComponentId::Syncplay),
                     other => {
                         eprintln!("Unknown component '{other}' in --components");

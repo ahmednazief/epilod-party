@@ -2651,43 +2651,58 @@ impl AdaptiveBitrateController {
         Self::room_bitrate_cap_bps_for_mode(active_tx_peers, est_upload_kbps, false)
     }
 
-    /// Computes a per-stream bitrate ceiling (up to 64 kbps speech, 72 kbps raw music) from peer count and upload budget.
+    /// Computes a per-stream bitrate ceiling (up to 48 kbps speech, 72 kbps raw music) from peer count and upload budget.
     pub fn room_bitrate_cap_bps_for_mode(
         active_tx_peers: usize,
         est_upload_kbps: u32,
         raw_music_mode: bool,
     ) -> i32 {
-        let top_cap = if raw_music_mode && active_tx_peers <= 2 {
-            72_000
+        Self::room_bitrate_cap_bps_with_saver(active_tx_peers, est_upload_kbps, raw_music_mode, false)
+    }
+
+    /// Computes a per-stream bitrate ceiling with optional Data Saver cap (28 kbps max).
+    pub fn room_bitrate_cap_bps_with_saver(
+        active_tx_peers: usize,
+        est_upload_kbps: u32,
+        raw_music_mode: bool,
+        data_saver: bool,
+    ) -> i32 {
+        let base_cap = if raw_music_mode {
+            match active_tx_peers {
+                0..=2 => 72_000,
+                3 => 64_000,
+                4..=5 => 32_000,
+                _ => 24_000,
+            }
         } else {
-            64_000
+            match active_tx_peers {
+                0..=2 => 48_000,
+                3 => 40_000,
+                4..=5 => 32_000,
+                _ => 24_000,
+            }
         };
+        let mut cap = base_cap;
         if active_tx_peers <= 1 {
-            return if est_upload_kbps > 0 && est_upload_kbps < 80 {
-                24_000
+            if est_upload_kbps > 0 && est_upload_kbps < 80 {
+                cap = cap.min(24_000);
             } else if est_upload_kbps > 0 && est_upload_kbps < 120 {
-                48_000
-            } else {
-                top_cap
-            };
-        }
-        if est_upload_kbps > 0 {
+                cap = cap.min(48_000);
+            }
+        } else if est_upload_kbps > 0 {
             let per_stream_kbps = ((est_upload_kbps as f32) * 0.75) / (active_tx_peers as f32);
             if per_stream_kbps < 36.0 {
-                return 24_000;
-            }
-            if per_stream_kbps < 52.0 {
-                return 32_000;
-            }
-            if per_stream_kbps < 76.0 {
-                return 48_000;
+                cap = cap.min(24_000);
+            } else if per_stream_kbps < 52.0 {
+                cap = cap.min(32_000);
+            } else if per_stream_kbps < 76.0 {
+                cap = cap.min(48_000);
             }
         }
-        match active_tx_peers {
-            0..=3 => top_cap,
-            4..=5 => 32_000,
-            _ => 24_000,
+        if data_saver && !raw_music_mode {
+            cap = cap.min(28_000);
         }
+        cap
     }
 
     pub fn update(&mut self, max_loss_pct: f32, max_rtt_ms: u32) -> bool {
@@ -3656,10 +3671,14 @@ mod tests {
     }
 
     #[test]
-    fn abr_supports_64kbps_speech_and_72kbps_raw_music_for_small_rooms() {
+    fn abr_supports_transparent_speech_and_72kbps_raw_music_for_small_rooms() {
         assert_eq!(
             AdaptiveBitrateController::room_bitrate_cap_bps(2, 0),
-            64_000
+            48_000
+        );
+        assert_eq!(
+            AdaptiveBitrateController::room_bitrate_cap_bps(3, 0),
+            40_000
         );
         assert_eq!(
             AdaptiveBitrateController::room_bitrate_cap_bps_for_mode(2, 0, true),
@@ -3668,6 +3687,10 @@ mod tests {
         assert_eq!(
             AdaptiveBitrateController::room_bitrate_cap_bps(4, 0),
             32_000
+        );
+        assert_eq!(
+            AdaptiveBitrateController::room_bitrate_cap_bps_with_saver(2, 0, false, true),
+            28_000
         );
     }
 

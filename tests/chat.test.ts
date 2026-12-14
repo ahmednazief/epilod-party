@@ -243,9 +243,9 @@ test("useChatStore tracks unread/mentions, edits, micro-reactions, sidebar width
   assert.equal(snap.toggleMessageReaction("m1", "You", "🔥"), true);
   assert.equal(chatStore.useChatStore.getState().messages[0]?.reactions["🔥"], undefined);
 
-  // Remote edit only works for matching sender
-  assert.equal(snap.applyMessageEdit("m1", "SomeoneElse", "hacked"), false);
-  assert.equal(snap.applyMessageEdit("m1", "Tariq", "Hey @You ready now!"), true);
+  // Remote edit only works for matching sender within edit window
+  assert.equal(snap.applyMessageEdit("m1", "SomeoneElse", "hacked", { editedAtMs: 1500 }), false);
+  assert.equal(snap.applyMessageEdit("m1", "Tariq", "Hey @You ready now!", { editedAtMs: 1500 }), true);
   assert.equal(chatStore.useChatStore.getState().messages[0]?.text, "Hey @You ready now!");
   assert.ok(chatStore.useChatStore.getState().messages[0]?.editedAtMs);
 
@@ -839,4 +839,25 @@ test("Phase 4 (4.1-4.12): idempotent message delivery, delete/edit/reaction race
   const rtlTokens = chat.parseChatTokens("السلام عليكم @Bob 12:34");
   assert.equal(rtlTokens.some((t: { type: string }) => t.type === "mention"), true);
   assert.equal(rtlTokens.some((t: { type: string }) => t.type === "timestamp"), true);
+
+  // DEF-024: remote peer chatEdit beyond 5-minute CHAT_EDIT_WINDOW_MS must be rejected
+  store.getState().receiveRemoteMessage({
+    id: "remote-old-1",
+    sender: "Bob",
+    avatarId: "1",
+    text: "original",
+    timestampMs: baseNow,
+    isSelf: false,
+  });
+  assert.equal(
+    store.getState().applyMessageEdit("remote-old-1", "Bob", "too late", {
+      isSelf: false,
+      editedAtMs: baseNow + 6 * 60_000,
+    }),
+    false,
+  );
+  assert.equal(
+    store.getState().messages.find((m) => m.id === "remote-old-1")?.text,
+    "original",
+  );
 });

@@ -151,7 +151,7 @@ fn read_vault_identity_from_path(path: &std::path::Path) -> Option<VaultWatcherI
     read_vault_identity_from_path_checked(path).ok().flatten()
 }
 
-fn read_vault_identity() -> Option<VaultWatcherIdentity> {
+pub fn read_vault_identity() -> Option<VaultWatcherIdentity> {
     let path = vault_identity_path()?;
     read_vault_identity_from_path(&path)
 }
@@ -1709,6 +1709,151 @@ async fn run_presence_loop(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedPayloadDto {
+    pub watcher_id: String,
+    pub pubkey_hex: String,
+    pub sig_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudVaultExportDto {
+    pub watcher_id: String,
+    pub encrypted_vault_json: String,
+}
+
+const ALLOWED_SIGNING_DOMAINS: &[&str] = &[
+    "epilod-squad-v1:",
+    "epilod-oauth-v1:",
+    "epilod-dm-ecdh-v2:",
+    "epilod-room-wc-v1:",
+];
+
+pub fn sign_domain_payload_with_vault(
+    vault: &VaultWatcherIdentity,
+    payload: &str,
+) -> Result<SignedPayloadDto, String> {
+    if payload.is_empty()
+        || payload.len() > 1024
+        || !ALLOWED_SIGNING_DOMAINS
+            .iter()
+            .any(|prefix| payload.starts_with(prefix))
+    {
+        return Err("Unsupported signing domain prefix.".to_string());
+    }
+    let seed = decode_hex_fixed::<32>(&vault.ed25519_seed_hex)
+        .map_err(|_| "Invalid local Ed25519 seed.".to_string())?;
+    let (pk, sig) = ed25519_sign(&seed, payload.as_bytes());
+    Ok(SignedPayloadDto {
+        watcher_id: vault.watcher_id.clone(),
+        pubkey_hex: encode_hex(&pk),
+        sig_hex: encode_hex(&sig),
+    })
+}
+
+pub fn sign_domain_payload(payload: &str) -> Result<SignedPayloadDto, String> {
+    let vault = read_vault_identity()
+        .ok_or_else(|| "Local watcher identity is not initialized.".to_string())?;
+    sign_domain_payload_with_vault(&vault, payload)
+}
+
+pub fn export_encrypted_cloud_vault_with_vault(
+    vault: &VaultWatcherIdentity,
+    passphrase: &str,
+    app_version: &str,
+) -> Result<CloudVaultExportDto, String> {
+    let clean_pass = passphrase.trim();
+    if clean_pass.len() < 6 {
+        return Err("Recovery passphrase must be at least 6 characters.".to_string());
+    }
+    validate_vault_identity(vault)?;
+    let vault_json =
+        serde_json::to_string(vault).map_err(|_| "Failed serializing watcher vault.".to_string())?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let encrypted = epilod_core::backup_crypto::encrypt_backup_json(
+        &vault_json,
+        clean_pass,
+        app_version,
+        now_secs,
+    )?;
+    Ok(CloudVaultExportDto {
+        watcher_id: vault.watcher_id.clone(),
+        encrypted_vault_json: encrypted,
+    })
+}
+
+pub fn export_encrypted_cloud_vault(
+    passphrase: &str,
+    app_version: &str,
+) -> Result<CloudVaultExportDto, String> {
+    let vault = read_vault_identity()
+        .ok_or_else(|| "Local watcher identity is not initialized.".to_string())?;
+    export_encrypted_cloud_vault_with_vault(&vault, passphrase, app_version)
+}
+
+pub fn parse_encrypted_cloud_vault_to_dto(
+    encrypted_vault_json: &str,
+    passphrase: &str,
+) -> Result<VaultWatcherIdentity, String> {
+    let clean_pass = passphrase.trim();
+    if clean_pass.is_empty() {
+        return Err("Recovery passphrase cannot be empty.".to_string());
+    }
+    let plain_json =
+        epilod_core::backup_crypto::decrypt_backup_json(encrypted_vault_json, clean_pass)?;
+    let vault: VaultWatcherIdentity = serde_json::from_str(&plain_json)
+        .map_err(|_| "Decrypted cloud vault payload is malformed.".to_string())?;
+    validate_vault_identity(&vault)?;
+    Ok(vault)
+}
+
+static PRE_RESTORE_VAULT_SLOT: std::sync::Mutex<Option<VaultWatcherIdentity>> = std::sync::Mutex::new(None);
+
+pub fn validate_encrypted_cloud_vault(
+    encrypted_vault_json: &str,
+    passphrase: &str,
+) -> Result<PublicIdentityDto, String> {
+    let vault = parse_encrypted_cloud_vault_to_dto(encrypted_vault_json, passphrase)?;
+    Ok(PublicIdentityDto::from(&vault))
+}
+
+pub fn restore_encrypted_cloud_vault(
+    encrypted_vault_json: &str,
+    passphrase: &str,
+) -> Result<PublicIdentityDto, String> {
+    let vault = parse_encrypted_cloud_vault_to_dto(encrypted_vault_json, passphrase)?;
+    if let Some(prev) = read_vault_identity() {
+        if let Ok(mut guard) = PRE_RESTORE_VAULT_SLOT.lock() {
+            *guard = Some(prev);
+        }
+    }
+    write_vault_identity(&vault)?;
+    Ok(PublicIdentityDto::from(&vault))
+}
+
+pub fn rollback_vault_restore() -> Result<bool, String> {
+    let prev = PRE_RESTORE_VAULT_SLOT
+        .lock()
+        .map_err(|_| "Vault rollback lock poisoned.".to_string())?
+        .take();
+    if let Some(vault) = prev {
+        write_vault_identity(&vault)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn commit_vault_restore() {
+    if let Ok(mut guard) = PRE_RESTORE_VAULT_SLOT.lock() {
+        *guard = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2076,5 +2221,41 @@ mod tests {
         assert_eq!(restored.friend_tag, first.friend_tag);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_vault_export_encrypts_seed_and_domain_signing_enforces_prefixes() {
+        let seed = [0x42u8; 32];
+        let pk = ed25519_public_key_from_seed(&seed);
+        let vault = VaultWatcherIdentity {
+            watcher_id: "w_0123456789abcdef01234567".to_string(),
+            ed25519_seed_hex: encode_hex(&seed),
+            pubkey_hex: encode_hex(&pk),
+            invite_cap: "ab".repeat(16),
+            friend_tag: "123456".to_string(),
+            legacy_secret_hex: String::new(),
+        };
+
+        let exported = export_encrypted_cloud_vault_with_vault(&vault, "secret-pass-2026", "0.4.3")
+            .expect("export encrypted vault");
+        assert!(!exported.encrypted_vault_json.contains(&vault.ed25519_seed_hex));
+        assert!(parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "wrong-pass").is_err());
+        let decrypted = parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "secret-pass-2026")
+            .expect("decrypt with right passphrase");
+        assert_eq!(decrypted.watcher_id, vault.watcher_id);
+        assert_eq!(decrypted.ed25519_seed_hex, vault.ed25519_seed_hex);
+
+        // Domain signing rejects arbitrary prefixes
+        assert!(sign_domain_payload_with_vault(&vault, "arbitrary:evil").is_err());
+        let signed = sign_domain_payload_with_vault(&vault, "epilod-squad-v1:create:sq_1:w_0123456789abcdef01234567:100")
+            .expect("sign allowed squad prefix");
+        assert_eq!(signed.pubkey_hex, vault.pubkey_hex);
+        assert_eq!(signed.sig_hex.len(), 128);
+
+        // Read-only cloud vault validation succeeds for right passphrase and fails for wrong passphrase
+        assert!(validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "wrong").is_err());
+        let pub_dto = validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "secret-pass-2026")
+            .expect("validate read-only");
+        assert_eq!(pub_dto.watcher_id, vault.watcher_id);
     }
 }

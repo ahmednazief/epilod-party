@@ -3,6 +3,7 @@ param(
     [switch]$SkipFrontendBuild,
     [switch]$AllowUnsignedUpdates,
     [string]$PatchMinVersion = "",
+    [string]$CorePatchComponents = "core",
     [switch]$SkipPatch
 )
 
@@ -85,6 +86,7 @@ try {
     New-Item -ItemType Directory -Force -Path $StagingDir | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "resources\mpv") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "resources\fonts") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "resources\weights") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "resources\licenses") | Out-Null
 
     Write-Host "==> Staging application payload..."
@@ -98,6 +100,11 @@ try {
     $FontsSrc = Join-Path $RepoRoot "src-tauri\resources\fonts"
     Get-ChildItem -Path $FontsSrc -File | Where-Object { $_.Name -ne ".gitkeep" } | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination (Join-Path $StagingDir "resources\fonts\$($_.Name)") -Force
+    }
+
+    $WeightsSrc = Join-Path $RepoRoot "crates\epilod-core\weights"
+    Get-ChildItem -Path $WeightsSrc -File -Filter "*.epcw" | ForEach-Object {
+        Copy-Item -Path $_.FullName -Destination (Join-Path $StagingDir "resources\weights\$($_.Name)") -Force
     }
 
     $LicensesSrc = Join-Path $RepoRoot "src-tauri\resources\licenses"
@@ -139,9 +146,19 @@ try {
     )
 
     if (-not $SkipPatch) {
+        $EffectivePatchMin = if ([string]::IsNullOrWhiteSpace($PatchMinVersion)) { $AppVersion } else { $PatchMinVersion.Trim().TrimStart('v', 'V') }
+        $patchTokens = @($CorePatchComponents.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+        $patchHasWeights = $patchTokens -contains "weights"
+        $minVerParsed = $null
+        if ([Version]::TryParse(($EffectivePatchMin -replace '-.*$', ''), [ref]$minVerParsed)) {
+            if (-not $patchHasWeights -and $minVerParsed -lt [Version]"0.4.4") {
+                throw "Unsafe CoreUpdate configuration: -CorePatchComponents '$CorePatchComponents' omits 'weights' while -PatchMinVersion is '$EffectivePatchMin' (< 0.4.4). Existing <=0.4.3 installs lack resources/weights/*.epcw. Pass -CorePatchComponents 'core,weights' for the transition release or set -PatchMinVersion >= 0.4.4."
+            }
+        }
+
         $CorePayloadOut = Join-Path $RepoRoot "src-installer\resources\payload\epilod-core-payload.epkg"
-        Write-Host "==> Packing Core-only patch payload archive (v$AppVersion)..."
-        cargo run --release -p epilod-installer-core --bin epilod-pack -- $StagingDir $CorePayloadOut --version $AppVersion --components core
+        Write-Host "==> Packing Core-only patch payload archive (v$AppVersion, components=$CorePatchComponents)..."
+        cargo run --release -p epilod-installer-core --bin epilod-pack -- $StagingDir $CorePayloadOut --version $AppVersion --components $CorePatchComponents
         if ($LASTEXITCODE -ne 0) { throw "epilod-pack core payload creation failed" }
 
         $FinalCoreExe = Join-Path $ReleaseDir "Epilod Party CoreUpdate.exe"
@@ -149,7 +166,6 @@ try {
         cargo run --release -p epilod-installer-core --bin epilod-pack -- --attach-sfx $SetupStub $CorePayloadOut $FinalCoreExe
         if ($LASTEXITCODE -ne 0) { throw "epilod-pack --attach-sfx (CoreUpdate) failed" }
 
-        $EffectivePatchMin = if ([string]::IsNullOrWhiteSpace($PatchMinVersion)) { $AppVersion } else { $PatchMinVersion.Trim().TrimStart('v', 'V') }
         $ReleasePatchUrl = "https://github.com/ahmednazief/epilod-party/releases/download/v$AppVersion/Epilod.Party.CoreUpdate.exe"
         $ManifestArgs += @("--patch-exe", $FinalCoreExe, "--patch-url", $ReleasePatchUrl, "--patch-min-version", $EffectivePatchMin)
 

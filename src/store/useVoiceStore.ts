@@ -157,6 +157,7 @@ interface VoiceState {
   useWindowsCommAec: boolean;
   allowRelayForOthers: boolean;
   allowRelayedVoice: boolean;
+  dataSaverMode: boolean;
   masterVolume: number;
   peerOverrides: Record<string, PeerVoiceOverride>;
 
@@ -244,6 +245,7 @@ function buildConfigDto(s: VoiceState): VoiceConfigDto {
     useWindowsCommAec: s.useWindowsCommAec,
     allowRelayForOthers: s.allowRelayForOthers,
     allowRelayedVoice: s.allowRelayedVoice,
+    dataSaverMode: s.dataSaverMode,
     masterVolume: s.masterVolume,
   };
 }
@@ -274,6 +276,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   useWindowsCommAec: readStorage("ep.voice.useWindowsCommAec.v2", "true") !== "false",
   allowRelayForOthers: readStorage("ep.voice.allowRelayForOthers", "true") !== "false",
   allowRelayedVoice: readStorage("ep.voice.allowRelayedVoice", "true") !== "false",
+  dataSaverMode: readStorage("ep.voice.dataSaverMode", "false") === "true",
   masterVolume: clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0)),
   peerOverrides: readPeerOverrides(),
 
@@ -479,6 +482,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       if (patch.useWindowsCommAec !== undefined) writeStorage("ep.voice.useWindowsCommAec.v2", next.useWindowsCommAec ? "true" : "false");
       if (patch.allowRelayForOthers !== undefined) writeStorage("ep.voice.allowRelayForOthers", next.allowRelayForOthers ? "true" : "false");
       if (patch.allowRelayedVoice !== undefined) writeStorage("ep.voice.allowRelayedVoice", next.allowRelayedVoice ? "true" : "false");
+      if (patch.dataSaverMode !== undefined) writeStorage("ep.voice.dataSaverMode", next.dataSaverMode ? "true" : "false");
       if (patch.masterVolume !== undefined) writeStorage("ep.voice.masterVolume", String(next.masterVolume));
       return next;
     });
@@ -582,6 +586,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       useWindowsCommAec: readStorage("ep.voice.useWindowsCommAec.v2", "true") !== "false",
       allowRelayForOthers: readStorage("ep.voice.allowRelayForOthers", "true") !== "false",
       allowRelayedVoice: readStorage("ep.voice.allowRelayedVoice", "true") !== "false",
+      dataSaverMode: readStorage("ep.voice.dataSaverMode", "false") === "true",
       masterVolume: clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0)),
       peerOverrides: readPeerOverrides(),
     });

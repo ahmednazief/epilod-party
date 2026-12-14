@@ -1,0 +1,595 @@
+   Compiling epilod-party v0.4.3 (D:\My Projects\Applications\Epilod-Party\src-tauri)
+    Finished `test` profile [optimized + debuginfo] target(s) in 45.10s
+     Running unittests src\lib.rs (target\debug\deps\epilod_core-ee1a7161a17fc499.exe)
+
+running 245 tests
+test cloud_sync::tests::build_urls_encode_spaces_and_symbols ... ok
+test cloud_sync::tests::clock_sync_estimator_ignores_backward_wall_clock_step ... ok
+test cloud_sync::tests::client_messages_serialize_to_exact_keys_the_worker_reads ... ok
+test cloud_sync::tests::clock_sync_ntp_sample_subtracts_server_processing ... ok
+test cloud_sync::tests::clock_sync_prefers_low_rtt_samples ... ok
+test cloud_sync::tests::clock_sync_recovers_after_window_expires ... ok
+test cloud_sync::tests::clock_sync_resists_packet_loss_burst_and_preserves_best_anchor ... ok
+test cloud_sync::tests::cloud_echo_suppression_preserves_suppression_across_unrelated_peer_state_and_clears_on_conflict ... ok
+test cloud_sync::tests::cloud_resilient_drift_controller_prevents_deadband_inversion_and_caps_speed ... ok
+test cloud_sync::tests::compute_hold_aware_playback_plan_covers_welcome_state_postroll_and_resume ... ok
+test cloud_sync::tests::decode_http_response_handles_plain_and_multi_chunk_bodies ... ok
+test cloud_sync::tests::drift_controller_proportional_and_hysteresis ... ok
+test cloud_sync::tests::echo_suppression_adapts_to_weak_network_rtt_and_cold_start_calibration ... ok
+test cloud_sync::tests::evaluate_cloud_hold_state_handles_cut_hold_preroll_postroll_and_paused_room ... ok
+test cloud_sync::tests::password_hash_is_room_salted_and_hex ... ok
+test cloud_sync::tests::peek_proof_is_deterministic_and_distinct ... ok
+test cloud_sync::tests::parses_real_server_messages_captured_from_live_worker ... ok
+test cloud_sync::tests::playback_projection_advances_only_when_playing ... ok
+test cloud_sync::tests::smoothed_rtt_damps_single_spike_and_tracks_sustained_change ... ok
+test cloud_sync::tests::welcome_and_playback_action_helpers ... ok
+test cloud_sync::tests::welcome_reconnect_skips_jarring_seek_when_already_aligned ... ok
+test ed25519::tests::rfc8032_section_7_1_vectors_match_and_verify ... ok
+test intro_detect::tests::test_chapter_detection_handles_op_recap_and_rejects_false_positives ... ok
+test backup_crypto::tests::encrypted_backup_roundtrip_and_tamper_rejection ... ok
+test intro_detect::tests::test_cross_episode_audio_fingerprinting_handles_shifted_cold_opens_and_volume ... ok
+test intro_detect::tests::test_cross_episode_audio_snaps_to_unnamed_chapters_and_ignores_short_bumper ... ok
+test dpdfnet_onnx::tests::dpdfnet2_and_silero_load_and_stream_cleanly ... ok
+test intro_detect::tests::test_subtitle_intro_detection_ass_and_srt ... ok
+test intro_detect::tests::test_unnamed_chapter_structure_detects_anime_op_ed_and_rejects_uniform_chapters ... ok
+test logging::tests::test_async_logger_batches_and_flushes_to_disk ... ok
+test logging::tests::test_logger_ring_buffer_and_file_rotation ... ok
+test logging::tests::test_rate_limiter_drops_excess_burst_and_reports_suppressed ... ok
+test logging::tests::test_sanitize_log_text_prevents_injection_and_redacts_secrets ... ok
+test logging::tests::test_utc_timestamp_iso_epoch_and_known_date ... ok
+test matching::tests::test_cross_source_webrip_vs_bluray_and_mp4_vs_mkv_analysis ... ok
+test matching::tests::test_different_file_when_size_or_name_differs_without_matching_duration ... ok
+test matching::tests::test_duration_mismatch ... ok
+test matching::tests::test_exact_raw_file_match ... ok
+test matching::tests::test_local_candidate_scoring_handles_messy_names_and_rejects_false_positives ... ok
+test matching::tests::test_missing_local_or_peer_file ... ok
+test matching::tests::test_privacy_hashed_file_match_including_hashed_size ... ok
+test matching::tests::test_same_length_different_encode_for_differing_size_or_name ... ok
+test matching::tests::test_zero_duration_while_probing_does_not_trigger_false_mismatch ... ok
+test media_align::tests::detects_mid_movie_cut_requests_bisect_and_builds_piecewise_segments ... ok
+test intro_detect::tests::test_cross_episode_audio_rejects_unrelated_movies_rain_drones_and_duplicates ... ok
+test mpv_ipc::tests::accepts_end_file_rejects_missing_id_after_supersession_and_deferred_metadata_lifecycle ... ok
+test mpv_ipc::tests::ambiguous_state_persists_across_failed_replacement_until_valid_id_recovery ... ok
+test mpv_ipc::tests::ipc_load_tracker_failed_replacement_does_not_relabel_active_file ... ok
+test mpv_ipc::tests::ipc_load_tracker_isolates_rapid_abc_replacement_and_playlist_entry_ids ... ok
+test mpv_ipc::tests::ipc_load_tracker_marks_pending_awaiting_start_file_superseded_on_c_replacement ... ok
+test mpv_ipc::tests::ipc_load_tracker_never_binds_ambiguous_entry_when_playlist_entry_id_missing ... ok
+test mpv_ipc::tests::ipc_load_tracker_reconciles_start_file_before_loadfile_reply_and_reconnect ... ok
+test mpv_ipc::tests::test_chapter_list_parsing_and_intro_extract_args ... ok
+test mpv_ipc::tests::test_encode_command ... ok
+test mpv_ipc::tests::test_launch_args_contain_wid_and_pipe ... ok
+test mpv_ipc::tests::test_loadfile_cmd_handles_complex_paths ... ok
+test mpv_ipc::tests::test_parse_eof_reached_property_change ... ok
+test mpv_ipc::tests::test_parse_file_loaded_and_end_file ... ok
+test mpv_ipc::tests::test_parse_malformed_and_empty ... ok
+test mpv_ipc::tests::test_parse_null_property_data ... ok
+test mpv_ipc::tests::test_parse_property_change_events ... ok
+test mpv_ipc::tests::test_parse_reply ... ok
+test mpv_ipc::tests::test_pending_seek_tracker_extends_window_while_seeking_true ... ok
+test mpv_ipc::tests::test_playback_ux_commands ... ok
+test mpv_ipc::tests::test_screenshot_to_file_cmd_encodes_mode_and_path ... ok
+test mpv_ipc::tests::test_seek_events_keyframes_cmd_and_pending_seek_tracker ... ok
+test mpv_ipc::tests::test_set_dialogue_boost_cmd_toggles_dynaudnorm_filter ... ok
+test mpv_ipc::tests::test_subtitle_commands_and_rtl_paths ... ok
+test mpv_ipc::tests::test_time_pos_throttle_limits_steady_playback_and_bypasses_seeks ... ok
+test mpv_ipc::tests::test_track_list_parsing_and_track_commands ... ok
+test mpv_ipc::tests::test_universal_launch_and_autosync_extract_args ... ok
+test mpv_ipc::tests::test_volume_and_mute_commands ... ok
+test opensubtitles::tests::test_archive_entry_guard_blocks_zip_slip_and_executables ... ok
+test opensubtitles::tests::test_compute_opensubtitles_file_hash_deterministic ... ok
+test opensubtitles::tests::test_parse_media_filename_extracts_movies_series_and_anime ... ok
+test opensubtitles::tests::test_parse_stremio_subtitles_ranks_hash_and_release_matches ... ok
+test opensubtitles::tests::test_query_builder ... ok
+test opensubtitles::tests::test_sanitize_subtitle_download_rejects_html_and_normalizes_text ... ok
+test p2p::tests::beacon_decode_filters_link_local_and_mismatched_candidate_kinds ... ok
+test p2p::tests::e2e_origin_auth_rejects_arbitrary_epoch_rollback_and_epoch_zero ... ok
+test p2p::tests::ep2_avatar_presence_roundtrip_and_beacon_isolation ... ok
+test p2p::tests::ep2_beacon_fits_syncplay_chat_budget_and_roundtrips ... ok
+test p2p::tests::ep2_beacon_v2_signs_verifies_and_blocks_mitm_tamper_replay_and_downgrade ... ok
+test p2p::tests::ep2_voice_state_signs_verifies_and_blocks_tamper_room_sender_and_replay ... ok
+test p2p::tests::epn_room_name_roundtrips_utf8_resets_and_rejects_invalid_packets ... ok
+test p2p::tests::epp_poll_and_epq_vote_roundtrip_and_validate ... ok
+test p2p::tests::epr_reaction_roundtrips_including_zwj_and_scared_emojis ... ok
+test p2p::tests::ept_chat_single_and_multichunk_roundtrip_including_arabic_and_emoji ... ok
+test p2p::tests::epv_rating_roundtrips_and_rejects_bad_scores_or_versions ... ok
+test p2p::tests::natpmp_pcp_candidate_priority_and_birthday_probes_behave_cleanly ... ok
+test p2p::tests::p2p_datagram_frame_roundtrips_and_enforces_size_limit ... ok
+test p2p::tests::p2p_room_psk_binds_session_keys_and_blocks_mitm_without_password ... ok
+test p2p::tests::rejects_non_contributory_low_order_x25519_public_keys ... ok
+test p2p::tests::reliable_channel_bounded_retransmits_prioritize_control_frames_and_do_not_starve ... ok
+test p2p::tests::reliable_channel_chunks_recovers_drops_and_reassembles ... ok
+test p2p::tests::reliable_channel_rejects_oversized_or_zero_total_chunks ... ok
+test p2p::tests::reliable_channel_transfers_384kb_subtitle_payload ... ok
+test p2p::tests::sanitize_chat_text_strips_controls_and_caps_length ... ok
+test p2p::tests::sanitize_shared_subtitle_ext_allows_only_text_formats ... ok
+test p2p::tests::sanitize_shared_subtitle_name_strips_paths_controls_and_invalid_chars ... ok
+test p2p::tests::stun_xor_mapped_ipv4_and_ipv6_decode_correctly ... ok
+test p2p::tests::upnp_rejects_ssrf_cross_host_and_crlf_smuggling ... ok
+test p2p::tests::upnp_ssdp_and_igd_xml_parse_control_url ... ok
+test p2p::tests::voice_crypto_isolates_tags_and_blocks_replays_alongside_chunk_bursts ... ok
+test p2p::tests::voice_e2e_origin_auth_survives_relay_and_blocks_forgery_tamper_and_replay ... ok
+test p2p::tests::voice_frame_roundtrips_and_enforces_size_limit ... ok
+test p2p::tests::x25519_aead_session_encrypts_bidirectionally_and_blocks_replays ... ok
+test playlist::tests::test_natural_cmp_orders_episodes_numerically ... ok
+test playlist::tests::test_parse_episode_code_variants_and_resolution_filter ... ok
+test playlist::tests::test_scan_season_folder_and_sibling_discovery_pairs_subs ... ok
+test rate_limit::tests::test_duplicate_signature_coalesced_within_cooldown ... ok
+test rate_limit::tests::test_rate_guard_blocks_burst_and_recovers_after_window ... ok
+test room_code::tests::generated_codes_are_valid_and_unique ... ok
+test room_code::tests::invite_deep_links_roundtrip_and_reject_bad_inputs ... ok
+test room_code::tests::non_ascii_never_panics_or_passes ... ok
+test room_code::tests::normalize_is_forgiving ... ok
+test room_code::tests::rejects_bad_input ... ok
+test room_code::tests::room_name_is_deterministic_and_formatted ... ok
+test room_code::tests::six_digit_numeric_otp_codes_normalize_and_hash ... ok
+test room_code::tests::standard_syncplay_room_names_validate_without_ep_hash ... ok
+test room_control::tests::grant_and_revoke_admin_updates_peer_roles_and_rejects_replays ... ok
+test room_control::tests::host_reconnect_with_renamed_username_preserves_ownership_and_admins ... ok
+test room_control::tests::host_snapshot_chunks_fit_syncplay_budget_and_roundtrip_on_guest ... ok
+test room_control::tests::max_24_long_admin_usernames_stay_within_chat_and_chunk_budgets ... ok
+test room_control::tests::prevents_hijack_wrong_room_and_username_spoofing ... ok
+test room_control::tests::release_on_leave_unlocks_when_no_admin_present_but_keeps_lock_when_admin_remains ... ok
+test intro_detect::tests::test_outro_detection_across_chapters_unnamed_subtitles_and_audio ... ok
+test speaker_isolation::tests::primary_speaker_lock_distinguishes_and_rejects_other_speaker ... ok
+test subtitle_sync::tests::fix_rtl_subtitles_handles_mixed_arabic_numbers_english_and_skips_ass ... ok
+test media_align::tests::sparse_probe_aligns_offset_and_fps_speedup_with_high_precision ... ok
+test subtitle_sync::tests::test_autosync_constant_negative_and_positive_offsets_from_pcm_stream ... ok
+test subtitle_sync::tests::test_autosync_aligns_music_heavy_movie_with_quiet_opening_and_padded_cues ... ok
+test subtitle_sync::tests::test_autosync_detects_25_to_23976_framerate_drift ... ok
+test speaker_isolation::tests::campplus_loads_and_extracts_unit_embedding ... ok
+test subtitle_sync::tests::test_autosync_different_source_commercial_cuts_forward_and_backward ... ok
+test dpdfnet_onnx::tests::benchmark_cpu_vs_directml_dpdfnet2_and_dpdfnet8 ... ok
+test subtitle_sync::tests::test_autosync_different_source_missing_recap_and_arbitrary_drift ... ok
+test subtitle_sync::tests::test_autosync_extreme_explosions_and_quiet_dialogue_from_pcm ... ok
+test subtitle_sync::tests::test_autosync_polluted_sdh_music_ass_signs_and_whitespace_srt ... ok
+test subtitle_sync::tests::test_autosync_rejects_silent_audio_wrong_subtitle_and_few_cues ... ok
+test subtitle_sync::tests::test_autosync_different_source_rejects_wrong_episode_in_segmented_mode ... ok
+test subtitle_sync::tests::test_autosync_high_z_moderate_r_and_50hz_vs_100hz_refinement ... ok
+test subtitle_sync::tests::test_decode_windows1256_arabic_and_utf16_bom ... ok
+test subtitle_sync::tests::test_detect_subtitle_language_scripts_and_latin_languages ... ok
+test subtitle_sync::tests::test_fft_correlate_matches_naive_cross_correlation ... ok
+test subtitle_sync::tests::test_multilingual_utf8_scripts_sdh_and_malformed_unicode_timestamps ... ok
+test subtitle_sync::tests::test_overflow_and_malformed_timestamps_return_err_without_panic ... ok
+test subtitle_sync::tests::test_parse_and_rescale_ass_preserves_styles_and_filters_drawings ... ok
+test subtitle_sync::tests::test_parse_srt_and_vtt_and_round_trip ... ok
+test subtitle_sync::tests::test_shift_clamps_at_zero_and_two_anchor_framerate_fix ... ok
+test syncplay::tests::sync_state_machine_enforces_drift_seek_cooldown ... ok
+test syncplay::tests::sync_state_machine_holds_at_long_cut_offset_when_playing_and_when_paused ... ok
+test syncplay::tests::test_align_mode_and_scene_anchor_compute_offset_and_resume_cleanly ... ok
+test syncplay::tests::test_anti_echo_suppression_and_acknowledgment ... ok
+test syncplay::tests::test_drift_threshold_boundary ... ok
+test syncplay::tests::test_encode_and_parse_chat_message ... ok
+test syncplay::tests::test_encode_and_parse_hello ... ok
+test syncplay::tests::test_encode_and_parse_set_and_list ... ok
+test syncplay::tests::test_encode_and_parse_tls ... ok
+test syncplay::tests::test_extract_tls_server_name ... ok
+test syncplay::tests::test_force_resync_snaps_to_latest_server_playstate_with_elapsed_and_rtt ... ok
+test syncplay::tests::test_hashed_file_encoding_round_trip ... ok
+test syncplay::tests::test_hashed_wire_size_and_file_cleared ... ok
+test syncplay::tests::test_ignoring_client_auto_expires_after_timeout_preventing_deadlock ... ok
+test syncplay::tests::test_inflight_server_tick_without_action_does_not_snap_back_user_seek ... ok
+test syncplay::tests::test_keep_local_paused_prevents_heartbeat_from_advertising_unpaused ... ok
+test syncplay::tests::test_loopback_tcp_two_client_relay ... ok
+test syncplay::tests::test_manual_retry_policy_resets_from_circuit_open ... ok
+test syncplay::tests::test_md5_rfc1321_vectors ... ok
+test syncplay::tests::test_multi_user_set_messages ... ok
+test syncplay::tests::test_parse_malformed_empty_and_user_leave ... ok
+test syncplay::tests::test_parse_set_ready_with_manually_initiated ... ok
+test syncplay::tests::test_piecewise_timeline_skips_extra_local_scene_and_holds_across_missing_scene ... ok
+test syncplay::tests::test_preroll_hold_waits_locally_without_pausing_room_then_starts_on_cue ... ok
+test syncplay::tests::test_privacy_hashing_and_strip_filename ... ok
+test syncplay::tests::test_reconnect_policy_backoff_and_backup_suggestion ... ok
+test syncplay::tests::test_reconnect_policy_circuit_breaker_opens_at_max_attempts ... ok
+test syncplay::tests::test_self_seek_ack_with_do_seek_echo_does_not_reseek_originator ... ok
+test syncplay::tests::test_server_override_reverts_unauthorized_local_action_without_loop ... ok
+test syncplay::tests::test_soft_speed_drift_correction_and_reset_for_new_file ... ok
+test syncplay::tests::test_state_machine_preserves_seeded_player_state_across_reconnect ... ok
+test syncplay::tests::test_timeline_transform_maps_room_and_local_with_fps_scale_and_offset ... ok
+test syncplay::tests::test_two_client_simulation ... ok
+test syncplay::tests::test_two_point_timeline_fit_snaps_noisy_clicks_to_exact_fps_ratio ... ok
+test syncplay::tests::test_update_local_player_does_not_clobber_inflight_user_play_or_pause ... ok
+test syncplay::tests::test_wire_sanitization_and_bounds ... ok
+test syncplay::tests::timeline_segment_sanitized_preserves_cut_hold_offsets_over_3600s ... ok
+test updater::tests::http_head_and_chunked_decoder_handle_split_chunks_and_corruption ... ok
+test updater::tests::manifest_signature_verification_enforces_pinned_pubkey_and_detects_tampering ... ok
+test updater::tests::manifest_validation_checks_semver_checksums_size_and_downgrade_prevention ... ok
+test updater::tests::patch_manifest_signature_validates_independently_and_falls_back_on_tampering ... ok
+test updater::tests::url_allowlist_blocks_http_untrusted_domains_credentials_and_bad_redirects ... ok
+test updater::tests::verifies_installer_digest_and_cleans_stale_and_superseded_update_cache ... ok
+test validation::tests::test_playback_speed_and_aspect_sanitization ... ok
+test validation::tests::test_sanitize_username_and_colors ... ok
+test validation::tests::test_validate_endpoint_accepts_valid_and_rejects_bad_ports_and_hosts ... ok
+test validation::tests::test_validate_local_path_allows_zwnj_zwj_and_rejects_bidi_controls ... ok
+test validation::tests::test_validate_local_path_opt_in_unc_shares ... ok
+test validation::tests::test_validate_local_path_rejects_schemes_unc_devices_and_bidi ... ok
+test validation::tests::test_validate_stream_url ... ok
+test validation::tests::test_webview_navigation_allowlist ... ok
+test voice_dsp::tests::abr_fast_downshift_slow_probed_upshift_and_jitter_stall_growth ... ok
+test voice_dsp::tests::abr_supports_64kbps_speech_and_72kbps_raw_music_for_small_rooms ... ok
+test voice_dsp::tests::adaptive_nlms_echo_canceller_achieves_15db_erle_on_synthetic_echo_path ... ok
+test voice_dsp::tests::always_on_headset_aec3_cancels_faint_earcup_bleed_and_short_bursts ... ok
+test voice_dsp::tests::aura_broadcast_compressor_freezes_on_silence_and_limits_peaks ... ok
+test voice_dsp::tests::aura_gate_holds_through_420ms_pause_and_opens_on_whisper ... ok
+test voice_dsp::tests::aura_manual_sensitivity_opens_on_energy_and_rejects_single_frame_click ... ok
+test subtitle_sync::tests::test_autosync_syllable_pauses_linger_jitter_and_background_score_from_pcm ... ok
+test subtitle_sync::tests::test_autosync_survives_noise_loud_spikes_and_does_not_invent_drift ... ok
+test voice_dsp::tests::calibrator_finalize_handles_short_quiet_samples_without_panic ... ok
+test voice_dsp::tests::compressor_and_limiter_respect_ceiling ... ok
+test voice_dsp::tests::dfn3_denoiser_suppresses_delayed_impulse_and_preserves_off_mode ... ok
+test subtitle_sync::tests::test_autosync_large_offset_beyond_180s_and_23976_to_24000_drift ... ok
+test voice_dsp::tests::gate_release_never_duplicates_emitted_frames_on_immediate_reopen ... ok
+test voice_dsp::tests::aura_weights_load_and_denoise_cleanly ... ok
+test voice_dsp::tests::headphone_crosstalk_detector_and_default_sensitivity_work_together ... ok
+test voice_dsp::tests::jitter_buffer_decays_stale_loss_after_extended_silence ... ok
+test voice_dsp::tests::jitter_buffer_ignores_dtx_silence_gaps_and_trims_drift_fast ... ok
+test voice_dsp::tests::jitter_buffer_push_returning_epoch_changed_signals_transition ... ok
+test voice_dsp::tests::jitter_buffer_reorders_handles_loss_epoch_and_drift ... ok
+test voice_dsp::tests::jitter_buffer_sheds_240ms_os_stall_backlog_within_100ms ... ok
+test voice_dsp::tests::jitter_buffer_sliding_window_loss_ignores_vad_silence_tails_and_recovers ... ok
+test voice_dsp::tests::nlms_aec_cancels_echo_across_60ms_driver_bulk_delay ... ok
+test voice_dsp::tests::peer_rx_leveler_ignores_plc_and_jitter_buffer_respects_min_target_frames ... ok
+test voice_dsp::tests::quiet_headset_mic_with_far_end_preserves_speech_and_respects_sensitivity ... ok
+test voice_dsp::tests::quiet_mic_leveling_studio_eq_and_soft_trailing_syllable_retention ... ok
+test voice_dsp::tests::discord_grade_denoiser_eliminates_dry_bleed_and_rejects_10ms_clicks ... ok
+test voice_dsp::tests::golden_dsp_corpus_fan_music_quiet_speaker_and_calibrator ... ok
+test voice_dsp::tests::rnnoise_scaling_actually_attenuates_synthetic_noise ... ok
+test voice_dsp::tests::rx_echo_suppressor_catches_agc_boosted_compressed_echo ... ok
+test voice_dsp::tests::rx_echo_suppressor_ducks_own_voice_returning_from_peer ... ok
+test voice_dsp::tests::speaker_echo_detector_discriminates_echo_vs_independent_speech ... ok
+test voice_dsp::tests::speech_gated_compressor_avoids_noise_pumping_and_levels_peer_rx ... ok
+test voice_dsp::tests::rx_echo_suppressor_leaves_independent_peer_speech_untouched ... ok
+test voice_dsp::tests::stage_a_declicker_tames_sharp_keyboard_impulse_pre_rnnoise ... ok
+test voice_dsp::tests::token_bucket_enforces_burst_and_refill ... ok
+test voice_dsp::tests::uplink_bandwidth_tracker_detects_saturation_and_triggers_low_room_cap ... ok
+test voice_dsp::tests::voice_gate_hysteresis_preroll_hangover_and_click_free_ramps ... ok
+test voice_dsp::tests::webrtc_aec3_cancels_delayed_synthetic_echo ... ok
+test wav_io::tests::wav_pcm16_roundtrip_preserves_sample_rate_and_values ... ok
+test wav_io::tests::wav_stereo_downmix_and_float32_and_extra_chunks_work ... ok
+test voice_dsp::tests::bad_audio_laptop_mic_secret_sauce_benchmark ... ok
+test voice_dsp::tests::strong_mode_suppresses_stationary_noise_deeper_than_balanced ... ok
+test voice_dsp::tests::rx_denoiser_adaptive_budget_scales_for_1_to_12_simultaneous_speakers ... ok
+
+test result: ok. 245 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.36s
+
+     Running unittests src\bin\epilod_voice_lab.rs (target\debug\deps\epilod_voice_lab-6c00df84205d0544.exe)
+
+running 1 test
+test tests::final_timeline_stays_aligned_across_gate_open_preroll_and_reopen ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src\lib.rs (target\debug\deps\epilod_installer_core-ece91a36871634fc.exe)
+
+running 31 tests
+test archive::tests::copy_uninstaller_overwrites_readonly_destination ... ok
+test archive::tests::compressed_v2_reused_skip_and_midstream_drain_work ... ok
+test archive::tests::manifest_layout_rejects_case_collisions_and_corrupt_bounds ... ok
+test archive::tests::extract_detects_corrupted_payload_bytes ... ok
+test archive::tests::sanitize_blocks_zip_slip_drives_and_reserved_names ... ok
+test archive::tests::copy_uninstaller_strips_unsigned_sfx_and_preserves_signed_pe ... ok
+test archive::tests::sfx_overlay_attaches_and_extracts_verified_payload ... ok
+test archive::tests::detect_archive_source_handles_authenticode_trailer_and_alignment_padding ... ok
+test archive::tests::pack_and_stream_extract_verifies_checksums_and_reports_progress ... ok
+test engine::tests::full_pipeline_emits_monotonic_progress_and_commits_files_and_receipt ... ok
+test engine::tests::integration_or_receipt_failure_rolls_back_shortcuts_and_registry ... ok
+test engine::tests::interrupted_backup_recovery_restores_original_files ... ok
+test engine::tests::cancel_during_extract_cleans_staging_and_leaves_dest_untouched ... ok
+test engine::tests::manifest_scoped_uninstall_deletes_app_and_preserves_unrelated_user_files ... ok
+test engine::tests::receiptless_uninstall_cleans_internal_markers_and_surfaces_registry_warnings ... ok
+test engine::tests::running_process_check_blocks_before_touching_files ... ok
+test engine::tests::readonly_target_files_are_cleared_and_replaced_or_removed ... ok
+test engine::tests::partial_core_update_preserves_mpv_files_and_receipt_and_rejects_fresh_install ... ok
+test engine::tests::tx_journal_recovery_deletes_orphaned_new_files_and_reverts_integration ... ok
+test engine::tests::upgrade_prunes_obsolete_files_while_preserving_user_files ... ok
+test plan::tests::cli_arg_parser_handles_install_update_and_uninstall_modes ... ok
+test plan::tests::cli_parser_resolves_exe_dir_on_relative_or_flagless_uninstall_and_avoids_substring_false_positive ... ok
+test plan::tests::expands_windows_env_vars_and_rejects_unresolved_placeholders ... ok
+test plan::tests::validates_safe_install_dirs_and_blocks_unsafe_paths ... ok
+test plan::tests::weighted_progress_stays_monotonic_and_bounded ... ok
+test engine::tests::transactional_rollback_restores_previous_version_on_integration_failure ... ok
+test receipt::tests::unrelated_file_scan_respects_depth_and_entry_caps ... ok
+test semver::tests::semver_ordering_and_validation ... ok
+Junction created for C:\Users\20183105\AppData\Local\Temp\epilod_pipe_test_reparse_guard_1797258785804712900\JunctionTarget <<===>> C:\Users\20183105\AppData\Local\Temp\epilod_pipe_test_reparse_guard_1797258785804712900\RealTarget
+Junction created for C:\Users\20183105\AppData\Local\Temp\epilod_pipe_test_reparse_guard_1797258785804712900\NormalApp\resources <<===>> C:\Users\20183105\AppData\Local\Temp\epilod_pipe_test_reparse_guard_1797258785804712900\RealTarget
+test engine::tests::windows_reparse_point_and_junction_targets_are_rejected_before_mutation ... ok
+test receipt::tests::inspects_fresh_verified_corrupted_upgrade_and_downgrade_states ... ok
+test engine::tests::preflight_budget_rejects_when_insufficient_space_for_staging_plus_uninstaller ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+
+     Running unittests src\bin\epilod_pack.rs (target\debug\deps\epilod_pack-aa4cbf739b5457cc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\epilod_party_lib-d7d9a35945d6e304.exe)
+
+running 238 tests
+test autosync::tests::test_bitmap_codec_and_extension_detection ... ok
+test autosync::tests::test_parse_bitmap_framecrc_coalesces_split_pgs_display_set_end_packets ... ok
+test autosync::tests::test_missing_extractor_message_mentions_ffmpeg_when_absent ... ok
+test autosync::tests::test_parse_bitmap_framecrc_cues_and_aligns_dvd_and_pgs ... ok
+test autosync::tests::test_arabic_cp1256_and_utf8_with_english_sdh_and_rtl_marks_autosync ... ok
+test autosync::tests::test_real_mkv_detects_untagged_subtitle_languages ... ok
+test autosync::tests::test_real_mkv_extracts_selected_language_via_ff_index ... ok
+test autosync::tests::test_real_cea608_closed_caption_mp4_extraction_and_autosync ... ok
+test autosync::tests::test_stall_watchdog_resets_on_growth_and_caps_total ... ok
+test autosync::tests::test_write_rescaled_subtitle_file_with_piecewise_transform_formats ... ok
+test autosync::tests::test_write_rescaled_vtt_preserves_format_and_cue_settings ... ok
+test chat_history::tests::append_and_pagination_roundtrip ... ok
+test autosync::tests::test_real_mpv_extraction_to_alignment_pipeline ... ok
+test chat_history::tests::edit_delete_and_reactions_replay_cleanly ... ok
+test chat_history::tests::list_rooms_sorted_descending_by_size_and_deletes_cleanly ... ok
+test chat_history::tests::rejects_path_traversal_on_delete ... ok
+test chat_history::tests::skips_corrupted_jsonl_lines ... ok
+test cloud_sync::tests::cloud_outbox_non_destructive_peek_preserves_intent_on_send_failure_and_respects_newer_actions ... ok
+test cloud_sync::tests::cloud_outbox_preserves_latest_seek_position_across_play_and_pause ... ok
+test cloud_sync::tests::media_lifecycle_close_clears_outbox_playback_and_unmatched_set_file_clears_initial_sync ... ok
+test cloud_sync::tests::net06_close_ws_bounded_times_out_on_stalled_sink ... ok
+test cloud_sync::tests::net07_quota_retry_and_health_probe_backoff_are_bounded ... ok
+test cloud_sync::tests::net08_drain_outbox_non_playback_preserves_undelivered_items_on_send_failure ... ok
+test cloud_sync::tests::now_epoch_ms_is_monotonic ... ok
+test cloud_sync::tests::outbox_coalesces_playback_and_caps_chats ... ok
+test cloud_sync::tests::reroll_p2p_config_handles_passwordless_and_password_protected_rooms ... ok
+test cloud_sync::tests::terminal_error_exit_is_not_overwritten_by_disconnected ... ok
+test dm_extras::tests::allowlist_and_ssrf_guards ... ok
+test dm_extras::tests::dm_media_cache_ttl_expiration ... ok
+test dm_extras::tests::parses_og_tags_safely ... ok
+test error_report::tests::crash_record_write_and_startup_recovery ... ok
+test error_report::tests::dedup_distinguishes_peers_and_sessions_and_handles_corrupt_startup_files ... ok
+test error_report::tests::healthy_session_breadcrumbs_generate_zero_uploads_and_errors_deduplicate ... ok
+test error_report::tests::offline_retry_and_backend_failure_isolation ... ok
+test error_report::tests::secret_and_stack_trace_redaction ... ok
+test error_report::tests::strengthened_redaction_covers_prefixed_json_url_and_multiline_secrets ... ok
+test intro::tests::test_real_mkv_chapters_and_embedded_ass_intro ... ok
+test autosync::tests::test_real_mkv_container_embedded_sub_and_multi_audio_autosync ... ok
+test job_object::tests::job_object_initializes_on_windows ... ok
+test media_library::tests::cloud_placeholder_flags_are_detected ... ok
+test media_library::tests::crawl_media_roots_respects_depth_and_filters_videos ... ok
+test media_library::tests::dpapi_roundtrip_protects_and_restores_password ... ok
+test media_library::tests::fast_header_probe_parses_mkv_info_after_void_and_attachments ... ok
+test media_library::tests::fast_header_probe_parses_mp4_v0_v1_and_fragmented ... ok
+test media_library::tests::parses_ffmpeg_duration_line ... ok
+test mpv::hwnd::tests::deliver_or_cleanup_hwnd_destroys_late_hwnd_when_receiver_timed_out ... ok
+test mpv::ipc::tests::deferred_pause_delivery_fails_cleanly_on_full_or_closed_cmd_channel ... ok
+test mpv::ipc::tests::eof_while_loading_clears_loading_with_error_and_respects_normal_eof ... ok
+test mpv::ipc::tests::init_load_tracker_preserves_pending_cold_start_loads_and_reconciles_early_start_file ... ok
+test mpv::ipc::tests::read_bounded_ipc_line_rejects_oversized_and_unterminated_and_shrinks_after_spike ... ok
+test mpv::ipc::tests::terminal_error_cleanup_clears_deferred_metadata_before_fresh_load ... ok
+test mpv::tests::ambiguity_followed_by_stop_clear_and_reconnect_recovers_with_fresh_load ... ok
+test mpv::tests::cold_start_init_load_tracker_is_atomic_with_concurrent_load_registration ... ok
+test mpv::tests::crash_cleanup_resets_deferred_load_buffering_and_pending_acks ... ok
+test mpv::tests::deferred_load_defers_pause_and_seek_until_cleared_or_file_loaded ... ok
+test mpv::tests::dispatch_seek_does_not_advance_client_seek_seq_on_send_failure ... ok
+test mpv::tests::load_generation_ack_correlation_filters_stale_loads ... ok
+test mpv::tests::prepare_for_load_clears_vo_warming_up_and_arms_vo_nudge ... ok
+test mpv::tests::set_visible_preserves_warmup_and_set_media_loaded_clears_it ... ok
+test mpv::tests::should_recycle_runtime_detects_closed_writer_channel ... ok
+test mpv::tests::stop_and_clear_resets_buffering_and_nudge_flags ... ok
+test mpv::tests::surface_state_is_never_visible_without_running_runtime ... ok
+test mpv::tests::sync_pause_concurrent_race_with_mpv_load_never_mutates_new_load ... ok
+test mpv::tests::sync_pause_origin_identity_discards_delayed_pause_after_media_switch ... ok
+test oauth::tests::discord_loopback_uses_fixed_port_list ... ok
+test oauth::tests::oauth_callback_query_parser_decodes_code_state_and_error ... ok
+test oauth::tests::oauth_url_allowlist_accepts_google_and_discord_only ... ok
+test chat_history::tests::compacts_file_when_mutations_exceed_threshold ... ok
+test p2p::tests::actor_level_known_tag_udp_flood_and_control_only_isolation ... ok
+test p2p::tests::aead_dos_adversarial_suite_tests_a_through_i_and_perf ... ok
+test intro::tests::test_real_mkv_cross_episode_audio_and_mpv_extraction ... ok
+test p2p::tests::asymmetric_one_way_udp_ping_does_not_bypass_relay ... ok
+test autosync::tests::test_real_5_1_surround_mkv_center_dialogue_and_piecewise_cut_autosync ... ok
+test p2p::tests::cant_relay_to_cleanup_is_reachable_while_direct_unverified ... ok
+test p2p::tests::control_frame_via_turn_provenance_does_not_promote_direct ... ok
+test p2p::tests::datagram_reaction_roundtrips_json_with_relay_targets_and_scared_emoji ... ok
+test p2p::tests::asymmetric_failure_does_not_reset_voice_crypto_or_sequence_state ... ok
+test p2p::tests::asymmetric_direct_failure_waits_for_confirmed_channel_bind_before_turn ... ok
+test p2p::tests::gated_sender_blocks_all_fallback_and_align_channels_when_actor_invalidated ... ok
+test p2p::tests::gated_sender_send_cancels_when_actor_invalidated_while_suspended_on_full_channel ... ok
+test p2p::tests::global_aead_budget_multi_peer_isolation_and_actor_responsiveness ... ok
+test p2p::tests::direct_path_recovers_after_asymmetric_blackhole_is_removed ... ok
+test p2p::tests::delayed_pong_does_not_trigger_false_demotion ... ok
+test p2p::tests::guaranteed_turn_cleanup_on_handle_drop_and_actor_exit ... ok
+test p2p::tests::asymmetric_outbound_udp_blackhole_demotes_to_turn_within_2s ... ok
+test p2p::tests::ipv4_path_change_invalidates_stale_udp_and_tls_allocations_and_preserves_newer_attempt ... ok
+test p2p::tests::known_rx_tag_forged_voice_and_control_flood_cannot_starve_legitimate_traffic ... ok
+test p2p::tests::late_turn_allocation_cleanup_is_bounded_when_server_unresponsive ... ok
+test p2p::tests::late_turn_allocation_sends_refresh_zero_when_actor_receiver_closed ... ok
+test p2p::tests::leave_voice_syncplay_fallback_bypasses_cooldown_and_send_error_classifies ... ok
+test p2p::tests::healthy_bidirectional_direct_path_does_not_demote ... ok
+test p2p::tests::loopback_2peer_direct_and_3peer_relay_voice_fast_path ... ok
+test p2p::tests::inbound_packets_do_not_mask_outbound_probe_failures ... ok
+test p2p::tests::loopback_500_iteration_randomized_session_churn_no_ghosts ... ok
+test p2p::tests::inbound_turn_channel_data_does_not_mask_outbound_udp_blackhole ... ok
+test p2p::tests::loopback_4peer_impairment_and_fast_path_latency_under_chunk_load ... ok
+test p2p::tests::mixed_4peer_direct_and_turn_isolation_and_recovery ... ok
+test p2p::tests::mixed_lan_and_wan_rtts_do_not_trigger_false_uplink_congestion ... ok
+test p2p::tests::loopback_5peer_symmetric_nat_smart_relay_and_honest_block ... ok
+test p2p::tests::peer_session_allow_inbound_align_rate_limits_ffmpeg_requests ... ok
+test p2p::tests::pin_store_concurrent_writes_interrupted_tmp_and_bounded_eviction ... ok
+test p2p::tests::pin_store_validates_entries_and_saves_atomically ... ok
+test p2p::tests::p2p_session_handle_reroll_shuts_down_even_with_full_channel_and_isolates_generation ... ok
+test p2p::tests::pre_auth_rate_limit_protects_legitimate_voice_under_spoofed_tag_flood ... ok
+test p2p::tests::production_trust_chain_friends_prefix_and_persistent_pins ... ok
+test p2p::tests::loopback_8peer_mesh_bitrate_cap_and_deafened_skip ... ok
+test p2p::tests::record_seen_reaction_deduplicates_and_bounds_capacity ... ok
+test p2p::tests::relayed_voice_blocks_spoofed_voice_id_and_unauthorized_relay ... ok
+test p2p::tests::relayed_voice_e2e_origin_auth_blocks_malicious_relay_forgery ... ok
+test p2p::tests::remote_voice_state_before_beacon_preserved_and_retired_sessions_bounded ... ok
+test p2p::tests::same_millisecond_probes_do_not_collide ... ok
+test p2p::tests::rapid_reconnect_session_gen_and_syncplay_fallback_isolation ... ok
+test p2p::tests::signed_beacon_v2_blocks_downgrade_and_replay_in_actor ... ok
+test p2p::tests::same_session_remote_beacon_and_refresh_network_sync_voice_roster ... ok
+test p2p::tests::simultaneous_join_voice_id_collision_resolves_deterministically ... ok
+test p2p::tests::smoothed_peer_rtt_filters_single_spike_and_tracks_sustained_shift ... ok
+test p2p::tests::loopback_multi_speaker_relay_passes_without_token_bucket_drop ... ok
+test p2p::tests::split_brain_regression_periodic_heartbeat_and_mute_bump_gen ... ok
+test p2p::tests::stale_ack_does_not_reset_probe_failures_or_restore_direct ... ok
+test p2p::tests::stale_pong_does_not_reset_current_probe_failures ... ok
+test p2p::tests::split_brain_regression_unpinned_early_voice_state_bound_to_v2_beacon ... ok
+test p2p::tests::rebind_discovery_bypasses_15s_beacon_gate_and_isolates_ipv6_generation ... ok
+test p2p::tests::stun_demux_rejects_spoofed_source_ip ... ok
+test p2p::tests::startup_race_defers_beacon_and_resolves_duplicate_usernames_by_watcher_id ... ok
+test p2p::tests::turn_10_peer_mesh_routing_and_beacon_candidate_preservation ... ok
+test p2p::tests::sync_diag_records_rejection_reasons_and_defers_voice_state_before_participants ... ok
+test p2p::tests::stun_demux_never_blocks_or_consumes_active_voice_packets ... ok
+test p2p::tests::turn_relayed_voice_routing_and_auto_upgrade ... ok
+test p2p::tests::split_brain_regression_beacon_resign_clock_skew_username_and_unkeyed_friend ... ok
+test p2p::tests::turn_credentials_ready_skips_allocation_when_all_peers_direct ... ok
+test p2p::tests::two_peer_voice_15min_soak_test ... ignored, 15-minute long-running voice soak test; run explicitly with --ignored
+test p2p::tests::turn_udp_to_tls_media_failover_measures_all_stages_without_duplicates ... ok
+test p2p::tests::udp_admission_isolates_known_peers_from_unauthed_flood ... ok
+test p2p::tests::udp_socket_recovery_error_classification_rebind_and_repunch ... ok
+test p2p::tests::untrusted_v1_beacon_cannot_inject_voice_state_and_v2_enforces_pin ... ok
+test p2p::tests::validate_p2p_sender_blocks_direct_and_relay_impersonation ... ok
+test p2p::tests::voice_60min_multi_peer_stress_test ... ignored, 60-minute continuous multi-peer voice reliability stress test; run explicitly with --ignored
+test p2p::tests::turn_udp_blackhole_triggers_tls_fallback_diagnostics_within_3s ... ok
+test p2p::tests::turn_prefer_tls_resets_after_tls_failure_for_udp_first_retry ... ok
+test p2p::tests::voice_transport_wait_for_rx_packet_wakes_immediately ... ok
+test presence::tests::atomic_vault_restore_preserves_existing_identity_on_all_failures ... ok
+test presence::tests::cloud_vault_export_encrypts_seed_and_domain_signing_enforces_prefixes ... ok
+test presence::tests::dpapi_vault_upgrade_and_corrupt_read_never_overwrites_identity ... ok
+test presence::tests::legacy_v032_dpapi_encrypted_secret_migrates_without_losing_identity ... ok
+test presence::tests::native_toast_gating_respects_master_windows_and_category_flags ... ok
+test presence::tests::native_toast_startup_sync_and_independent_friend_requests ... ok
+test presence::tests::net07_jittered_backoff_duration_stays_within_bounds ... ok
+test presence::tests::net10_wake_reconnect_enqueues_without_panicking_when_handle_idle ... ok
+test presence::tests::trusted_friend_parser_accepts_w_watcher_id_with_pubkey_and_rejects_key_swap ... ok
+test storage::tests::auto_snapshots_prune_to_last_three ... ok
+test storage::tests::backup_export_and_import_validates_paths_and_extensions ... ok
+test storage::tests::domain_write_and_read_roundtrip ... ok
+test storage::tests::rejects_invalid_domain_traversal ... ok
+test storage::tests::storage_stats_and_cache_clear ... ok
+test storage::tests::userdata_domain_bak_recovers_from_corrupt_primary ... ok
+test subtitles::tests::live_search_and_download_movie_and_series_subtitles ... ignored, live network smoke test for Stremio OpenSubtitles v3 pipeline
+test subtitles::tests::test_percent_encode_component_preserves_unreserved ... ok
+test subtitles::tests::test_prune_shared_subtitle_cache_in_enforces_max_files_and_age ... ok
+test subtitles::tests::test_subtitle_cache_dir_resolves_under_epilod_party ... ok
+test syncplay::tests::collects_blocking_and_manual_not_ready_peers_case_insensitively ... ok
+test syncplay::tests::detects_occupied_room_only_when_other_users_present ... ok
+test syncplay::tests::effective_controller_lock_and_authoritative_enforcer_respect_host_and_admin_roles ... ok
+test syncplay::tests::net05_establish_connection_handles_starttls_and_read_timeout ... ok
+test syncplay::tests::net05_keepalive_and_bounded_write_timeout_on_stalled_writer ... ok
+test syncplay::tests::net07_syncplay_backoff_resets_only_after_hello_and_uses_bounded_jitter ... ok
+test syncplay::tests::notifies_only_when_peer_manually_unreadies_or_transitions_from_ready ... ok
+test syncplay::tests::notifies_peer_left_only_for_present_remote_peer ... ok
+test syncplay::tests::read_bounded_line_rejects_oversized_lines_without_unbounded_read ... ok
+test syncplay::tests::reroll_distinct_six_digit_code_returns_new_valid_code_and_wire_room ... ok
+test syncplay::tests::summarize_peer_compatibility_ignores_previous_episode_peers ... ok
+test syncplay::tests::sync_controller_lifecycle_lock_serializes_concurrent_transitions_without_orphans ... ok
+test tests::test_compute_drag_restore_bounds_anchors_cursor_and_shrinks_full_normal_rect ... ok
+test tests::test_compute_drag_restore_bounds_respects_150_percent_dpi_min_bounds ... ok
+test tests::test_network_share_policy_defaults_off_and_toggles ... ok
+test tests::test_prepare_external_subtitle_load_size_limit_errors_and_visibility ... ok
+test tests::test_read_bounded_subtitle_exact_limit_overflow_growth_and_io_errors ... ok
+test tests::test_resolve_update_target_dir_prefers_portable_or_installed_dir_and_skips_cargo_target ... ok
+test tests::test_sync_connect_rate_limit_exempts_distinct_rooms_and_backup_switch ... ok
+test tests::test_window_transition_tracker_filters_redundant_events ... ok
+test tests::test_zero_viewport_detection ... ok
+test tests::webview_navigation_guard_blocks_external_origins ... ok
+test thumbnails::tests::base64_std_matches_known_vectors ... ok
+test thumbnails::tests::cache_key_normalizes_case_and_slashes ... ok
+test thumbnails::tests::prune_by_age_removes_only_idle_sprites ... ok
+test thumbnails::tests::prune_cache_respects_max_bytes ... ok
+test thumbnails::tests::resume_thumbnail_key_normalizes_and_rejects_empty ... ok
+test thumbnails::tests::sprite_plan_bounds_grid_for_long_movies ... ok
+test thumbnails::tests::sprite_plan_rejects_short_or_invalid_durations ... ok
+test turn::tests::channel_data_wrap_unwrap_and_url_parse ... ok
+test turn::tests::drain_tls_turn_frame_handles_fragmented_stun_and_channel_data ... ok
+test turn::tests::md5_and_hmac_sha1_match_rfc_vectors ... ok
+test turn::tests::replaced_turn_allocation_does_not_reuse_old_confirmed_channels ... ok
+test turn::tests::turn_channel_bind_confirms_only_matching_transaction ... ok
+test turn::tests::turn_channel_bind_handles_438_stale_nonce_without_false_confirmation ... ok
+test turn::tests::turn_channel_bind_handles_duplicate_success_response ... ok
+test turn::tests::turn_channel_bind_handles_out_of_order_responses ... ok
+test turn::tests::turn_channel_bind_is_not_ready_before_success_response ... ok
+test p2p::tests::voice_rx_receiver_survives_monitor_stop_and_rejoin ... ok
+test p2p::tests::voice_stress_harness_smoke_test ... ok
+test turn::tests::turn_dedicated_udp_nonce_rotation_and_refresh_all_bindings ... ok
+test turn::tests::turn_refresh_ok_rejects_unsolicited_or_unauthenticated_and_restores_on_valid_reply ... ok
+test turn::tests::turn_tls_channel_bind_requires_success_confirmation ... ok
+test turn::tests::turn_tls_reader_exits_promptly_when_receiver_closed ... ok
+test turn::tests::turn_udp_allocate_channel_bind_and_refresh_roundtrip ... ok
+test turn::tests::turn_channel_bind_retries_when_first_udp_request_dropped ... ok
+test turn::tests::unconfirmed_channel_never_routes_voice_channel_data ... ok
+test updater::tests::cached_patch_update_with_real_ed25519_pubkey_verifies_end_to_end ... ok
+test updater::tests::patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components ... ok
+test updater::tests::prepare_verified_updater_launch_purges_tampered_cached_installer ... ok
+test updater::tests::updater_state_guards_concurrent_apply_and_active_download ... ok
+test voice::tests::aura_continuous_aec3_hmm_preserves_near_end_and_cancels_echo_tail ... ok
+test voice::tests::bluetooth_detection_table_catches_real_device_names_and_wired_mics ... ok
+test voice::tests::device_dirty_flags_reopen_input_and_output_independently ... ok
+test voice::tests::diag_capture_aligner_keeps_raw_and_processed_aligned_across_preroll_and_reopen ... ok
+test voice::tests::duck_controller_hysteresis_reassert_and_restore_work_across_mpv_hooks ... ok
+test voice::tests::high_res_sleeper_respects_short_intervals ... ok
+test voice::tests::hotkey_validator_blocks_plain_typing_keys_and_allows_combos ... ok
+test voice::tests::hotplug_cache_try_read_contention_does_not_reopen_and_watcher_restarts ... ok
+test voice::tests::hotplug_watcher_restart_race_is_deterministic_and_prevents_duplicates ... ok
+test voice::tests::join_preserves_live_monitor_status_and_leave_clears_mute_deafen ... ok
+test turn::tests::turn_udp_health_detects_silent_blackhole_and_tolerates_delayed_refresh ... ok
+test voice::tests::local_speech_indicator_rejects_silent_ptt_and_hangover_tails ... ok
+test voice::tests::movie_loopback_reference_triggers_echo_detector_and_sets_delay_lag ... ok
+test voice::tests::opus_roundtrip_and_output_resampler_preserve_audio_energy ... ok
+test voice::tests::output_ringbuffer_pacing_absorbs_clock_skew ... ok
+test voice::tests::pre_deafen_mute_state_is_preserved_across_deafen_and_undeafen ... ok
+test voice::tests::resolve_input_skips_bluetooth_when_wired_mic_exists ... ok
+test voice::tests::round_robin_peer_keys_fairness_across_eight_speakers_and_epoch_reset ... ok
+test voice::tests::rx_denoiser_init_worker_completes_asynchronously ... ok
+test voice::tests::rx_min_floor_tracker_bypasses_clean_and_engages_on_noisy_peer ... ok
+test voice::tests::sample_format_helpers_convert_i16_and_u16_streams_cleanly ... ok
+test voice::tests::stream_watchdog_stall_backoff_and_error_classification ... ok
+test voice::tests::webrtc_aec3_cancels_far_end_echo_even_with_headset_crosstalk ... ok
+test voice::tests::webrtc_aec3_realistic_delays_erle ... ok
+test voice::tests::windows_audio_output_smoke_when_device_present ... ok
+test voice::tests::live_tx_chain_with_aec3_avoids_noise_pumping_and_clipping ... ok
+test turn::tests::turn_channel_bind_stops_after_bounded_retries ... ok
+test p2p::tests::two_peer_voice_reliability_scenarios_a_through_h ... ok
+
+test result: ok. 235 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 52.36s
+
+     Running unittests src\main.rs (target\debug\deps\epilod_party-a984e66114ff31fd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\epilod_setup-96bcb3a4075c292b.exe)
+
+running 4 tests
+test windows_install::tests::parses_legacy_uninstall_strings_and_detects_epilod_subkeys ... ok
+test windows_install::tests::retire_superseded_install_dir_removes_old_app_files_and_keeps_user_files ... ok
+test tests::resolve_payload_prefers_embedded_sfx_over_sibling_epkg ... ok
+test tests::built_release_sfx_installer_fresh_install_and_in_place_update_end_to_end ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.95s
+
+     Running unittests src\main.rs (target\debug\deps\epilod_setup-04e7850da4f31737.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests epilod_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests epilod_installer_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests epilod_party_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests epilod_setup
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

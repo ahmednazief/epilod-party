@@ -5,9 +5,28 @@ const WATCHER_A = "w_111111111111111111111111";
 const WATCHER_B = "w_222222222222222222222222";
 const WATCHER_C = "w_333333333333333333333333";
 
+function bytesToHex(bytes) {
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function makeSquadSigner() {
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const pubkey = bytesToHex(await crypto.subtle.exportKey("raw", kp.publicKey));
+  return { kp, pubkey };
+}
+
+async function signSquad(kp, action, squadId, watcherId, ts) {
+  const msg = new TextEncoder().encode(`epilod-squad-v1:${action}:${squadId}:${watcherId}:${ts}`);
+  return bytesToHex(await crypto.subtle.sign("Ed25519", kp.privateKey, msg));
+}
+
 describe("SEC-002: SquadDO authorization & anti-hijack", () => {
   it("blocks unauthenticated GET, hijack create, uninvited join, and cross-member spoofing", async () => {
     const squadId = "sq_sec_audit_01";
+    const signerA = await makeSquadSigner();
+    const signerB = await makeSquadSigner();
+    const signerC = await makeSquadSigner();
+    const ts = Date.now();
 
     // 1. Create squad
     const createRes = await SELF.fetch(`https://example.com/squad?id=${squadId}`, {
@@ -19,6 +38,9 @@ describe("SEC-002: SquadDO authorization & anti-hijack", () => {
         watcherId: WATCHER_A,
         username: "Alice",
         avatarId: "av1",
+        pubkey: signerA.pubkey,
+        sig: await signSquad(signerA.kp, "create", squadId, WATCHER_A, ts),
+        ts,
       }),
     });
     expect(createRes.status).toBe(200);
@@ -40,6 +62,9 @@ describe("SEC-002: SquadDO authorization & anti-hijack", () => {
         name: "Hijacked",
         watcherId: WATCHER_C,
         username: "Eve",
+        pubkey: signerC.pubkey,
+        sig: await signSquad(signerC.kp, "create", squadId, WATCHER_C, ts),
+        ts,
       }),
     });
     expect(hijackRes.status).toBe(409);
@@ -52,6 +77,9 @@ describe("SEC-002: SquadDO authorization & anti-hijack", () => {
         action: "join",
         watcherId: WATCHER_C,
         username: "Eve",
+        pubkey: signerC.pubkey,
+        sig: await signSquad(signerC.kp, "join", squadId, WATCHER_C, ts),
+        ts,
       }),
     });
     expect(badJoin.status).toBe(403);
@@ -65,6 +93,9 @@ describe("SEC-002: SquadDO authorization & anti-hijack", () => {
         inviteCode: created.inviteCode,
         watcherId: WATCHER_B,
         username: "Bob",
+        pubkey: signerB.pubkey,
+        sig: await signSquad(signerB.kp, "join", squadId, WATCHER_B, ts),
+        ts,
       }),
     });
     expect(goodJoin.status).toBe(200);

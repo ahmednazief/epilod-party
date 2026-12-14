@@ -487,8 +487,22 @@ export function PlayerReadyIcon({
         </>
       ) : (
         <>
-          <circle cx="12" cy="12" r="8.8" fill="#FFFFFF" fillOpacity="0.06" stroke="#CBD5E1" strokeOpacity="0.68" strokeWidth="1.6" />
-          <circle cx="12" cy="12" r="2.6" fill="#C4B5FD" fillOpacity="0.78" />
+          <circle
+            cx="12"
+            cy="12"
+            r="9.2"
+            fill="#FBBF24"
+            fillOpacity="0.12"
+            stroke="#FBBF24"
+            strokeOpacity="0.72"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M9.75 9.25V14.75M14.25 9.25V14.75"
+            stroke="#FDE68A"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
         </>
       )}
     </svg>

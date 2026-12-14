@@ -38,26 +38,60 @@ import {
   getOrCreateLocalDmEcdhKeyPair,
   getPeerEcdhPublicKey,
   isEncryptedDmText,
-  rememberPeerEcdhPublicKey,
+  rememberVerifiedPeerEcdhPublicKey,
+  signLocalDmEcdhPublicKey,
 } from "../lib/dmCrypto";
 
 const ecdhKeySentToPeers = new Set<string>();
+
+export function clearEcdhAdvertisementCache(): void {
+  ecdhKeySentToPeers.clear();
+  publishedDmEcdhSignature = "";
+}
+
+let publishedDmEcdhSignature = "";
+export function publishLocalDmEcdhKey(): void {
+  void (async () => {
+    const id = await initWatcherIdentity().catch(() => null);
+    if (!id?.watcherId) return;
+    const kp = await getOrCreateLocalDmEcdhKeyPair().catch(() => null);
+    if (!kp) return;
+    const sig = await signLocalDmEcdhPublicKey(id.watcherId, kp.publicKeyJwk);
+    if (!sig || sig === publishedDmEcdhSignature) return;
+    publishedDmEcdhSignature = sig;
+    await presenceSendEphemeral({
+      type: "publishDmEcdhKey",
+      jwk: kp.publicKeyJwk,
+      sig,
+    });
+  })().catch(() => {
+    publishedDmEcdhSignature = "";
+  });
+}
 
 function advertiseDmEcdhKeyToPeer(targetId: string): void {
   const clean = targetId.trim().toLowerCase();
   if (!clean || ecdhKeySentToPeers.has(clean)) return;
   ecdhKeySentToPeers.add(clean);
-  void getOrCreateLocalDmEcdhKeyPair()
-    .then((kp) =>
-      presenceSendEphemeral({
-        type: "dmEcdhKey",
-        targetId: clean,
-        jwk: kp.publicKeyJwk,
-      }),
-    )
-    .catch(() => {
+  void (async () => {
+    const id = await initWatcherIdentity().catch(() => null);
+    const kp = await getOrCreateLocalDmEcdhKeyPair();
+    const sig = id?.watcherId
+      ? await signLocalDmEcdhPublicKey(id.watcherId, kp.publicKeyJwk)
+      : null;
+    if (!sig) {
       ecdhKeySentToPeers.delete(clean);
+      return;
+    }
+    await presenceSendEphemeral({
+      type: "dmEcdhKey",
+      targetId: clean,
+      jwk: kp.publicKeyJwk,
+      sig,
     });
+  })().catch(() => {
+    ecdhKeySentToPeers.delete(clean);
+  });
 }
 import { findDmSticker } from "../lib/dmStickers";
 import { initWatcherIdentity } from "../lib/presence";
@@ -1292,6 +1326,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           .map((serverFriend) => {
             const wid = serverFriend.watcherId.trim().toLowerCase();
             const prev = prevMap.get(wid);
+            const effPubkey = serverFriend.pubkey || prev?.pubkey || "";
+            if (effPubkey && serverFriend.dmEcdhKey?.jwk && serverFriend.dmEcdhKey?.sig) {
+              void rememberVerifiedPeerEcdhPublicKey({
+                watcherId: wid,
+                pubkeyHex: effPubkey,
+                jwk: serverFriend.dmEcdhKey.jwk,
+                sigHex: serverFriend.dmEcdhKey.sig,
+              });
+            }
             let resolvedCloseFriend: boolean;
             if (pendingCloseFriendSyncByPeer.has(wid)) {
               resolvedCloseFriend = Boolean(pendingCloseFriendSyncByPeer.get(wid));
@@ -1466,6 +1509,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       };
     });
 
+    clearEcdhAdvertisementCache();
+    publishLocalDmEcdhKey();
+
     if (Array.isArray(payload.mutations) && payload.mutations.length > 0) {
       for (const mut of payload.mutations) {
         if (typeof mut.seq === "number" && mut.seq > maxMutSeq) {
@@ -1628,6 +1674,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const wid = event.watcherId?.trim().toLowerCase();
       if (!isValidWatcherId(wid)) return;
       const prevFriend = state.friends.find((f) => f.watcherId === wid);
+      const effPubkey = event.pubkey || prevFriend?.pubkey || "";
+      if (effPubkey && event.dmEcdhKey?.jwk && event.dmEcdhKey?.sig) {
+        void rememberVerifiedPeerEcdhPublicKey({
+          watcherId: wid,
+          pubkeyHex: effPubkey,
+          jwk: event.dmEcdhKey.jwk,
+          sigHex: event.dmEcdhKey.sig,
+        });
+      }
       const justCameOnline = Boolean(event.online) && Boolean(prevFriend && !prevFriend.online);
       if (event.online) {
         advertiseDmEcdhKeyToPeer(wid);
@@ -2159,9 +2214,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const fromId = event.fromWatcherId?.trim().toLowerCase();
       if (!isValidWatcherId(fromId)) return;
       const friend = state.friends.find((f) => f.watcherId === fromId);
-      if (!friend || !event.jwk) return;
-      rememberPeerEcdhPublicKey(fromId, event.jwk);
-      advertiseDmEcdhKeyToPeer(fromId);
+      if (!friend || !friend.pubkey || !event.jwk || !event.sig) return;
+      void rememberVerifiedPeerEcdhPublicKey({
+        watcherId: fromId,
+        pubkeyHex: friend.pubkey,
+        jwk: event.jwk,
+        sigHex: event.sig,
+      }).then((accepted) => {
+        if (accepted) {
+          advertiseDmEcdhKeyToPeer(fromId);
+        }
+      });
       return;
     }
 
@@ -2682,14 +2745,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       return { threadsByPeer: nextThreads, friends: nextFriends };
     });
 
-    const rpcText = await (async () => {
-      if (parsedStickerId || !friend?.pubkey) return text;
-      if (!getPeerEcdhPublicKey(cleanId)) {
-        advertiseDmEcdhKeyToPeer(cleanId);
-      }
-      try {
-        const id = await initWatcherIdentity();
-        if (!id?.pubkeyHex) return text;
+    let rpcText: string;
+    try {
+      rpcText = await (async () => {
+        if (parsedStickerId || !friend?.pubkey) return text;
+        if (!getPeerEcdhPublicKey(cleanId)) {
+          advertiseDmEcdhKeyToPeer(cleanId);
+        }
+        const id = await initWatcherIdentity().catch(() => null);
+        if (!id?.pubkeyHex) {
+          throw new Error("Local identity key unavailable for E2EE direct message.");
+        }
         return await encryptDmForPeer({
           myId: id.watcherId,
           peerId: cleanId,
@@ -2697,10 +2763,26 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           peerEdPubHex: friend.pubkey,
           plaintext: text,
         });
-      } catch {
-        return text;
-      }
-    })();
+      })();
+    } catch (err) {
+      set((s) => ({
+        threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, "failed"),
+      }));
+      const errMsg = String(err ?? "");
+      useNotificationStore
+        .getState()
+        .push(
+          "warn",
+          errMsg.includes("E2EE_PEER_KEY_REQUIRED")
+            ? "Waiting for friend's encrypted key exchange (they must come online once)."
+            : errMsg.includes("DM_ECDH_KEY_UNLOCK_FAILED")
+              ? "Could not unlock your local DM encryption key."
+              : "Could not encrypt direct message.",
+          4500,
+          "dm-e2ee-err",
+        );
+      return false;
+    }
 
     const rpcPayload = {
       type: "sendDirectMessage",
@@ -2739,7 +2821,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         kind: "sendText",
         targetId: cleanId,
         msgId,
-        text,
+        text: rpcText,
         replyToId: replyToId ?? null,
         createdAt: Date.now(),
       });
@@ -2780,7 +2862,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           kind: "sendText",
           targetId: cleanId,
           msgId,
-          text,
+          text: rpcText,
           replyToId: replyToId ?? null,
           createdAt: Date.now(),
         });

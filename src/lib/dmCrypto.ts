@@ -1,3 +1,5 @@
+import { isDesktop, safeInvoke } from "./bridge.ts";
+
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 export const E2EE_DM_PREFIX = "__EP_E2EE_V1__:";
@@ -108,26 +110,126 @@ export function isEncryptedDmText(text: string): boolean {
   return text.startsWith(E2EE_DM_PREFIX_V2) || text.startsWith(E2EE_DM_PREFIX);
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function buildDmEcdhSigningPayload(watcherId: string, jwk: JsonWebKey): string {
+  return `epilod-dm-ecdh-v2:${watcherId.trim().toLowerCase()}:${jwk.x ?? ""}:${jwk.y ?? ""}`;
+}
+
+export async function signLocalDmEcdhPublicKey(
+  watcherId: string,
+  jwk: JsonWebKey,
+): Promise<string | null> {
+  if (!isDesktop() || !jwk.x || !jwk.y) return null;
+  try {
+    const res = await safeInvoke<{ sigHex: string }>("presence_sign_payload", {
+      payload: buildDmEcdhSigningPayload(watcherId, jwk),
+    });
+    return res.sigHex;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifySignedDmEcdhPublicKey(params: {
+  watcherId: string;
+  pubkeyHex: string;
+  jwk: JsonWebKey;
+  sigHex: string;
+}): Promise<boolean> {
+  const pk = params.pubkeyHex.trim();
+  const sig = params.sigHex.trim();
+  if (
+    !/^[0-9a-f]{64}$/i.test(pk) ||
+    !/^[0-9a-f]{128}$/i.test(sig) ||
+    params.jwk.kty !== "EC" ||
+    params.jwk.crv !== "P-256" ||
+    !params.jwk.x ||
+    !params.jwk.y
+  ) {
+    return false;
+  }
+  try {
+    const edKey = await crypto.subtle.importKey(
+      "raw",
+      hexToBytes(pk) as BufferSource,
+      { name: "Ed25519" },
+      false,
+      ["verify"],
+    );
+    const payload = TEXT_ENCODER.encode(
+      buildDmEcdhSigningPayload(params.watcherId, params.jwk),
+    );
+    return await crypto.subtle.verify(
+      "Ed25519",
+      edKey,
+      hexToBytes(sig) as BufferSource,
+      payload as BufferSource,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function getOrCreateLocalDmEcdhKeyPair(): Promise<DmEcdhKeyPair> {
   if (cachedLocalEcdh) return cachedLocalEcdh;
   if (typeof localStorage !== "undefined") {
     try {
       const raw = localStorage.getItem(LOCAL_ECDH_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { priv?: JsonWebKey; pub?: JsonWebKey } | null;
-        if (parsed?.priv && parsed?.pub) {
+        const parsed = JSON.parse(raw) as {
+          encPriv?: string;
+          priv?: JsonWebKey;
+          pub?: JsonWebKey;
+        } | null;
+        let privJwk: JsonWebKey | null = parsed?.priv ?? null;
+        if (parsed?.encPriv) {
+          if (!isDesktop()) {
+            throw new Error("DM_ECDH_KEY_UNLOCK_FAILED");
+          }
+          const decrypted = await safeInvoke<string>("dpapi_unprotect_secret", {
+            encoded: parsed.encPriv,
+          }).catch(() => "");
+          if (!decrypted) {
+            throw new Error("DM_ECDH_KEY_UNLOCK_FAILED");
+          }
+          privJwk = JSON.parse(decrypted) as JsonWebKey;
+        }
+        if (privJwk && parsed?.pub) {
           const privateKey = await crypto.subtle.importKey(
             "jwk",
-            parsed.priv,
+            privJwk,
             { name: "ECDH", namedCurve: "P-256" },
             false,
             ["deriveBits"],
           );
+          // Transparently upgrade legacy plaintext `priv` to DPAPI `encPriv` on desktop.
+          if (parsed?.priv && !parsed?.encPriv && isDesktop()) {
+            const encPriv = await safeInvoke<string>("dpapi_protect_secret", {
+              plaintext: JSON.stringify(privJwk),
+            }).catch(() => "");
+            if (encPriv) {
+              localStorage.setItem(
+                LOCAL_ECDH_STORAGE_KEY,
+                JSON.stringify({ encPriv, pub: parsed.pub }),
+              );
+            }
+          }
           cachedLocalEcdh = { privateKey, publicKeyJwk: parsed.pub };
           return cachedLocalEcdh;
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === "DM_ECDH_KEY_UNLOCK_FAILED") {
+        throw err;
+      }
       // regenerate below
     }
   }
@@ -140,16 +242,33 @@ export async function getOrCreateLocalDmEcdhKeyPair(): Promise<DmEcdhKeyPair> {
   if (typeof localStorage !== "undefined") {
     try {
       const privateKeyJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
-      localStorage.setItem(
-        LOCAL_ECDH_STORAGE_KEY,
-        JSON.stringify({ priv: privateKeyJwk, pub: publicKeyJwk }),
-      );
+      if (isDesktop()) {
+        const encPriv = await safeInvoke<string>("dpapi_protect_secret", {
+          plaintext: JSON.stringify(privateKeyJwk),
+        }).catch(() => "");
+        if (encPriv) {
+          localStorage.setItem(
+            LOCAL_ECDH_STORAGE_KEY,
+            JSON.stringify({ encPriv, pub: publicKeyJwk }),
+          );
+        }
+      } else {
+        localStorage.setItem(
+          LOCAL_ECDH_STORAGE_KEY,
+          JSON.stringify({ priv: privateKeyJwk, pub: publicKeyJwk }),
+        );
+      }
     } catch {
       // ignore storage errors
     }
   }
   cachedLocalEcdh = { privateKey: kp.privateKey, publicKeyJwk };
   return cachedLocalEcdh;
+}
+
+export function resetCachedLocalDmEcdhKeyPair(): void {
+  cachedLocalEcdh = null;
+  peerEcdhMemCache.clear();
 }
 
 export function rememberPeerEcdhPublicKey(watcherId: string, jwk: JsonWebKey): void {
@@ -192,6 +311,18 @@ export function getPeerEcdhPublicKey(watcherId: string): JsonWebKey | null {
   return null;
 }
 
+export async function rememberVerifiedPeerEcdhPublicKey(params: {
+  watcherId: string;
+  pubkeyHex: string;
+  jwk: JsonWebKey;
+  sigHex: string;
+}): Promise<boolean> {
+  const valid = await verifySignedDmEcdhPublicKey(params);
+  if (!valid) return false;
+  rememberPeerEcdhPublicKey(params.watcherId, params.jwk);
+  return true;
+}
+
 export async function encryptDmForPeer(params: {
   myId: string;
   peerId: string;
@@ -200,17 +331,12 @@ export async function encryptDmForPeer(params: {
   plaintext: string;
 }): Promise<string> {
   const peerEcdh = getPeerEcdhPublicKey(params.peerId);
-  if (peerEcdh) {
-    const local = await getOrCreateLocalDmEcdhKeyPair();
-    const key = await deriveEcdhPairAesKey(local.privateKey, peerEcdh, params.myId, params.peerId);
-    return await encryptDmTextV2(key, params.plaintext, params.myId, params.peerId);
+  if (!peerEcdh) {
+    throw new Error("E2EE_PEER_KEY_REQUIRED");
   }
-  const legacyKey = await derivePairAesKey(
-    params.myEdPubHex,
-    params.peerEdPubHex,
-    "epilod-e2ee-pair-v1",
-  );
-  return await encryptDmText(legacyKey, params.plaintext);
+  const local = await getOrCreateLocalDmEcdhKeyPair();
+  const key = await deriveEcdhPairAesKey(local.privateKey, peerEcdh, params.myId, params.peerId);
+  return await encryptDmTextV2(key, params.plaintext, params.myId, params.peerId);
 }
 
 export async function decryptDmFromPeer(params: {

@@ -290,6 +290,11 @@ export async function applyAndRestartUpdate(): Promise<void> {
   await safeInvoke<void>("update_apply_and_restart");
 }
 
+export async function isNetworkMetered(): Promise<boolean> {
+  if (!isDesktop()) return false;
+  return safeInvoke<boolean>("network_is_metered").catch(() => false);
+}
+
 export async function onUpdateProgress(
   handler: (event: UpdateProgressEvent) => void,
 ): Promise<() => void> {

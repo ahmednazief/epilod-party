@@ -1251,7 +1251,14 @@ export function playReactionSoundCue(
   emoji: string,
   options: PlayReactionSoundOptions = {},
 ): void {
-  if (!useAppStore.getState().soundEffectsEnabled) {
+  if (
+    !shouldPlaySoundCueWithPrefs(
+      "reactionPop",
+      useNotificationPrefsStore.getState().prefs,
+      useAppStore.getState().soundEffectsEnabled,
+      false,
+    )
+  ) {
     return;
   }
 

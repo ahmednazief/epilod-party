@@ -135,6 +135,7 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.voice.useWindowsCommAec.v2",
   "ep.voice.allowRelayForOthers",
   "ep.voice.allowRelayedVoice",
+  "ep.voice.dataSaverMode",
   "ep.voice.peerVolumes",
   "ep.voice.masterVolume",
   "ep.player.volume",

@@ -142,7 +142,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
     [folderName, items],
   );
   const [officialRatings, setOfficialRatings] = useState<ShowOfficialRatings | null>(() =>
-    ratingShowTitle ? getCachedShowRatings(ratingShowTitle) : null,
+    ratingShowTitle ? (getCachedShowRatings(ratingShowTitle) ?? null) : null,
   );
 
   useEffect(() => {

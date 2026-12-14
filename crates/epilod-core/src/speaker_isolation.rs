@@ -14,7 +14,7 @@ use ort::value::TensorRef;
 use realfft::num_complex::Complex32;
 use realfft::{RealFftPlanner, RealToComplex};
 
-use crate::dpdfnet_onnx::{shared_ort_environment, unpack_epcw};
+use crate::dpdfnet_onnx::{load_and_unpack_epcw, shared_ort_environment};
 
 pub const SPEAKER_SAMPLE_RATE: usize = 16_000;
 pub const SPEAKER_EMBEDDING_DIM: usize = 192;
@@ -27,12 +27,11 @@ const FBANK_SPEC_BINS: usize = FBANK_N_FFT / 2 + 1;
 const FBANK_LOW_HZ: f32 = 20.0;
 const FBANK_HIGH_HZ: f32 = 7600.0;
 
-static CAMPPLUS_EPCW: &[u8] = include_bytes!("../weights/campplus_sv_16k.epcw");
 static CAMPPLUS_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
 
 fn campplus_onnx_bytes() -> Result<&'static [u8], String> {
     CAMPPLUS_ONNX_CACHE
-        .get_or_init(|| unpack_epcw(CAMPPLUS_EPCW, "campplus_sv_16k"))
+        .get_or_init(|| load_and_unpack_epcw("campplus_sv_16k.epcw", "campplus_sv_16k"))
         .as_deref()
         .map_err(|e| e.clone())
 }

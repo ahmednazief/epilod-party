@@ -213,7 +213,7 @@ async fn https_request_bytes(
         if !has_custom_ua {
             req.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
         }
-        req.push_str("Accept: application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+        req.push_str("Accept: application/json, text/plain, */*\r\nAccept-Encoding: gzip, identity\r\nConnection: close\r\n");
         for (k, v) in headers {
             if !k.eq_ignore_ascii_case("host")
                 && !k.eq_ignore_ascii_case("connection")
@@ -279,6 +279,15 @@ async fn https_request_bytes(
             ));
         }
 
+        let raw_headers = String::from_utf8_lossy(&header_buf[..head.body_offset]);
+        let is_gzip = raw_headers.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("content-encoding")
+                    && v.split(',')
+                        .any(|tok| tok.trim().eq_ignore_ascii_case("gzip"))
+            })
+        });
+
         let leftover = &header_buf[head.body_offset..];
         let mut out = Vec::new();
         let mut decoder = ChunkedDecoder::default();
@@ -322,6 +331,18 @@ async fn https_request_bytes(
             if out.len() > max_bytes {
                 return Err("Subtitle payload exceeded safety size limit.".to_string());
             }
+        }
+
+        if is_gzip && !out.is_empty() {
+            use std::io::Read;
+            let mut gz = flate2::read::GzDecoder::new(&out[..]).take((max_bytes + 1) as u64);
+            let mut decoded = Vec::with_capacity(out.len().saturating_mul(2).min(max_bytes));
+            gz.read_to_end(&mut decoded)
+                .map_err(|e| format!("Failed decompressing gzip subtitle payload: {e}"))?;
+            if decoded.len() > max_bytes {
+                return Err("Subtitle payload exceeded safety size limit.".to_string());
+            }
+            return Ok(decoded);
         }
 
         return Ok(out);

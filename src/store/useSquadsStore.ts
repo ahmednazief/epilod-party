@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isDesktop, safeInvoke } from "../lib/bridge";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 
 export interface SquadMemberDto {
@@ -21,15 +22,25 @@ export interface SquadMessageDto {
 export interface SquadRecord {
   id: string;
   name: string;
+  ownerId?: string;
+  inviteCode?: string;
   members: SquadMemberDto[];
   messages: SquadMessageDto[];
 }
 
 const SQUADS_STORAGE_KEY = "ep.watchSquads.v1";
 const SQUAD_TOKENS_STORAGE_KEY = "ep.watchSquadTokens.v1";
+const SQUAD_INVITES_STORAGE_KEY = "ep.watchSquadInvites.v1";
 const MAX_USER_SQUADS = 5;
 
-function loadSquadTokens(): Record<string, string> {
+let squadTokenMemoryCache: Record<string, string> = {};
+
+export function resetSquadsSessionState(): void {
+  squadTokenMemoryCache = {};
+  useSquadsStore.setState({ squadIds: [], squadsById: {}, lastError: null });
+}
+
+function loadSquadTokensSyncRaw(): Record<string, string> {
   if (typeof localStorage === "undefined") return {};
   try {
     const raw = localStorage.getItem(SQUAD_TOKENS_STORAGE_KEY);
@@ -40,12 +51,71 @@ function loadSquadTokens(): Record<string, string> {
   }
 }
 
+async function resolveSquadToken(squadId: string): Promise<string> {
+  if (squadTokenMemoryCache[squadId]) return squadTokenMemoryCache[squadId];
+  const map = loadSquadTokensSyncRaw();
+  const entry = map[squadId];
+  if (!entry) return "";
+  if (entry.startsWith("dpapi:") && isDesktop()) {
+    const plain = await safeInvoke<string>("dpapi_unprotect_secret", {
+      encoded: entry.slice(6),
+    }).catch(() => "");
+    if (plain) squadTokenMemoryCache[squadId] = plain;
+    return plain;
+  }
+  return entry;
+}
+
 function saveSquadToken(squadId: string, token: string): void {
-  if (typeof localStorage === "undefined" || !token) return;
+  if (!token) return;
+  squadTokenMemoryCache[squadId] = token;
+  if (typeof localStorage === "undefined") return;
+  const writeMap = (storedVal: string) => {
+    try {
+      const map = loadSquadTokensSyncRaw();
+      map[squadId] = storedVal;
+      localStorage.setItem(SQUAD_TOKENS_STORAGE_KEY, JSON.stringify(map));
+    } catch {}
+  };
+  if (isDesktop()) {
+    void safeInvoke<string>("dpapi_protect_secret", { plaintext: token })
+      .then((enc) => writeMap(enc ? `dpapi:${enc}` : token))
+      .catch(() => writeMap(token));
+  } else {
+    writeMap(token);
+  }
+}
+
+function removeSquadLocalCreds(squadId: string): void {
+  delete squadTokenMemoryCache[squadId];
+  if (typeof localStorage === "undefined") return;
   try {
-    const map = loadSquadTokens();
-    map[squadId] = token;
-    localStorage.setItem(SQUAD_TOKENS_STORAGE_KEY, JSON.stringify(map));
+    const tokens = loadSquadTokensSyncRaw();
+    delete tokens[squadId];
+    localStorage.setItem(SQUAD_TOKENS_STORAGE_KEY, JSON.stringify(tokens));
+    const invites = loadSquadInvites();
+    delete invites[squadId];
+    localStorage.setItem(SQUAD_INVITES_STORAGE_KEY, JSON.stringify(invites));
+  } catch {}
+}
+
+function loadSquadInvites(): Record<string, string> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(SQUAD_INVITES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSquadInvite(squadId: string, inviteCode: string): void {
+  if (typeof localStorage === "undefined" || !inviteCode) return;
+  try {
+    const map = loadSquadInvites();
+    map[squadId] = inviteCode;
+    localStorage.setItem(SQUAD_INVITES_STORAGE_KEY, JSON.stringify(map));
   } catch {}
 }
 
@@ -69,6 +139,18 @@ function saveSquadIds(ids: string[]): void {
   } catch {}
 }
 
+export function parseSquadJoinInput(raw: string): { squadId: string; inviteCode: string } {
+  const trimmed = raw.trim();
+  const sep = trimmed.indexOf(":");
+  if (sep > 0) {
+    return {
+      squadId: trimmed.slice(0, sep).trim(),
+      inviteCode: trimmed.slice(sep + 1).trim(),
+    };
+  }
+  return { squadId: trimmed, inviteCode: "" };
+}
+
 function squadBaseUrl(): string {
   const host = CLOUD_ENDPOINT.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   return `https://${host}/squad`;
@@ -86,18 +168,40 @@ async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Respon
   }
 }
 
+async function signSquadAction(
+  action: "create" | "join",
+  squadId: string,
+  watcherId: string,
+): Promise<{ pubkey: string; sig: string; ts: number } | null> {
+  if (!isDesktop()) return null;
+  const ts = Date.now();
+  const payload = `epilod-squad-v1:${action}:${squadId}:${watcherId.trim().toLowerCase()}:${ts}`;
+  try {
+    const res = await safeInvoke<{ watcherId: string; pubkeyHex: string; sigHex: string }>(
+      "presence_sign_payload",
+      { payload },
+    );
+    return { pubkey: res.pubkeyHex, sig: res.sigHex, ts };
+  } catch {
+    return null;
+  }
+}
+
 export const useSquadsStore = create<{
   squadIds: string[];
   squadsById: Record<string, SquadRecord>;
+  lastError: string | null;
+  clearError: () => void;
   createSquad: (
     name: string,
     self: { watcherId: string; username: string; avatarId: string },
   ) => Promise<string | null>;
   joinSquad: (
-    squadId: string,
+    squadIdOrCombined: string,
     self: { watcherId: string; username: string; avatarId: string },
     inviteCode?: string,
-  ) => Promise<boolean>;
+  ) => Promise<string | null>;
+  leaveSquad: (squadId: string, watcherId: string) => Promise<boolean>;
   fetchSquad: (squadId: string) => Promise<void>;
   sendSquadMessage: (
     squadId: string,
@@ -108,10 +212,21 @@ export const useSquadsStore = create<{
 }>((set, get) => ({
   squadIds: loadSquadIds(),
   squadsById: {},
+  lastError: null,
+  clearError: () => set({ lastError: null }),
 
   createSquad: async (name, self) => {
-    if (get().squadIds.length >= MAX_USER_SQUADS) return null;
+    set({ lastError: null });
+    if (get().squadIds.length >= MAX_USER_SQUADS) {
+      set({ lastError: `You can join at most ${MAX_USER_SQUADS} Watch Squads.` });
+      return null;
+    }
     const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const proof = await signSquadAction("create", id, self.watcherId);
+    if (!proof) {
+      set({ lastError: "Watch Squads require the desktop watcher identity." });
+      return null;
+    }
     try {
       const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(id)}`, {
         method: "POST",
@@ -122,12 +237,26 @@ export const useSquadsStore = create<{
           watcherId: self.watcherId,
           username: self.username,
           avatarId: self.avatarId,
+          pubkey: proof.pubkey,
+          sig: proof.sig,
+          ts: proof.ts,
         }),
       });
-      if (!res.ok) return null;
-      const created = (await res.json().catch(() => null)) as { ok?: boolean; memberToken?: string } | null;
-      if (created?.memberToken) {
+      const created = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        memberToken?: string;
+        inviteCode?: string;
+        reason?: string;
+      } | null;
+      if (!res.ok || !created?.ok) {
+        set({ lastError: `Could not create squad (${created?.reason || res.status}).` });
+        return null;
+      }
+      if (created.memberToken) {
         saveSquadToken(id, created.memberToken);
+      }
+      if (created.inviteCode) {
+        saveSquadInvite(id, created.inviteCode);
       }
       const nextIds = [id, ...get().squadIds].slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
@@ -135,43 +264,111 @@ export const useSquadsStore = create<{
       await get().fetchSquad(id);
       return id;
     } catch {
+      set({ lastError: "Network error creating Watch Squad." });
       return null;
     }
   },
 
-  joinSquad: async (squadId, self, inviteCode = "") => {
-    const clean = squadId.trim();
-    if (!clean) return false;
+  joinSquad: async (squadIdOrCombined, self, explicitInvite = "") => {
+    set({ lastError: null });
+    const parsed = parseSquadJoinInput(squadIdOrCombined);
+    const clean = parsed.squadId;
+    const inviteCode = explicitInvite.trim() || parsed.inviteCode;
+    if (!clean || !inviteCode) {
+      set({ lastError: "Enter a Squad Invite (squadId:inviteCode) to join." });
+      return null;
+    }
+    const proof = await signSquadAction("join", clean, self.watcherId);
+    if (!proof) {
+      set({ lastError: "Watch Squads require the desktop watcher identity." });
+      return null;
+    }
     try {
       const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(clean)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "join",
-          inviteCode: inviteCode.trim(),
+          inviteCode,
           watcherId: self.watcherId,
           username: self.username,
           avatarId: self.avatarId,
+          pubkey: proof.pubkey,
+          sig: proof.sig,
+          ts: proof.ts,
         }),
       });
-      if (!res.ok) return false;
-      const joined = (await res.json().catch(() => null)) as { ok?: boolean; memberToken?: string } | null;
-      if (joined?.memberToken) {
+      const joined = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        memberToken?: string;
+        reason?: string;
+      } | null;
+      if (!res.ok || !joined?.ok) {
+        set({
+          lastError:
+            joined?.reason === "unauthorized"
+              ? "Invalid squad invite code."
+              : joined?.reason === "squadFull"
+                ? "This Watch Squad is full (6/6)."
+                : `Could not join squad (${joined?.reason || res.status}).`,
+        });
+        return null;
+      }
+      if (joined.memberToken) {
         saveSquadToken(clean, joined.memberToken);
       }
+      saveSquadInvite(clean, inviteCode);
       const nextIds = Array.from(new Set([clean, ...get().squadIds])).slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
       set({ squadIds: nextIds });
       await get().fetchSquad(clean);
+      return clean;
+    } catch {
+      set({ lastError: "Network error joining Watch Squad." });
+      return null;
+    }
+  },
+
+  leaveSquad: async (squadId, watcherId) => {
+    set({ lastError: null });
+    try {
+      const token = await resolveSquadToken(squadId);
+      if (token && watcherId) {
+        const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Squad-Token": token,
+          },
+          body: JSON.stringify({
+            action: "leave",
+            watcherId,
+          }),
+        });
+        if (!res.ok && res.status !== 401 && res.status !== 403 && res.status !== 404) {
+          set({ lastError: `Could not leave Watch Squad on server (HTTP ${res.status}).` });
+          return false;
+        }
+      }
+      removeSquadLocalCreds(squadId);
+      const nextIds = get().squadIds.filter((id) => id !== squadId);
+      saveSquadIds(nextIds);
+      set((s) => {
+        const nextById = { ...s.squadsById };
+        delete nextById[squadId];
+        return { squadIds: nextIds, squadsById: nextById };
+      });
       return true;
     } catch {
+      set({ lastError: "Network error leaving Watch Squad; please retry." });
       return false;
     }
   },
 
   fetchSquad: async (squadId) => {
     try {
-      const token = loadSquadTokens()[squadId] || "";
+      const token = await resolveSquadToken(squadId);
+      const inviteCode = loadSquadInvites()[squadId];
       const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
         headers: token ? { "X-Squad-Token": token } : undefined,
       });
@@ -179,6 +376,7 @@ export const useSquadsStore = create<{
       const data = (await res.json()) as {
         ok?: boolean;
         name?: string;
+        ownerId?: string;
         members?: SquadMemberDto[];
         messages?: SquadMessageDto[];
       };
@@ -189,6 +387,8 @@ export const useSquadsStore = create<{
           [squadId]: {
             id: squadId,
             name: data.name || "Watch Squad",
+            ownerId: data.ownerId,
+            inviteCode,
             members: data.members || [],
             messages: data.messages || [],
           },
@@ -198,8 +398,9 @@ export const useSquadsStore = create<{
   },
 
   sendSquadMessage: async (squadId, self, text, roomCode = "") => {
+    set({ lastError: null });
     try {
-      const token = loadSquadTokens()[squadId] || "";
+      const token = await resolveSquadToken(squadId);
       const res = await fetchWithTimeout(`${squadBaseUrl()}?id=${encodeURIComponent(squadId)}`, {
         method: "POST",
         headers: {
@@ -214,10 +415,14 @@ export const useSquadsStore = create<{
           roomCode,
         }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        set({ lastError: "Could not send squad message." });
+        return false;
+      }
       await get().fetchSquad(squadId);
       return true;
     } catch {
+      set({ lastError: "Network error sending squad message." });
       return false;
     }
   },

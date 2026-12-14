@@ -13,15 +13,17 @@ import {
   resolveVoiceConnectivity,
 } from "../lib/voiceConnectivity";
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
+import { toggleVoiceDeafen, toggleVoiceMute } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
-import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
+import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 import { formatClock } from "./TransportBar";
-import { AppMicIcon, AppUserAddIcon } from "./ui/AppIcons";
+import { AppAlertIcon, AppHeadphonesIcon, AppMicIcon, AppUserAddIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
+import { GlassSwitch } from "./ui/GlassSwitch";
 import { MenuScreenIcon } from "./ui/MenuIcons";
 import {
   PartyAdminIcon,
@@ -402,7 +404,7 @@ export function buildMemberMeta({
   };
 }
 
-export const MEMBER_PROFILE_CARD_WIDTH = 244;
+export const MEMBER_PROFILE_CARD_WIDTH = 252;
 
 export interface MemberMenuCoords {
   peerKey: string;
@@ -410,6 +412,17 @@ export interface MemberMenuCoords {
   top?: number;
   bottom?: number;
   origin?: string;
+  placement: "top" | "bottom";
+}
+
+function formatQuietSessionDuration(joinedAtMs: number, nowMs: number): string {
+  const secs = Math.max(0, Math.floor((nowMs - joinedAtMs) / 1000));
+  if (secs < 60) return "Just joined";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m in room`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hours}h ${remMins}m in room` : `${hours}h in room`;
 }
 
 export function computeMemberCardCoords(
@@ -423,7 +436,7 @@ export function computeMemberCardCoords(
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 720;
   const menuW = MEMBER_PROFILE_CARD_WIDTH;
-  const estMenuH = 220;
+  const estMenuH = 248;
 
   let minLeft = boundsRect ? Math.max(10, Math.round(boundsRect.left + 10)) : 10;
   let maxLeft = boundsRect
@@ -453,13 +466,16 @@ export function computeMemberCardCoords(
       : 20
     : Math.max(20, Math.min(menuW - 20, Math.round(anchorCenterX - left)));
 
-  const openUpward = rect.bottom + 8 + estMenuH > vh - 14 && rect.top - 8 - estMenuH >= 12;
+  const spaceBelow = vh - rect.bottom - 14;
+  const spaceAbove = rect.top - 12;
+  const openUpward =
+    spaceBelow < estMenuH + 8 && (spaceAbove >= estMenuH + 8 || spaceAbove > spaceBelow);
   if (openUpward) {
     const bottom = Math.max(12, Math.round(vh - rect.top + 8));
-    return { peerKey, left, bottom, origin: `${originX}px bottom` };
+    return { peerKey, left, bottom, origin: `${originX}px bottom`, placement: "top" };
   }
-  const top = Math.max(12, Math.round(rect.bottom + 8));
-  return { peerKey, left, top, origin: `${originX}px top` };
+  const top = Math.max(12, Math.min(Math.round(rect.bottom + 8), Math.max(12, vh - estMenuH - 12)));
+  return { peerKey, left, top, origin: `${originX}px top`, placement: "bottom" };
 }
 
 export function MemberActionMenuPortal({
@@ -496,8 +512,12 @@ export function MemberActionMenuPortal({
   onCloseMenu: () => void;
 }) {
   const setVoicePeerVolume = useVoiceStore((s) => s.setPeerVolume);
+  const voiceMuted = useVoiceStore((s) => s.muted);
+  const voiceDeafened = useVoiceStore((s) => s.deafened);
+  const voiceCaptureHealthy = (menuMeta.voiceEntry?.qualityBars ?? 4) > 1;
   const participantJoinedAt = useSyncStore((s) => s.participantJoinedAt);
   const sessionStartedAt = useSyncStore((s) => s.sessionStartedAt);
+  const liveRoomPositionSecs = useSyncStore((s) => s.liveRoomPositionSecs);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
@@ -535,7 +555,7 @@ export function MemberActionMenuPortal({
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -602,7 +622,7 @@ export function MemberActionMenuPortal({
           ? "You"
           : "Viewer";
   const joinedAtMs = participantJoinedAt[menuMeta.peerKey] ?? sessionStartedAt;
-  const sessionElapsed = formatRoomDuration(joinedAtMs, nowMs);
+  const sessionElapsed = formatQuietSessionDuration(joinedAtMs, nowMs);
   const localHasFile = localLoaded && !playerError && Boolean(selectedFileName?.trim());
   const hasTimelineAlignment =
     !isIdentityTransform({ offsetSecs: timelineOffsetSecs, scale: timelineScale }) ||
@@ -615,12 +635,25 @@ export function MemberActionMenuPortal({
     scaleCalibrated,
   });
 
+  const peerHasFile = menuMeta.isSelf ? localHasFile : Boolean(menuPeer.fileName?.trim());
+  const selfReadyActive = peerHasFile && menuPeer.isReady;
   const hasSelfReadyAction = Boolean(menuMeta.isSelf && onToggleReady);
-  const hasPeerVoiceAction = Boolean(!menuMeta.isSelf && menuMeta.peerInVoice);
   const hasQuickFpsAction = Boolean(menuMeta.canQuickFixFps && menuPeer.suggestedFpsScale);
+  const hasFooterActions = Boolean(menuMeta.canManageAdmin);
   const pingInfo = menuMeta.isSelf
     ? resolveSelfPingInfo(syncHealth)
     : resolvePeerPingInfo(menuPeer, menuMeta.voiceEntry);
+  const driftInfo = !menuMeta.isSelf
+    ? computeParticipantDrift(menuPeer, liveRoomPositionSecs)
+    : null;
+  const animClass =
+    coords.placement === "top"
+      ? exiting
+        ? "ep-profile-card-out-up pointer-events-none"
+        : "ep-profile-card-in-up"
+      : exiting
+        ? "ep-profile-card-out pointer-events-none"
+        : "ep-profile-card-in";
 
   if (typeof document === "undefined") return null;
 
@@ -638,258 +671,389 @@ export function MemberActionMenuPortal({
           ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
         } as CSSProperties
       }
-      className={`${
-        exiting ? "ep-profile-card-out pointer-events-none" : "ep-profile-card-in"
-      } ep-member-profile-card fixed z-[80] w-[244px] rounded-[20px] p-3 flex flex-col`}
+      className={`${animClass} ep-member-profile-card fixed z-[80] w-[252px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-[18px] p-2.5 flex flex-col`}
     >
       <div
         key={contentSwapTick}
         className={contentSwapTick > 0 ? "ep-profile-content-swap flex flex-col" : "flex flex-col"}
       >
-      <div className="px-0.5 flex items-center gap-2.5">
-        <span
-          className="inline-flex rounded-full shrink-0"
-          style={{
-            boxShadow: `0 6px 16px -3px rgba(${accentRgb}, 0.30)`,
-          }}
-        >
-          <PresenceAvatar
-            avatarId={resolvedAvatarId}
-            size={36}
-            speaking={menuMeta.peerSpeaking && !menuMeta.peerLocallyMuted}
-          />
-        </span>
+        {/* Zone 1: Identity Header */}
+        <div className="px-0.5 pt-0.5 flex items-center gap-2.5">
+          <span
+            className="inline-flex rounded-full shrink-0"
+            style={{
+              boxShadow: `0 6px 16px -4px rgba(${accentRgb}, 0.28)`,
+            }}
+          >
+            <PresenceAvatar
+              avatarId={resolvedAvatarId}
+              size={36}
+              speaking={menuMeta.peerSpeaking && !menuMeta.peerLocallyMuted}
+            />
+          </span>
 
-        <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <span
-                title={menuPeer.username}
-                className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate"
-              >
-                {menuPeer.username}
+          <div className="min-w-0 flex-1 flex flex-col justify-center gap-1">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <span
+                  title={menuPeer.username}
+                  className="text-[13.5px] font-semibold tracking-[-0.01em] text-white leading-none truncate"
+                >
+                  {menuPeer.username}
+                </span>
+                <VerifiedBadge username={menuPeer.username} size="xs" />
               </span>
-              <VerifiedBadge username={menuPeer.username} size="xs" />
-            </span>
-            <span
-              style={{
-                backgroundColor:
-                  menuMeta.isRowHost || menuMeta.isRowAdmin
-                    ? `rgba(${accentRgb}, 0.16)`
-                    : "rgba(255, 255, 255, 0.065)",
-              }}
-              className="h-[20px] px-2 rounded-full inline-flex items-center gap-1 text-[10px] font-medium text-white/85 leading-none shrink-0"
-            >
-              {menuMeta.isRowHost ? (
-                <PartyHostIcon size={10} className="shrink-0" />
-              ) : menuMeta.isRowAdmin ? (
-                <PartyAdminIcon size={10} className="shrink-0" />
-              ) : !menuMeta.isSelf && !menuMeta.peerInVoice ? (
-                <PartyViewersIcon size={10} className="shrink-0 opacity-75" />
-              ) : null}
-              <span>{roleBadgeLabel}</span>
-            </span>
-          </div>
+              <span
+                style={{
+                  backgroundColor:
+                    menuMeta.isRowHost || menuMeta.isRowAdmin
+                      ? `rgba(${accentRgb}, 0.16)`
+                      : "rgba(255, 255, 255, 0.065)",
+                }}
+                className="h-[19px] px-2 rounded-full inline-flex items-center gap-1 text-[10px] font-medium text-white/85 leading-none shrink-0"
+              >
+                {menuMeta.isRowHost ? (
+                  <PartyHostIcon size={10} className="shrink-0" />
+                ) : menuMeta.isRowAdmin ? (
+                  <PartyAdminIcon size={10} className="shrink-0" />
+                ) : !menuMeta.isSelf && !menuMeta.peerInVoice ? (
+                  <PartyViewersIcon size={10} className="shrink-0 opacity-75" />
+                ) : null}
+                <span>{roleBadgeLabel}</span>
+              </span>
+            </div>
 
-          <div className="text-[11px] font-medium text-ok leading-none num">
-            <span>{sessionElapsed} in session</span>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/45 leading-none min-w-0">
+              <span className="truncate">{sessionElapsed}</span>
+              {pingInfo.rttMs !== null && (
+                <>
+                  <span className="text-white/25" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    title={pingInfo.detail}
+                    className="inline-flex items-center gap-1 shrink-0 num"
+                  >
+                    <PartySignalIcon tier={pingInfo.tier} size={11} />
+                    <span
+                      className={
+                        pingInfo.tier === "poor"
+                          ? "text-bad"
+                          : pingInfo.tier === "fair"
+                            ? "text-warn"
+                            : "text-white/65"
+                      }
+                    >
+                      {pingInfo.label}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Compact tonal status block (zero divider lines) */}
-      <div className="mt-2.5 rounded-xl bg-white/[0.04] px-2.5 py-2 space-y-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium leading-none">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <PlayerReadyIcon ready={menuPeer.isReady} size={12} />
-            <span className={menuPeer.isReady ? "text-ok" : "text-warn"}>
-              {menuPeer.isReady ? "Ready" : "Waiting"}
-            </span>
-          </span>
-          {pingInfo.rttMs !== null && (
-            <span
-              title={pingInfo.detail}
-              className="inline-flex items-center gap-1.5 shrink-0 num"
-            >
-              <PartySignalIcon tier={pingInfo.tier} size={12} />
+        {/* Zone 2: Playback & Sync Status Block */}
+        <div className="mt-2.5 rounded-[10px] bg-white/[0.045] px-2.5 py-2 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium leading-none">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                <PlayerReadyIcon ready={selfReadyActive} size={13} />
+              </span>
               <span
                 className={
-                  pingInfo.tier === "poor"
-                    ? "text-bad"
-                    : pingInfo.tier === "fair"
-                      ? "text-warn"
-                      : "text-ok"
+                  selfReadyActive
+                    ? "text-ok"
+                    : !peerHasFile
+                      ? "text-white/55"
+                      : "text-warn"
                 }
               >
-                {pingInfo.label}
+                {selfReadyActive
+                  ? "Ready"
+                  : !peerHasFile
+                    ? "Not ready"
+                    : "Waiting"}
               </span>
             </span>
+
+            {hasSelfReadyAction && onToggleReady ? (
+              <span
+                title={!localHasFile ? "Open a video first to mark yourself ready" : undefined}
+                className="inline-flex items-center shrink-0"
+              >
+                <GlassSwitch
+                  checked={selfReadyActive}
+                  disabled={!localHasFile}
+                  ariaLabel={selfReadyActive ? "Mark Not Ready" : "Mark Ready"}
+                  onChange={onToggleReady}
+                />
+              </span>
+            ) : (
+              driftInfo &&
+              driftInfo.level !== "ok" && (
+                <span
+                  title={driftInfo.detail}
+                  className={`num text-[10.5px] font-medium px-1.5 py-0.5 rounded-md shrink-0 ${
+                    driftInfo.level === "bad"
+                      ? "bg-bad/15 text-bad"
+                      : "bg-warn/15 text-warn"
+                  }`}
+                >
+                  {driftInfo.deltaSecs >= 0 ? "+" : "-"}
+                  {driftInfo.absSecs.toFixed(1)}s
+                </span>
+              )
+            )}
+          </div>
+
+          {matchBadge.text && (
+            <div className="flex items-center justify-between gap-2 text-[11px] leading-tight min-w-0">
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  {matchBadge.isMismatch ? (
+                    <PartyMismatchIcon size={12} className="text-warn" />
+                  ) : (
+                    <MenuScreenIcon size={12} className="text-white/55" />
+                  )}
+                </span>
+                <span
+                  className={`truncate ${
+                    matchBadge.isMismatch ? "text-warn" : "text-white/75"
+                  }`}
+                >
+                  {matchBadge.text}
+                </span>
+              </span>
+
+              {hasQuickFpsAction && menuPeer.suggestedFpsScale ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFixFps(menuPeer.suggestedFpsScale!, menuPeer.suggestedFpsLabel);
+                  }}
+                  className="ep-press shrink-0 h-5.5 px-2 rounded-md bg-white/[0.09] hover:bg-white/[0.16] text-[10.5px] font-medium text-white inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <PartyFpsMatchIcon size={11} />
+                  <span>Fix FPS</span>
+                </button>
+              ) : menuMeta.canQuickAlign ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCloseMenu();
+                    onAlignScene();
+                  }}
+                  className="ep-press shrink-0 h-5.5 px-2 rounded-md bg-warn/18 hover:bg-warn/28 text-[10.5px] font-medium text-warn inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <PartyAlignSceneIcon size={11} />
+                  <span>Align</span>
+                </button>
+              ) : null}
+            </div>
           )}
         </div>
 
-        {matchBadge.text && (
-          <div className="flex items-center gap-1.5 text-[11px] leading-tight min-w-0">
-            {matchBadge.isMismatch ? (
-              <PartyMismatchIcon size={12} className="text-warn shrink-0" />
+        {/* Zone 3: Voice Controls / Status */}
+        {menuMeta.peerInVoice && (
+          menuMeta.isSelf ? (
+            !voiceCaptureHealthy ? (
+              <div className="mt-1.5 rounded-[10px] bg-bad/12 px-2.5 py-2 flex items-center gap-2 text-[11px] font-medium text-bad">
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  <AppAlertIcon size={12} />
+                </span>
+                <span className="truncate">Mic input issue — check audio</span>
+              </div>
             ) : (
-              <MenuScreenIcon size={12} className="text-white/55 shrink-0" />
+              <div className="mt-1.5 rounded-[10px] bg-white/[0.045] px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 min-w-0 text-[11px] font-medium text-white/75">
+                  <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                    <AppMicIcon
+                      muted={voiceMuted || voiceDeafened}
+                      speaking={menuMeta.peerSpeaking}
+                      size={12}
+                    />
+                  </span>
+                  <span className="truncate">
+                    {voiceDeafened ? "Deafened" : voiceMuted ? "Mic muted" : "Mic active"}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={voiceMuted || voiceDeafened ? "Unmute mic" : "Mute mic"}
+                    title={voiceMuted || voiceDeafened ? "Unmute mic" : "Mute mic"}
+                    onClick={() => {
+                      toggleVoiceMute();
+                    }}
+                    className={`ep-press w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      voiceMuted || voiceDeafened
+                        ? "bg-bad/20 text-bad hover:bg-bad/30"
+                        : "bg-white/[0.06] text-white/85 hover:bg-white/[0.12] hover:text-white"
+                    }`}
+                  >
+                    <AppMicIcon muted={voiceMuted || voiceDeafened} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={voiceDeafened ? "Undeafen" : "Deafen"}
+                    title={voiceDeafened ? "Undeafen" : "Deafen"}
+                    onClick={() => {
+                      toggleVoiceDeafen();
+                    }}
+                    className={`ep-press w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      voiceDeafened
+                        ? "bg-bad/20 text-bad hover:bg-bad/30"
+                        : "bg-white/[0.06] text-white/85 hover:bg-white/[0.12] hover:text-white"
+                    }`}
+                  >
+                    <AppHeadphonesIcon deafened={voiceDeafened} size={13} />
+                  </button>
+                </div>
+              </div>
+            )
+          ) : menuMeta.peerVoiceBlocked ? (
+            <div className="mt-1.5 rounded-[10px] bg-warn/10 px-2.5 py-2 flex items-center gap-2 text-[11px] font-medium text-warn">
+              <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                <AppAlertIcon size={12} />
+              </span>
+              <span className="truncate">Voice blocked · Check network</span>
+            </div>
+          ) : (
+            <div className="mt-1.5 rounded-[10px] bg-white/[0.045] px-2.5 py-2 space-y-1.5">
+              {(menuMeta.voiceEntry?.deafened || menuMeta.voiceEntry?.muted) && (
+                <div className="flex items-center gap-2 text-[10.5px] font-medium text-white/50 leading-none">
+                  <span className="w-4 h-3 inline-flex items-center justify-center shrink-0">
+                    {menuMeta.voiceEntry.deafened ? (
+                      <AppHeadphonesIcon deafened size={11} />
+                    ) : (
+                      <AppMicIcon muted size={11} />
+                    )}
+                  </span>
+                  <span>{menuMeta.voiceEntry.deafened ? "Deafened" : "Muted their mic"}</span>
+                </div>
+              )}
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  aria-label={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+                  title={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+                  onClick={() =>
+                    setVoicePeerVolume(
+                      menuPeer.username,
+                      menuMeta.peerVolOv.volume,
+                      !menuMeta.peerVolOv.muted,
+                    )
+                  }
+                  className={`ep-press w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                    menuMeta.peerLocallyMuted
+                      ? "bg-bad/20 text-bad hover:bg-bad/30"
+                      : "bg-white/[0.06] text-white/85 hover:bg-white/[0.12] hover:text-white"
+                  }`}
+                >
+                  <AppMicIcon
+                    muted={menuMeta.peerLocallyMuted}
+                    speaking={menuMeta.peerSpeaking}
+                    size={13}
+                  />
+                </button>
+
+                <div
+                  className={`flex-1 min-w-0 transition-opacity ${
+                    menuMeta.peerLocallyMuted ? "opacity-45" : "opacity-100"
+                  }`}
+                >
+                  <Scrubber
+                    ariaLabel={`${menuPeer.username} voice volume`}
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={Math.round(menuMeta.peerVolOv.volume * 100)}
+                    alwaysShowThumb
+                    formatTooltip={(v) => `${Math.round(v)}%`}
+                    onChange={(v) =>
+                      setVoicePeerVolume(
+                        menuPeer.username,
+                        v / 100,
+                        v > 0 ? false : menuMeta.peerVolOv.muted,
+                      )
+                    }
+                  />
+                </div>
+
+                <span
+                  title={
+                    Math.round(menuMeta.peerVolOv.volume * 100) !== 100
+                      ? "Double-click to reset to 100%"
+                      : undefined
+                  }
+                  onDoubleClick={() => {
+                    if (Math.round(menuMeta.peerVolOv.volume * 100) !== 100) {
+                      setVoicePeerVolume(menuPeer.username, 1, menuMeta.peerVolOv.muted);
+                    }
+                  }}
+                  className={`num text-[11px] font-medium w-9 text-right shrink-0 select-none transition-colors ${
+                    menuMeta.peerLocallyMuted
+                      ? "text-white/40"
+                      : Math.round(menuMeta.peerVolOv.volume * 100) !== 100
+                        ? "text-white/85 hover:text-white cursor-pointer"
+                        : "text-white/75"
+                  }`}
+                >
+                  {Math.round(menuMeta.peerVolOv.volume * 100)}%
+                </span>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* Zone 4: Member Actions Footer (only rendered when actions exist) */}
+        {hasFooterActions && (
+          <div className="mt-2 pt-1.5 border-t border-white/[0.07] flex flex-col gap-0.5">
+            {menuMeta.canManageAdmin && (
+              <button
+                type="button"
+                disabled={Boolean(busyAdminUser)}
+                onClick={() => {
+                  onTogglePeerAdmin(menuPeer.username, !menuMeta.isRowAdmin);
+                  onCloseMenu();
+                }}
+                className={`ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-left text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                  menuMeta.isRowAdmin
+                    ? "text-white/85 hover:text-bad"
+                    : "text-accent-soft hover:text-white"
+                }`}
+              >
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  <PartyAdminIcon size={13.5} revoke={menuMeta.isRowAdmin} />
+                </span>
+                <span>
+                  {adminBusy
+                    ? "Updating…"
+                    : menuMeta.isRowAdmin
+                      ? "Remove Admin"
+                      : "Make Admin"}
+                </span>
+              </button>
             )}
-            <span
-              className={`truncate ${
-                matchBadge.isMismatch ? "text-warn" : "text-white/75"
-              }`}
-            >
-              {matchBadge.text}
-            </span>
+
+            {false && !menuMeta.isSelf && matchedWatcher && !isAlreadyFriend && !isBlockedPeer && (
+              <button
+                type="button"
+                disabled={isFriendReqPending}
+                onClick={() => {
+                  setFriendReqSent(true);
+                }}
+                className="ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-left text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
+              >
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  <AppUserAddIcon size={13.5} />
+                </span>
+                <span>{isFriendReqPending ? "Friend Request Sent" : "Add Friend"}</span>
+              </button>
+            )}
           </div>
         )}
-      </div>
-
-      {/* Combined Mute + Volume control row */}
-      {hasPeerVoiceAction && (
-        <div className="mt-1.5 rounded-xl bg-white/[0.045] px-2.5 py-2 flex items-center gap-2.5">
-          <button
-            type="button"
-            role="menuitem"
-            aria-label={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
-            title={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
-            onClick={() =>
-              setVoicePeerVolume(
-                menuPeer.username,
-                menuMeta.peerVolOv.volume,
-                !menuMeta.peerVolOv.muted,
-              )
-            }
-            className={`ep-press w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-              menuMeta.peerLocallyMuted
-                ? "bg-bad/20 text-bad hover:bg-bad/30"
-                : "bg-white/[0.06] text-white/85 hover:bg-white/[0.12] hover:text-white"
-            }`}
-          >
-            <AppMicIcon
-              muted={menuMeta.peerLocallyMuted}
-              speaking={menuMeta.peerSpeaking}
-              size={13}
-            />
-          </button>
-
-          <div className="flex-1 min-w-0">
-            <Scrubber
-              ariaLabel={`${menuPeer.username} voice volume`}
-              min={0}
-              max={200}
-              step={5}
-              value={Math.round(menuMeta.peerVolOv.volume * 100)}
-              alwaysShowThumb
-              formatTooltip={(v) => `${Math.round(v)}%`}
-              onChange={(v) =>
-                setVoicePeerVolume(menuPeer.username, v / 100, menuMeta.peerVolOv.muted)
-              }
-            />
-          </div>
-
-          <span className="num text-[11px] font-medium text-white/85 w-9 text-right shrink-0">
-            {Math.round(menuMeta.peerVolOv.volume * 100)}%
-          </span>
-        </div>
-      )}
-
-      <div className="mt-1.5 flex flex-col gap-0.5">
-        {hasSelfReadyAction && onToggleReady && (
-          <button
-            type="button"
-            onClick={() => {
-              onToggleReady();
-              onCloseMenu();
-            }}
-            className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-white/85 hover:text-white cursor-pointer"
-          >
-            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-              <PlayerReadyIcon ready={!menuPeer.isReady} size={13} />
-            </span>
-            <span>{menuPeer.isReady ? "Mark Not Ready" : "Mark Ready"}</span>
-          </button>
-        )}
-
-        {menuMeta.canManageAdmin && (
-          <button
-            type="button"
-            role="menuitem"
-            disabled={Boolean(busyAdminUser)}
-            onClick={() => {
-              onTogglePeerAdmin(menuPeer.username, !menuMeta.isRowAdmin);
-              onCloseMenu();
-            }}
-            className={`ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
-              menuMeta.isRowAdmin
-                ? "text-white/85 hover:text-bad"
-                : "text-accent-soft hover:text-white"
-            }`}
-          >
-            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-              <PartyAdminIcon size={13.5} revoke={menuMeta.isRowAdmin} />
-            </span>
-            <span>
-              {adminBusy
-                ? "Updating…"
-                : menuMeta.isRowAdmin
-                  ? "Remove Admin"
-                  : "Make Admin"}
-            </span>
-          </button>
-        )}
-
-        {hasQuickFpsAction && menuPeer.suggestedFpsScale && (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onCloseMenu();
-              onFixFps(menuPeer.suggestedFpsScale!, menuPeer.suggestedFpsLabel);
-            }}
-            className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-white cursor-pointer"
-          >
-            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-              <PartyFpsMatchIcon size={13.5} />
-            </span>
-            <span>Fix FPS</span>
-          </button>
-        )}
-
-        {menuMeta.canQuickAlign && (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onCloseMenu();
-              onAlignScene();
-            }}
-            className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-warn cursor-pointer"
-          >
-            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-              <PartyAlignSceneIcon size={13.5} />
-            </span>
-            <span>Align Scene</span>
-          </button>
-        )}
-
-        {false && !menuMeta.isSelf && matchedWatcher && !isAlreadyFriend && !isBlockedPeer && (
-          <button
-            type="button"
-            role="menuitem"
-            disabled={isFriendReqPending}
-            onClick={() => {
-              setFriendReqSent(true);
-            }}
-            className="ep-press w-full h-[30px] px-3 rounded-xl hover:bg-white/[0.06] flex items-center gap-2.5 text-left text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
-          >
-            <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
-              <AppUserAddIcon size={13.5} />
-            </span>
-            <span>{isFriendReqPending ? "Friend Request Sent" : "Add Friend"}</span>
-          </button>
-        )}
-      </div>
       </div>
     </div>,
     document.body,

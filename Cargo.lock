@@ -1073,6 +1073,7 @@ dependencies = [
  "cpal",
  "epilod-core",
  "epilod-installer-core",
+ "flate2",
  "futures-util",
  "native-tls",
  "ringbuf",

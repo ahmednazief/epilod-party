@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { initWatcherIdentity } from "../../lib/presence";
 import { resolveEffectiveUsername } from "../../lib/syncController";
 import { useAppStore } from "../../store/useAppStore";
@@ -23,19 +24,40 @@ export function WatchSquadsModal({
 }) {
   const squadIds = useSquadsStore((s) => s.squadIds);
   const squadsById = useSquadsStore((s) => s.squadsById);
+  const lastError = useSquadsStore((s) => s.lastError);
+  const clearError = useSquadsStore((s) => s.clearError);
   const createSquad = useSquadsStore((s) => s.createSquad);
   const joinSquad = useSquadsStore((s) => s.joinSquad);
+  const leaveSquad = useSquadsStore((s) => s.leaveSquad);
   const fetchSquad = useSquadsStore((s) => s.fetchSquad);
   const sendSquadMessage = useSquadsStore((s) => s.sendSquadMessage);
 
   const friends = useFriendsStore((s) => s.friends);
   const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
 
-  const app = useAppStore();
+  const username = useAppStore((s) => s.username);
+  const avatarId = useAppStore((s) => s.avatarId);
+  const enterRoom = useAppStore((s) => s.enterRoom);
   const syncStatus = useSyncStore((s) => s.status);
-  const selfName = resolveEffectiveUsername(syncStatus, app.username);
+  const selfName = resolveEffectiveUsername(syncStatus, username);
 
   const [activeSquadId, setActiveSquadId] = useState<string | null>(squadIds[0] ?? null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, sheetRef);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
   const [newName, setNewName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [msgText, setMsgText] = useState("");
@@ -63,7 +85,7 @@ export function WatchSquadsModal({
     const createdId = await createSquad(newName.trim(), {
       watcherId: identity.watcherId,
       username: selfName,
-      avatarId: app.avatarId,
+      avatarId,
     });
     if (createdId) {
       setNewName("");
@@ -76,15 +98,23 @@ export function WatchSquadsModal({
     if (!joinCode.trim()) return;
     const identity = await initWatcherIdentity().catch(() => null);
     if (!identity?.watcherId) return;
-    const ok = await joinSquad(joinCode.trim(), {
+    const joinedId = await joinSquad(joinCode.trim(), {
       watcherId: identity.watcherId,
       username: selfName,
-      avatarId: app.avatarId,
+      avatarId,
     });
-    if (ok) {
-      setActiveSquadId(joinCode.trim());
+    if (joinedId) {
+      setActiveSquadId(joinedId);
       setJoinCode("");
     }
+  };
+
+  const handleLeave = async () => {
+    if (!activeSquad) return;
+    const identity = await initWatcherIdentity().catch(() => null);
+    await leaveSquad(activeSquad.id, identity?.watcherId ?? "");
+    const nextIds = useSquadsStore.getState().squadIds;
+    setActiveSquadId(nextIds[0] ?? null);
   };
 
   const handleSend = async (e: React.FormEvent) => {
@@ -104,8 +134,10 @@ export function WatchSquadsModal({
     if (!activeSquad) return;
     const identity = await initWatcherIdentity().catch(() => null);
     if (!identity?.watcherId) return;
-    const room = String(Math.floor(100000 + Math.random() * 900000));
-    app.enterRoom(room, false, false, true);
+    const rand = new Uint32Array(1);
+    crypto.getRandomValues(rand);
+    const room = String(100000 + (rand[0] % 900000));
+    enterRoom(room, false, false, true);
     await sendSquadMessage(
       activeSquad.id,
       { watcherId: identity.watcherId, username: selfName },
@@ -126,6 +158,10 @@ export function WatchSquadsModal({
       className="fixed inset-0 z-[108] bg-black/60 flex items-center justify-center p-4"
     >
       <div
+        ref={sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Watch Squads"
         onPointerDown={(e) => e.stopPropagation()}
         className="ep-glass-submenu anim-pop-in w-full max-w-md rounded-3xl p-4 space-y-3 shadow-2xl border border-white/[0.14]"
       >
@@ -137,6 +173,7 @@ export function WatchSquadsModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Watch Squads"
             className="h-7 w-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-muted hover:text-white cursor-pointer"
           >
             <AppCloseIcon size={11} />
@@ -161,9 +198,12 @@ export function WatchSquadsModal({
             <input
               type="text"
               value={joinCode}
-              maxLength={40}
-              onChange={(e) => setJoinCode(e.target.value)}
-              placeholder="Squad ID to join…"
+              maxLength={96}
+              onChange={(e) => {
+                clearError();
+                setJoinCode(e.target.value);
+              }}
+              placeholder="Paste squadId:inviteCode…"
               className="ep-glass-input flex-1 min-w-0 h-7.5 px-2.5 rounded-xl text-[11px] text-white placeholder:text-muted focus:outline-none"
             />
             <button type="submit" className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-xl text-[11px] text-white cursor-pointer">
@@ -171,6 +211,12 @@ export function WatchSquadsModal({
             </button>
           </form>
         </div>
+
+        {lastError && (
+          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-1.5 text-[11px] text-danger">
+            {lastError}
+          </div>
+        )}
 
         {squadIds.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -204,14 +250,24 @@ export function WatchSquadsModal({
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(activeSquad.id);
+                    const shareStr = activeSquad.inviteCode
+                      ? `${activeSquad.id}:${activeSquad.inviteCode}`
+                      : activeSquad.id;
+                    void navigator.clipboard.writeText(shareStr);
                     setCopiedId(true);
                     setTimeout(() => setCopiedId(false), 1500);
                   }}
                   className="ep-bar-pill ep-press h-7 px-2.5 rounded-full text-[10.5px] text-secondary hover:text-white cursor-pointer inline-flex items-center gap-1"
                 >
                   {copiedId ? <AppCheckIcon size={10} /> : null}
-                  <span>{copiedId ? "Copied ID" : "Copy ID"}</span>
+                  <span>{copiedId ? "Copied Invite" : "Copy Invite"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLeave()}
+                  className="ep-bar-pill ep-press h-7 px-2.5 rounded-full text-[10.5px] text-danger/90 hover:text-danger cursor-pointer"
+                >
+                  Leave
                 </button>
                 <button
                   type="button"
@@ -236,7 +292,7 @@ export function WatchSquadsModal({
                         <button
                           type="button"
                           onClick={() => {
-                            app.enterRoom(m.roomCode!, false, false, false);
+                            enterRoom(m.roomCode!, false, false, false);
                             onClose();
                           }}
                           className="text-[10px] text-ok hover:underline cursor-pointer"

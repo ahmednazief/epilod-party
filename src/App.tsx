@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { HomeScreen } from "./components/HomeScreen";
 import { FriendsHomeDock } from "./components/FriendsDrawer";
@@ -72,6 +73,8 @@ import { useSubtitleStore } from "./store/useSubtitleStore";
 import { useVoiceStore } from "./store/useVoiceStore";
 import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
+import { isNetworkMetered } from "./lib/updater";
+import { voiceListDevices } from "./lib/voice";
 
 const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
 
@@ -93,6 +96,21 @@ export function App() {
 
   const [settingsEverOpened, setSettingsEverOpened] = useState(settingsOpen);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(shortcutsOpen);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let unlisten: (() => void) | null = null;
+    void listen("app://power-resume", () => {
+      void voiceListDevices()
+        .then((d) => useVoiceStore.getState().setDevices(d))
+        .catch(() => undefined);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   useEffect(() => {
     if (settingsOpen) setSettingsEverOpened(true);
@@ -159,6 +177,8 @@ export function App() {
   const updateStatus = useUpdaterStore((s) => s.status);
   const isCheckingUpdate = useUpdaterStore((s) => s.isChecking);
   const isDownloadingUpdate = useUpdaterStore((s) => s.isDownloading);
+  const isPausedUpdate = useUpdaterStore((s) => s.isPaused);
+  const sessionPausedUpdate = useUpdaterStore((s) => s.sessionPaused);
   const isApplyingUpdate = useUpdaterStore((s) => s.isApplying);
   const userPausedVersion = useUpdaterStore((s) => s.userPausedVersion);
   const autoDownloadedVersion = useUpdaterStore((s) => s.autoDownloadedVersion);
@@ -166,7 +186,9 @@ export function App() {
   const initUpdater = useUpdaterStore((s) => s.init);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startUpdateDownload = useUpdaterStore((s) => s.startDownload);
+  const pauseUpdateForSession = useUpdaterStore((s) => s.pauseForSession);
   const markAutoDownloadAttempted = useUpdaterStore((s) => s.markAutoDownloadAttempted);
+  const voiceJoined = useVoiceStore((s) => s.joined);
 
   useEffect(() => {
     if (import.meta.env.DEV) {
@@ -344,31 +366,56 @@ export function App() {
   }, [initUpdater, checkForUpdates, autoCheckUpdates]);
 
   useEffect(() => {
+    const inActiveSession = screen === "room" || voiceJoined;
+    if (inActiveSession) {
+      if (isDownloadingUpdate) {
+        void pauseUpdateForSession();
+      }
+      return;
+    }
+
     if (!autoDownloadUpdates) return;
     if (updateStatus?.availability !== "updateAvailable") return;
     const version = updateStatus.availableRelease?.version;
     if (!version) return;
     if (isCheckingUpdate || isDownloadingUpdate || isApplyingUpdate || updateError) return;
-    if (userPausedVersion === version || autoDownloadedVersion === version) return;
+    if (userPausedVersion === version) return;
+    if (autoDownloadedVersion === version && !(isPausedUpdate && sessionPausedUpdate)) return;
 
     const previewAutoDownload =
       typeof window !== "undefined" &&
       new URLSearchParams(window.location.search).get("autoDownload") === "1";
     if (!isDesktop() && !previewAutoDownload) return;
 
-    markAutoDownloadAttempted(version);
-    void startUpdateDownload();
+    // Only auto-download compact CoreUpdate patches silently; full ~95MB installers wait for user action.
+    if (!updateStatus.isPatchUpdate && !previewAutoDownload) return;
+
+    let cancelled = false;
+    void (async () => {
+      const metered = await isNetworkMetered();
+      if (cancelled || metered) return;
+      markAutoDownloadAttempted(version);
+      void startUpdateDownload();
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [
     autoDownloadUpdates,
     autoDownloadedVersion,
     isApplyingUpdate,
     isCheckingUpdate,
     isDownloadingUpdate,
+    isPausedUpdate,
     markAutoDownloadAttempted,
+    pauseUpdateForSession,
+    screen,
+    sessionPausedUpdate,
     startUpdateDownload,
     updateError,
     updateStatus,
     userPausedVersion,
+    voiceJoined,
   ]);
 
   useEffect(() => {

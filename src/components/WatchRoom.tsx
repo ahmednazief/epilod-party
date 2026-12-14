@@ -160,6 +160,7 @@ import {
 } from "../lib/playerActions";
 import { checkDropDuringDialog, handlePlayerCrashSync } from "../lib/playerLifecycle";
 import { resetMpvPlaybackDefaults } from "../lib/playbackReset";
+import { resetTransientStorePlaybackDefaults } from "../lib/playbackResetStore";
 import { loadSavedAudioDelayForFile } from "../lib/audioDelay";
 import { captureResumeThumbnail } from "../lib/thumbnails";
 import {
@@ -297,6 +298,7 @@ import {
 } from "../lib/presence";
 import { ViewportSyncTracker } from "../lib/viewportSync";
 import { useAppStore } from "../store/useAppStore";
+import { isVerifiedWatcherId } from "../lib/verifiedUsers";
 import { useNotificationStore } from "../store/useNotificationStore";
 import {
   useAnimatedPresence,
@@ -1461,6 +1463,12 @@ export function WatchRoom() {
       playerNow.setDurationSecs(0);
       playerNow.setEndedAtEof(false);
       playerNow.setPaused(true);
+      resetTransientStorePlaybackDefaults({
+        setSpeed: playerNow.setSpeed,
+        setLooping: playerNow.setLooping,
+        setAudioDelaySecs: playerNow.setAudioDelaySecs,
+        setSubDelaySecs: useSubtitleStore.getState().setDelaySecs,
+      });
       if (prevSelectedPath && prevSelectedPath.toLowerCase() !== path.toLowerCase()) {
         useSyncStore.getState().resetTimelineAlignment();
       }
@@ -2774,6 +2782,10 @@ export function WatchRoom() {
             if (usePlayerStore.getState().looping) {
               safeMpvCall(mpvSetLoop(true), "fileLoaded:mpvSetLoop");
             }
+            const savedAspect = usePlayerStore.getState().aspectMode;
+            if (savedAspect && savedAspect !== "auto") {
+              safeMpvCall(mpvSetAspectMode(savedAspect), "fileLoaded:mpvSetAspectMode");
+            }
             const pendingSub = pendingPairedSubRef.current;
             const activePath = useAppStore.getState().selectedFilePath;
             if (
@@ -3532,20 +3544,26 @@ export function WatchRoom() {
           }),
           onSyncPeerWatcher((peerWatcher) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
-            if (peerWatcher.watcherId) {
+            const verifiedClaimBlocked =
+              Boolean(peerWatcher.watcherId) &&
+              isVerifiedWatcherId(peerWatcher.watcherId) &&
+              !peerWatcher.pubkeyVerified;
+            if (peerWatcher.watcherId && !verifiedClaimBlocked) {
               useAppStore.getState().setPeerWatcherId(peerWatcher.username, peerWatcher.watcherId);
               useVoiceStore.getState().syncPeerIdentity(peerWatcher.username, peerWatcher.watcherId);
             }
             if (peerWatcher.avatarId) {
               useAppStore.getState().setPeerAvatar(peerWatcher.username, peerWatcher.avatarId);
             }
-            useRecentWatchersStore.getState().upsertWatcher({
-              watcherId: peerWatcher.watcherId,
-              inviteCap: peerWatcher.inviteCap,
-              username: peerWatcher.username,
-              avatarId: peerWatcher.avatarId,
-              roomCode: useAppStore.getState().roomCode,
-            });
+            if (!verifiedClaimBlocked) {
+              useRecentWatchersStore.getState().upsertWatcher({
+                watcherId: peerWatcher.watcherId,
+                inviteCap: peerWatcher.inviteCap,
+                username: peerWatcher.username,
+                avatarId: peerWatcher.avatarId,
+                roomCode: useAppStore.getState().roomCode,
+              });
+            }
           }),
           onSyncRoomName((payload) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;

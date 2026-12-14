@@ -40,6 +40,7 @@ export interface VoiceConfigDto {
   useWindowsCommAec: boolean;
   allowRelayForOthers: boolean;
   allowRelayedVoice: boolean;
+  dataSaverMode?: boolean;
   masterVolume: number;
 }
 

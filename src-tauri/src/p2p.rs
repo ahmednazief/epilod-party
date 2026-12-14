@@ -946,8 +946,198 @@ enum P2pAppMessage {
         ttl: u8,
         #[serde(default)]
         session_id: u32,
+        #[serde(default)]
+        supports_bin_app: bool,
     },
     VoiceRosterRequest,
+}
+
+const P2P_BIN_APP_MAGIC: u8 = 0xEB;
+const P2P_BIN_KIND_CHAT_IMAGE: u8 = 0x01;
+const P2P_BIN_KIND_GZIP_JSON: u8 = 0x02;
+
+#[derive(Serialize, Deserialize)]
+struct BinChatImageHeader {
+    id: String,
+    sender: String,
+    #[serde(default)]
+    relay_targets: Vec<String>,
+    #[serde(default)]
+    ttl: u8,
+}
+
+fn encode_std_base64(input: &[u8]) -> String {
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHA[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHA[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() >= 2 {
+            ALPHA[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() == 3 {
+            ALPHA[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn decode_std_base64(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return None;
+            }
+            let triple = (a << 18) | (b << 12);
+            out.push(((triple >> 16) & 0xFF) as u8);
+        } else if chunk[3] == b'=' {
+            if !is_last {
+                return None;
+            }
+            let c = val(chunk[2])?;
+            let triple = (a << 18) | (b << 12) | (c << 6);
+            out.push(((triple >> 16) & 0xFF) as u8);
+            out.push(((triple >> 8) & 0xFF) as u8);
+        } else {
+            let c = val(chunk[2])?;
+            let d = val(chunk[3])?;
+            let triple = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((triple >> 16) & 0xFF) as u8);
+            out.push(((triple >> 8) & 0xFF) as u8);
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn encode_p2p_app_message_for_peer(
+    msg: &P2pAppMessage,
+    supports_bin_app: bool,
+) -> Option<Vec<u8>> {
+    if supports_bin_app {
+        match msg {
+            P2pAppMessage::ChatImageData {
+                id,
+                sender,
+                data_b64,
+                relay_targets,
+                ttl,
+            } => {
+                if let Some(raw_img) = decode_std_base64(data_b64) {
+                    if raw_img.len() <= MAX_CHAT_IMAGE_BYTES {
+                        let hdr = BinChatImageHeader {
+                            id: id.clone(),
+                            sender: sender.clone(),
+                            relay_targets: relay_targets.clone(),
+                            ttl: *ttl,
+                        };
+                        if let Ok(hdr_bytes) = serde_json::to_vec(&hdr) {
+                            if let Ok(hdr_len) = u16::try_from(hdr_bytes.len()) {
+                                let mut out =
+                                    Vec::with_capacity(4 + hdr_bytes.len() + raw_img.len());
+                                out.push(P2P_BIN_APP_MAGIC);
+                                out.push(P2P_BIN_KIND_CHAT_IMAGE);
+                                out.extend_from_slice(&hdr_len.to_be_bytes());
+                                out.extend_from_slice(&hdr_bytes);
+                                out.extend_from_slice(&raw_img);
+                                return Some(out);
+                            }
+                        }
+                    }
+                }
+            }
+            P2pAppMessage::SubtitleShare { .. } => {
+                use std::io::Write;
+                if let Ok(json_bytes) = serde_json::to_vec(msg) {
+                    let mut enc = flate2::write::GzEncoder::new(
+                        vec![P2P_BIN_APP_MAGIC, P2P_BIN_KIND_GZIP_JSON],
+                        flate2::Compression::default(),
+                    );
+                    if enc.write_all(&json_bytes).is_ok() {
+                        if let Ok(gz) = enc.finish() {
+                            if gz.len() < json_bytes.len() {
+                                return Some(gz);
+                            }
+                        }
+                    }
+                    return Some(json_bytes);
+                }
+            }
+            _ => {}
+        }
+    }
+    serde_json::to_vec(msg).ok()
+}
+
+fn decode_p2p_app_message(bytes: &[u8]) -> Option<P2pAppMessage> {
+    if bytes.len() >= 2 && bytes[0] == P2P_BIN_APP_MAGIC {
+        match bytes[1] {
+            P2P_BIN_KIND_CHAT_IMAGE => {
+                if bytes.len() < 4 {
+                    return None;
+                }
+                let hdr_len = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+                let hdr_end = 4usize.checked_add(hdr_len)?;
+                if hdr_end > bytes.len() {
+                    return None;
+                }
+                let raw_img = &bytes[hdr_end..];
+                if raw_img.is_empty() || raw_img.len() > MAX_CHAT_IMAGE_BYTES {
+                    return None;
+                }
+                let hdr: BinChatImageHeader = serde_json::from_slice(&bytes[4..hdr_end]).ok()?;
+                return Some(P2pAppMessage::ChatImageData {
+                    id: hdr.id,
+                    sender: hdr.sender,
+                    data_b64: encode_std_base64(raw_img),
+                    relay_targets: hdr.relay_targets,
+                    ttl: hdr.ttl,
+                });
+            }
+            P2P_BIN_KIND_GZIP_JSON => {
+                use std::io::Read;
+                let mut gz = flate2::read::GzDecoder::new(&bytes[2..])
+                    .take((MAX_RELIABLE_MSG_BYTES + 1) as u64);
+                let mut out = Vec::with_capacity((bytes.len() * 2).min(MAX_RELIABLE_MSG_BYTES));
+                gz.read_to_end(&mut out).ok()?;
+                if out.len() > MAX_RELIABLE_MSG_BYTES {
+                    return None;
+                }
+                return serde_json::from_slice::<P2pAppMessage>(&out).ok();
+            }
+            _ => return None,
+        }
+    }
+    serde_json::from_slice::<P2pAppMessage>(bytes).ok()
 }
 
 #[derive(Debug, Clone)]
@@ -994,6 +1184,8 @@ struct OutboundProbeHealth {
     requires_two_pong_recovery: bool,
     last_cant_relay_clear_at: Instant,
     reliable_sent_times: HashMap<u32, Instant>,
+    fallback_repunch_backoff_secs: u64,
+    peer_supports_bin_app: bool,
 }
 
 impl Default for OutboundProbeHealth {
@@ -1009,6 +1201,8 @@ impl Default for OutboundProbeHealth {
             requires_two_pong_recovery: false,
             last_cant_relay_clear_at: now,
             reliable_sent_times: HashMap::new(),
+            fallback_repunch_backoff_secs: 15,
+            peer_supports_bin_app: false,
         }
     }
 }
@@ -2781,6 +2975,7 @@ async fn broadcast_local_voice_state(
         blocked_voice_peers,
         ttl: 1,
         session_id: local_session_id,
+        supports_bin_app: true,
     };
     let Ok(payload) = serde_json::to_vec(&msg) else {
         return;
@@ -3104,6 +3299,7 @@ async fn re_punch_peers_after_recovery(
         peer.state = LinkTransportState::Punching;
         peer.started_at = Instant::now();
         peer.last_repunch_at = Instant::now();
+        peer.outbound_health.fallback_repunch_backoff_secs = 15;
         peer.punch_attempts = 0;
         peer.bidirectional_verified = false;
         send_punch_burst(peer, local_nat_symmetric, sock_v4, sock_v6, start_instant).await;
@@ -3252,6 +3448,11 @@ fn apply_peer_voice_state(
     }
     peer.voice_id = voice_id;
     peer.voice_epoch = epoch;
+    if in_voice && !peer.voice_in_call {
+        peer.last_keepalive_at = Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or_else(Instant::now);
+    }
     peer.voice_in_call = in_voice;
     peer.voice_muted = muted;
     peer.voice_deafened = deafened;
@@ -3736,6 +3937,7 @@ async fn run_p2p_actor_inner(
     let mut chat_image_state = ChatImageState::default();
     let mut pending_beacons: VecDeque<(String, String, Instant)> = VecDeque::new();
     let mut retired_sessions: HashMap<String, HashMap<u32, Instant>> = HashMap::new();
+    let mut prev_voice_active = false;
     let mut pending_voice_states: HashMap<
         String,
         (epilod_core::p2p::P2pSignedVoiceState, Instant),
@@ -5738,12 +5940,15 @@ async fn run_p2p_actor_inner(
                             relay_targets,
                             ttl: 1,
                         };
-                        if let Ok(data_payload) = serde_json::to_vec(&data_msg) {
-                            if data_payload.len() <= MAX_RELIABLE_MSG_BYTES {
-                                let now_ms = epoch_ms(start_instant);
-                                let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
-                                for dk in &direct_keys {
-                                    if let Some(peer) = peers.get_mut(dk) {
+                        let now_ms = epoch_ms(start_instant);
+                        let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
+                        for dk in &direct_keys {
+                            if let Some(peer) = peers.get_mut(dk) {
+                                if let Some(data_payload) = encode_p2p_app_message_for_peer(
+                                    &data_msg,
+                                    peer.outbound_health.peer_supports_bin_app,
+                                ) {
+                                    if data_payload.len() <= MAX_RELIABLE_MSG_BYTES {
                                         let _ = send_reliable_payload_paced(
                                             peer,
                                             &data_payload,
@@ -5836,11 +6041,14 @@ async fn run_p2p_actor_inner(
                             relay_targets,
                             ttl: 1,
                         };
-                        if let Ok(payload) = serde_json::to_vec(&app_msg) {
-                            if payload.len() <= MAX_RELIABLE_MSG_BYTES {
-                                let now_ms = epoch_ms(start_instant);
-                                for dk in &direct_keys {
-                                    if let Some(peer) = peers.get_mut(dk) {
+                        let now_ms = epoch_ms(start_instant);
+                        for dk in &direct_keys {
+                            if let Some(peer) = peers.get_mut(dk) {
+                                if let Some(payload) = encode_p2p_app_message_for_peer(
+                                    &app_msg,
+                                    peer.outbound_health.peer_supports_bin_app,
+                                ) {
+                                    if payload.len() <= MAX_RELIABLE_MSG_BYTES {
                                         let _ = send_reliable_payload_paced(
                                             peer,
                                             &payload,
@@ -6626,6 +6834,18 @@ async fn run_p2p_actor_inner(
                 let mut status_dirty = false;
                 let mut newly_connected = false;
                 let voice_active = voice_handle.in_voice.load(Ordering::Relaxed);
+                let voice_just_started = voice_active && !prev_voice_active;
+                prev_voice_active = voice_active;
+                if voice_just_started {
+                    let reset_ts = Instant::now()
+                        .checked_sub(Duration::from_secs(5))
+                        .unwrap_or_else(Instant::now);
+                    for peer in peers.values_mut() {
+                        if peer.voice_in_call {
+                            peer.last_keepalive_at = reset_ts;
+                        }
+                    }
+                }
                 let voice_busy = voice_handle.voice_recently_active();
                 let mut trigger_stun_refresh = false;
 
@@ -6840,6 +7060,7 @@ async fn run_p2p_actor_inner(
                             if elapsed >= Duration::from_secs(5) {
                                 peer.state = LinkTransportState::FallbackSyncplay;
                                 peer.last_repunch_at = Instant::now();
+                                peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                 trigger_stun_refresh = true;
                                 status_dirty = true;
                             } else if elapsed < Duration::from_millis(2500) || (now_ms % 480) < 130 {
@@ -6873,14 +7094,15 @@ async fn run_p2p_actor_inner(
                                     }
                                 }
                             }
-                            let keepalive_interval = if voice_active || peer.voice_in_call {
+                            let both_in_voice = voice_active && peer.voice_in_call;
+                            let keepalive_interval = if both_in_voice && peer.active_addr.is_some() {
                                 Duration::from_millis(350)
                             } else {
                                 Duration::from_secs(3)
                             };
                             if peer.last_keepalive_at.elapsed() >= keepalive_interval {
                                 peer.last_keepalive_at = Instant::now();
-                                if (voice_active || peer.voice_in_call) && is_direct_peer(peer) {
+                                if both_in_voice && is_direct_peer(peer) {
                                     if peer
                                         .outbound_health
                                         .oldest_unacked_probe_at
@@ -6900,7 +7122,7 @@ async fn run_p2p_actor_inner(
                                     }
                                 }
                             }
-                            if (voice_active || peer.voice_in_call)
+                            if both_in_voice
                                 && is_direct_peer(peer)
                                 && peer.outbound_health.consecutive_misses >= 3
                                 && peer
@@ -6944,6 +7166,7 @@ async fn run_p2p_actor_inner(
                                 peer.active_addr = None;
                                 peer.rtt_samples.clear();
                                 peer.outbound_health.demoted_at = None;
+                                peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                 trigger_stun_refresh = true;
                                 status_dirty = true;
                             }
@@ -6951,7 +7174,7 @@ async fn run_p2p_actor_inner(
                                 peer.outbound_health.last_cant_relay_clear_at = Instant::now();
                                 peer.cant_relay_to.clear();
                             }
-                            let demote_after = if voice_active || peer.voice_in_call {
+                            let demote_after = if both_in_voice {
                                 Duration::from_millis(1800)
                             } else {
                                 Duration::from_secs(12)
@@ -6975,6 +7198,7 @@ async fn run_p2p_actor_inner(
                                     peer.active_addr = None;
                                     peer.rtt_samples.clear();
                                     peer.last_repunch_at = Instant::now();
+                                    peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                     trigger_stun_refresh = true;
                                     status_dirty = true;
                                 } else if !test_loopback
@@ -6997,8 +7221,16 @@ async fn run_p2p_actor_inner(
                         LinkTransportState::FallbackSyncplay => {
                             #[cfg(test)]
                             let _ = test_loopback;
-                            if !test_loopback && peer.last_repunch_at.elapsed() >= Duration::from_secs(15) {
+                            let backoff_secs = peer
+                                .outbound_health
+                                .fallback_repunch_backoff_secs
+                                .clamp(15, 60);
+                            if !test_loopback
+                                && peer.last_repunch_at.elapsed() >= Duration::from_secs(backoff_secs)
+                            {
                                 peer.last_repunch_at = Instant::now();
+                                peer.outbound_health.fallback_repunch_backoff_secs =
+                                    (backoff_secs * 2).min(60);
                                 trigger_stun_refresh = true;
                                 send_punch_burst(
                                     peer,
@@ -7706,10 +7938,6 @@ async fn forward_chat_relay(
     sock_v6: Option<&Arc<UdpSocket>>,
     start_instant: Instant,
 ) {
-    let Ok(payload) = serde_json::to_vec(fwd) else {
-        return;
-    };
-    let pace_for_voice = payload.len() > P2P_CHUNK_PAYLOAD_BYTES * 8;
     let now_ms = epoch_ms(start_instant);
     let mut unavailable: Vec<String> = Vec::new();
     for raw_target in relay_targets.into_iter().take(16) {
@@ -7726,18 +7954,26 @@ async fn forward_chat_relay(
                 target_peer.state,
                 LinkTransportState::DirectLan | LinkTransportState::DirectWan
             ) && target_peer.active_addr.is_some()
-                && send_reliable_payload_paced(
-                    target_peer,
-                    &payload,
-                    sock_v4,
-                    sock_v6,
-                    now_ms,
-                    pace_for_voice,
-                )
-                .await
-                {
-                    forwarded = true;
+            {
+                if let Some(payload) = encode_p2p_app_message_for_peer(
+                    fwd,
+                    target_peer.outbound_health.peer_supports_bin_app,
+                ) {
+                    let pace_for_voice = payload.len() > P2P_CHUNK_PAYLOAD_BYTES * 8;
+                    if send_reliable_payload_paced(
+                        target_peer,
+                        &payload,
+                        sock_v4,
+                        sock_v6,
+                        now_ms,
+                        pace_for_voice,
+                    )
+                    .await
+                    {
+                        forwarded = true;
+                    }
                 }
+            }
         }
         if !forwarded {
             unavailable.push(target_key);
@@ -8635,11 +8871,15 @@ async fn handle_udp_packet_with_provenance(
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
             }
-            if let Some(msg) =
-                assembled.and_then(|bytes| serde_json::from_slice::<P2pAppMessage>(&bytes).ok())
-            {
-                Some(UdpPacketEvent::App(peer_key, msg))
-            } else if !was_direct && is_direct_peer(peer) {
+            if let Some(bytes) = assembled {
+                if let Some(msg) = decode_p2p_app_message(&bytes) {
+                    if bytes.starts_with(&[0xEB]) {
+                        peer.outbound_health.peer_supports_bin_app = true;
+                    }
+                    return Some(UdpPacketEvent::App(peer_key, msg));
+                }
+            }
+            if !was_direct && is_direct_peer(peer) {
                 Some(UdpPacketEvent::Connected(peer_key))
             } else {
                 None
@@ -8858,8 +9098,14 @@ async fn handle_peer_app_msg(
         relay_targets,
         ttl,
         session_id: msg_session_id,
+        supports_bin_app,
     } = msg
     {
+        if supports_bin_app {
+            if let Some(peer) = peers.get_mut(peer_key) {
+                peer.outbound_health.peer_supports_bin_app = true;
+            }
+        }
         let sender_display: String = if username.trim().is_empty() {
             peers
                 .get(peer_key)
@@ -8975,6 +9221,7 @@ async fn handle_peer_app_msg(
                 relay_targets: Vec::new(),
                 ttl: ttl - 1,
                 session_id: effective_sid,
+                supports_bin_app: true,
             };
             forward_chat_relay(
                 peers,
@@ -9029,6 +9276,7 @@ async fn handle_peer_app_msg(
                     relay_targets: Vec::new(),
                     ttl: 0,
                     session_id: p.beacon.session_id,
+                    supports_bin_app: true,
                 })
                 .ok()
             })
@@ -9776,8 +10024,11 @@ async fn handle_peer_app_msg(
                     relay_targets: Vec::new(),
                     ttl: 1,
                 };
-                if let Ok(payload) = serde_json::to_vec(&data_msg) {
-                    if let Some(peer) = peers.get_mut(peer_key) {
+                if let Some(peer) = peers.get_mut(peer_key) {
+                    if let Some(payload) = encode_p2p_app_message_for_peer(
+                        &data_msg,
+                        peer.outbound_health.peer_supports_bin_app,
+                    ) {
                         let now_ms = epoch_ms(start_instant);
                         let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
                         let _ = send_reliable_payload_paced(
@@ -14355,6 +14606,7 @@ mod tests {
                     relay_targets: vec![],
                     ttl: 0,
                     session_id: 0,
+                    supports_bin_app: false,
                 })
                 .unwrap();
                 let mut rel = ReliableChannel::new();
@@ -20521,5 +20773,55 @@ mod tests {
         drop(turn_alloc);
         let _ = tokio::time::timeout(Duration::from_millis(200), tls_srv_task).await;
         udp_task.abort();
+    }
+
+    #[test]
+    fn p2p_binary_image_and_gzip_subtitle_roundtrip_and_fallback() {
+        let raw_img = vec![0x52u8, 0x49, 0x46, 0x46, 0xAA, 0xBB, 0xCC, 0xDD];
+        let b64 = encode_std_base64(&raw_img);
+        let img_msg = P2pAppMessage::ChatImageData {
+            id: "img-1".into(),
+            sender: "Alice".into(),
+            data_b64: b64.clone(),
+            relay_targets: vec!["bob".into()],
+            ttl: 1,
+        };
+        let bin_bytes = encode_p2p_app_message_for_peer(&img_msg, true).unwrap();
+        assert_eq!(bin_bytes[0], P2P_BIN_APP_MAGIC);
+        assert_eq!(bin_bytes[1], P2P_BIN_KIND_CHAT_IMAGE);
+        match decode_p2p_app_message(&bin_bytes).unwrap() {
+            P2pAppMessage::ChatImageData { id, data_b64, .. } => {
+                assert_eq!(id, "img-1");
+                assert_eq!(data_b64, b64);
+            }
+            _ => panic!("expected ChatImageData"),
+        }
+        let legacy_img_bytes = encode_p2p_app_message_for_peer(&img_msg, false).unwrap();
+        assert_eq!(legacy_img_bytes[0], b'{');
+        assert!(decode_p2p_app_message(&legacy_img_bytes).is_some());
+
+        let long_sub = "1\n00:00:01,000 --> 00:00:03,000\nHello Epilod Party!\n\n".repeat(40);
+        let sub_msg = P2pAppMessage::SubtitleShare {
+            id: "sub-1".into(),
+            sender: "Alice".into(),
+            file_name: "movie.srt".into(),
+            ext: "srt".into(),
+            lang: Some("en".into()),
+            content: long_sub.clone(),
+            relay_targets: vec![],
+            ttl: 1,
+        };
+        let gz_bytes = encode_p2p_app_message_for_peer(&sub_msg, true).unwrap();
+        let json_bytes = encode_p2p_app_message_for_peer(&sub_msg, false).unwrap();
+        assert_eq!(gz_bytes[0], P2P_BIN_APP_MAGIC);
+        assert_eq!(gz_bytes[1], P2P_BIN_KIND_GZIP_JSON);
+        assert!(gz_bytes.len() < json_bytes.len() / 2);
+        match decode_p2p_app_message(&gz_bytes).unwrap() {
+            P2pAppMessage::SubtitleShare { id, content, .. } => {
+                assert_eq!(id, "sub-1");
+                assert_eq!(content, long_sub);
+            }
+            _ => panic!("expected SubtitleShare"),
+        }
     }
 }

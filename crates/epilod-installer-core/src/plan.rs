@@ -12,6 +12,7 @@ pub enum ComponentId {
     Core,
     Mpv,
     Fonts,
+    Weights,
     Syncplay,
 }
 

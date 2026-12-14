@@ -258,3 +258,23 @@ test("playReactionSoundCue synthesizes throttled subtle liquid pops, ducks durin
     }
   }
 });
+
+test("DEF-032: playReactionSoundCue respects notification and SFX prefs via shouldPlaySoundCueWithPrefs", async () => {
+  const { shouldPlaySoundCueWithPrefs, DEFAULT_NOTIFICATION_PREFS } = await bundleAndImport<{
+    shouldPlaySoundCueWithPrefs: (
+      cue: string,
+      prefs: Record<string, unknown>,
+      soundEffectsEnabled: boolean,
+      forcePreview?: boolean,
+    ) => boolean;
+    DEFAULT_NOTIFICATION_PREFS: Record<string, unknown>;
+  }>("src/lib/notificationPrefs.ts");
+  assert.equal(
+    shouldPlaySoundCueWithPrefs("reactionPop", DEFAULT_NOTIFICATION_PREFS, false, false),
+    false,
+  );
+  assert.equal(
+    shouldPlaySoundCueWithPrefs("reactionPop", DEFAULT_NOTIFICATION_PREFS, true, false),
+    true,
+  );
+});

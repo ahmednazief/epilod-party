@@ -293,6 +293,16 @@ fn is_patch_eligible_with_dir(release: &ReleaseManifest, install_dir: Option<&Pa
         }
     }
 
+    let weights_dir = dir.join("resources").join("weights");
+    if !weights_dir.is_dir() {
+        return false;
+    }
+    for weight in epilod_core::dpdfnet_onnx::REQUIRED_WEIGHT_FILES {
+        if !weights_dir.join(weight).is_file() {
+            return false;
+        }
+    }
+
     true
 }
 
@@ -2704,8 +2714,10 @@ mod tests {
     fn make_valid_baseline_dir(root: &Path) {
         let mpv_dir = root.join("resources").join("mpv");
         let fonts_dir = root.join("resources").join("fonts");
+        let weights_dir = root.join("resources").join("weights");
         fs::create_dir_all(&mpv_dir).unwrap();
         fs::create_dir_all(&fonts_dir).unwrap();
+        fs::create_dir_all(&weights_dir).unwrap();
         fs::write(root.join("Epilod Party.exe"), b"exe").unwrap();
         fs::write(mpv_dir.join("mpv.exe"), b"mpv").unwrap();
         fs::write(mpv_dir.join("ffmpeg.exe"), b"ffmpeg").unwrap();
@@ -2716,6 +2728,9 @@ mod tests {
             "NotoSansArabic-Bold.ttf",
         ] {
             fs::write(fonts_dir.join(font), b"font").unwrap();
+        }
+        for weight in epilod_core::dpdfnet_onnx::REQUIRED_WEIGHT_FILES {
+            fs::write(weights_dir.join(weight), b"epcw").unwrap();
         }
         let receipt = epilod_installer_core::receipt::InstallReceipt {
             schema_version: 1,
@@ -2801,6 +2816,12 @@ mod tests {
         fs::remove_dir_all(fonts_file.join("resources").join("fonts")).unwrap();
         fs::write(fonts_file.join("resources").join("fonts"), b"not-a-dir").unwrap();
         assert!(!is_patch_eligible_with_dir(&release, Some(&fonts_file)));
+
+        // 5b. Missing required weights directory
+        let no_weights = base.join("no_weights");
+        make_valid_baseline_dir(&no_weights);
+        fs::remove_dir_all(no_weights.join("resources").join("weights")).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&no_weights)));
 
         // 6. Missing or malformed install receipt
         let bad_receipt = base.join("bad_receipt");

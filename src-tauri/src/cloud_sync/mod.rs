@@ -2412,24 +2412,28 @@ async fn run_single_cloud_session(
                                     }
                                 } else if let Some(rest) = payload.strip_prefix("~EP2:WT:") {
                                     if !sender.eq_ignore_ascii_case(&active_username) {
-                                        let mut parts = rest.splitn(3, ':');
-                                        let wid = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-                                        let cap = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-                                        let raw_av = parts.next().unwrap_or("").trim();
-                                        let valid_wid = wid.len() == 26
-                                            && wid.starts_with("w_")
-                                            && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
-                                        let valid_cap = cap.len() == 32
-                                            && cap.bytes().all(|b| b.is_ascii_hexdigit());
-                                        if valid_wid && valid_cap {
-                                            let clean_av = epilod_core::p2p::sanitize_avatar_id(raw_av);
+                                        let tf_map = app
+                                            .try_state::<AppState>()
+                                            .map(|s| s.presence.trusted_friends_map());
+                                        let self_wid = crate::presence::read_vault_identity()
+                                            .map(|v| v.watcher_id);
+                                        if let Some(card) = verify_signed_watcher_card(
+                                            rest,
+                                            wire_room,
+                                            &sender,
+                                            now_epoch_ms() as i64,
+                                            tf_map.as_ref(),
+                                            self_wid.as_deref(),
+                                        ) {
                                             let _ = app.emit(
                                                 "sync://peer-watcher",
                                                 serde_json::json!({
                                                     "username": sender,
-                                                    "watcherId": wid,
-                                                    "inviteCap": cap,
-                                                    "avatarId": clean_av,
+                                                    "watcherId": card.watcher_id,
+                                                    "inviteCap": card.invite_cap,
+                                                    "avatarId": card.avatar_id,
+                                                    "pubkey": card.pubkey_hex,
+                                                    "pubkeyVerified": card.pubkey_verified,
                                                 }),
                                             );
                                         }
@@ -3403,9 +3407,20 @@ async fn run_single_cloud_session(
                         invite_cap,
                         avatar_id,
                     } => {
-                        let payload = format!("~EP2:WT:{watcher_id}:{invite_cap}:{avatar_id}");
-                        if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
-                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                        let ts_ms = now_epoch_ms() as i64;
+                        let canonical = format!(
+                            "epilod-room-wc-v1:{wire_room}:{active_username}:{watcher_id}:{ts_ms}"
+                        );
+                        if let Ok(signed) = crate::presence::sign_domain_payload(&canonical) {
+                            if signed.watcher_id == watcher_id {
+                                let payload = format!(
+                                    "~EP2:WT:{watcher_id}:{invite_cap}:{avatar_id}:{ts_ms}:{}:{}",
+                                    signed.pubkey_hex, signed.sig_hex
+                                );
+                                if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload }) {
+                                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                                }
+                            }
                         }
                     }
                     SyncCommand::SetChatImageMode { mode } => {
@@ -4107,4 +4122,142 @@ mod tests {
         assert!(should_clear_initial_sync_on_set_file(false));
         assert!(!should_clear_initial_sync_on_set_file(true));
     }
+
+    #[test]
+    fn signed_watcher_card_rejects_unsigned_spoofed_stale_and_key_mismatch() {
+        use crate::presence::{TrustedFriendKey, TrustedFriendsStore};
+        use epilod_core::ed25519::{ed25519_sign, encode_hex};
+        use std::sync::{Arc, RwLock};
+
+        let seed = [0x42u8; 32];
+        let wid = format!("w_{}", "ab".repeat(12));
+        let cap = "cd".repeat(16);
+        let now_ms: i64 = 1_700_000_000_000;
+        let room = "room-123";
+        let sender = "Alice";
+
+        let msg = format!("epilod-room-wc-v1:{room}:{sender}:{wid}:{now_ms}");
+        let (pk, sig) = ed25519_sign(&seed, msg.as_bytes());
+        let pk_hex = encode_hex(&pk);
+        let sig_hex = encode_hex(&sig);
+
+        // 1. Legacy unsigned card rejected
+        let legacy = format!("{wid}:{cap}:moon");
+        assert!(verify_signed_watcher_card(&legacy, room, sender, now_ms, None, None).is_none());
+
+        // 2. Valid signed card accepted (unpinned stranger -> pubkey_verified = false)
+        let valid = format!("{wid}:{cap}:moon:{now_ms}:{pk_hex}:{sig_hex}");
+        let card = verify_signed_watcher_card(&valid, room, sender, now_ms, None, None).unwrap();
+        assert_eq!(card.watcher_id, wid);
+        assert_eq!(card.invite_cap, cap);
+        assert_eq!(card.pubkey_hex, pk_hex);
+        assert!(!card.pubkey_verified);
+
+        // 3. Self watcher_id impersonation rejected
+        assert!(verify_signed_watcher_card(&valid, room, sender, now_ms, None, Some(&wid)).is_none());
+
+        // 4. Wrong room / wrong sender / stale timestamp rejected
+        assert!(verify_signed_watcher_card(&valid, "other-room", sender, now_ms, None, None).is_none());
+        assert!(verify_signed_watcher_card(&valid, room, "Mallory", now_ms, None, None).is_none());
+        assert!(
+            verify_signed_watcher_card(&valid, room, sender, now_ms + 360_000, None, None).is_none()
+        );
+
+        // 5. Pinned TrustedFriendsStore pubkey mismatch rejected, exact match -> pubkey_verified = true
+        let mut store = TrustedFriendsStore::default();
+        store.by_watcher_id.insert(
+            wid.clone(),
+            TrustedFriendKey {
+                watcher_id: wid.clone(),
+                username: "alice".to_string(),
+                ed25519_prefix: None,
+                ed25519_pubkey: Some([0x99u8; 32]),
+            },
+        );
+        let tf_map = Arc::new(RwLock::new(store));
+        assert!(verify_signed_watcher_card(&valid, room, sender, now_ms, Some(&tf_map), None).is_none());
+
+        let mut store_ok = TrustedFriendsStore::default();
+        store_ok.by_watcher_id.insert(
+            wid.clone(),
+            TrustedFriendKey {
+                watcher_id: wid.clone(),
+                username: "alice".to_string(),
+                ed25519_prefix: None,
+                ed25519_pubkey: Some(pk),
+            },
+        );
+        let tf_ok = Arc::new(RwLock::new(store_ok));
+        let verified_card =
+            verify_signed_watcher_card(&valid, room, sender, now_ms, Some(&tf_ok), None).unwrap();
+        assert!(verified_card.pubkey_verified);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedWatcherCard {
+    watcher_id: String,
+    invite_cap: String,
+    avatar_id: String,
+    pubkey_hex: String,
+    pubkey_verified: bool,
+}
+
+fn verify_signed_watcher_card(
+    rest: &str,
+    wire_room: &str,
+    sender: &str,
+    now_ms: i64,
+    trusted_friends: Option<&crate::presence::TrustedFriendsMap>,
+    self_watcher_id: Option<&str>,
+) -> Option<VerifiedWatcherCard> {
+    const WATCHER_CARD_MAX_SKEW_MS: i64 = 5 * 60 * 1000;
+    let mut parts = rest.splitn(6, ':');
+    let wid = parts.next()?.trim().to_ascii_lowercase();
+    let cap = parts.next()?.trim().to_ascii_lowercase();
+    let raw_av = parts.next()?.trim();
+    let ts_str = parts.next()?.trim();
+    let pubkey_hex = parts.next()?.trim().to_ascii_lowercase();
+    let sig_hex = parts.next()?.trim().to_ascii_lowercase();
+
+    let valid_wid = wid.len() == 26
+        && wid.starts_with("w_")
+        && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    let valid_cap = cap.len() == 32 && cap.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid_wid || !valid_cap || pubkey_hex.len() != 64 || sig_hex.len() != 128 {
+        return None;
+    }
+    if let Some(self_wid) = self_watcher_id {
+        if wid.eq_ignore_ascii_case(self_wid) {
+            return None;
+        }
+    }
+    let ts_ms: i64 = ts_str.parse().ok()?;
+    if (now_ms - ts_ms).abs() > WATCHER_CARD_MAX_SKEW_MS {
+        return None;
+    }
+    let pk = epilod_core::ed25519::decode_hex_fixed::<32>(&pubkey_hex).ok()?;
+    let sig = epilod_core::ed25519::decode_hex_fixed::<64>(&sig_hex).ok()?;
+    let canonical = format!("epilod-room-wc-v1:{wire_room}:{sender}:{wid}:{ts_ms}");
+    epilod_core::ed25519::ed25519_verify(&pk, canonical.as_bytes(), &sig).ok()?;
+
+    let mut pubkey_verified = false;
+    if let Some(tf_map) = trusted_friends {
+        if let Ok(guard) = tf_map.read() {
+            if let Some(pinned) = guard.by_watcher_id.get(&wid).and_then(|f| f.ed25519_pubkey) {
+                if pinned != pk {
+                    return None;
+                }
+                pubkey_verified = true;
+            }
+        }
+    }
+
+    Some(VerifiedWatcherCard {
+        watcher_id: wid,
+        invite_cap: cap,
+        avatar_id: epilod_core::p2p::sanitize_avatar_id(raw_av),
+        pubkey_hex,
+        pubkey_verified,
+    })
 }

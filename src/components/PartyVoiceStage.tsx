@@ -131,6 +131,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
   const status = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
+  const localReady = useSyncStore((s) => s.localReady);
   const roomControl = useSyncStore((s) => s.roomControl);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
@@ -332,7 +333,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               position: 0,
               fileName: selectedFileName ?? null,
               fileDuration: null,
-              isReady: true,
+              isReady: localReady,
               isController: true,
               isHost: ctrlLock.localIsHost,
               isAdmin: false,
@@ -360,7 +361,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
       voiceEntries: inVoice,
       watcherEntries: watchingOnly,
     };
-  }, [ctrlLock.localIsHost, effectiveUsername, getMemberMeta, participants, roomCode, selectedFileName]);
+  }, [ctrlLock.localIsHost, effectiveUsername, getMemberMeta, localReady, participants, roomCode, selectedFileName]);
 
   const inVoiceStage = voiceJoined || voiceEntries.length > 0;
   if (voiceEntries.length > 0) {
@@ -495,11 +496,13 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     if (!openMemberUser) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      const anchor = memberAnchorRefs.current[openMemberUser];
+      const clickedAnyAnchor = Object.values(memberAnchorRefs.current).some(
+        (el) => Boolean(el && el.contains(target)),
+      );
       if (
         memberMenuBoxRef.current &&
         !memberMenuBoxRef.current.contains(target) &&
-        (!anchor || !anchor.contains(target))
+        !clickedAnyAnchor
       ) {
         setOpenMemberUser(null);
       }

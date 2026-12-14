@@ -1255,6 +1255,8 @@ pub fn check_local_files_exist(paths: &[String], opts: LocalPathOptions) -> Vec<
         .collect()
 }
 
+const EPILOD_DPAPI_ENTROPY: &[u8] = b"epilod-dpapi-secret-v2";
+
 pub fn dpapi_protect_secret(plaintext: &str) -> Result<String, String> {
     if plaintext.is_empty() {
         return Ok(String::new());
@@ -1264,6 +1266,10 @@ pub fn dpapi_protect_secret(plaintext: &str) -> Result<String, String> {
         cbData: bytes.len() as u32,
         pbData: bytes.as_ptr() as *mut u8,
     };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: EPILOD_DPAPI_ENTROPY.len() as u32,
+        pbData: EPILOD_DPAPI_ENTROPY.as_ptr() as *mut u8,
+    };
     let mut out_blob = CRYPT_INTEGER_BLOB {
         cbData: 0,
         pbData: ptr::null_mut(),
@@ -1272,7 +1278,7 @@ pub fn dpapi_protect_secret(plaintext: &str) -> Result<String, String> {
         CryptProtectData(
             &in_blob,
             ptr::null(),
-            ptr::null(),
+            &entropy_blob,
             ptr::null_mut(),
             ptr::null(),
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -1280,10 +1286,10 @@ pub fn dpapi_protect_secret(plaintext: &str) -> Result<String, String> {
         )
     };
     if ok == 0 || out_blob.pbData.is_null() {
-        return Err("Could not encrypt local room password with Windows DPAPI.".to_string());
+        return Err("Could not encrypt local secret with Windows DPAPI.".to_string());
     }
     let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-    let encoded = encode_base64_url(slice);
+    let encoded = format!("v2:{}", encode_base64_url(slice));
     unsafe {
         LocalFree(out_blob.pbData as *mut _);
     }
@@ -1294,11 +1300,19 @@ pub fn dpapi_unprotect_secret(encoded: &str) -> Result<String, String> {
     if encoded.is_empty() {
         return Ok(String::new());
     }
-    let bytes = decode_base64_url(encoded)
+    let (raw_b64, use_entropy) = match encoded.strip_prefix("v2:") {
+        Some(rest) => (rest, true),
+        None => (encoded, false),
+    };
+    let bytes = decode_base64_url(raw_b64)
         .ok_or_else(|| "Invalid encrypted secret encoding.".to_string())?;
     let in_blob = CRYPT_INTEGER_BLOB {
         cbData: bytes.len() as u32,
         pbData: bytes.as_ptr() as *mut u8,
+    };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: EPILOD_DPAPI_ENTROPY.len() as u32,
+        pbData: EPILOD_DPAPI_ENTROPY.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB {
         cbData: 0,
@@ -1308,7 +1322,11 @@ pub fn dpapi_unprotect_secret(encoded: &str) -> Result<String, String> {
         CryptUnprotectData(
             &in_blob,
             ptr::null_mut(),
-            ptr::null(),
+            if use_entropy {
+                &entropy_blob
+            } else {
+                ptr::null()
+            },
             ptr::null_mut(),
             ptr::null(),
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -1316,11 +1334,11 @@ pub fn dpapi_unprotect_secret(encoded: &str) -> Result<String, String> {
         )
     };
     if ok == 0 || out_blob.pbData.is_null() {
-        return Err("Could not decrypt local room password with Windows DPAPI.".to_string());
+        return Err("Could not decrypt local secret with Windows DPAPI.".to_string());
     }
     let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
     let text = String::from_utf8(slice.to_vec())
-        .map_err(|_| "Decrypted password was not valid UTF-8.".to_string());
+        .map_err(|_| "Decrypted secret was not valid UTF-8.".to_string());
     unsafe {
         LocalFree(out_blob.pbData as *mut _);
     }
@@ -1513,5 +1531,39 @@ mod tests {
         assert!((dur - 1380.5).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dpapi_secret_uses_v2_entropy_and_rejects_unscoped_v2_blobs() {
+        let protected = dpapi_protect_secret("room-secret-42").expect("dpapi protect");
+        assert!(protected.starts_with("v2:"));
+        assert_eq!(dpapi_unprotect_secret(&protected).unwrap(), "room-secret-42");
+
+        // Encrypt a blob with zero entropy, then tag it as v2: -> must fail entropy check
+        let raw_plain = b"foreign-secret";
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: raw_plain.len() as u32,
+            pbData: raw_plain.as_ptr() as *mut u8,
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        assert_ne!(ok, 0);
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let foreign_v2 = format!("v2:{}", encode_base64_url(slice));
+        unsafe { LocalFree(out_blob.pbData as *mut _) };
+        assert!(dpapi_unprotect_secret(&foreign_v2).is_err());
     }
 }

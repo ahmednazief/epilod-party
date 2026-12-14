@@ -22,6 +22,7 @@ param(
     [string]$NotesFile,
     [string]$SigningKey,
     [string]$PatchMinVersion,
+    [string]$CorePatchComponents,
     [switch]$ForceFullUpgradeOnly,
 
     [switch]$PreflightOnly,
@@ -185,6 +186,17 @@ function Resolve-UploadTransport {
                 GhPath = $ghPath
                 Token  = $null
                 Detail = "GitHub CLI ($ghPath) authenticated"
+            }
+        }
+        $tokenRes = Invoke-NativeCapture -FilePath $ghPath -Arguments @("auth", "token")
+        $keyringToken = if ($tokenRes.ExitCode -eq 0) { $tokenRes.Output.Trim() } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($keyringToken)) {
+            $env:GH_TOKEN = $keyringToken
+            return [pscustomobject]@{
+                Mode   = "gh"
+                GhPath = $ghPath
+                Token  = $null
+                Detail = "GitHub CLI ($ghPath) authenticated via keyring token"
             }
         }
     }
@@ -427,6 +439,7 @@ try {
     $coreExe = Join-Path $releaseDir "Epilod Party CoreUpdate.exe"
     $manifestJson = Join-Path $releaseDir $manifestFileName
 
+    $weightsChanged = $false
     $resolvedPatchMinVersion = if ($ForceFullUpgradeOnly) {
         $targetVersion
     } elseif (-not [string]::IsNullOrWhiteSpace($PatchMinVersion)) {
@@ -440,8 +453,12 @@ try {
             $diffRes = Invoke-NativeCapture -FilePath "git" -Arguments @("diff", "--name-only", "$lastTag..HEAD")
             $changedFiles = @($diffRes.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             $nonCoreChanged = $false
+            $weightsChanged = $false
             foreach ($f in $changedFiles) {
                 $normF = $f.Replace('\', '/').ToLowerInvariant()
+                if ($normF.StartsWith("crates/epilod-core/weights/")) {
+                    $weightsChanged = $true
+                }
                 if (
                     $normF -eq "scripts/mpv.lock" -or
                     $normF -eq "scripts/fetch-mpv.ps1" -or
@@ -483,9 +500,22 @@ try {
         }
     }
 
+    $resolvedCorePatchComponents = if (-not [string]::IsNullOrWhiteSpace($CorePatchComponents)) {
+        $CorePatchComponents.Trim()
+    } else {
+        $minVerObj = $null
+        $needsWeightsForCompat = [Version]::TryParse(($resolvedPatchMinVersion -replace '-.*$', ''), [ref]$minVerObj) -and ($minVerObj -lt [Version]"0.4.4")
+        if ($weightsChanged -or $needsWeightsForCompat) {
+            "core,weights"
+        } else {
+            "core"
+        }
+    }
+
     if (-not $SkipBuild) {
         $buildArgs = @{
             PatchMinVersion = $resolvedPatchMinVersion
+            CorePatchComponents = $resolvedCorePatchComponents
         }
         if ($SkipFrontendBuild) { $buildArgs["SkipFrontendBuild"] = $true }
         & $buildScript @buildArgs

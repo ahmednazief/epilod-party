@@ -27,9 +27,25 @@ pub struct OAuthLoopbackCallback {
 
 pub fn is_allowed_oauth_authorize_url(raw: &str) -> bool {
     let trimmed = raw.trim();
-    trimmed.starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let allowed_prefix = trimmed.starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
         || trimmed.starts_with("https://discord.com/oauth2/authorize?")
-        || trimmed.starts_with("https://discord.com/api/oauth2/authorize?")
+        || trimmed.starts_with("https://discord.com/api/oauth2/authorize?");
+    if !allowed_prefix {
+        return false;
+    }
+    // Reject authority confusion (`@`) or fragment injection (`#`) in authorize URL
+    if let Some((before_query, _)) = trimmed.split_once('?') {
+        if before_query.contains('@') || before_query.contains('#') {
+            return false;
+        }
+    }
+    true
 }
 
 fn generate_session_id() -> String {
@@ -146,33 +162,63 @@ impl OAuthLoopbackState {
                 .ok_or_else(|| "OAuth session expired or not found.".to_string())?
         };
 
-        let accept_res = tokio::time::timeout(Duration::from_secs(180), listener.accept())
-            .await
-            .map_err(|_| "Sign-in timed out after 3 minutes.".to_string())?;
-        let (mut stream, _) =
-            accept_res.map_err(|e| format!("Failed accepting OAuth callback: {e}"))?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        let mut stray_probes = 0usize;
+        loop {
+            let accept_res = tokio::time::timeout_at(deadline, listener.accept())
+                .await
+                .map_err(|_| "Sign-in timed out after 3 minutes.".to_string())?;
+            let (mut stream, _) =
+                accept_res.map_err(|e| format!("Failed accepting OAuth callback: {e}"))?;
 
-        let mut buf = [0u8; 8192];
-        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
-            .await
-            .map_err(|_| "Timed out reading OAuth callback.".to_string())?
-            .map_err(|e| format!("Failed reading OAuth callback: {e}"))?;
-        let req_text = String::from_utf8_lossy(&buf[..n]);
-        let parsed = parse_oauth_callback_request_line(&req_text);
+            let mut buf = [0u8; 8192];
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .unwrap_or(Ok(0))
+                .unwrap_or(0);
+            if n == 0 {
+                stray_probes += 1;
+                if stray_probes >= 32 {
+                    return Err("Too many invalid OAuth loopback probes.".to_string());
+                }
+                continue;
+            }
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            let req_path = req_text
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("");
+            let is_callback = (req_path.starts_with("/auth/callback") || req_path.starts_with("/?"))
+                && (req_path.contains("code=") || req_path.contains("error="));
+            if !is_callback {
+                let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(not_found.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                stray_probes += 1;
+                if stray_probes >= 32 {
+                    return Err("Too many invalid OAuth loopback probes.".to_string());
+                }
+                continue;
+            }
+            let parsed = parse_oauth_callback_request_line(&req_text);
 
-        let html = if parsed.error.is_some() {
-            "<!doctype html><html><body style='font-family:system-ui;background:#0c0c14;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Sign-in cancelled</h2><p style='opacity:.7'>You can close this tab and return to Epilod Party.</p></div></body></html>"
-        } else {
-            "<!doctype html><html><body style='font-family:system-ui;background:#0c0c14;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Connected to Epilod Party</h2><p style='opacity:.7'>You can close this tab and return to the app.</p></div></body></html>"
-        };
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(),
-            html
-        );
-        let _ = stream.write_all(resp.as_bytes()).await;
-        let _ = stream.shutdown().await;
-        Ok(parsed)
+            let html = if parsed.error.is_some() {
+                "<!doctype html><html><body style='font-family:system-ui;background:#0c0c14;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Sign-in cancelled</h2><p style='opacity:.7'>You can close this tab and return to Epilod Party.</p></div></body></html>"
+            } else {
+                "<!doctype html><html><body style='font-family:system-ui;background:#0c0c14;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Connected to Epilod Party</h2><p style='opacity:.7'>You can close this tab and return to the app.</p></div></body></html>"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return Ok(parsed);
+        }
     }
 }
 
@@ -242,5 +288,47 @@ mod tests {
         let st = OAuthLoopbackState::new();
         let started = st.start_loopback(Some("discord")).await.expect("bind discord port");
         assert!(DISCORD_LOOPBACK_PORTS.contains(&started.port));
+    }
+
+    #[tokio::test]
+    async fn oauth_loopback_ignores_favicon_and_accepts_callback() {
+        let st = std::sync::Arc::new(OAuthLoopbackState::new());
+        let started = st.start_loopback(Some("google")).await.expect("bind google port");
+        let st_wait = std::sync::Arc::clone(&st);
+        let waiter = tokio::spawn(async move { st_wait.await_callback(&started.session_id).await });
+
+        // Stray /favicon.ico probe first
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
+            .await
+            .unwrap();
+        s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp1 = [0u8; 256];
+        let n1 = s1.read(&mut resp1).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp1[..n1]).contains("404"));
+
+        // Empty /auth/callback prefetch without code/error must also be ignored
+        let mut s_empty = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
+            .await
+            .unwrap();
+        s_empty
+            .write_all(b"GET /auth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp_empty = [0u8; 256];
+        let n_empty = s_empty.read(&mut resp_empty).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp_empty[..n_empty]).contains("404"));
+
+        // Actual OAuth callback next
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
+            .await
+            .unwrap();
+        s2.write_all(b"GET /auth/callback?code=ok123&state=st456 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let cb = waiter.await.unwrap().expect("callback result");
+        assert_eq!(cb.code.as_deref(), Some("ok123"));
+        assert_eq!(cb.state.as_deref(), Some("st456"));
     }
 }

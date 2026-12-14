@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { AppSearchIcon } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
@@ -18,6 +19,8 @@ export function QuickSwitcherModal({
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(open, sheetRef);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -38,6 +41,20 @@ export function QuickSwitcherModal({
       })
       .slice(0, 8);
   }, [friends, friendPrefsByPeer, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) {
@@ -66,6 +83,10 @@ export function QuickSwitcherModal({
       className="fixed inset-0 z-[105] bg-black/60 flex items-start justify-center pt-[16vh] px-4"
     >
       <div
+        ref={sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick Switcher"
         onPointerDown={(e) => e.stopPropagation()}
         className="ep-glass-submenu anim-pop-in w-full max-w-md rounded-2xl p-2.5 shadow-2xl border border-white/[0.14]"
       >
@@ -79,6 +100,7 @@ export function QuickSwitcherModal({
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
+                e.stopPropagation();
                 onClose();
               } else if (e.key === "ArrowDown") {
                 e.preventDefault();

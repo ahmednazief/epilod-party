@@ -151,8 +151,18 @@ pub struct VoiceConfigDto {
     pub use_windows_comm_aec: bool,
     pub allow_relay_for_others: bool,
     pub allow_relayed_voice: bool,
+    #[serde(default)]
+    pub data_saver_mode: bool,
     #[serde(default = "default_one")]
     pub master_volume: f32,
+}
+
+impl VoiceConfigDto {
+    pub fn effective_allow_relay_for_others(&self) -> bool {
+        self.allow_relay_for_others
+            && !self.data_saver_mode
+            && !crate::power::is_connection_metered_cached()
+    }
 }
 
 impl Default for VoiceConfigDto {
@@ -183,6 +193,7 @@ impl Default for VoiceConfigDto {
             use_windows_comm_aec: true,
             allow_relay_for_others: true,
             allow_relayed_voice: true,
+            data_saver_mode: false,
             master_volume: 1.0,
         }
     }
@@ -1119,7 +1130,7 @@ impl VoiceController {
             epoch,
             self.shared.muted.load(Ordering::Acquire),
             self.shared.deafened.load(Ordering::Acquire),
-            cfg.allow_relay_for_others,
+            cfg.effective_allow_relay_for_others(),
             cfg.allow_relayed_voice,
         );
         self.shared
@@ -1871,7 +1882,7 @@ impl VoiceController {
                 epoch,
                 self.shared.muted.load(Ordering::Acquire),
                 self.shared.deafened.load(Ordering::Acquire),
-                cfg.allow_relay_for_others,
+                cfg.effective_allow_relay_for_others(),
                 cfg.allow_relayed_voice,
             );
         }
@@ -3751,10 +3762,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                     .is_some_and(|tr| tr.turn_relayed_active.load(Ordering::Relaxed));
-                let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_for_mode(
+                let data_saver = cfg.data_saver_mode || crate::power::is_connection_metered_cached();
+                let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_with_saver(
                     tx_targets,
                     est_up,
                     want_auto_signal,
+                    data_saver,
                 );
                 if turn_relayed {
                     room_cap = room_cap.min(28_000);
@@ -3780,6 +3793,10 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     }
                 }
 
+                let loopback_active = shared.mic_test_loopback.load(Ordering::Acquire);
+                if tx_targets == 0 && !loopback_active {
+                    continue;
+                }
                 if let Ok(n) = encoder.encode_float(&pcm20, &mut opus_out) {
                     let pkt_bytes = &opus_out[..n];
                     if shared.mic_test_loopback.load(Ordering::Acquire) {
@@ -4741,7 +4758,7 @@ fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
                             epoch,
                             shared.muted.load(Ordering::Acquire),
                             shared.deafened.load(Ordering::Acquire),
-                            cfg.allow_relay_for_others,
+                            cfg.effective_allow_relay_for_others(),
                             cfg.allow_relayed_voice,
                         );
                     }
@@ -4766,7 +4783,7 @@ fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
                             epoch,
                             muted,
                             deafened,
-                            cfg.allow_relay_for_others,
+                            cfg.effective_allow_relay_for_others(),
                             cfg.allow_relayed_voice,
                         );
                     }

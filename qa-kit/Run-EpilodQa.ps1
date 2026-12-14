@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
   [string]$InstallerPath = "D:\My Projects\Applications\Epilod-Party\target\release\Epilod Party Setup.exe",
-  [string]$ExpectedInstallerSha256 = "084F1A5645ED590CA8FF8098934FC5C3B91916369D2D8E82E27747F97DCEFEC9",
+  [string]$AppVersion = "0.4.3",
+  [string]$ExpectedInstallerSha256 = "",
   [string]$ExePath = "",
   [string]$EvidenceRoot = "",
   [switch]$AllowNonQaUser,
@@ -314,7 +315,7 @@ try {
   $summaryPath = Join-Path $EvidenceRoot "summary.md"
 
   $summaryLines = @(
-    "# Epilod Party v0.3.2 — Native Windows QA Summary",
+    "# Epilod Party v$AppVersion — Native Windows QA Summary",
     "",
     "- **Generated (UTC):** $($reportObj.generatedUtc)",
     "- **User / Desktop:** $($desktop.Username) / $($desktop.WindowStation)\$($desktop.Desktop)",

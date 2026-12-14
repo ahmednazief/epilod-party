@@ -217,7 +217,10 @@ interface AppState {
   setHostOnlyRoom: (hostOnly: boolean) => void;
   setCreatingRoom: (creating: boolean) => void;
   applyRerolledRoomCode: (code: string) => void;
-  setServerEndpoint: (endpoint: string) => void;
+  /**
+   * Epilod Cloud endpoint is intentionally locked to DEFAULT_ENDPOINT by design (DEF-029).
+   */
+  setServerEndpoint: (endpoint?: string) => void;
   setServerPassword: (password: string) => void;
   setAllowNetworkShares: (allow: boolean) => void;
   addCustomLibraryFolder: (folderPath: string) => void;
@@ -598,7 +601,7 @@ export const useAppStore = create<AppState>((set) => ({
       creatingRoom: false,
     }),
 
-  setServerEndpoint: (_endpoint) => {
+  setServerEndpoint: () => {
     writeStorage("ep.server", DEFAULT_ENDPOINT);
     set({ serverEndpoint: DEFAULT_ENDPOINT });
   },

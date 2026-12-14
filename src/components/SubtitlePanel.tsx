@@ -521,6 +521,8 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       pushNote("info", "Open a movie or episode before loading a subtitle.");
       return;
     }
+    const startGen = useSubtitleStore.getState().sessionGen;
+    const startVideoPath = videoPath;
     setDownloadingId(item.id);
     setSearchError(null);
     try {
@@ -533,6 +535,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         videoPath: videoPath ?? null,
         apiKey: openSubtitlesApiKey || null,
       });
+      if (
+        useSubtitleStore.getState().sessionGen !== startGen ||
+        useAppStore.getState().selectedFilePath !== startVideoPath
+      ) {
+        return;
+      }
       const activeSub = usePlayerStore
         .getState()
         .tracks.find((t) => t.type === "sub" && t.selected);

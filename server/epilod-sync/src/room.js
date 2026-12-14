@@ -266,6 +266,39 @@ export class RoomDO extends DurableObject {
     this.ctx.storage.sql.exec("DELETE FROM room_rate_limits WHERE bucket = ?", `pw:${clientKey}`);
   }
 
+  consumePersistedTurnRateLimit(clientKey, nowMs = Date.now(), maxGrants = 12, windowMs = 3_600_000) {
+    this.ensureSchema();
+    const bucket = `turn:${clientKey || "anon"}`;
+    let allowed = false;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT window_start, count FROM room_rate_limits WHERE bucket = ?", bucket)
+        .toArray();
+      let startMs = nowMs;
+      let count = 0;
+      if (rows.length > 0) {
+        const prevStart = Number(rows[0].window_start || 0);
+        const prevCount = Number(rows[0].count || 0);
+        if (nowMs - prevStart < windowMs) {
+          startMs = prevStart;
+          count = prevCount;
+        }
+      }
+      if (count >= maxGrants) {
+        allowed = false;
+        return;
+      }
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO room_rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
+        bucket,
+        startMs,
+        count + 1,
+      );
+      allowed = true;
+    });
+    return allowed;
+  }
+
   loadState() {
     if (this.cachedState) return this.cachedState;
     this.ensureSchema();
@@ -1234,6 +1267,10 @@ export class RoomDO extends DurableObject {
           this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "rateLimited" });
           return;
         }
+        if (!this.consumePersistedTurnRateLimit(att.clientKey || "anon", Date.now())) {
+          this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "rateLimited" });
+          return;
+        }
         const rawMax = Number(this.env?.TURN_MONTHLY_MAX_GRANTS);
         const monthlyCap = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 20000;
         if (monthlyCap <= 0) {
@@ -1962,7 +1999,8 @@ export class RoomDO extends DurableObject {
 
     this.ensureSchema();
     this.ctx.storage.sql.exec(
-      "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE window_start < ? LIMIT 100)",
+      "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE (bucket LIKE 'turn:%' AND window_start < ?) OR (bucket NOT LIKE 'turn:%' AND window_start < ?) LIMIT 100)",
+      nowMs - 3_600_000,
       nowMs - 60_000,
     );
 

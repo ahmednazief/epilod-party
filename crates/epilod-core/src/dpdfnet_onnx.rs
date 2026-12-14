@@ -27,11 +27,14 @@ pub const DPDF_N_BINS: usize = DPDF_N_FFT / 2 + 1;
 pub const SILERO_WINDOW_SAMPLES_16K: usize = 512;
 const SILERO_STATE_LEN: usize = 2 * 128;
 
-static DPDFNET2_EPCW: &[u8] = include_bytes!("../weights/dpdfnet2_48khz_hr.epcw");
-static DPDFNET8_EPCW: &[u8] = include_bytes!("../weights/dpdfnet8_48khz_hr.epcw");
-static SILERO_VAD_EPCW: &[u8] = include_bytes!("../weights/silero_vad.epcw");
-static DEC_AEC_EPCW: &[u8] = include_bytes!("../weights/dec_icassp2022.epcw");
-static GTCRN_DEREVERB_EPCW: &[u8] = include_bytes!("../weights/gtcrn_dereverb.epcw");
+pub const REQUIRED_WEIGHT_FILES: [&str; 6] = [
+    "campplus_sv_16k.epcw",
+    "dec_icassp2022.epcw",
+    "dpdfnet2_48khz_hr.epcw",
+    "dpdfnet8_48khz_hr.epcw",
+    "gtcrn_dereverb.epcw",
+    "silero_vad.epcw",
+];
 
 static DPDFNET2_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
 static DPDFNET8_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
@@ -126,12 +129,39 @@ pub(crate) fn unpack_epcw(epcw: &[u8], label: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub(crate) fn load_and_unpack_epcw(file_name: &str, label: &str) -> Result<Vec<u8>, String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("resources").join("weights").join(file_name));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("resources").join("weights").join(file_name));
+            }
+        }
+    }
+    candidates.push(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("weights")
+            .join(file_name),
+    );
+    for path in &candidates {
+        if path.is_file() {
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("{label}: failed reading {}: {e}", path.display()))?;
+            return unpack_epcw(&bytes, label);
+        }
+    }
+    Err(format!(
+        "{label}: weight file '{file_name}' not found in resources/weights"
+    ))
+}
+
 fn cached_onnx(
     cache: &'static OnceLock<Result<Vec<u8>, String>>,
-    epcw: &'static [u8],
+    file_name: &'static str,
     label: &'static str,
 ) -> Result<&'static [u8], String> {
-    match cache.get_or_init(|| unpack_epcw(epcw, label)) {
+    match cache.get_or_init(|| load_and_unpack_epcw(file_name, label)) {
         Ok(vec) => Ok(vec.as_slice()),
         Err(err) => Err(err.clone()),
     }
@@ -204,10 +234,10 @@ impl DpdfNetOnnxEngine {
     pub fn new(variant: DpdfModelVariant, backend: OnnxBackendPreference) -> Result<Self, String> {
         let model_bytes = match variant {
             DpdfModelVariant::DpdfNet2 => {
-                cached_onnx(&DPDFNET2_ONNX_CACHE, DPDFNET2_EPCW, "dpdfnet2_48khz_hr")?
+                cached_onnx(&DPDFNET2_ONNX_CACHE, "dpdfnet2_48khz_hr.epcw", "dpdfnet2_48khz_hr")?
             }
             DpdfModelVariant::DpdfNet8 => {
-                cached_onnx(&DPDFNET8_ONNX_CACHE, DPDFNET8_EPCW, "dpdfnet8_48khz_hr")?
+                cached_onnx(&DPDFNET8_ONNX_CACHE, "dpdfnet8_48khz_hr.epcw", "dpdfnet8_48khz_hr")?
             }
         };
         Self::from_bytes(model_bytes, variant, backend)
@@ -469,7 +499,7 @@ impl SileroVadOnnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let vad_bytes = cached_onnx(&SILERO_VAD_ONNX_CACHE, SILERO_VAD_EPCW, "silero_vad")?;
+        let vad_bytes = cached_onnx(&SILERO_VAD_ONNX_CACHE, "silero_vad.epcw", "silero_vad")?;
         let session = builder
             .commit_from_memory(vad_bytes)
             .map_err(|e| format!("Silero VAD session creation failed: {e}"))?;
@@ -602,7 +632,7 @@ impl DecIcassp2022Onnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let dec_bytes = cached_onnx(&DEC_AEC_ONNX_CACHE, DEC_AEC_EPCW, "dec_icassp2022")?;
+        let dec_bytes = cached_onnx(&DEC_AEC_ONNX_CACHE, "dec_icassp2022.epcw", "dec_icassp2022")?;
         let session = builder
             .commit_from_memory(dec_bytes)
             .map_err(|e| format!("DEC ICASSP2022 session creation failed: {e}"))?;
@@ -860,7 +890,7 @@ impl GtcrnDereverbOnnx {
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
         let gtcrn_bytes = cached_onnx(
             &GTCRN_DEREVERB_ONNX_CACHE,
-            GTCRN_DEREVERB_EPCW,
+            "gtcrn_dereverb.epcw",
             "gtcrn_dereverb",
         )?;
         let session = builder

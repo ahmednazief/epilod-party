@@ -58,6 +58,8 @@ export interface PeerWatcherCardEvent {
   watcherId: string;
   inviteCap: string;
   avatarId: string;
+  pubkey?: string;
+  pubkeyVerified?: boolean;
 }
 
 export interface FriendPresenceRecord {
@@ -65,6 +67,7 @@ export interface FriendPresenceRecord {
   username: string;
   avatarId: string;
   pubkey?: string;
+  dmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
   online: boolean;
   inRoom: boolean;
   mediaLabel: string;
@@ -230,6 +233,7 @@ export type PresenceEventPayload =
       type: "dmEcdhKey";
       fromWatcherId: string;
       jwk: JsonWebKey;
+      sig?: string;
       sentAt: number;
     }
   | ({ type: "directMedia" } & OfflineMediaPayload)
