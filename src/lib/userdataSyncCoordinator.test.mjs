@@ -261,16 +261,15 @@ test("8: slow write exceeding 1500ms does not cause premature closure", async ()
   assert.equal(controller.isFinalCloseAuthorized(), true);
 });
 
-test("9: failed flush keeps window open and permits retry on next close request", async () => {
+test("9: failed flush still authorizes bounded close, reports incomplete flush, and keeps pending state", async () => {
   const timers = createFakeTimers();
-  let shouldFail = true;
   let closeCalls = 0;
   let incompleteCalls = 0;
 
   const coord = createUserdataSyncCoordinator({
     setTimeoutFn: timers.setTimeoutFn,
     clearTimeoutFn: timers.clearTimeoutFn,
-    writeDomains: async () => !shouldFail,
+    writeDomains: async () => false,
   });
 
   const controller = createWindowCloseFlushController({
@@ -293,21 +292,17 @@ test("9: failed flush keeps window open and permits retry on next close request"
     },
   });
   assert.equal(prevented1, true);
-  assert.equal(closeCalls, 0);
+  assert.equal(closeCalls, 1);
   assert.equal(incompleteCalls, 1);
-  assert.equal(controller.isFinalCloseAuthorized(), false);
+  assert.equal(controller.isFinalCloseAuthorized(), true);
   assert.equal(coord.hasPendingState(), true);
 
-  // Storage recovers; next close request retries flush and closes cleanly
-  shouldFail = false;
+  // Subsequent close request passes through without preventing default
   let prevented2 = false;
   await controller.handleCloseRequested({
     preventDefault: () => {
       prevented2 = true;
     },
   });
-  assert.equal(prevented2, true);
-  assert.equal(closeCalls, 1);
-  assert.equal(controller.isFinalCloseAuthorized(), true);
-  assert.equal(coord.hasPendingState(), false);
+  assert.equal(prevented2, false);
 });

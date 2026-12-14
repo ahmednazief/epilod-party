@@ -12,6 +12,7 @@ import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { useSubtitleStore } from "../store/useSubtitleStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 import type { ResumeEntry } from "./resume";
 import type { SeriesProgressEntry } from "./seriesProgress";
 import {
@@ -109,6 +110,31 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.voiceVadSensitivity",
   "ep.voiceDuckingMode",
   "ep.voiceSelfMonitor",
+  "ep.voice.enabled",
+  "ep.voice.inputDevice",
+  "ep.voice.outputDevice",
+  "ep.voice.inputMode",
+  "ep.voice.pttVk",
+  "ep.voice.pttMod",
+  "ep.voice.muteVk",
+  "ep.voice.muteMod",
+  "ep.voice.deafenVk",
+  "ep.voice.deafenMod",
+  "ep.voice.hotkeyScope",
+  "ep.voice.sensitivityDb",
+  "ep.voice.autoSensitivity",
+  "ep.voice.noiseMode",
+  "ep.voice.compression",
+  "ep.voice.duckingMode",
+  "ep.voice.cinemaTightGate",
+  "ep.voice.noisyRoomMode",
+  "ep.voice.spatialPan",
+  "ep.voice.echoGuard",
+  "ep.voice.aecEnabled",
+  "ep.voice.engineMode",
+  "ep.voice.useWindowsCommAec.v2",
+  "ep.voice.allowRelayForOthers",
+  "ep.voice.allowRelayedVoice",
   "ep.voice.peerVolumes",
   "ep.voice.masterVolume",
   "ep.player.volume",
@@ -473,6 +499,7 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   usePlayerStore.getState().hydrateFromStorage();
   useVoiceStore.getState().hydrateFromStorage();
   useFriendsStore.getState().hydrateFromStorage();
+  useNotificationPrefsStore.getState().hydrateFromStorage();
 }
 
 const PREF_STORAGE_KEYS = [
@@ -830,6 +857,7 @@ export function bootstrapUserdataStorage(appVersion = "0.1.5"): Promise<void> {
           if (recoveredAudio) {
             usePlayerStore.getState().hydrateFromStorage();
             useVoiceStore.getState().hydrateFromStorage();
+            useNotificationPrefsStore.getState().hydrateFromStorage();
           }
         }
         await syncAllUserdataDomainsNow();

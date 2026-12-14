@@ -550,9 +550,41 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   },
 
   hydrateFromStorage: () => {
-    const peerOverrides = readPeerOverrides();
-    const masterVolume = clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0));
-    set({ peerOverrides, masterVolume });
+    const rawInputMode = readStorage("ep.voice.inputMode", "vad");
+    const rawNoiseMode = readStorage("ep.voice.noiseMode", "balanced");
+    const rawDuckingMode = readStorage("ep.voice.duckingMode", "subtle");
+    const rawHotkeyScope = readStorage("ep.voice.hotkeyScope", "global");
+    const rawEngineMode = readStorage("ep.voice.engineMode", "aura");
+
+    set({
+      voiceEnabled: readStorage("ep.voice.enabled", "true") !== "false",
+      inputDevice: readStorage("ep.voice.inputDevice", "default"),
+      outputDevice: readStorage("ep.voice.outputDevice", "default"),
+      inputMode: rawInputMode === "ptt" ? "ptt" : "vad",
+      pttVk: readNum("ep.voice.pttVk", 0x77, 0, 255),
+      pttMod: readNum("ep.voice.pttMod", 0, 0, 7),
+      muteVk: hasStorageKey("ep.voice.muteVk") ? readNum("ep.voice.muteVk", 0, 0, 255) : 0x4d,
+      muteMod: hasStorageKey("ep.voice.muteMod") ? readNum("ep.voice.muteMod", 0, 0, 7) : 5,
+      deafenVk: hasStorageKey("ep.voice.deafenVk") ? readNum("ep.voice.deafenVk", 0, 0, 255) : 0x44,
+      deafenMod: hasStorageKey("ep.voice.deafenMod") ? readNum("ep.voice.deafenMod", 0, 0, 7) : 5,
+      hotkeyScope: rawHotkeyScope === "focused" ? "focused" : "global",
+      sensitivityDb: clampSensitivityDb(readNum("ep.voice.sensitivityDb", -50, -75, 0)),
+      autoSensitivity: readStorage("ep.voice.autoSensitivity", "true") !== "false",
+      noiseMode: rawNoiseMode === "off" || rawNoiseMode === "strong" ? rawNoiseMode : "balanced",
+      compressionEnabled: readStorage("ep.voice.compression", "true") !== "false",
+      duckingMode: rawDuckingMode === "off" || rawDuckingMode === "strong" ? rawDuckingMode : "subtle",
+      cinemaTightGate: readStorage("ep.voice.cinemaTightGate", "true") !== "false",
+      noisyRoomMode: readStorage("ep.voice.noisyRoomMode", "false") === "true",
+      spatialPan: readStorage("ep.voice.spatialPan", "false") === "true",
+      echoGuardEnabled: readStorage("ep.voice.echoGuard", "true") !== "false",
+      aecEnabled: readStorage("ep.voice.aecEnabled", "true") !== "false",
+      engineMode: rawEngineMode === "classic" ? "classic" : "aura",
+      useWindowsCommAec: readStorage("ep.voice.useWindowsCommAec.v2", "true") !== "false",
+      allowRelayForOthers: readStorage("ep.voice.allowRelayForOthers", "true") !== "false",
+      allowRelayedVoice: readStorage("ep.voice.allowRelayedVoice", "true") !== "false",
+      masterVolume: clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0)),
+      peerOverrides: readPeerOverrides(),
+    });
     if (get().joined) {
       get().syncAllPeerVolumesToBackend();
       void voiceSetConfig(buildConfigDto(get())).catch(() => undefined);
