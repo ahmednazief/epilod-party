@@ -7,14 +7,25 @@ A lightweight, Git-backed communication bridge between **ChatGPT** (via its GitH
 - `inbox/` — Task files submitted by ChatGPT (`<task-id>.md`).
 - `outbox/` — Execution reports written by Antigravity (`<task-id>.md`).
 - `status/current.json` — Current bridge state (`idle`, `pending`, `running`, `completed`, `failed`, `blocked`) and active task metadata.
-- `history/` — Chronological, append-only record of completed and failed tasks (`<task-id>.md` or `<timestamp>_<task-id>.md`).
-- `examples/` — Reference templates (see `examples/sample-task.md`).
-- `protocol.md` — Strict state-transition and execution protocol.
+- `history/` — Chronological, append-only record of completed and failed tasks (`<task-id>.md`).
+- `examples/` — Reusable task templates (`sample-task.md`).
+- `protocol.md` — Strict state-transition, validation, and traceability protocol.
 
-## How It Works
+## Sequential Round-Trip Workflow
 
-1. **ChatGPT** creates a new task file in `.ai-bridge/inbox/<task-id>.md` on the bridge branch (`ai-bridge/setup` or a designated task branch) and commits/pushes it.
-2. **Antigravity** is opened or instructed to check the bridge. It reads `.ai-bridge/protocol.md`, inspects `inbox/`, executes one task at a time, writes a report to `.ai-bridge/outbox/<task-id>.md`, updates `.ai-bridge/status/current.json`, and records the outcome in `.ai-bridge/history/`.
-3. **ChatGPT** reads `.ai-bridge/status/current.json` and `.ai-bridge/outbox/<task-id>.md` via GitHub to retrieve the result.
+```text
+ChatGPT submits task (.ai-bridge/inbox/<task-id>.md)
+  → GitHub branch (ai-bridge/setup)
+  → User triggers Antigravity: pulls, processes 1 task, writes outbox/ + history/ + status/, pushes
+  → ChatGPT reads status/current.json and outbox/<task-id>.md via GitHub
+```
 
-> **Note:** Antigravity does not continuously poll GitHub in the background. Bridge processing is agent-triggered when Antigravity is opened or instructed to check `.ai-bridge/inbox/`.
+> **Important:** Antigravity does **not** continuously poll GitHub in the background. Bridge processing is agent-triggered when the user opens Antigravity or instructs it to check `.ai-bridge/inbox/`.
+
+## Troubleshooting
+
+- **Missing task:** Ensure ChatGPT committed and pushed to `ai-bridge/setup`, and Antigravity ran `git pull origin ai-bridge/setup`.
+- **Stale local branch:** Run `git pull origin ai-bridge/setup` before inspecting `inbox/` or `status/current.json`.
+- **Push rejection:** Do not force-push. Pull/rebase safely, ensure `inbox/` tasks are preserved, and re-push.
+- **Malformed task:** Antigravity marks `status/current.json` as `"blocked"` (`active_task_id: null`) and writes the missing fields to `outbox/<task-id>.md`.
+- **Interrupted run (`state: "running"` on startup):** Antigravity inspects `active_task_id`; if no outbox report exists, it marks the task `"failed"` or `"blocked"` before accepting the next task.
