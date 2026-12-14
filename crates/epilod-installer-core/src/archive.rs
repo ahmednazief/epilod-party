@@ -1724,4 +1724,34 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn classify_component_only_emits_legacy_compatible_wire_ids() {
+        // Older installed updaters (e.g. v0.4.3) deserialize `.epkg` manifests with only
+        // `core`, `mpv`, `fonts`, `syncplay`. Emitting any new variant breaks in-app updates.
+        let allowed = ["\"core\"", "\"mpv\"", "\"fonts\"", "\"syncplay\""];
+        let samples = [
+            "Epilod Party.exe",
+            "epilod-party.exe",
+            "resources/mpv/mpv.exe",
+            "resources/mpv/ffmpeg.exe",
+            "resources/fonts/Inter.ttf",
+            "resources/licenses/THIRD_PARTY_NOTICES.md",
+            "resources/weights/dpdfnet2.epcw",
+            "resources/weights/silero_vad.epcw",
+            "resources/syncplay/tls.pem",
+        ];
+        for path in samples {
+            let id = classify_component(path);
+            let wire = serde_json::to_string(&id).unwrap();
+            assert!(
+                allowed.contains(&wire.as_str()),
+                "path '{path}' produced non-legacy component wire id {wire}"
+            );
+        }
+        assert_eq!(
+            classify_component("resources/weights/dpdfnet2.epcw"),
+            ComponentId::Fonts
+        );
+    }
 }

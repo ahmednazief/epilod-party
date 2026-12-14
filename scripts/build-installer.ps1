@@ -148,7 +148,13 @@ try {
     if (-not $SkipPatch) {
         $EffectivePatchMin = if ([string]::IsNullOrWhiteSpace($PatchMinVersion)) { $AppVersion } else { $PatchMinVersion.Trim().TrimStart('v', 'V') }
         $patchTokens = @($CorePatchComponents.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-        $patchHasWeights = ($patchTokens -contains "weights") -or ($patchTokens -contains "fonts")
+        $allowedWireTokens = @("core", "mpv", "fonts", "syncplay")
+        foreach ($tok in $patchTokens) {
+            if ($allowedWireTokens -notcontains $tok) {
+                throw "Unsafe CoreUpdate configuration: -CorePatchComponents contains non-legacy component '$tok'. Allowed wire IDs are: $($allowedWireTokens -join ', ')."
+            }
+        }
+        $patchHasWeights = $patchTokens -contains "fonts"
         $minVerParsed = $null
         if ([Version]::TryParse(($EffectivePatchMin -replace '-.*$', ''), [ref]$minVerParsed)) {
             if (-not $patchHasWeights -and $minVerParsed -lt [Version]"0.4.4") {

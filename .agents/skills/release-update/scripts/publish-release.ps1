@@ -439,7 +439,6 @@ try {
     $coreExe = Join-Path $releaseDir "Epilod Party CoreUpdate.exe"
     $manifestJson = Join-Path $releaseDir $manifestFileName
 
-    $weightsChanged = $false
     $resolvedPatchMinVersion = if ($ForceFullUpgradeOnly) {
         $targetVersion
     } elseif (-not [string]::IsNullOrWhiteSpace($PatchMinVersion)) {
@@ -453,17 +452,14 @@ try {
             $diffRes = Invoke-NativeCapture -FilePath "git" -Arguments @("diff", "--name-only", "$lastTag..HEAD")
             $changedFiles = @($diffRes.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             $nonCoreChanged = $false
-            $weightsChanged = $false
             foreach ($f in $changedFiles) {
                 $normF = $f.Replace('\', '/').ToLowerInvariant()
-                if ($normF.StartsWith("crates/epilod-core/weights/")) {
-                    $weightsChanged = $true
-                }
                 if (
                     $normF -eq "scripts/mpv.lock" -or
                     $normF -eq "scripts/fetch-mpv.ps1" -or
                     $normF -eq "scripts/pack_onnx_weights.py" -or
                     $normF -eq "third_party_notices.md" -or
+                    $normF.StartsWith("crates/epilod-core/weights/") -or
                     $normF.StartsWith("scripts/syncplay/") -or
                     $normF.StartsWith("src-tauri/resources/")
                 ) {
@@ -472,7 +468,7 @@ try {
                 }
             }
             if ($nonCoreChanged) {
-                Write-Host "==> Non-Core resources (mpv/fonts/syncplay/onnx) changed since $lastTag; requiring full Setup for older versions (patchMinVersion=$targetVersion)."
+                Write-Host "==> Non-Core resources (mpv/fonts/syncplay/weights) changed since $lastTag; requiring full Setup for older versions (patchMinVersion=$targetVersion)."
                 $targetVersion
             } else {
                 $inherited = $null
@@ -505,10 +501,18 @@ try {
     } else {
         $minVerObj = $null
         $needsWeightsForCompat = [Version]::TryParse(($resolvedPatchMinVersion -replace '-.*$', ''), [ref]$minVerObj) -and ($minVerObj -lt [Version]"0.4.4")
-        if ($weightsChanged -or $needsWeightsForCompat) {
-            "core,weights"
+        if ($needsWeightsForCompat) {
+            "core,fonts"
         } else {
             "core"
+        }
+    }
+
+    # Guard: ensure CorePatchComponents only uses legacy-compatible wire component IDs
+    $allowedWireComponents = @("core", "mpv", "fonts", "syncplay")
+    foreach ($tok in ($resolvedCorePatchComponents.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })) {
+        if ($allowedWireComponents -notcontains $tok) {
+            throw "Invalid -CorePatchComponents token '$tok'. Allowed legacy-compatible components are: $($allowedWireComponents -join ', '). Never emit new ComponentId variants (e.g. 'weights') that break older installed updaters."
         }
     }
 
@@ -678,11 +682,16 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
                     throw "GitHub Release '$releaseTag' already exists on $Repo. Re-run with -OverwriteRelease to replace assets."
                 }
                 Write-Host "==> Updating existing GitHub Release $releaseTag via gh..."
-                Invoke-NativeChecked -FilePath $gh -Arguments @(
+                $editArgs = @(
                     "release", "edit", $releaseTag, "--repo", $Repo,
                     "--title", "Epilod Party $releaseTag",
                     "--notes-file", $notesTempFile
-                ) -FailureMessage "gh release edit failed"
+                )
+                if (-not $Draft) {
+                    $editArgs += "--draft=false"
+                    if (-not $Prerelease) { $editArgs += "--latest" }
+                }
+                Invoke-NativeChecked -FilePath $gh -Arguments $editArgs -FailureMessage "gh release edit failed"
                 Invoke-NativeChecked -FilePath $gh -Arguments @(
                     "release", "upload", $releaseTag, $stagedExe, $stagedPatchExe,
                     "--repo", $Repo, "--clobber"
