@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
-  "state": "pending",
+  "state": "completed",
   "active_task_id": null,
-  "last_task_id": "task-20261214-008",
+  "last_task_id": "task-20261214-009",
   "last_status": "completed",
-  "started_at": "2026-12-14T15:05:00+02:00",
-  "updated_at": "2026-12-14T15:05:00+02:00",
-  "notes": "Queued task-20261214-009 (read-only integration verification of task-008 persistence fixes)."
+  "started_at": "2026-12-14T14:24:30+02:00",
+  "updated_at": "2026-12-14T14:26:00+02:00",
+  "notes": "Completed task-20261214-009 (PASS WITH LIMITATIONS: build/typecheck/tests pass; persistenceRegression.test.mjs is source-text only and close-flush 1500ms timeout is not exercised at runtime)."
 }
