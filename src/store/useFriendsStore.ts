@@ -140,13 +140,53 @@ const MAX_OUTBOX_ITEMS = 30;
 const OUTBOX_TTL_MS = 24 * 3_600_000;
 const MAX_CACHED_FRIENDS = 60;
 const MAX_THREAD_MESSAGES = 120;
-const TYPING_THROTTLE_MS = 4_000;
-const TYPING_EXPIRY_MS = 4_500;
+const TYPING_THROTTLE_MS = 5_000;
+const TYPING_EXPIRY_MS = 6_000;
+const DM_READ_DEBOUNCE_MS = 1_200;
 const BURST_COALESCE_WINDOW_MS = 15_000;
 const pendingPartyInviteTargets = new Set<string>();
 const pendingWatchCardTargets = new Set<string>();
 const lastWatchCardSentAtByPeer = new Map<string, number>();
 const WATCH_CARD_COOLDOWN_MS = 3000;
+const lastSentReadTsByPeer = new Map<string, number>();
+const pendingReadByPeer = new Map<string, { timer: number | null; upToTs: number }>();
+
+function sendDmReadNow(cleanId: string, upToTs: number): void {
+  const prevSent = lastSentReadTsByPeer.get(cleanId) ?? 0;
+  if (upToTs <= prevSent) return;
+  lastSentReadTsByPeer.set(cleanId, upToTs);
+  void presenceSendEphemeral({
+    type: "dmRead",
+    targetId: cleanId,
+    upToTs,
+  }).catch(() => undefined);
+}
+
+export function flushPendingDmReads(peerId?: string): void {
+  if (peerId) {
+    const cleanId = peerId.trim().toLowerCase();
+    const pending = pendingReadByPeer.get(cleanId);
+    if (!pending) return;
+    if (pending.timer !== null && typeof window !== "undefined") {
+      window.clearTimeout(pending.timer);
+    }
+    pendingReadByPeer.delete(cleanId);
+    sendDmReadNow(cleanId, pending.upToTs);
+    return;
+  }
+  for (const [cleanId, pending] of Array.from(pendingReadByPeer.entries())) {
+    if (pending.timer !== null && typeof window !== "undefined") {
+      window.clearTimeout(pending.timer);
+    }
+    pendingReadByPeer.delete(cleanId);
+    sendDmReadNow(cleanId, pending.upToTs);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => flushPendingDmReads());
+  window.addEventListener("pagehide", () => flushPendingDmReads());
+}
 const KNOCK_COOLDOWN_MS = 20_000;
 
 export type PresencePrivacyMode = "public" | "private" | "invisible";
@@ -1015,6 +1055,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   closeDrawer: () => {
+    flushPendingDmReads();
     const app = useAppStore.getState();
     const moviePlaying = isMoviePlayingNow();
     const clearActiveDivider = (s: FriendsStoreState) => {
@@ -1128,8 +1169,13 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   openChat: (peerId) => {
+    const prevActive = get().activeChatPeerId;
     const cleanId = peerId ? peerId.trim().toLowerCase() : null;
+    if (prevActive && prevActive !== cleanId) {
+      flushPendingDmReads(prevActive);
+    }
     if (!cleanId) {
+      flushPendingDmReads();
       set((s) => {
         if (!s.activeChatPeerId || !s.firstUnreadMsgIdByPeer[s.activeChatPeerId]) {
           return { activeChatPeerId: null };
@@ -3551,11 +3597,22 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       thread && thread.messages.length > 0
         ? thread.messages[thread.messages.length - 1].timestampMs
         : Date.now();
-    void presenceSendEphemeral({
-      type: "dmRead",
-      targetId: cleanId,
-      upToTs: latestTs,
-    }).catch(() => undefined);
+    const prevSent = lastSentReadTsByPeer.get(cleanId) ?? 0;
+    const existingPending = pendingReadByPeer.get(cleanId);
+    const maxKnown = Math.max(prevSent, existingPending?.upToTs ?? 0);
+    if (latestTs <= maxKnown) return;
+    if (existingPending?.timer !== null && existingPending?.timer !== undefined && typeof window !== "undefined") {
+      window.clearTimeout(existingPending.timer);
+    }
+    if (typeof window === "undefined") {
+      sendDmReadNow(cleanId, latestTs);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pendingReadByPeer.delete(cleanId);
+      sendDmReadNow(cleanId, latestTs);
+    }, DM_READ_DEBOUNCE_MS);
+    pendingReadByPeer.set(cleanId, { timer, upToTs: latestTs });
   },
 
   markThreadUnread: (peerId, msgId) => {

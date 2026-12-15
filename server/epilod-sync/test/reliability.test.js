@@ -1461,4 +1461,87 @@ describe("Quota & Caching Hardening", () => {
     expect(qWs.status).toBe(503);
     expect(qWs.headers.get("Retry-After")).toBe("60");
   });
+
+  it("skips dmTyping RPC to offline peers while delivering to online peers", async () => {
+    const aliceId = `w_${"c1".repeat(12)}`;
+    const bobId = `w_${"c2".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    const a = await authPresenceClient(aliceId, edA, "dev_typing_a", "Alice");
+
+    // 1. Bob is offline (not in alice.onlineSubscribers) -> dmTyping must NOT set typingCooldowns or call Bob's DO
+    a.client.send({ type: "dmTyping", targetId: bobId, isTyping: true });
+    await new Promise((r) => setTimeout(r, 40));
+    await runInDurableObject(aliceStub, (inst) => {
+      expect(inst.typingCooldowns.has(bobId)).toBe(false);
+    });
+
+    // 2. Bob connects -> Alice's onlineSubscribers includes Bob -> dmTyping delivers cleanly
+    const b = await authPresenceClient(bobId, edB, "dev_typing_b", "Bob");
+    a.client.send({ type: "dmTyping", targetId: bobId, isTyping: true });
+    const typingEvt = await b.client.nextMsg("dmTyping");
+    expect(typingEvt.fromWatcherId).toBe(aliceId);
+    expect(typingEvt.isTyping).toBe(true);
+
+    a.client.close();
+    b.client.close();
+  });
+
+  it("RoomDO.alarm skips pruning when room_rate_limits is confirmed empty and preserves active entries", async () => {
+    const roomId = `ep-alarm-${Date.now().toString(36)}`;
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+    // Connect a dummy WebSocket so active.length > 0 when alarm() runs
+    const ws = await stub.fetch("https://epilod.test/ws?v=1&room=" + roomId, {
+      headers: { Upgrade: "websocket" },
+    });
+    const sock = ws.webSocket;
+    sock.accept();
+    sock.send(JSON.stringify({ type: "hello", room: roomId, username: "Alice", expectEmpty: false }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    await runInDurableObject(stub, async (inst) => {
+      inst.ensureSchema();
+      expect(inst.persistedRateLimitsState).toBe(false);
+
+      // Simulate an active TURN limit row in SQLite
+      const nowMs = Date.now();
+      expect(inst.consumePersistedTurnRateLimit("client-1", nowMs)).toBe(true);
+      expect(inst.persistedRateLimitsState).toBe(true);
+
+      // Alarm with active row keeps persistedRateLimitsState = true and preserves row
+      await inst.alarm();
+      const rowsAfter = inst.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM room_rate_limits").toArray();
+      expect(Number(rowsAfter[0].cnt)).toBe(1);
+      expect(inst.persistedRateLimitsState).toBe(true);
+
+      // Clear rows and run alarm once -> transitions persistedRateLimitsState to false (confirmed empty)
+      inst.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
+      await inst.alarm();
+      expect(inst.persistedRateLimitsState).toBe(false);
+    });
+    sock.close();
+  });
 });

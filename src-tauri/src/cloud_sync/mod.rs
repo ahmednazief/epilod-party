@@ -221,7 +221,6 @@ const STALL_RECOVERY_THRESHOLD: Duration = Duration::from_secs(4);
 const FAST_CLOCK_CALIBRATION_INTERVAL: Duration = Duration::from_secs(15);
 const CLOCK_RESYNC_INTERVAL: Duration = Duration::from_secs(180);
 const HEALTH_EMIT_INTERVAL: Duration = Duration::from_secs(5);
-const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const SEEK_COOLDOWN: Duration = Duration::from_secs(4);
 const POST_SEEK_SETTLE: Duration = Duration::from_millis(1500);
 const REMOTE_SEEK_COALESCE: Duration = Duration::from_millis(150);
@@ -1268,6 +1267,7 @@ async fn run_single_cloud_session(
     let mut warned_newer_server = false;
     let mut last_drift_secs: f64 = 0.0;
     let mut last_reported_drift_secs: Option<f64> = None;
+    let mut last_reported_rtt_ms: Option<u32> = None;
     let mut last_status_sent_at: Option<Instant> = None;
     let mut pending_seek_pos: Option<f64> = None;
     let mut pending_seek_deadline: Option<tokio::time::Instant> = None;
@@ -1617,14 +1617,16 @@ async fn run_single_cloud_session(
                     }
                     last_buffering_sent = cur_buf;
                     if server_caps.contains("status") {
+                        let rtt_now = reported_rtt_ms(clock);
                         last_reported_drift_secs = Some(last_drift_secs);
+                        last_reported_rtt_ms = rtt_now;
                         last_status_sent_at = Some(Instant::now());
                         let mapped_pos =
                             map_local_to_room_piecewise(snap.position, tx, &segs, Some(room_pos));
                         if let Some(frame) = send_msg(&CloudClientMsg::Status {
                             position: mapped_pos,
                             buffering: cur_buf,
-                            rtt_ms: reported_rtt_ms(clock),
+                            rtt_ms: rtt_now,
                         }) {
                             if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                 break CloudSessionExit::Error {
@@ -1690,15 +1692,22 @@ async fn run_single_cloud_session(
                     if server_caps.contains("status")
                         && last_state.as_ref().is_some_and(|s| !s.paused)
                     {
+                        let cur_buf = mpv.is_buffering();
+                        let rtt_now = reported_rtt_ms(clock);
+                        let initial_due = last_status_sent_at.is_none();
                         let drift_changed = last_reported_drift_secs
                             .is_none_or(|prev| (last_drift_secs - prev).abs() >= 0.4);
-                        let heartbeat_due = last_status_sent_at
-                            .is_none_or(|t| t.elapsed() >= STATUS_HEARTBEAT_INTERVAL);
-                        if drift_changed || heartbeat_due {
+                        let buffering_changed = cur_buf != last_buffering_sent;
+                        let rtt_changed = match (last_reported_rtt_ms, rtt_now) {
+                            (Some(prev), Some(cur)) => prev.abs_diff(cur) >= 8,
+                            (None, Some(_)) | (Some(_), None) => true,
+                            (None, None) => false,
+                        };
+                        if initial_due || drift_changed || buffering_changed || rtt_changed {
                             let snap = mpv.snapshot();
-                            let cur_buf = mpv.is_buffering();
                             last_buffering_sent = cur_buf;
                             last_reported_drift_secs = Some(last_drift_secs);
+                            last_reported_rtt_ms = rtt_now;
                             last_status_sent_at = Some(Instant::now());
                             let tx = timeline_transform.lock().ok().map(|g| *g).unwrap_or_default();
                             let segs = timeline_segments.lock().ok().map(|g| g.clone()).unwrap_or_default();
@@ -1710,7 +1719,7 @@ async fn run_single_cloud_session(
                             if let Some(frame) = send_msg(&CloudClientMsg::Status {
                                 position: mapped_pos,
                                 buffering: cur_buf,
-                                rtt_ms: reported_rtt_ms(clock),
+                                rtt_ms: rtt_now,
                             }) {
                                 if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
                                     break CloudSessionExit::Error {

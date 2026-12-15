@@ -51,7 +51,7 @@ const EPHEMERAL_RATE_LIMIT = { max: 30, windowMs: 10_000 };
 const MAX_READY_INBOX_BYTES = 180_000;
 const HELLO_PEEK_TIMEOUT_MS = 1_000;
 const SENDER_COOLDOWN_MS = 10_000;
-const TYPING_COOLDOWN_MS = 3_000;
+const TYPING_COOLDOWN_MS = 4_000;
 const KNOCK_COOLDOWN_MS = 20_000;
 const DEVICE_ID_RE = /^(?:dev|pk)[_-][a-z0-9_-]{1,56}$/i;
 const ACCEPT_RETRY_BASE_MS = 15_000;
@@ -3004,6 +3004,8 @@ export class PresenceDO extends DurableObject {
       }
 
       if (msg.type === "dmTyping") {
+        this.ensureSubscribersHydrated();
+        if (!this.onlineSubscribers.has(targetId)) return;
         const prev = this.typingCooldowns.get(targetId) || 0;
         if (nowMs - prev < TYPING_COOLDOWN_MS) return;
         this.typingCooldowns.set(targetId, nowMs);

@@ -44,7 +44,6 @@ import {
   resolveJoinPasswordForHomeJoin,
   roomTransitionGuard,
 } from "../lib/roomSessionLogic";
-import { createTargetSocketManager } from "../lib/networkRecovery";
 import {
   formatInviteClipboardText,
   parseInviteLink,
@@ -52,7 +51,6 @@ import {
 import {
   checkLocalFilesExist,
   dpapiProtectSecret,
-  getRoomWatchTargets,
   probePinnedRooms,
   type RoomOccupancyDto,
 } from "../lib/localLibrary";
@@ -1132,10 +1130,8 @@ export function HomeScreen() {
   const lastProbeAtRef = useRef(0);
   const probeBackoffMsRef = useRef(60_000);
   const nextAllowedProbeAtRef = useRef(0);
-  const liveWatchCountRef = useRef(0);
   const probingPinnedRef = useRef(false);
   const probeTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
-  const watchTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
   const verifyTimerRef = useRef<number | null>(null);
   const verifyCancelRef = useRef<(() => void) | null>(null);
   const focusTimerRef = useRef<number | null>(null);
@@ -1235,17 +1231,6 @@ export function HomeScreen() {
   }, [pinnedRooms, quickRecentRooms]);
   probeTargetRoomsRef.current = probeTargetRooms;
   const probeTargetKey = probeTargetRooms.map((r) => r.id).join("|");
-  const watchTargetRooms = useMemo(
-    () =>
-      effectiveCardView === "rooms"
-        ? quickRecentRooms
-        : featuredPinnedRoom
-          ? [featuredPinnedRoom]
-          : [],
-    [effectiveCardView, quickRecentRooms, featuredPinnedRoom],
-  );
-  watchTargetRoomsRef.current = watchTargetRooms;
-  const watchTargetsKey = watchTargetRooms.map((r) => r.id).join("|");
   const profilePopover = useAnimatedPresence(editingName, 170);
   const dragBanner = useAnimatedPresence(isDragActive, 170);
 
@@ -1331,8 +1316,6 @@ export function HomeScreen() {
     const pollId = window.setInterval(() => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       if (probeTargetRoomsRef.current.length === 0) return;
-      // Skip redundant HTTP /peek polling completely while live /watch sockets are open.
-      if (liveWatchCountRef.current > 0) return;
       if (Date.now() < nextAllowedProbeAtRef.current) return;
       void refreshAllOccupancy(false);
     }, 15_000);
@@ -1341,7 +1324,6 @@ export function HomeScreen() {
         document.visibilityState === "visible" &&
         document.hasFocus() &&
         probeTargetRoomsRef.current.length > 0 &&
-        liveWatchCountRef.current === 0 &&
         Date.now() - lastProbeAtRef.current >= 30_000
       ) {
         void refreshAllOccupancy(false);
@@ -1356,139 +1338,6 @@ export function HomeScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [probeTargetKey]);
-
-  useEffect(() => {
-    if (!isDesktop() || lobbyView !== "entry" || !watchTargetsKey) {
-      liveWatchCountRef.current = 0;
-      return;
-    }
-
-    let disposed = false;
-    const socketManager = createTargetSocketManager({
-      createSocket: (wsUrl) => new WebSocket(wsUrl),
-      isVisible: () => !disposed && document.visibilityState === "visible",
-      onOpenCountChange: (openCount) => {
-        liveWatchCountRef.current = openCount;
-      },
-      onMessage: (id, data) => {
-        if (disposed || typeof data !== "string" || data === "pong") return;
-        try {
-          const msg = JSON.parse(data) as {
-            t?: string;
-            onlineCount?: number;
-            usernamesPreview?: unknown;
-            peersPreview?: unknown;
-            activeMediaHint?: unknown;
-          };
-          if (msg?.t !== "occupancy" || typeof msg.onlineCount !== "number") return;
-          const usernamesPreview = Array.isArray(msg.usernamesPreview)
-            ? msg.usernamesPreview.filter((u): u is string => typeof u === "string")
-            : [];
-          const peersPreview = Array.isArray(msg.peersPreview)
-            ? msg.peersPreview
-                .filter(
-                  (p): p is { username: string; avatarId?: string | null } =>
-                    Boolean(p && typeof p === "object" && typeof (p as { username?: unknown }).username === "string"),
-                )
-                .map((p) => ({
-                  username: p.username,
-                  avatarId: typeof p.avatarId === "string" ? p.avatarId : null,
-                }))
-            : [];
-          const nextOcc: RoomOccupancyDto = {
-            id,
-            ok: true,
-            onlineCount: msg.onlineCount,
-            usernamesPreview,
-            peersPreview,
-            activeMediaHint: typeof msg.activeMediaHint === "string" ? msg.activeMediaHint : null,
-            checkedAt: Date.now(),
-          };
-          setOccupancyById((prev) => ({ ...prev, [id]: nextOcc }));
-        } catch {
-          // Ignore malformed watcher payload
-        }
-      },
-    });
-
-    const connectAll = async () => {
-      if (disposed || document.visibilityState !== "visible") return;
-      try {
-        const targets = await getRoomWatchTargets(
-          watchTargetRoomsRef.current.map((r) => ({
-            id: r.id,
-            serverHost: r.serverHost,
-            roomName: r.roomName,
-            literalRoom: r.literalRoom,
-          })),
-        );
-        if (disposed || document.visibilityState !== "visible") return;
-        for (const t of targets) {
-          socketManager.openTargetSocket(t.id, t.wsUrl);
-        }
-      } catch {
-        // Non-fatal fallback: 4s HTTP /peek interval keeps polling
-      }
-    };
-
-    let blurCloseTimer: number | null = null;
-    const clearBlurCloseTimer = () => {
-      if (blurCloseTimer !== null) {
-        window.clearTimeout(blurCloseTimer);
-        blurCloseTimer = null;
-      }
-    };
-
-    const onVisibility = () => {
-      clearBlurCloseTimer();
-      if (document.visibilityState === "visible") {
-        void connectAll();
-      } else {
-        socketManager.closeAllSockets();
-      }
-    };
-
-    const onFocus = () => {
-      clearBlurCloseTimer();
-      if (document.visibilityState === "visible") {
-        void connectAll();
-      }
-    };
-
-    const onBlur = () => {
-      clearBlurCloseTimer();
-      blurCloseTimer = window.setTimeout(() => {
-        blurCloseTimer = null;
-        if (!document.hasFocus()) {
-          socketManager.closeAllSockets();
-        }
-      }, 30_000);
-    };
-
-    const onOnline = () => {
-      if (document.visibilityState === "visible") {
-        void connectAll();
-      }
-    };
-
-    if (document.visibilityState === "visible") {
-      void connectAll();
-    }
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("online", onOnline);
-
-    return () => {
-      disposed = true;
-      clearBlurCloseTimer();
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
-      window.removeEventListener("online", onOnline);
-      socketManager.dispose();
-    };
-  }, [lobbyView, effectiveCardView, watchTargetsKey]);
 
   useEffect(() => {
     if (!isDesktop() || homeCardView !== "rooms" || quickRecentRooms.length === 0) return;

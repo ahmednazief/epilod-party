@@ -197,6 +197,7 @@ export class RoomDO extends DurableObject {
     this.cachedState = null;
     this.schemaReady = false;
     this.badPasswordMap = new Map();
+    this.persistedRateLimitsState = null;
 
     // Zero-compute edge auto-response for lightweight keepalive pings.
     this.ctx.setWebSocketAutoResponse(
@@ -253,6 +254,7 @@ export class RoomDO extends DurableObject {
 
   recordPersistedBadPassword(clientKey, startMs, count) {
     this.ensureSchema();
+    this.persistedRateLimitsState = true;
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO room_rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
       `pw:${clientKey}`,
@@ -294,6 +296,7 @@ export class RoomDO extends DurableObject {
         startMs,
         count + 1,
       );
+      this.persistedRateLimitsState = true;
       allowed = true;
     });
     return allowed;
@@ -1635,6 +1638,7 @@ export class RoomDO extends DurableObject {
       this.badPasswordMap.clear();
       this.ensureSchema();
       this.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
+      this.persistedRateLimitsState = false;
       log("info", "state.reset", { room: att.room });
     } else {
       if (retained) {
@@ -1990,6 +1994,7 @@ export class RoomDO extends DurableObject {
         this.ensureSchema();
         this.ctx.storage.sql.exec("DELETE FROM room_state");
         this.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
+        this.persistedRateLimitsState = false;
         await this.ctx.storage.deleteAlarm();
       } else {
         await this.ctx.storage.setAlarm(state.emptySince + EMPTY_CLEANUP_ALARM_MS);
@@ -1997,12 +2002,18 @@ export class RoomDO extends DurableObject {
       return;
     }
 
-    this.ensureSchema();
-    this.ctx.storage.sql.exec(
-      "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE (bucket LIKE 'turn:%' AND window_start < ?) OR (bucket NOT LIKE 'turn:%' AND window_start < ?) LIMIT 100)",
-      nowMs - 3_600_000,
-      nowMs - 60_000,
-    );
+    if (this.persistedRateLimitsState !== false) {
+      this.ensureSchema();
+      this.ctx.storage.sql.exec(
+        "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE (bucket LIKE 'turn:%' AND window_start < ?) OR (bucket NOT LIKE 'turn:%' AND window_start < ?) LIMIT 100)",
+        nowMs - 3_600_000,
+        nowMs - 60_000,
+      );
+      const rem = this.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM room_rate_limits").toArray();
+      if (Number(rem[0]?.cnt || 0) === 0) {
+        this.persistedRateLimitsState = false;
+      }
+    }
 
     const roomName = active[0]?.att?.room || "";
     this.expireAbsentHostIfNeeded(roomName, state, nowMs);
