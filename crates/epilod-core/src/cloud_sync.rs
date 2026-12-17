@@ -2030,17 +2030,12 @@ impl HybridSyncCoordinator {
         msg_epoch: u64,
         msg_seq: u64,
         action_id: Option<&str>,
-        msg_file_sig: Option<&str>,
-        expected_file_sig: Option<&str>,
+        _msg_file_sig: Option<&str>,
+        _expected_file_sig: Option<&str>,
         now_ms: f64,
     ) -> P2pAcceptResult {
         if !sender_username.eq_ignore_ascii_case(expected_coordinator) {
             return P2pAcceptResult::RejectedSpoofedSender;
-        }
-        if let (Some(msig), Some(esig)) = (msg_file_sig, expected_file_sig) {
-            if msig != esig {
-                return P2pAcceptResult::RejectedFileMismatch;
-            }
         }
         if msg_epoch < self.epoch || (msg_epoch == self.epoch && msg_seq <= self.seq) {
             return P2pAcceptResult::RejectedStaleEpochOrSeq;
@@ -2279,10 +2274,13 @@ mod hybrid_sync_tests {
             P2pAcceptResult::RejectedSpoofedSender
         );
 
-        // 5. File mismatch (cross-channel episode switch) rejected
+        // 5. Different file_sig (e.g. BluRay vs WEB-DL editions) must still be accepted
+        // because Watch Party aligns different editions on the shared room timeline.
         assert_eq!(
-            coord.accept_p2p_state("Host", "Host", 2, 1, Some("act-ep2"), Some("sig-ep2"), Some("sig-ep1"), 3100.0),
-            P2pAcceptResult::RejectedFileMismatch
+            coord.accept_p2p_state("Host", "Host", 2, 1, Some("act-ep2"), Some("sig-bluray"), Some("sig-webdl"), 3100.0),
+            P2pAcceptResult::Accepted {
+                cancelled_fallbacks: 0,
+            }
         );
 
         // 6. Server authoritative State bumps epoch & rejects stale old-epoch P2P packet

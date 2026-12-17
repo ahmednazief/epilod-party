@@ -2657,13 +2657,25 @@ fn rebuild_voice_routing(
                                 });
                             }
                         } else {
-                            transport = "blocked".to_string();
+                            transport = if peer.state == LinkTransportState::Punching {
+                                "unavailable".to_string()
+                            } else {
+                                "blocked".to_string()
+                            };
                         }
                     } else {
-                        transport = "blocked".to_string();
+                        transport = if peer.state == LinkTransportState::Punching {
+                            "unavailable".to_string()
+                        } else {
+                            "blocked".to_string()
+                        };
                     }
                 } else {
-                    transport = "blocked".to_string();
+                    transport = if peer.state == LinkTransportState::Punching {
+                        "unavailable".to_string()
+                    } else {
+                        "blocked".to_string()
+                    };
                 }
             }
         }

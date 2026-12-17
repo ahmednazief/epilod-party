@@ -119,6 +119,7 @@ import {
   AppFriendsHubIcon,
   AppSlidersIcon,
   AppVoiceIcon,
+  AppVoiceNoteMicIcon,
 } from "./ui/AppIcons";
 import { FriendsLoungePanel } from "./FriendsDrawer";
 import { useFriendsStore } from "../store/useFriendsStore";
@@ -3550,11 +3551,13 @@ export const ChatSidebar = memo(function ChatSidebar({
               disabled={syncStatus.state !== "connected"}
               maxLength={MAX_CHAT_MESSAGE_CHARS + 40}
               placeholder={
-                syncStatus.state !== "connected"
-                  ? "Connecting…"
-                  : pendingImage
-                    ? "Add a caption…"
-                    : "Message party…"
+                vnRecording
+                  ? `Recording… ${Math.ceil(vnElapsedMs / 1000)}s / 20s`
+                  : syncStatus.state !== "connected"
+                    ? "Connecting…"
+                    : pendingImage
+                      ? "Add a caption…"
+                      : "Message party…"
               }
               onChange={(e) => {
                 const val = e.target.value;
@@ -3564,7 +3567,9 @@ export const ChatSidebar = memo(function ChatSidebar({
               onPaste={handleComposerPaste}
               onBlur={() => notifyPartyChatTyping(false)}
               onKeyDown={handleComposerKeyDown}
-              className="flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text disabled:opacity-50"
+              className={`flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text disabled:opacity-50 ${
+                !draft ? "whitespace-nowrap overflow-hidden text-ellipsis" : ""
+              }`}
             />
 
             <div className="relative flex items-center gap-0.5 shrink-0" ref={attachMenuRef}>
@@ -3717,38 +3722,38 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </div>
               )}
             </div>
-          </div>
 
-          {!editingMsgId && syncStatus.state === "connected" && (
-            <div className="flex items-center gap-1 shrink-0">
-              {vnRecording && (
-                <GlassHoverTip label="Cancel voice note">
+            {!editingMsgId && syncStatus.state === "connected" && (
+              <>
+                {vnRecording && (
+                  <GlassHoverTip label="Cancel voice note">
+                    <button
+                      type="button"
+                      onClick={() => stopVoiceNoteRecording(false)}
+                      aria-label="Cancel voice note"
+                      className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 text-muted hover:text-white hover:bg-white/[0.08] text-xs cursor-pointer transition-colors"
+                    >
+                      ✕
+                    </button>
+                  </GlassHoverTip>
+                )}
+                <GlassHoverTip label={vnRecording ? `Recording ${Math.ceil(vnElapsedMs / 1000)}s — click to send` : "Record P2P Voice Note (≤20s)"}>
                   <button
                     type="button"
-                    onClick={() => stopVoiceNoteRecording(false)}
-                    aria-label="Cancel voice note"
-                    className="ep-press h-11 w-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-secondary hover:text-white flex items-center justify-center text-xs cursor-pointer"
+                    onClick={() => (vnRecording ? stopVoiceNoteRecording(true) : void startVoiceNoteRecording())}
+                    aria-label={vnRecording ? "Stop and send voice note" : "Record voice note"}
+                    className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                      vnRecording
+                        ? "text-bad bg-bad/20 animate-pulse"
+                        : "text-muted hover:text-white hover:bg-white/[0.06]"
+                    }`}
                   >
-                    ✕
+                    <AppVoiceNoteMicIcon size={15} />
                   </button>
                 </GlassHoverTip>
-              )}
-              <GlassHoverTip label={vnRecording ? `Recording ${Math.ceil(vnElapsedMs / 1000)}s — click to send` : "Record P2P Voice Note (≤20s)"}>
-                <button
-                  type="button"
-                  onClick={() => (vnRecording ? stopVoiceNoteRecording(true) : void startVoiceNoteRecording())}
-                  aria-label={vnRecording ? "Stop and send voice note" : "Record voice note"}
-                  className={`ep-press h-11 px-3 rounded-full flex items-center justify-center shrink-0 text-xs font-medium cursor-pointer ${
-                    vnRecording
-                      ? "bg-rose-500/85 text-white animate-pulse"
-                      : "ep-bar-pill text-secondary hover:text-white"
-                  }`}
-                >
-                  {vnRecording ? `■ ${Math.ceil(vnElapsedMs / 1000)}s` : "🎙"}
-                </button>
-              </GlassHoverTip>
-            </div>
-          )}
+              </>
+            )}
+          </div>
 
           <GlassHoverTip label={editTarget ? "Save" : "Send"} disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}>
             <button

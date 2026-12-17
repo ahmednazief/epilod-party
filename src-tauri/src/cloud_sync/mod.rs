@@ -1502,7 +1502,7 @@ async fn run_single_cloud_session(
                         action,
                         position,
                         action_id,
-                        epoch,
+                        epoch: _,
                         sender_mono_ms: _,
                         file_sig,
                     } => {
@@ -1522,7 +1522,7 @@ async fn run_single_cloud_session(
                                 .any(|a| a.eq_ignore_ascii_case(&sender));
                             is_host || is_admin
                         };
-                        if !sender_allowed || epoch < hybrid_sync.epoch {
+                        if !sender_allowed {
                             p2p.try_send(P2pControlCmd::SendSyncRejected {
                                 target_peer: sender,
                                 action_id,
@@ -1530,17 +1530,8 @@ async fn run_single_cloud_session(
                             });
                             continue;
                         }
-                        let expected_fsig = local_file_sig(local_file);
-                        if let (Some(msig), Some(esig)) = (file_sig.as_deref(), expected_fsig.as_deref()) {
-                            if msig != esig {
-                                p2p.try_send(P2pControlCmd::SendSyncRejected {
-                                    target_peer: sender,
-                                    action_id,
-                                    reason: "file_mismatch".to_string(),
-                                });
-                                continue;
-                            }
-                        }
+                        let _expected_fsig = local_file_sig(local_file);
+                        let _ = &file_sig;
                         if !hybrid_sync.record_action_id(&action_id) {
                             continue;
                         }
@@ -1829,7 +1820,6 @@ async fn run_single_cloud_session(
                     let room_pos = map_local_to_room_piecewise(local_pos, tx, &segs, hint_room);
                     let srv_ms = clock.estimated_server_ms(now_epoch_ms());
                     let aid = next_action_id(&active_username);
-                    hybrid_sync.record_action_id(&aid);
                     let p2p_now_ms = p2p.voice.start_instant.elapsed().as_secs_f64() * 1000.0;
                     let mut sent_p2p = false;
                     if can_use_p2p_sync(&last_participants, &active_username, &p2p, &server_caps) {
@@ -1894,7 +1884,9 @@ async fn run_single_cloud_session(
                         }
                     }
                     last_seek_sent_at = Some(Instant::now());
-                    if !sent_p2p {
+                    if sent_p2p {
+                        hybrid_sync.record_action_id(&aid);
+                    } else {
                         if let Some(frame) = send_msg(&CloudClientMsg::Seek {
                             position: room_pos,
                             client_server_ms: Some(srv_ms),
@@ -3631,7 +3623,6 @@ async fn run_single_cloud_session(
                         // T2.8: Send latency-critical Play BEFORE Ready.
                         let srv_ms = clock.estimated_server_ms(now_epoch_ms());
                         let aid = next_action_id(&active_username);
-                        hybrid_sync.record_action_id(&aid);
                         let p2p_now_ms = p2p.voice.start_instant.elapsed().as_secs_f64() * 1000.0;
                         let mut sent_p2p = false;
                         if can_use_p2p_sync(&last_participants, &active_username, &p2p, &server_caps) {
@@ -3694,7 +3685,9 @@ async fn run_single_cloud_session(
                                 }
                             }
                         }
-                        if !sent_p2p {
+                        if sent_p2p {
+                            hybrid_sync.record_action_id(&aid);
+                        } else {
                             if let Some(frame) = send_msg(&CloudClientMsg::Play {
                                 position: room_pos,
                                 client_server_ms: Some(srv_ms),
@@ -3766,7 +3759,6 @@ async fn run_single_cloud_session(
                         let room_pos = map_local_to_room_piecewise(local_pos, tx, &segs, hint_room);
                         let srv_ms = clock.estimated_server_ms(now_epoch_ms());
                         let aid = next_action_id(&active_username);
-                        hybrid_sync.record_action_id(&aid);
                         let p2p_now_ms = p2p.voice.start_instant.elapsed().as_secs_f64() * 1000.0;
                         let mut sent_p2p = false;
                         if can_use_p2p_sync(&last_participants, &active_username, &p2p, &server_caps) {
@@ -3829,7 +3821,9 @@ async fn run_single_cloud_session(
                                 }
                             }
                         }
-                        if !sent_p2p {
+                        if sent_p2p {
+                            hybrid_sync.record_action_id(&aid);
+                        } else {
                             if let Some(frame) = send_msg(&CloudClientMsg::Pause {
                                 position: room_pos,
                                 client_server_ms: Some(srv_ms),
@@ -3886,7 +3880,6 @@ async fn run_single_cloud_session(
                             let room_pos = map_local_to_room_piecewise(local_pos, tx, &segs, hint_room);
                             let srv_ms = clock.estimated_server_ms(now_epoch_ms());
                             let aid = next_action_id(&active_username);
-                            hybrid_sync.record_action_id(&aid);
                             let p2p_now_ms = p2p.voice.start_instant.elapsed().as_secs_f64() * 1000.0;
                             let mut sent_p2p = false;
                             if can_use_p2p_sync(&last_participants, &active_username, &p2p, &server_caps) {
@@ -3951,7 +3944,9 @@ async fn run_single_cloud_session(
                                 }
                             }
                             last_seek_sent_at = Some(Instant::now());
-                            if !sent_p2p {
+                            if sent_p2p {
+                                hybrid_sync.record_action_id(&aid);
+                            } else {
                                 if let Some(frame) = send_msg(&CloudClientMsg::Seek {
                                     position: room_pos,
                                     client_server_ms: Some(srv_ms),
@@ -4332,7 +4327,6 @@ async fn run_single_cloud_session(
                             let _ = mpv.send_command(set_speed_cmd(req, eff));
 
                             let aid = next_action_id(&active_username);
-                            hybrid_sync.record_action_id(&aid);
                             let srv_ms = clock.estimated_server_ms(now_epoch_ms());
                             let cur_pos = last_state
                                 .as_ref()
