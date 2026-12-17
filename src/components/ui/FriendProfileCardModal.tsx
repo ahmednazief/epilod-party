@@ -1,9 +1,13 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { computeSafetyNumber } from "../../lib/dmCrypto";
 import { buildFriendDeepLink } from "../../lib/inviteLinks";
 import { initWatcherIdentity } from "../../lib/presence";
+import { encodeQrMatrix } from "../../lib/qrEncoder";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { getTicketsWithFriend } from "../../lib/cinemaTickets";
+import { CinemaTicketCard } from "./CinemaTicketCard";
 import { useAppStore } from "../../store/useAppStore";
 import {
   useFriendsStore,
@@ -15,11 +19,11 @@ import {
   AppChevronIcon,
   AppCloseFriendStarIcon,
   AppCloseIcon,
-  AppDeterministicQrMatrix,
   AppE2eeShieldLockIcon,
   AppFriendLinkIcon,
   AppMuteFriendIcon,
   AppQrCodeCrystalIcon,
+  AppQrMatrixSvg,
   AppSafetyFingerprintIcon,
   AppWatchInviteTicketIcon,
   AppWatchlistFilmIcon,
@@ -31,11 +35,6 @@ import {
 } from "./ProfileAvatar";
 import { GlassHoverTip } from "./GlassHoverTip";
 import { VerifiedBadge } from "./VerifiedBadge";
-
-/** Lightweight deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps). */
-function DeterministicQrMatrix({ seed }: { seed: string }) {
-  return <AppDeterministicQrMatrix seed={seed} />;
-}
 
 export function FriendProfileCardModal({
   friend,
@@ -359,6 +358,22 @@ export function FriendProfileCardModal({
             )}
           </div>
 
+          {/* Shared Cinema Ticket Memories */}
+          {(() => {
+            const tickets = getTicketsWithFriend(friend.username).slice(0, 2);
+            if (tickets.length === 0) return null;
+            return (
+              <div className="space-y-1.5 pt-1">
+                <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-white/45">
+                  Cinema Tickets Together
+                </div>
+                {tickets.map((t) => (
+                  <CinemaTicketCard key={t.id} ticket={t} />
+                ))}
+              </div>
+            );
+          })()}
+
           {/* Quiet Collapsible Safety Number */}
           {safetyNumber && (
             <div className="pt-0.5">
@@ -415,6 +430,15 @@ export function FriendProfileCardModal({
   );
 }
 
+function RealScannableQrSvg({ value }: { value: string }) {
+  const matrix = useMemo(() => encodeQrMatrix(value), [value]);
+  return (
+    <div className="rounded-2xl bg-white p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+      <AppQrMatrixSvg matrix={matrix} sizePx={152} />
+    </div>
+  );
+}
+
 export function MyQrShareModal({
   handle,
   open,
@@ -424,29 +448,122 @@ export function MyQrShareModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { mounted, exiting } = useAnimatedPresence(open && Boolean(handle), 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(mounted, dialogRef);
   const [copiedLink, setCopiedLink] = useState(false);
-  if (!open || !handle || typeof document === "undefined") return null;
+  const [copiedCard, setCopiedCard] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!mounted || !handle || typeof document === "undefined") return null;
   const deepLink = buildFriendDeepLink(handle);
+
+  const handleCopyVipPng = async () => {
+    try {
+      const matrix = encodeQrMatrix(deepLink || handle);
+      const canvas = document.createElement("canvas");
+      canvas.width = 480;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const grad = ctx.createLinearGradient(0, 0, 480, 600);
+      grad.addColorStop(0, "#120e22");
+      grad.addColorStop(0.55, "#1d1438");
+      grad.addColorStop(1, "#0d0b18");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 480, 600);
+
+      ctx.strokeStyle = "rgba(167, 139, 250, 0.45)";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(18, 18, 444, 564);
+
+      ctx.fillStyle = "#c4b5fd";
+      ctx.font = "bold 16px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("EPILOD PARTY · VIP CINEMA PASS", 240, 64);
+
+      const qrBox = 240;
+      const qrX = (480 - qrBox) / 2;
+      const qrY = 104;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(qrX - 16, qrY - 16, qrBox + 32, qrBox + 32);
+
+      const cell = qrBox / matrix.length;
+      ctx.fillStyle = "#0c0a14";
+      for (let r = 0; r < matrix.length; r += 1) {
+        for (let c = 0; c < matrix.length; c += 1) {
+          if (matrix[r][c]) {
+            ctx.fillRect(qrX + c * cell, qrY + r * cell, Math.ceil(cell), Math.ceil(cell));
+          }
+        }
+      }
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 26px sans-serif";
+      ctx.fillText(handle, 240, 424);
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.font = "14px monospace";
+      ctx.fillText(deepLink, 240, 460);
+
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+      if (blob && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        setCopiedCard(true);
+        window.setTimeout(() => setCopiedCard(false), 1800);
+      }
+    } catch {
+      // Ignore clipboard image permission errors
+    }
+  };
 
   return createPortal(
     <div
-      onPointerDown={onClose}
-      className="fixed inset-0 z-[109] bg-black/65 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[109] flex items-center justify-center p-4"
+      data-glass-region="true"
     >
       <div
+        onPointerDown={onClose}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+        }`}
+        aria-hidden="true"
+      />
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Holographic VIP Friend Pass"
         onPointerDown={(e) => e.stopPropagation()}
-        className="ep-glass-submenu anim-pop-in w-full max-w-xs rounded-3xl p-5 flex flex-col items-center gap-3.5 text-center shadow-2xl border border-white/[0.14]"
+        className={`ep-glass-sheet relative z-10 w-full max-w-[340px] rounded-[28px] p-5 flex flex-col items-center gap-3.5 text-center shadow-2xl border border-white/[0.16] overflow-hidden ${
+          exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+        }`}
       >
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 inset-x-8 h-32 rounded-full bg-gradient-to-r from-violet-500/30 via-fuchsia-400/25 to-sky-400/30 blur-2xl"
+        />
+        <div className="relative flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-bright">
           <AppQrCodeCrystalIcon size={14} className="text-accent-bright" />
-          <span>Share Friend Card</span>
+          <span>VIP Cinema Pass</span>
         </div>
-        <DeterministicQrMatrix seed={deepLink || handle} />
-        <div>
-          <div className="text-sm font-semibold text-white">{handle}</div>
-          <div className="text-[10.5px] text-muted mt-0.5 break-all">{deepLink}</div>
+        <RealScannableQrSvg value={deepLink || handle} />
+        <div className="relative">
+          <div className="text-base font-bold text-white tracking-tight">{handle}</div>
+          <div className="text-[10.5px] text-white/55 mt-0.5 break-all">{deepLink}</div>
         </div>
-        <div className="flex items-center gap-2 w-full">
+        <div className="relative flex items-center gap-2 w-full">
           <button
             type="button"
             onClick={() => {
@@ -454,15 +571,22 @@ export function MyQrShareModal({
               setCopiedLink(true);
               setTimeout(() => setCopiedLink(false), 1600);
             }}
-            className="ep-glass-primary-pill ep-press flex-1 h-8 rounded-full text-[11.5px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            className="ep-glass-primary-pill ep-press flex-1 h-8 rounded-full text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <AppFriendLinkIcon size={12} />
-            <span>{copiedLink ? "Link Copied!" : "Copy Friend Link"}</span>
+            <span>{copiedLink ? "Copied!" : "Copy Link"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyVipPng()}
+            className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11px] font-medium text-white/85 hover:text-white cursor-pointer"
+          >
+            {copiedCard ? "Copied PNG!" : "Copy Card"}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="ep-bar-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] text-secondary hover:text-white cursor-pointer"
+            className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
           >
             Close
           </button>

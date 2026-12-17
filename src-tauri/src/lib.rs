@@ -1612,6 +1612,108 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn sync_set_party_speed(state: State<'_, AppState>, speed: f64) -> Result<(), String> {
+        check_rate(&state, "sync_set_party_speed", 12, Duration::from_secs(5))?;
+        if !speed.is_finite() {
+            return Err("Invalid playback speed.".to_string());
+        }
+        state.sync.set_party_speed(speed.clamp(0.5, 2.0));
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_spot_ping(
+        state: State<'_, AppState>,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_spot_ping", 8, Duration::from_secs(4))?;
+        if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return Err("Invalid spot ping coordinates.".to_string());
+        }
+        let x_mil = (x * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        let y_mil = (y * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        state.sync.send_spot_ping(x_mil, y_mil);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_party_brb(
+        state: State<'_, AppState>,
+        active: bool,
+        duration_secs: u16,
+        countdown_secs: Option<u8>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_party_brb", 6, Duration::from_secs(10))?;
+        let encoded = epilod_core::p2p::encode_epb_brb(&epilod_core::p2p::BrbPacket {
+            active,
+            duration_secs,
+            countdown_secs: countdown_secs.unwrap_or(3),
+        })
+        .ok_or_else(|| "Invalid BRB packet.".to_string())?;
+        let id = format!("brb-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+        state.sync.send_chat(id, encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_timeline_highlight(
+        state: State<'_, AppState>,
+        position_secs: f64,
+        label: String,
+        id: Option<String>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_highlight", 8, Duration::from_secs(10))?;
+        if !position_secs.is_finite() || position_secs < 0.0 {
+            return Err("Invalid highlight position.".to_string());
+        }
+        let hl_id = id.unwrap_or_else(|| {
+            format!(
+                "hl{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            )
+        });
+        let encoded = epilod_core::p2p::encode_eph_highlight(&epilod_core::p2p::HighlightPacket {
+            id: hl_id.clone(),
+            position_secs,
+            label,
+        })
+        .ok_or_else(|| "Invalid highlight payload.".to_string())?;
+        let msg_id = format!("hl-{hl_id}");
+        state.sync.send_chat(msg_id, encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_room_voice_note(
+        state: State<'_, AppState>,
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_room_voice_note", 4, Duration::from_secs(15))?;
+        if duration_ms == 0 || duration_ms > 22_000 {
+            return Err("Voice note duration must be 1–20s.".to_string());
+        }
+        if data_b64.is_empty() || data_b64.len() > 64 * 1024 {
+            return Err("Voice note payload exceeds limit.".to_string());
+        }
+        state.sync.send_room_voice_note(
+            id,
+            avatar_id,
+            duration_ms,
+            data_b64,
+            waveform,
+        );
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn sync_send_avatar_presence(
         state: State<'_, AppState>,
         avatar_id: String,
@@ -3892,6 +3994,11 @@ mod windows_app {
                 sync_send_rating_vote,
                 sync_send_poll_create,
                 sync_send_poll_vote,
+                sync_set_party_speed,
+                sync_send_spot_ping,
+                sync_send_party_brb,
+                sync_send_timeline_highlight,
+                sync_send_room_voice_note,
                 sync_send_avatar_presence,
                 sync_send_watcher_card,
                 identity_get_or_create,

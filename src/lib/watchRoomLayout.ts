@@ -43,16 +43,18 @@ export function computeCapsulePopoverLayout(tab: SideTab): CapsulePopoverLayout 
     barRect && barRect.width > 0 ? Math.min(winW - 8, Math.round(barRect.right)) : winW - 12;
   const stageAvailableW = Math.max(200, maxRight - minLeft);
   const width = Math.min(maxWidth, Math.min(Math.max(200, winW - 16), stageAvailableW));
-  const maxLeft = Math.max(minLeft, maxRight - width);
+  const viewportMaxLeft = Math.max(8, winW - width - 8);
+  const safeMinLeft = Math.min(minLeft, viewportMaxLeft);
+  const maxLeft = Math.max(safeMinLeft, Math.min(maxRight - width, viewportMaxLeft));
 
   const btnRect = anchorEl?.getBoundingClientRect();
   const desiredLeft =
     btnRect && btnRect.width > 0
       ? btnRect.left + btnRect.width / 2 - width / 2
-      : (minLeft + maxRight) / 2 - width / 2;
+      : (safeMinLeft + maxRight) / 2 - width / 2;
 
   return {
-    left: Math.round(Math.max(minLeft, Math.min(desiredLeft, maxLeft))),
+    left: Math.round(Math.max(safeMinLeft, Math.min(desiredLeft, maxLeft))),
     bottom,
     width,
   };

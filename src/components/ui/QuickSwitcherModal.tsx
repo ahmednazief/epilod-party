@@ -1,10 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
+import { usePlaylistStore } from "../../store/usePlaylistStore";
+import { useRecentRoomsStore, type RecentRoomEntry } from "../../store/useRecentRoomsStore";
 import { AppSearchIcon } from "./AppIcons";
-import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
+import { PresenceAvatar } from "./PresenceAvatar";
+import { resolvePeerAvatarId } from "./ProfileAvatar";
 import { VerifiedBadge } from "./VerifiedBadge";
+
+type SpotlightItem =
+  | {
+      kind: "friend";
+      id: string;
+      title: string;
+      subtitle: string;
+      unreadCount: number;
+      friend: ReturnType<typeof useFriendsStore.getState>["friends"][number];
+    }
+  | {
+      kind: "room";
+      id: string;
+      title: string;
+      subtitle: string;
+      room: RecentRoomEntry;
+    }
+  | {
+      kind: "media";
+      id: string;
+      title: string;
+      subtitle: string;
+      index: number;
+      path: string;
+      fileName: string;
+    }
+  | {
+      kind: "action";
+      id: string;
+      title: string;
+      subtitle: string;
+      run: () => void;
+    };
 
 export function QuickSwitcherModal({
   open,
@@ -13,84 +51,174 @@ export function QuickSwitcherModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { mounted, exiting } = useAnimatedPresence(open, 170);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(mounted, dialogRef);
+
   const friends = useFriendsStore((s) => s.friends);
-  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
+  const recentRooms = useRecentRoomsStore((s) => s.rooms);
+  const pinnedRooms = useMemo(() => recentRooms.filter((r) => r.pinned), [recentRooms]);
+  const playlistItems = usePlaylistStore((s) => s.items);
+
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
-  useModalFocusTrap(open, sheetRef);
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return [...friends]
-      .filter((f) => {
-        if (!q) return true;
-        const nick = (friendPrefsByPeer[f.watcherId]?.nickname || "").toLowerCase();
-        return (
-          f.username.toLowerCase().includes(q) ||
-          nick.includes(q) ||
-          (f.mediaLabel || "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
-        if (a.online !== b.online) return a.online ? -1 : 1;
-        return (b.lastMessageAt || b.lastSeenAt) - (a.lastMessageAt || a.lastSeenAt);
-      })
-      .slice(0, 8);
-  }, [friends, friendPrefsByPeer, query]);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setSelectedIdx(0);
-      return;
-    }
-    const id = window.setTimeout(() => inputRef.current?.focus(), 20);
-    return () => window.clearTimeout(id);
+    setQuery("");
+    setSelectedIdx(0);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(t);
   }, [open]);
 
+  const results = useMemo<SpotlightItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    const out: SpotlightItem[] = [];
+
+    const sortedFriends = [...friends].sort((a, b) => {
+      if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
+    });
+    for (const f of sortedFriends) {
+      if (q && !f.username.toLowerCase().includes(q)) continue;
+      out.push({
+        kind: "friend",
+        id: `fr-${f.watcherId}`,
+        title: f.username,
+        subtitle:
+          f.online && f.inRoom && f.mediaLabel
+            ? `Watching ${f.mediaLabel}`
+            : f.lastMessagePreview || (f.online ? "Online" : "Offline"),
+        unreadCount: f.unreadCount,
+        friend: f,
+      });
+    }
+
+    const seenRooms = new Set<string>();
+    for (const r of [...pinnedRooms, ...recentRooms]) {
+      const code = r.roomName;
+      if (!code || seenRooms.has(code)) continue;
+      seenRooms.add(code);
+      const label = r.nickname || r.roomName;
+      if (q && !label.toLowerCase().includes(q) && !code.toLowerCase().includes(q)) continue;
+      out.push({
+        kind: "room",
+        id: `rm-${r.id}`,
+        title: label,
+        subtitle: `Room ${code}`,
+        room: r,
+      });
+    }
+
+    for (let i = 0; i < playlistItems.length; i += 1) {
+      const item = playlistItems[i];
+      const title = item.cleanTitle || item.fileName;
+      if (q && !title.toLowerCase().includes(q)) continue;
+      out.push({
+        kind: "media",
+        id: `md-${item.path}`,
+        title,
+        subtitle: item.episodeBadge ? `Local Library · ${item.episodeBadge}` : "Local Library",
+        index: i,
+        path: item.path,
+        fileName: item.fileName,
+      });
+    }
+
+    const quickActions: SpotlightItem[] = [
+      {
+        kind: "action",
+        id: "act-prefs",
+        title: "Open Preferences",
+        subtitle: "Settings, Audio & Updates",
+        run: () => window.dispatchEvent(new CustomEvent("epilod:open-settings")),
+      },
+      {
+        kind: "action",
+        id: "act-squads",
+        title: "Open Squad Lounge",
+        subtitle: "Circles, lounge chat & watchlist",
+        run: () => {
+          window.dispatchEvent(new CustomEvent("epilod:open-squads"));
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("epilod:open-squads"));
+          }, 80);
+        },
+      },
+    ];
+    for (const act of quickActions) {
+      if (q && !act.title.toLowerCase().includes(q) && !act.subtitle.toLowerCase().includes(q)) continue;
+      out.push(act);
+    }
+
+    return out.slice(0, 14);
+  }, [friends, pinnedRooms, recentRooms, playlistItems, query]);
+
   useEffect(() => {
-    if (selectedIdx >= results.length) setSelectedIdx(0);
-  }, [results.length, selectedIdx]);
+    setSelectedIdx((i) => Math.min(i, Math.max(0, results.length - 1)));
+  }, [results.length]);
 
-  if (!open || typeof document === "undefined") return null;
-
-  const jumpTo = (watcherId: string) => {
-    openDrawer(watcherId);
+  const activateItem = (item: SpotlightItem | undefined) => {
+    if (!item) return;
+    if (item.kind === "friend") {
+      openDrawer(item.friend.watcherId);
+    } else if (item.kind === "room") {
+      const app = useAppStore.getState();
+      if (item.room.lastFilePath) {
+        const name = item.room.lastFilePath.split(/[\\/]/).pop() || item.room.lastFilePath;
+        app.setSelectedFile(item.room.lastFilePath, name);
+      }
+      if (item.room.serverHost) {
+        app.setServerEndpoint(item.room.serverHost);
+      }
+      app.enterRoom(item.room.roomName, item.room.literalRoom, item.room.hasPassword);
+    } else if (item.kind === "media") {
+      const app = useAppStore.getState();
+      if (app.screen === "room") {
+        window.dispatchEvent(
+          new CustomEvent("epilod:select-episode-index", {
+            detail: { index: item.index, path: item.path },
+          }),
+        );
+      } else {
+        usePlaylistStore.getState().setCurrentIndex(item.index);
+        app.setSelectedFile(item.path, item.fileName);
+        app.enterRoom("", false, false);
+      }
+    } else if (item.kind === "action") {
+      item.run();
+    }
     onClose();
   };
 
+  if (!mounted || typeof document === "undefined") return null;
+
   return createPortal(
     <div
-      onPointerDown={onClose}
-      className="fixed inset-0 z-[105] bg-black/60 flex items-start justify-center pt-[16vh] px-4"
+      className="fixed inset-0 z-[115] flex items-start justify-center pt-24 px-4"
+      data-glass-region="true"
     >
       <div
-        ref={sheetRef}
+        onPointerDown={onClose}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+        }`}
+        aria-hidden="true"
+      />
+      <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Quick Switcher"
+        aria-label="Spotlight command switcher"
         onPointerDown={(e) => e.stopPropagation()}
-        className="ep-glass-submenu anim-pop-in w-full max-w-md rounded-2xl p-2.5 shadow-2xl border border-white/[0.14]"
+        className={`ep-glass-sheet relative z-10 w-full max-w-[460px] rounded-[24px] p-3.5 shadow-2xl border border-white/[0.15] ${
+          exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+        }`}
       >
-        <div className="flex items-center gap-2 px-2.5 h-10 rounded-xl bg-white/[0.06] border border-white/[0.08]">
+        <div className="flex items-center gap-2.5 px-3 h-10 rounded-xl bg-white/[0.05] border border-white/[0.08]">
           <AppSearchIcon size={14} className="text-muted shrink-0" />
           <input
             ref={inputRef}
@@ -100,75 +228,83 @@ export function QuickSwitcherModal({
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
-                e.stopPropagation();
                 onClose();
               } else if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setSelectedIdx((i) => (results.length > 0 ? (i + 1) % results.length : 0));
+                setSelectedIdx((i) => Math.min(results.length - 1, i + 1));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setSelectedIdx((i) =>
-                  results.length > 0 ? (i - 1 + results.length) % results.length : 0,
-                );
+                setSelectedIdx((i) => Math.max(0, i - 1));
               } else if (e.key === "Enter" && results[selectedIdx]) {
                 e.preventDefault();
-                jumpTo(results[selectedIdx].watcherId);
+                activateItem(results[selectedIdx]);
               }
             }}
-            placeholder="Jump to friend chat… (Ctrl+K)"
+            placeholder="Search friends, rooms, library, or actions…"
+            dir="auto"
             className="flex-1 bg-transparent text-xs text-white placeholder:text-muted focus:outline-none"
           />
-          <span className="text-[10px] font-mono text-muted px-1.5 py-0.5 rounded bg-white/[0.06]">
-            ESC
-          </span>
+          <kbd className="text-[10px] text-muted border border-white/10 rounded px-1.5 py-0.5 shrink-0">
+            Ctrl+K
+          </kbd>
         </div>
 
-        <div className="mt-2 max-h-64 overflow-y-auto ep-menu-scroll space-y-0.5">
+        <div className="mt-2.5 max-h-72 overflow-y-auto space-y-1">
           {results.length === 0 ? (
-            <p className="py-5 text-center text-xs text-muted">No matching friends</p>
+            <div className="py-7 text-center text-xs text-muted">
+              No matching friends, rooms, or actions
+            </div>
           ) : (
-            results.map((f, idx) => {
-              const displayName = friendPrefsByPeer[f.watcherId]?.nickname?.trim() || f.username;
+            results.map((item, idx) => {
               const active = idx === selectedIdx;
               return (
                 <button
-                  key={f.watcherId}
+                  key={item.id}
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onClick={() => jumpTo(f.watcherId)}
-                  className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
-                    active ? "bg-white/[0.12] text-white" : "text-secondary hover:bg-white/[0.06]"
+                  onClick={() => activateItem(item)}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                    active ? "bg-accent/25 text-white" : "hover:bg-white/[0.06] text-secondary"
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="relative inline-flex shrink-0">
-                      <ProfileAvatar
-                        avatarId={resolvePeerAvatarId(f.watcherId, f.avatarId)}
-                        size={28}
+                    {item.kind === "friend" ? (
+                      <PresenceAvatar
+                        avatarId={resolvePeerAvatarId(item.friend.avatarId)}
+                        size={26}
+                        status={item.friend.online ? "ready" : "none"}
+                        title={item.friend.username}
                       />
-                      {f.online && (
-                        <span
-                          className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[#100c1e] ${
-                            f.inRoom ? "bg-accent-bright" : "bg-ok"
-                          }`}
-                        />
-                      )}
-                    </span>
+                    ) : (
+                      <span className="h-7 w-7 rounded-full bg-white/[0.07] flex items-center justify-center text-xs shrink-0">
+                        {item.kind === "room" ? "🍿" : item.kind === "media" ? "🎬" : "⚡"}
+                      </span>
+                    )}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-[3px] min-w-0">
-                        <span className="text-xs font-medium text-white truncate">{displayName}</span>
-                        <VerifiedBadge watcherId={f.watcherId} username={f.username} size="xs" />
+                      <div className="flex items-center gap-1.5">
+                        <span dir="auto" className="text-xs font-medium text-white truncate">
+                          {item.title}
+                        </span>
+                        {item.kind === "friend" && (
+                          <VerifiedBadge
+                            watcherId={item.friend.watcherId}
+                            username={item.friend.username}
+                            size="xs"
+                          />
+                        )}
                       </div>
-                      <div className="text-[10.5px] text-muted truncate">
-                        {f.online && f.inRoom && f.mediaLabel
-                          ? `Watching ${f.mediaLabel}`
-                          : f.lastMessagePreview || (f.online ? "Online" : "Offline")}
+                      <div dir="auto" className="text-[10.5px] text-muted truncate">
+                        {item.subtitle}
                       </div>
                     </div>
                   </div>
-                  {f.unreadCount > 0 && (
+                  {item.kind === "friend" && item.unreadCount > 0 ? (
                     <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-semibold inline-flex items-center justify-center shrink-0">
-                      {f.unreadCount}
+                      {item.unreadCount}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] uppercase tracking-wider text-white/35 shrink-0">
+                      {item.kind}
                     </span>
                   )}
                 </button>

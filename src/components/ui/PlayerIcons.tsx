@@ -2146,3 +2146,52 @@ export function PartySignalIcon({
     </svg>
   );
 }
+
+
+/**
+ * Custom sculpted Liquid Glass timeline highlight star icon.
+ */
+export function PlayerHighlightIcon({
+  size = 16,
+  active = false,
+  className = "",
+}: PlayerIconProps & { active?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-hl-grad-${uid}`;
+  const sheenId = `ep-hl-sheen-${uid}`;
+  const starPath =
+    "M12 3.4L14.45 8.55L20.1 9.35C20.75 9.44 21.01 10.24 20.54 10.7L16.44 14.68L17.42 20.3C17.53 20.95 16.85 21.44 16.27 21.13L12 18.88L7.73 21.13C7.15 21.44 6.47 20.95 6.58 20.3L7.56 14.68L3.46 10.7C2.99 10.24 3.25 9.44 3.9 9.35L9.55 8.55L12 3.4Z";
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      shapeRendering="geometricPrecision"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={active ? "#FEF08A" : "#FDE68A"} />
+          <stop offset="55%" stopColor="#FBBF24" />
+          <stop offset="100%" stopColor="#D97706" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="12" y1="3" x2="12" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d={starPath}
+        fill={`url(#${gradId})`}
+        fillOpacity={active ? 0.92 : 0.28}
+        stroke={`url(#${gradId})`}
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path d={starPath} fill={`url(#${sheenId})`} />
+    </svg>
+  );
+}

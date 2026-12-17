@@ -6,7 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import { usePartyFileMismatch } from "../hooks/usePartyFileMismatch";
 import { formatUserError } from "../lib/errors";
 import { formatParticipantMatchBadge } from "../lib/fileMismatch";
-import { mpvSeek, mpvSetVolume, safeMpvCall } from "../lib/mpv";
+import { mpvSeek, mpvSetSpeed, mpvSetVolume, safeMpvCall } from "../lib/mpv";
 import {
   seekPlaybackRelative,
   setMutePlayback,
@@ -25,6 +25,8 @@ import {
 import { computeRoomSyncHealth } from "../lib/syncHealth";
 import {
   syncForceResync,
+  syncSendTimelineHighlight,
+  syncSetPartySpeed,
   syncSetScrubbing,
   syncUserSeek,
 } from "../lib/syncplay";
@@ -66,6 +68,7 @@ import {
   PlayerChatIcon,
   PlayerEpisodesIcon,
   PlayerFullscreenIcon,
+  PlayerHighlightIcon,
   PlayerPauseIcon,
   PlayerPlayIcon,
   PlayerReactionsIcon,
@@ -253,6 +256,7 @@ function PlaybackScrubber({
   const setEndedAtEof = usePlayerStore((s) => s.setEndedAtEof);
   const syncConnected = useSyncStore((s) => s.status.state === "connected");
   const alignMode = useSyncStore((s) => s.alignMode);
+  const timelineHighlights = useSyncStore((s) => s.timelineHighlights);
   const introSegments = useIntroStore((s) => s.segments);
   const manualIntro = useIntroStore((s) => s.manualIntro);
   const skipIntroEnabled = useAppStore((s) => s.skipIntroMode !== "off");
@@ -375,6 +379,7 @@ function PlaybackScrubber({
         max={Math.max(1, durationSecs)}
         highlightRange={introHighlight}
         hotspots={reactionHotspots}
+        timelineHighlights={timelineHighlights}
         formatTooltip={(val) =>
           introHighlight && val >= introHighlight.start && val <= introHighlight.end
             ? `${formatClock(val)} · ${introHighlight.kind === "recap" ? "Recap" : "Intro"}`
@@ -714,6 +719,7 @@ export const TransportBar = memo(function TransportBar({
     playlistItems.length > 1 && playlistIndex >= 0 && playlistIndex < playlistItems.length - 1;
 
   const syncConnected = syncStatus.state === "connected";
+  const partySpeed = useSyncStore((s) => s.partySpeed);
   const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
   const rawCtrlLock = getControllerLockState(
     syncConnected,
@@ -809,7 +815,17 @@ export const TransportBar = memo(function TransportBar({
     if (leftTooWide || rightTooWide) {
       setFitLevel((lvl) => Math.min(5, lvl + 1));
     }
-  }, [barLayout.isTwoRowControls, fitLevel, layoutKey, loaded]);
+  }, [
+    barLayout.isTwoRowControls,
+    fitLevel,
+    layoutKey,
+    loaded,
+    syncConnected,
+    hasFolderEpisodes,
+    partySpeed,
+    participants.length,
+    voiceJoined,
+  ]);
 
   const rightDockRef = useRef<HTMLDivElement | null>(null);
   const rightBtnRefs = useRef<Partial<Record<RightCapsuleTab, HTMLButtonElement | null>>>({});
@@ -1710,6 +1726,55 @@ export const TransportBar = memo(function TransportBar({
 
   const mediaItems = (
     <>
+      {syncConnected && loaded && (
+        <>
+          {!isMini && fitLevel < 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                const pos = usePlayerStore.getState().positionSecs;
+                const id = `hl-${Date.now()}`;
+                const label = `Highlight @ ${formatClock(pos)}`;
+                useSyncStore.getState().addTimelineHighlight({
+                  id,
+                  positionSecs: pos,
+                  label,
+                  username: "You",
+                });
+                void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
+                useNotificationStore.getState().push("success", `Marked ★ ${formatClock(pos)} for the party`);
+              }}
+              aria-label="Mark timeline highlight"
+              title="Mark highlight on timeline"
+              className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
+            >
+              <PlayerHighlightIcon size={16} />
+            </button>
+          )}
+          {Math.abs(partySpeed - 1) > 0.01 && (
+            <button
+              type="button"
+              disabled={ctrlLock.lockedForLocalUser}
+              onClick={() => {
+                if (ctrlLock.lockedForLocalUser) return;
+                const scale = useSyncStore.getState().timelineScale || 1.0;
+                useSyncStore.getState().setPartySpeed(1.0);
+                usePlayerStore.getState().setSpeed(1.0);
+                safeMpvCall(mpvSetSpeed(1.0 * scale), "mpvSetSpeed");
+                void syncSetPartySpeed(1.0).catch(() => {});
+              }}
+              title={
+                ctrlLock.lockedForLocalUser
+                  ? "Party speed controlled by host"
+                  : "Reset party speed to 1.0×"
+              }
+              className="ep-bar-pill ep-press h-7 px-2 rounded-full inline-flex items-center justify-center text-[10.5px] font-semibold text-accent-soft hover:text-white disabled:opacity-60 disabled:cursor-default shrink-0 cursor-pointer num"
+            >
+              {partySpeed}×
+            </button>
+          )}
+        </>
+      )}
       <button
         type="button"
         onClick={onChooseFile}

@@ -4,6 +4,7 @@ import { signDiagToken } from "./diag.js";
 const MAX_ROOM_USERS = 16;
 const MAX_WATCHERS = 32;
 const MAX_MESSAGE_BYTES = 4096;
+const MAX_VOICE_NOTE_BYTES = 72 * 1024;
 const MAX_CHAT_CHARS = 500;
 const MAX_USERNAME_CHARS = 48;
 const MAX_FILENAME_CHARS = 240;
@@ -11,11 +12,11 @@ const MAX_STRIKES = 10;
 const STRIKE_DECAY_MS = 60_000;
 const HOST_RECONNECT_GRACE_MS = 60_000;
 const EMPTY_CLEANUP_ALARM_MS = 65_000;
-const LIVENESS_ALARM_MS = 45_000;
+const LIVENESS_ALARM_MS = 60_000;
 const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
-const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof"];
+const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof", "p2psync"];
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -28,6 +29,7 @@ const RATE_LIMITS = {
   ping: { max: 6, windowMs: 10_000 },
   control: { max: 16, windowMs: 5_000 },
   status: { max: 4, windowMs: 4_000 },
+  voiceNote: { max: 4, windowMs: 15_000 },
   turnCreds: { max: 12, windowMs: 3_600_000 },
   diagToken: { max: 6, windowMs: 60_000 },
 };
@@ -131,7 +133,13 @@ function defaultRoomState() {
     peekProofHash: null,
     roomNamePayload: null,
     roomNameBy: null,
+    coordEpoch: 1,
+    speed: 1,
   };
+}
+
+function clampSpeed(v) {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0.5, Math.min(2.0, Math.round(v * 100) / 100)) : 1;
 }
 
 export function parseTurnIceServersResponse(data) {
@@ -198,6 +206,7 @@ export class RoomDO extends DurableObject {
     this.schemaReady = false;
     this.badPasswordMap = new Map();
     this.persistedRateLimitsState = null;
+    this.recentActionIds = [];
 
     // Zero-compute edge auto-response for lightweight keepalive pings.
     this.ctx.setWebSocketAutoResponse(
@@ -351,7 +360,7 @@ export class RoomDO extends DurableObject {
   projectedPosition(state, nowMs = Date.now()) {
     if (state.paused) return state.position;
     const elapsed = Math.max(0, (nowMs - state.serverTimeMs) / 1000);
-    return state.position + elapsed;
+    return state.position + elapsed * clampSpeed(state.speed);
   }
 
   getActiveSockets() {
@@ -408,8 +417,24 @@ export class RoomDO extends DurableObject {
         inVoice: Boolean(att.inVoice),
         voiceMuted: Boolean(att.inVoice && att.voiceMuted),
         voiceDeafened: Boolean(att.inVoice && att.voiceDeafened),
+        p2pSync: hasCap(att, "p2psync"),
       };
     });
+  }
+
+  resolveCoordinatorUsername(state) {
+    if (state.hostOnly && state.hostUsername) {
+      return state.hostUsername;
+    }
+    const active = this.getActiveSockets();
+    if (active.length === 0) return null;
+    let earliest = active[0].att;
+    for (const { att } of active) {
+      if ((att.joinedAt || 0) < (earliest.joinedAt || 0)) {
+        earliest = att;
+      }
+    }
+    return earliest?.username || null;
   }
 
   buildRoomControlFor(state, username, attIsHost = false, nowMs = Date.now()) {
@@ -429,6 +454,8 @@ export class RoomDO extends DurableObject {
       hostUsername: state.hostUsername || null,
       adminUsernames: [...state.admins],
       sessionElapsedMs: state.sessionStartedAt ? Math.max(0, nowMs - state.sessionStartedAt) : 0,
+      coordinatorUsername: this.resolveCoordinatorUsername(state),
+      coordinatorEpoch: state.coordEpoch || 1,
     };
   }
 
@@ -440,6 +467,7 @@ export class RoomDO extends DurableObject {
     ) {
       state.hostOnly = false;
       state.hostUsername = null;
+      state.coordEpoch = (state.coordEpoch || 1) + 1;
       state.hostTokenHash = null;
       state.hostDisconnectedAt = null;
       state.admins = [];
@@ -778,13 +806,13 @@ export class RoomDO extends DurableObject {
       return;
     }
     if (
-      message.length > MAX_MESSAGE_BYTES ||
-      (message.length > 1365 && TEXT_ENCODER.encode(message).byteLength > MAX_MESSAGE_BYTES)
+      message.length > MAX_VOICE_NOTE_BYTES ||
+      (message.length > 24_000 && TEXT_ENCODER.encode(message).byteLength > MAX_VOICE_NOTE_BYTES)
     ) {
       this.sendJson(ws, {
         type: "error",
         code: "PAYLOAD_TOO_LARGE",
-        message: "Message exceeds 4 KB limit.",
+        message: "Message exceeds payload limit.",
       });
       this.addStrike(ws);
       return;
@@ -801,6 +829,19 @@ export class RoomDO extends DurableObject {
       this.addStrike(ws);
       return;
     }
+    if (
+      msg.type !== "roomVoiceNote" &&
+      (message.length > MAX_MESSAGE_BYTES ||
+        (message.length > 1365 && TEXT_ENCODER.encode(message).byteLength > MAX_MESSAGE_BYTES))
+    ) {
+      this.sendJson(ws, {
+        type: "error",
+        code: "PAYLOAD_TOO_LARGE",
+        message: "Message exceeds 4 KB limit.",
+      });
+      this.addStrike(ws);
+      return;
+    }
 
     const att = this.getAttachment(ws);
     if (!att) {
@@ -811,7 +852,12 @@ export class RoomDO extends DurableObject {
     const nowMs = Date.now();
     if (att.joined && nowMs - (att.lastMsgAt || 0) >= 10_000) {
       att.lastMsgAt = nowMs;
-      this.saveAttachment(ws, att);
+      if (nowMs - (att.lastPersistedAt || 0) >= 60_000) {
+        att.lastPersistedAt = nowMs;
+        this.saveAttachment(ws, att);
+      } else {
+        this.attCache.set(ws, att);
+      }
     }
 
     if (!att.joined) {
@@ -1008,20 +1054,113 @@ export class RoomDO extends DurableObject {
           }
         }
 
+        const rawActionId =
+          typeof msg.actionId === "string" ? clampString(msg.actionId, 64) : "";
+        if (rawActionId) {
+          if (this.recentActionIds.includes(rawActionId)) {
+            return;
+          }
+          if (this.recentActionIds.length >= 128) {
+            this.recentActionIds.shift();
+          }
+          this.recentActionIds.push(rawActionId);
+        }
+
         state.position = pos;
         state.paused = nextPaused;
         state.seq += 1;
+        state.coordEpoch = (state.coordEpoch || 1) + 1;
         state.serverTimeMs = effectiveServerTimeMs;
         state.setBy = att.username;
-        this.broadcastJson({
+        const broadcastObj = {
           type: "state",
           position: pos,
           paused: nextPaused,
           seq: state.seq,
+          coordEpoch: state.coordEpoch,
           serverTimeMs: effectiveServerTimeMs,
           setBy: att.username,
           doSeek,
-        });
+          speed: clampSpeed(state.speed),
+        };
+        if (rawActionId) {
+          broadcastObj.actionId = rawActionId;
+        }
+        this.broadcastJson(broadcastObj);
+        this.saveState(state);
+        return;
+      }
+
+      case "syncCheckpoint": {
+        if (!this.checkRateLimit(ws, "control")) return;
+        const coord = this.resolveCoordinatorUsername(state);
+        if (!coord || coord.toLowerCase() !== (att.username || "").toLowerCase()) {
+          return;
+        }
+        if (!isFiniteNonNeg(msg.position) || !Number.isInteger(msg.seq) || msg.seq < 0) {
+          return;
+        }
+        const prevServerTimeMs = state.serverTimeMs || 0;
+        const nextSeq = Math.min(state.seq + 10_000, Math.max(state.seq + 1, msg.seq));
+        state.position = msg.position;
+        state.paused = Boolean(msg.paused);
+        state.seq = nextSeq;
+        state.serverTimeMs = nowMs;
+        state.setBy = att.username;
+        this.saveState(state);
+        for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
+          if (peerWs === ws) continue;
+          const isLegacy = !hasCap(peerAtt, "p2psync");
+          const joinedAt = peerAtt.joinedAt || 0;
+          const isNewcomer = !isLegacy && nowMs - joinedAt < 5_000 && joinedAt > prevServerTimeMs;
+          if (!isLegacy && !isNewcomer) continue;
+          this.sendJson(peerWs, {
+            type: "state",
+            position: state.position,
+            paused: state.paused,
+            seq: state.seq,
+            serverTimeMs: nowMs,
+            setBy: att.username,
+            doSeek: isNewcomer,
+            reason: "checkpoint",
+            speed: clampSpeed(state.speed),
+          });
+        }
+        return;
+      }
+
+      case "setSpeed": {
+        if (!this.checkRateLimit(ws, "control")) return;
+        if (!this.canControlPlayback(att.room, state, att, nowMs)) return;
+        const nextSpeed = clampSpeed(msg.speed);
+        const rawActionId =
+          typeof msg.actionId === "string" ? clampString(msg.actionId, 64) : "";
+        if (rawActionId) {
+          if (this.recentActionIds.includes(rawActionId)) return;
+          if (this.recentActionIds.length >= 128) this.recentActionIds.shift();
+          this.recentActionIds.push(rawActionId);
+        }
+        const curPos = this.projectedPosition(state, nowMs);
+        state.position = curPos;
+        state.speed = nextSpeed;
+        state.seq += 1;
+        state.coordEpoch = (state.coordEpoch || 1) + 1;
+        state.serverTimeMs = nowMs;
+        state.setBy = att.username;
+        const payload = {
+          type: "state",
+          position: curPos,
+          paused: state.paused,
+          seq: state.seq,
+          coordEpoch: state.coordEpoch,
+          serverTimeMs: nowMs,
+          setBy: att.username,
+          doSeek: false,
+          speed: nextSpeed,
+          reason: "speed",
+        };
+        if (rawActionId) payload.actionId = rawActionId;
+        this.broadcastJson(payload);
         this.saveState(state);
         return;
       }
@@ -1036,6 +1175,8 @@ export class RoomDO extends DurableObject {
           serverTimeMs: nowMs,
           setBy: state.setBy,
           doSeek: true,
+          reason: "resync",
+          speed: clampSpeed(state.speed),
         });
         return;
       }
@@ -1196,6 +1337,7 @@ export class RoomDO extends DurableObject {
         state.hostTokenHash = null;
         state.hostDisconnectedAt = null;
         state.admins = [];
+        state.coordEpoch = (state.coordEpoch || 1) + 1;
         this.saveState(state);
         this.broadcastRoomControl(state, { kind: "hostReleased", actor: prevHost });
         this.broadcastParticipants(att.room, state);
@@ -1426,6 +1568,34 @@ export class RoomDO extends DurableObject {
           ws
         );
         this.sendJson(ws, { type: "chatAck", id });
+        return;
+      }
+
+      case "roomVoiceNote": {
+        if (!this.checkRateLimit(ws, "voiceNote")) return;
+        const id = clampString(msg.id, 40);
+        const dataB64 = typeof msg.dataB64 === "string" ? msg.dataB64.trim() : "";
+        if (!id || !dataB64 || dataB64.length > 65_536) return;
+        const avatarId = clampString(msg.avatarId || att.avatarId || "", 32);
+        const rawDur = Number(msg.durationMs);
+        const durationMs = Number.isFinite(rawDur) ? Math.max(200, Math.min(25_000, Math.round(rawDur))) : 1000;
+        const waveform = Array.isArray(msg.waveform)
+          ? msg.waveform
+              .slice(0, 40)
+              .map((n) => (Number.isFinite(Number(n)) ? Math.max(0, Math.min(100, Math.round(Number(n)))) : 30))
+          : [];
+        this.broadcastJson(
+          {
+            type: "roomVoiceNote",
+            id,
+            username: att.username,
+            avatarId,
+            durationMs,
+            dataB64,
+            waveform,
+          },
+          ws
+        );
         return;
       }
 
@@ -1849,6 +2019,7 @@ export class RoomDO extends DurableObject {
         setBy: state.setBy,
         doSeek: true,
         reason: retained ? "resume" : undefined,
+        speed: clampSpeed(state.speed),
       },
       participants,
       roomControl: this.buildRoomControlFor(state, username, Boolean(att.isHost)),
@@ -1927,6 +2098,9 @@ export class RoomDO extends DurableObject {
     const att = this.getAttachment(ws);
     if (!att || att.watcher || !att.joined) return;
 
+    const prevState = this.loadState();
+    const prevCoordinator = this.resolveCoordinatorUsername(prevState);
+
     // Immediately mark unjoined to prevent double-handling and ensure
     // getActiveSockets() / broadcastParticipants() exclude this socket.
     const departedUsername = att.username;
@@ -1960,9 +2134,17 @@ export class RoomDO extends DurableObject {
       this.saveState(state);
       await this.ctx.storage.setAlarm(nowMs + EMPTY_CLEANUP_ALARM_MS);
     } else {
+      const nextCoordinator = this.resolveCoordinatorUsername(state);
+      const coordChanged = Boolean(nextCoordinator && (!state.hostOnly || nextCoordinator !== prevCoordinator));
+      if (coordChanged) {
+        state.coordEpoch = (state.coordEpoch || 1) + 1;
+      }
       this.saveState(state);
       this.broadcastJson({ type: "peerLeft", username: departedUsername });
       this.broadcastParticipants(roomName, state);
+      if (coordChanged) {
+        this.broadcastRoomControl(state);
+      }
       await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
     }
     await this.notifyWatchers();

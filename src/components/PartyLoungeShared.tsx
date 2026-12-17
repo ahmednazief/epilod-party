@@ -416,6 +416,7 @@ export interface MemberMenuCoords {
 }
 
 function formatQuietSessionDuration(joinedAtMs: number, nowMs: number): string {
+  if (!Number.isFinite(joinedAtMs) || joinedAtMs <= 0) return "Just joined";
   const secs = Math.max(0, Math.floor((nowMs - joinedAtMs) / 1000));
   if (secs < 60) return "Just joined";
   const mins = Math.floor(secs / 60);

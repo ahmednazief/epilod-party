@@ -183,7 +183,7 @@ export function flushPendingDmReads(peerId?: string): void {
   }
 }
 
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => flushPendingDmReads());
   window.addEventListener("pagehide", () => flushPendingDmReads());
 }
@@ -1556,6 +1556,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     });
 
     clearEcdhAdvertisementCache();
+    if (payload.selfDmEcdhKey?.sig) {
+      publishedDmEcdhSignature = payload.selfDmEcdhKey.sig;
+    }
     publishLocalDmEcdhKey();
 
     if (Array.isArray(payload.mutations) && payload.mutations.length > 0) {
@@ -1730,9 +1733,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         });
       }
       const justCameOnline = Boolean(event.online) && Boolean(prevFriend && !prevFriend.online);
-      if (event.online) {
+      if (event.online && !getPeerEcdhPublicKey(wid) && !event.dmEcdhKey) {
         advertiseDmEcdhKeyToPeer(wid);
-      } else {
+      } else if (!event.online) {
         ecdhKeySentToPeers.delete(wid);
       }
       if (!event.online) {
@@ -1841,12 +1844,24 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const rawF = event.friend;
       const wid = rawF?.watcherId?.trim().toLowerCase();
       if (!isValidWatcherId(wid)) return;
+      const effPubkey = rawF.pubkey || state.friends.find((f) => f.watcherId === wid)?.pubkey || "";
+      if (effPubkey && rawF.dmEcdhKey?.jwk && rawF.dmEcdhKey?.sig) {
+        void rememberVerifiedPeerEcdhPublicKey({
+          watcherId: wid,
+          pubkeyHex: effPubkey,
+          jwk: rawF.dmEcdhKey.jwk,
+          sigHex: rawF.dmEcdhKey.sig,
+        });
+      } else if (rawF.online) {
+        advertiseDmEcdhKeyToPeer(wid);
+      }
       set((s) => {
         const existing = s.friends.find((f) => f.watcherId === wid);
         const item: FriendItem = {
           watcherId: wid,
           username: rawF.username?.trim() || existing?.username || "Friend",
           avatarId: rawF.avatarId || existing?.avatarId || "",
+          pubkey: rawF.pubkey || existing?.pubkey || "",
           online: Boolean(rawF.online),
           inRoom: Boolean(rawF.inRoom),
           mediaLabel: rawF.mediaLabel || "",
@@ -2626,6 +2641,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             watcherId: cleanId,
             username: res.friend.username?.trim() || "Friend",
             avatarId: res.friend.avatarId || "",
+            pubkey: res.friend.pubkey || "",
             online: Boolean(res.friend.online),
             inRoom: Boolean(res.friend.inRoom),
             mediaLabel: res.friend.mediaLabel || "",
@@ -2655,6 +2671,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       });
       if (res?.ok) {
         if (action === "accept" && res.friend) {
+          if (res.friend.pubkey && res.friend.dmEcdhKey?.jwk && res.friend.dmEcdhKey?.sig) {
+            void rememberVerifiedPeerEcdhPublicKey({
+              watcherId: cleanId,
+              pubkeyHex: res.friend.pubkey,
+              jwk: res.friend.dmEcdhKey.jwk,
+              sigHex: res.friend.dmEcdhKey.sig,
+            });
+          } else if (res.friend.online) {
+            advertiseDmEcdhKeyToPeer(cleanId);
+          }
           playSoundCue("friendAccepted", { moviePlaying: isMoviePlayingNow() });
         } else if (action === "decline" || action === "block") {
           playSoundCue("friendDeclined", { moviePlaying: isMoviePlayingNow() });

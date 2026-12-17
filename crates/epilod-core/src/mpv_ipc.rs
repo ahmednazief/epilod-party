@@ -29,6 +29,10 @@ pub struct MpvTrack {
     pub forced: bool,
     #[serde(default, rename = "ff-index", skip_serializing_if = "Option::is_none")]
     pub ff_index: Option<u64>,
+    #[serde(default, rename = "demux-w", skip_serializing_if = "Option::is_none")]
+    pub demux_w: Option<u64>,
+    #[serde(default, rename = "demux-h", skip_serializing_if = "Option::is_none")]
+    pub demux_h: Option<u64>,
     #[serde(
         default,
         rename = "external-filename",
@@ -535,6 +539,8 @@ fn parse_track_list(arr: &[Value]) -> Vec<MpvTrack> {
                     .unwrap_or(false),
                 forced: obj.get("forced").and_then(|v| v.as_bool()).unwrap_or(false),
                 ff_index: obj.get("ff-index").and_then(|v| v.as_u64()),
+                demux_w: obj.get("demux-w").and_then(|v| v.as_u64()),
+                demux_h: obj.get("demux-h").and_then(|v| v.as_u64()),
                 external_filename: obj
                     .get("external-filename")
                     .and_then(|v| v.as_str())
@@ -2461,6 +2467,8 @@ mod tests {
             is_default: true,
             forced: false,
             ff_index: None,
+            demux_w: None,
+            demux_h: None,
             external_filename: None,
         }];
         let b_chapters = vec![MpvChapter {

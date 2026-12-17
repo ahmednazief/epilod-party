@@ -1,6 +1,7 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readClipboardText } from "../lib/bridge";
+import { LocalLibraryShelf } from "./ui/LocalLibraryShelf";
 import {
   AppArrowIcon,
   AppChevronIcon,
@@ -2885,18 +2886,6 @@ export function HomeScreen() {
           isEditing ? "cursor-default" : "cursor-pointer"
         }`}
       >
-        {posterUrl && (
-          <div
-            className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
-            aria-hidden="true"
-          >
-            <img
-              src={posterUrl}
-              alt=""
-              className="w-full h-full object-cover scale-150 blur-2xl saturate-150"
-            />
-          </div>
-        )}
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -3193,7 +3182,7 @@ export function HomeScreen() {
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">
-                        {resolveDisplayNameLabel(username, "Set display name")}
+                        Edit Profile
                       </div>
                       <div className="text-[11px] text-secondary truncate">
                         Customize how friends see you
@@ -3243,8 +3232,8 @@ export function HomeScreen() {
                     }}
                     className="ep-glass-input w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
                   />
-                  <span className="block text-[10.5px] text-muted px-0.5 leading-snug">
-                    Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                  <span className="block text-[10.5px] text-muted px-0.5 leading-snug truncate">
+                    Updates your shareable Name#1234 tag.
                   </span>
                 </label>
               </AnimatedCollapse>
@@ -3549,6 +3538,11 @@ export function HomeScreen() {
                   </div>
                 );
               })()}
+              <LocalLibraryShelf
+                excludeItemId={!featuredPinnedRoom && continueItems[0] ? continueItems[0].id : null}
+                onOpenSeries={(entry) => void handleContinueSeries(entry, { solo: true })}
+                onOpenMovie={(item) => void handleContinueMovie(item, { solo: true })}
+              />
             </div>
           </div>
         ) : (

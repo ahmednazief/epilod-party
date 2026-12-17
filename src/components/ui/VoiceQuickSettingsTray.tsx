@@ -23,6 +23,7 @@ import {
   AppVoiceWaveIcon,
 } from "./AppIcons";
 import { GlassHoverTip } from "./GlassHoverTip";
+import { GlassSwitchTrack } from "./GlassSwitch";
 import { Scrubber } from "./Scrubber";
 import { SegmentedTabs } from "./SegmentedTabs";
 
@@ -61,6 +62,7 @@ export function VoiceQuickSettingsTray({
   const masterVolume = useVoiceStore((s) => s.masterVolume);
   const noiseMode = useVoiceStore((s) => s.noiseMode);
   const duckingMode = useVoiceStore((s) => s.duckingMode);
+  const spatialPan = useVoiceStore((s) => s.spatialPan);
   const localLevelDb = useVoiceStore((s) => s.localLevelDb);
   const localGateOpen = useVoiceStore((s) => s.localGateOpen);
   const micTestActive = useVoiceStore((s) => s.micTestActive);
@@ -385,6 +387,17 @@ export function VoiceQuickSettingsTray({
             ]}
           />
         </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={spatialPan}
+          onClick={() => updateConfig({ spatialPan: !spatialPan })}
+          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+        >
+          <span className="truncate">Spatial Audio Panning</span>
+          <GlassSwitchTrack checked={spatialPan} size="sm" />
+        </button>
       </div>
     );
   }

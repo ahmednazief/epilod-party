@@ -49,6 +49,27 @@ interface SyncState {
   alignAnchor1: SceneAnchor | null;
   liveRoomPositionSecs: number;
   liveRoomPaused: boolean;
+  partySpeed: number;
+  partyBrb: {
+    active: boolean;
+    by: string;
+    durationSecs: number;
+    countdownSecs: number;
+    endsAtMs: number;
+  } | null;
+  timelineHighlights: Array<{
+    id: string;
+    positionSecs: number;
+    label: string;
+    username: string;
+  }>;
+  spotPings: Array<{
+    id: string;
+    sender: string;
+    xNorm: number;
+    yNorm: number;
+    createdAtMs: number;
+  }>;
   setStatus: (status: SyncStatusPayload) => void;
   setParticipants: (participants: Participant[]) => void;
   setRoomControl: (roomControl: RoomControlState) => void;
@@ -65,6 +86,29 @@ interface SyncState {
   setAlignMode: (enabled: boolean) => void;
   setAlignAnchor1: (anchor: SceneAnchor | null) => void;
   setLiveRoomState: (position: number, paused: boolean) => void;
+  setPartySpeed: (speed: number) => void;
+  setPartyBrb: (
+    brb: {
+      active: boolean;
+      by: string;
+      durationSecs: number;
+      countdownSecs: number;
+      endsAtMs: number;
+    } | null,
+  ) => void;
+  addTimelineHighlight: (hl: {
+    id: string;
+    positionSecs: number;
+    label: string;
+    username: string;
+  }) => void;
+  addSpotPing: (ping: {
+    id: string;
+    sender: string;
+    xNorm: number;
+    yNorm: number;
+  }) => void;
+  pruneSpotPings: (nowMs?: number) => void;
   resetTimelineAlignment: () => void;
   reset: () => void;
 }
@@ -91,6 +135,10 @@ export const useSyncStore = create<SyncState>((set) => ({
   alignAnchor1: null,
   liveRoomPositionSecs: 0,
   liveRoomPaused: true,
+  partySpeed: 1.0,
+  partyBrb: null,
+  timelineHighlights: [],
+  spotPings: [],
 
   setStatus: (status) => set({ status }),
   setParticipants: (participants) =>
@@ -190,6 +238,28 @@ export const useSyncStore = create<SyncState>((set) => ({
           : 0,
       liveRoomPaused,
     }),
+  setPartySpeed: (speed) =>
+    set({
+      partySpeed: Number.isFinite(speed) ? Math.min(2.0, Math.max(0.5, speed)) : 1.0,
+    }),
+  setPartyBrb: (partyBrb) => set({ partyBrb }),
+  addTimelineHighlight: (hl) =>
+    set((s) => {
+      if (s.timelineHighlights.some((h) => h.id === hl.id)) return s;
+      const next = [...s.timelineHighlights, hl].slice(-40);
+      return { timelineHighlights: next };
+    }),
+  addSpotPing: (ping) =>
+    set((s) => {
+      const now = Date.now();
+      const kept = s.spotPings.filter((p) => now - p.createdAtMs < 2400).slice(-7);
+      return { spotPings: [...kept, { ...ping, createdAtMs: now }] };
+    }),
+  pruneSpotPings: (nowMs = Date.now()) =>
+    set((s) => {
+      const kept = s.spotPings.filter((p) => nowMs - p.createdAtMs < 2400);
+      return kept.length === s.spotPings.length ? s : { spotPings: kept };
+    }),
   resetTimelineAlignment: () =>
     set({
       timelineOffsetSecs: 0,
@@ -221,5 +291,9 @@ export const useSyncStore = create<SyncState>((set) => ({
       alignAnchor1: null,
       liveRoomPositionSecs: 0,
       liveRoomPaused: true,
+      partySpeed: 1.0,
+      partyBrb: null,
+      timelineHighlights: [],
+      spotPings: [],
     }),
 }));

@@ -1,81 +1,131 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { initWatcherIdentity } from "../../lib/presence";
-import { resolveEffectiveUsername } from "../../lib/syncController";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
+import { useNotificationStore } from "../../store/useNotificationStore";
 import { useSquadsStore } from "../../store/useSquadsStore";
-import { useSyncStore } from "../../store/useSyncStore";
-import {
-  AppCheckIcon,
-  AppCloseIcon,
-  AppSquadGroupIcon,
-  AppWatchInviteTicketIcon,
-} from "./AppIcons";
-import { PlayerSendIcon } from "./PlayerIcons";
+import { AppCloseIcon } from "./AppIcons";
+import { PresenceAvatar } from "./PresenceAvatar";
+import { resolveValidAvatarId } from "./ProfileAvatar";
+import { SegmentedTabs } from "./SegmentedTabs";
 
-export function WatchSquadsModal({
-  open,
-  onClose,
-}: {
+interface WatchSquadsModalProps {
   open: boolean;
   onClose: () => void;
-}) {
+}
+
+type SquadTab = "lounge" | "watchlist";
+
+interface SquadWatchlistItem {
+  id: string;
+  title: string;
+  addedBy: string;
+}
+
+export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
+  const { mounted, exiting } = useAnimatedPresence(open, 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(mounted, dialogRef);
+
   const squadIds = useSquadsStore((s) => s.squadIds);
-  const squadsById = useSquadsStore((s) => s.squadsById);
-  const lastError = useSquadsStore((s) => s.lastError);
+  const squads = useSquadsStore((s) => s.squadsById);
+  const loading = false;
+  const error = useSquadsStore((s) => s.lastError);
   const clearError = useSquadsStore((s) => s.clearError);
+  const fetchSquad = useSquadsStore((s) => s.fetchSquad);
   const createSquad = useSquadsStore((s) => s.createSquad);
   const joinSquad = useSquadsStore((s) => s.joinSquad);
   const leaveSquad = useSquadsStore((s) => s.leaveSquad);
-  const fetchSquad = useSquadsStore((s) => s.fetchSquad);
   const sendSquadMessage = useSquadsStore((s) => s.sendSquadMessage);
-
-  const friends = useFriendsStore((s) => s.friends);
-  const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
 
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
-  const enterRoom = useAppStore((s) => s.enterRoom);
-  const syncStatus = useSyncStore((s) => s.status);
-  const selfName = resolveEffectiveUsername(syncStatus, username);
+  const friends = useFriendsStore((s) => s.friends);
+  const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
+  const pushNote = useNotificationStore((s) => s.push);
 
   const [activeSquadId, setActiveSquadId] = useState<string | null>(squadIds[0] ?? null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
-  useModalFocusTrap(open, sheetRef);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  const [tab, setTab] = useState<SquadTab>("lounge");
   const [newName, setNewName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [msgText, setMsgText] = useState("");
-  const [copiedId, setCopiedId] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [watchlistTitle, setWatchlistTitle] = useState("");
+  const [nextNightDraft, setNextNightDraft] = useState("");
+  const [localWatchlist, setLocalWatchlist] = useState<Record<string, SquadWatchlistItem[]>>(() => {
+    try {
+      const raw = localStorage.getItem("ep.squad.watchlist.v1");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!activeSquadId && squadIds.length > 0) {
+      setActiveSquadId(squadIds[0]);
+    }
     for (const id of squadIds) {
       void fetchSquad(id);
     }
-    if (!activeSquadId && squadIds[0]) {
-      setActiveSquadId(squadIds[0]);
-    }
   }, [open, squadIds, activeSquadId, fetchSquad]);
 
-  if (!open || typeof document === "undefined") return null;
+  useEffect(() => {
+    try {
+      localStorage.setItem("ep.squad.watchlist.v1", JSON.stringify(localWatchlist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [localWatchlist]);
 
-  const activeSquad = activeSquadId ? squadsById[activeSquadId] : undefined;
+  const activeSquad = activeSquadId ? squads[activeSquadId] ?? null : null;
+  const selfName = username.trim() || "Viewer";
+
+  const activeWatchlist = useMemo(() => {
+    if (!activeSquad) return [];
+    const fromMessages: SquadWatchlistItem[] = activeSquad.messages
+      .filter((m) => m.text.startsWith("🎬 Watchlist: "))
+      .map((m) => ({
+        id: m.id,
+        title: m.text.replace("🎬 Watchlist: ", ""),
+        addedBy: m.senderName,
+      }));
+    const localItems = localWatchlist[activeSquad.id] ?? [];
+    const merged = [...fromMessages];
+    for (const item of localItems) {
+      if (!merged.some((x) => x.title.toLowerCase() === item.title.toLowerCase())) {
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [activeSquad, localWatchlist]);
+
+  const nextNightLabel = useMemo(() => {
+    if (!activeSquad) return null;
+    const latest = [...activeSquad.messages]
+      .reverse()
+      .find((m) => m.text.startsWith("📅 Next Night: "));
+    return latest ? latest.text.replace("📅 Next Night: ", "") : null;
+  }, [activeSquad]);
+
+  if (!mounted || typeof document === "undefined") return null;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,215 +169,421 @@ export function WatchSquadsModal({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSquadId || !msgText.trim()) return;
+    if (!activeSquad || !msgText.trim()) return;
     const identity = await initWatcherIdentity().catch(() => null);
     if (!identity?.watcherId) return;
     const ok = await sendSquadMessage(
-      activeSquadId,
+      activeSquad.id,
       { watcherId: identity.watcherId, username: selfName },
       msgText.trim(),
     );
     if (ok) setMsgText("");
   };
 
-  const handleStartSquadParty = async () => {
-    if (!activeSquad) return;
+  const handleAddWatchlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSquad || !watchlistTitle.trim()) return;
+    const title = watchlistTitle.trim();
+    setWatchlistTitle("");
+    setLocalWatchlist((prev) => ({
+      ...prev,
+      [activeSquad.id]: [
+        ...(prev[activeSquad.id] ?? []),
+        { id: `wl-${Date.now()}`, title, addedBy: selfName },
+      ],
+    }));
     const identity = await initWatcherIdentity().catch(() => null);
-    if (!identity?.watcherId) return;
-    const rand = new Uint32Array(1);
-    crypto.getRandomValues(rand);
-    const room = String(100000 + (rand[0] % 900000));
-    enterRoom(room, false, false, true);
-    await sendSquadMessage(
-      activeSquad.id,
-      { watcherId: identity.watcherId, username: selfName },
-      `Started a Watch Party in room #${room}`,
-      room,
-    );
-    for (const m of activeSquad.members) {
-      if (m.watcherId !== identity.watcherId && friends.some((f) => f.watcherId === m.watcherId)) {
-        void sendDirectMessage(m.watcherId, `Watch Squad "${activeSquad.name}" started! Join #${room}`);
-      }
+    if (identity?.watcherId) {
+      await sendSquadMessage(
+        activeSquad.id,
+        { watcherId: identity.watcherId, username: selfName },
+        `🎬 Watchlist: ${title}`,
+      );
     }
-    onClose();
+  };
+
+  const handleSetNextNight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSquad || !nextNightDraft.trim()) return;
+    const text = nextNightDraft.trim();
+    setNextNightDraft("");
+    const identity = await initWatcherIdentity().catch(() => null);
+    if (identity?.watcherId) {
+      await sendSquadMessage(
+        activeSquad.id,
+        { watcherId: identity.watcherId, username: selfName },
+        `📅 Next Night: ${text}`,
+      );
+    }
+  };
+
+  const handleInviteFriend = async (watcherId: string, friendName: string) => {
+    if (!activeSquad) return;
+    setInviteOpen(false);
+    const combinedInvite = activeSquad.inviteCode
+      ? `${activeSquad.id}:${activeSquad.inviteCode}`
+      : activeSquad.id;
+    await sendDirectMessage(
+      watcherId,
+      `Join my Watch Squad "${activeSquad.name}"! Invite: ${combinedInvite}`,
+    );
+    pushNote("success", `Sent squad invite to ${friendName}`);
   };
 
   return createPortal(
     <div
-      onPointerDown={onClose}
-      className="fixed inset-0 z-[108] bg-black/60 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[130] flex items-center justify-center p-4"
+      data-glass-region="true"
     >
       <div
-        ref={sheetRef}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          exiting ? "anim-backdrop-out" : "anim-backdrop-in"
+        }`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Watch Squads"
-        onPointerDown={(e) => e.stopPropagation()}
-        className="ep-glass-submenu anim-pop-in w-full max-w-md rounded-3xl p-4 space-y-3 shadow-2xl border border-white/[0.14]"
+        aria-label="Squad Lounge"
+        onClick={(e) => e.stopPropagation()}
+        className={`ep-glass-sheet relative z-10 flex h-[560px] w-full max-w-[780px] flex-col overflow-hidden rounded-[26px] ${
+          exiting ? "anim-modal-out" : "anim-modal-in"
+        }`}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-            <AppSquadGroupIcon size={15} className="text-accent-bright" />
-            <span>Watch Squads (Max 6 / 5 squads)</span>
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Squad Lounge</h2>
+            <p className="text-[11px] text-white/55">
+              Persistent cinema circles · max 6 friends per squad
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Watch Squads"
-            className="h-7 w-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-muted hover:text-white cursor-pointer"
+            aria-label="Close"
+            className="ep-press flex h-7 w-7 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white cursor-pointer"
           >
-            <AppCloseIcon size={11} />
+            <AppCloseIcon size={13} />
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
-          <form onSubmit={handleCreate} className="flex gap-1">
-            <input
-              type="text"
-              value={newName}
-              maxLength={32}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="New squad name…"
-              className="ep-glass-input flex-1 min-w-0 h-7.5 px-2.5 rounded-xl text-[11px] text-white placeholder:text-muted focus:outline-none"
-            />
-            <button type="submit" className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-xl text-[11px] text-white cursor-pointer">
-              Create
+        {error && (
+          <div className="mx-5 mt-3 flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
+            <span>{error}</span>
+            <button type="button" onClick={clearError} className="text-[11px] underline cursor-pointer">
+              Dismiss
             </button>
-          </form>
-          <form onSubmit={handleJoin} className="flex gap-1">
-            <input
-              type="text"
-              value={joinCode}
-              maxLength={96}
-              onChange={(e) => {
-                clearError();
-                setJoinCode(e.target.value);
-              }}
-              placeholder="Paste squadId:inviteCode…"
-              className="ep-glass-input flex-1 min-w-0 h-7.5 px-2.5 rounded-xl text-[11px] text-white placeholder:text-muted focus:outline-none"
-            />
-            <button type="submit" className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-xl text-[11px] text-white cursor-pointer">
-              Join
-            </button>
-          </form>
-        </div>
-
-        {lastError && (
-          <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-1.5 text-[11px] text-danger">
-            {lastError}
           </div>
         )}
 
-        {squadIds.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {squadIds.map((id) => {
-              const sq = squadsById[id];
-              const active = id === activeSquadId;
-              return (
+        <div className="grid flex-1 min-h-0 grid-cols-1 sm:grid-cols-[256px_1fr]">
+          <div className="flex flex-col gap-3 border-b sm:border-b-0 sm:border-r border-white/10 p-3.5 overflow-y-auto overflow-x-hidden">
+            <form onSubmit={handleCreate} className="space-y-1.5">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                New Squad
+              </label>
+              <div className="flex gap-1.5 min-w-0">
+                <input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Friday Cinema"
+                  maxLength={36}
+                  dir="auto"
+                  className="ep-glass-input h-8 flex-1 min-w-0 rounded-xl px-2.5 text-xs text-white placeholder:text-white/35"
+                />
                 <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveSquadId(id)}
-                  className={`ep-press h-7 px-3 rounded-full text-[11px] font-medium shrink-0 cursor-pointer ${
-                    active ? "bg-white/[0.16] text-white" : "bg-white/[0.05] text-secondary hover:text-white"
-                  }`}
+                  type="submit"
+                  disabled={loading || !newName.trim()}
+                  className="ep-glass-primary-pill ep-press h-8 px-3 shrink-0 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                 >
-                  {sq?.name || id.slice(0, 10)}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {activeSquad ? (
-          <div className="rounded-2xl border border-white/[0.08] bg-black/25 p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">{activeSquad.name}</div>
-                <div className="text-[10.5px] text-muted">{activeSquad.members.length}/6 members</div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const shareStr = activeSquad.inviteCode
-                      ? `${activeSquad.id}:${activeSquad.inviteCode}`
-                      : activeSquad.id;
-                    void navigator.clipboard.writeText(shareStr);
-                    setCopiedId(true);
-                    setTimeout(() => setCopiedId(false), 1500);
-                  }}
-                  className="ep-bar-pill ep-press h-7 px-2.5 rounded-full text-[10.5px] text-secondary hover:text-white cursor-pointer inline-flex items-center gap-1"
-                >
-                  {copiedId ? <AppCheckIcon size={10} /> : null}
-                  <span>{copiedId ? "Copied Invite" : "Copy Invite"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLeave()}
-                  className="ep-bar-pill ep-press h-7 px-2.5 rounded-full text-[10.5px] text-danger/90 hover:text-danger cursor-pointer"
-                >
-                  Leave
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleStartSquadParty()}
-                  className="ep-glass-primary-pill ep-press h-7 px-2.5 rounded-full text-[10.5px] font-semibold text-white cursor-pointer inline-flex items-center gap-1"
-                >
-                  <AppWatchInviteTicketIcon size={11} />
-                  <span>Start Party</span>
+                  Create
                 </button>
               </div>
-            </div>
+            </form>
 
-            <div className="max-h-44 overflow-y-auto ep-menu-scroll space-y-1.5 pr-1">
-              {activeSquad.messages.length === 0 ? (
-                <p className="text-[11px] text-muted text-center py-4">No squad messages yet</p>
+            <form onSubmit={handleJoin} className="space-y-1.5">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                Join by Code
+              </label>
+              <div className="flex gap-1.5 min-w-0">
+                <input
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value)}
+                  placeholder="squadId:inviteCode"
+                  maxLength={80}
+                  className="ep-glass-input h-8 flex-1 min-w-0 rounded-xl px-2.5 text-xs text-white placeholder:text-white/35"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !joinCode.trim()}
+                  className="ep-bar-pill ep-press h-8 px-3 shrink-0 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+                >
+                  Join
+                </button>
+              </div>
+            </form>
+
+            <div className="mt-1 space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                Your Squads ({squadIds.length})
+              </div>
+              {squadIds.length === 0 ? (
+                <p className="text-xs text-white/45 py-2">No squads yet. Create or join one!</p>
               ) : (
-                activeSquad.messages.map((m) => (
-                  <div key={m.id} className="rounded-xl bg-white/[0.04] px-2.5 py-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-accent-soft text-[11px]">{m.senderName}</span>
-                      {m.roomCode && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            enterRoom(m.roomCode!, false, false, false);
-                            onClose();
-                          }}
-                          className="text-[10px] text-ok hover:underline cursor-pointer"
-                        >
-                          Join #{m.roomCode}
-                        </button>
-                      )}
-                    </div>
-                    <p dir="auto" className="text-primary text-[11.5px] mt-0.5 break-words">{m.text}</p>
-                  </div>
-                ))
+                squadIds.map((id) => {
+                  const sq = squads[id];
+                  const active = id === activeSquadId;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setActiveSquadId(id)}
+                      className={`ep-press w-full rounded-xl px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                        active
+                          ? "bg-accent/25 text-white border border-accent-soft/45"
+                          : "bg-white/[0.04] text-white/75 hover:bg-white/[0.08]"
+                      }`}
+                    >
+                      <div dir="auto" className="font-medium truncate">
+                        {sq?.name || id}
+                      </div>
+                      <div className="text-[10px] text-white/45">
+                        {sq ? `${sq.members.length}/6 members` : "Loading…"}
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
-
-            <form onSubmit={handleSend} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={msgText}
-                maxLength={800}
-                onChange={(e) => setMsgText(e.target.value)}
-                placeholder="Message squad…"
-                className="ep-glass-input flex-1 h-8 px-3 rounded-full text-xs text-white placeholder:text-muted focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!msgText.trim()}
-                className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white cursor-pointer disabled:opacity-50"
-              >
-                <PlayerSendIcon size={13} />
-              </button>
-            </form>
           </div>
-        ) : (
-          <p className="text-xs text-muted text-center py-4">Create or join a Watch Squad above.</p>
-        )}
+
+          <div className="flex flex-col min-h-0 p-4">
+            {!activeSquad ? (
+              <div className="flex flex-1 items-center justify-center text-xs text-white/45">
+                Select or create a Squad to open its lounge.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                  <div className="min-w-0">
+                    <h3 dir="auto" className="text-sm font-semibold text-white truncate">
+                      {activeSquad.name}
+                    </h3>
+                    <div className="mt-1 flex items-center gap-2 flex-wrap">
+                      <div className="flex -space-x-1.5">
+                        {activeSquad.members.slice(0, 6).map((m) => (
+                          <span key={m.watcherId} title={m.username} className="ring-2 ring-[#0c0a14] rounded-full">
+                            <PresenceAvatar avatarId={resolveValidAvatarId(m.avatarId)} size={22} title={m.username} />
+                          </span>
+                        ))}
+                      </div>
+                      <span className="text-[11px] text-white/55">
+                        {activeSquad.members.length}/6 members
+                      </span>
+                      {nextNightLabel && (
+                        <span className="rounded-full bg-accent/20 border border-accent-soft/35 px-2 py-0.5 text-[10px] font-medium text-accent-soft">
+                          📅 {nextNightLabel}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 relative">
+                    <button
+                      type="button"
+                      onClick={() => setInviteOpen((v) => !v)}
+                      className="ep-glass-primary-pill ep-press rounded-full px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                    >
+                      + Invite Friend
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const code = activeSquad.inviteCode
+                          ? `${activeSquad.id}:${activeSquad.inviteCode}`
+                          : activeSquad.id;
+                        void navigator.clipboard
+                          .writeText(code)
+                          .then(() => pushNote("success", "Copied squad invite code"))
+                          .catch(() => undefined);
+                      }}
+                      className="ep-bar-pill ep-press rounded-full px-2.5 py-1 text-[11px] font-medium text-white/85 cursor-pointer"
+                    >
+                      Copy Invite
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleLeave()}
+                      className="ep-press rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                    >
+                      Leave
+                    </button>
+                    {inviteOpen && (
+                      <div className="ep-glass-submenu absolute right-0 top-9 z-20 w-56 rounded-2xl p-2 space-y-1">
+                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                          Send Invite via DM
+                        </div>
+                        {friends.length === 0 ? (
+                          <div className="px-2 py-2 text-[11px] text-white/50">No friends added yet.</div>
+                        ) : (
+                          friends.slice(0, 8).map((f) => (
+                            <button
+                              key={f.watcherId}
+                              type="button"
+                              onClick={() => void handleInviteFriend(f.watcherId, f.username)}
+                              className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left text-xs text-white/85 hover:text-white cursor-pointer"
+                            >
+                              <PresenceAvatar avatarId={resolveValidAvatarId(f.avatarId)} size={22} status={f.online ? "ready" : "none"} title={f.username} />
+                              <span dir="auto" className="truncate">{f.username}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2.5 pb-1">
+                  <SegmentedTabs<SquadTab>
+                    ariaLabel="Squad view"
+                    size="sm"
+                    fullWidth
+                    value={tab}
+                    onChange={setTab}
+                    items={[
+                      { value: "lounge", label: "Lounge Chat" },
+                      { value: "watchlist", label: `Watchlist & Next Night (${activeWatchlist.length})` },
+                    ]}
+                  />
+                </div>
+
+                {tab === "lounge" ? (
+                  <>
+                    <div className="flex-1 min-h-0 overflow-y-auto space-y-2 py-2.5 pr-1">
+                      {activeSquad.messages.filter(
+                        (m) => !m.text.startsWith("🎬 Watchlist: ") && !m.text.startsWith("📅 Next Night: "),
+                      ).length === 0 ? (
+                        <p className="text-xs text-white/45 text-center py-8">
+                          No messages yet. Say hello to your squad!
+                        </p>
+                      ) : (
+                        activeSquad.messages
+                          .filter(
+                            (m) =>
+                              !m.text.startsWith("🎬 Watchlist: ") &&
+                              !m.text.startsWith("📅 Next Night: "),
+                          )
+                          .map((m) => (
+                            <div
+                              key={m.id}
+                              className="rounded-xl bg-white/[0.04] border border-white/[0.06] px-3 py-2 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-white/45">
+                                <span className="font-semibold text-accent-soft">{m.senderName}</span>
+                                <span>{new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                              </div>
+                              <p dir="auto" className="mt-1 text-white/90 break-words">
+                                {m.text}
+                              </p>
+                            </div>
+                          ))
+                      )}
+                    </div>
+
+                    <form onSubmit={handleSend} className="mt-2 flex gap-2">
+                      <input
+                        value={msgText}
+                        onChange={(e) => setMsgText(e.target.value)}
+                        placeholder={`Message ${activeSquad.name}…`}
+                        maxLength={400}
+                        dir="auto"
+                        className="ep-glass-input h-9 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!msgText.trim()}
+                        className="ep-glass-primary-pill ep-press h-9 px-4 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        Send
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="flex-1 min-h-0 flex flex-col gap-3 py-2.5 overflow-y-auto">
+                    <form onSubmit={handleSetNextNight} className="space-y-1.5">
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                        Schedule Next Movie Night
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          value={nextNightDraft}
+                          onChange={(e) => setNextNightDraft(e.target.value)}
+                          placeholder="Friday 9:00 PM · Interstellar"
+                          maxLength={80}
+                          dir="auto"
+                          className="ep-glass-input h-8 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!nextNightDraft.trim()}
+                          className="ep-bar-pill ep-press h-8 px-3 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+                        >
+                          Schedule
+                        </button>
+                      </div>
+                    </form>
+
+                    <form onSubmit={handleAddWatchlist} className="space-y-1.5">
+                      <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                        Add to Squad Watchlist
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          value={watchlistTitle}
+                          onChange={(e) => setWatchlistTitle(e.target.value)}
+                          placeholder="Movie or series title…"
+                          maxLength={80}
+                          dir="auto"
+                          className="ep-glass-input h-8 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!watchlistTitle.trim()}
+                          className="ep-glass-primary-pill ep-press h-8 px-3 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="space-y-1.5">
+                      {activeWatchlist.length === 0 ? (
+                        <p className="text-xs text-white/45 py-4 text-center">
+                          No titles on the squad watchlist yet.
+                        </p>
+                      ) : (
+                        activeWatchlist.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs"
+                          >
+                            <span dir="auto" className="font-medium text-white truncate">
+                              🎬 {item.title}
+                            </span>
+                            <span className="text-[10px] text-white/45 shrink-0">
+                              by {item.addedBy}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       </div>
     </div>,
     document.body,

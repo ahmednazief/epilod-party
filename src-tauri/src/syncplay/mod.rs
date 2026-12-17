@@ -190,6 +190,18 @@ pub enum SyncCommand {
         lang: Option<String>,
         content: String,
     },
+    SetPartySpeed(f64),
+    SendSpotPing {
+        x_mil: u16,
+        y_mil: u16,
+    },
+    SendRoomVoiceNote {
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    },
     ManualRetry,
 }
 
@@ -891,6 +903,31 @@ impl SyncController {
 
     pub fn send_room_name(&self, room_name: String) {
         self.try_send(SyncCommand::SendRoomName { room_name });
+    }
+
+    pub fn set_party_speed(&self, speed: f64) {
+        self.try_send(SyncCommand::SetPartySpeed(speed));
+    }
+
+    pub fn send_spot_ping(&self, x_mil: u16, y_mil: u16) {
+        self.try_send(SyncCommand::SendSpotPing { x_mil, y_mil });
+    }
+
+    pub fn send_room_voice_note(
+        &self,
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    ) {
+        self.try_send(SyncCommand::SendRoomVoiceNote {
+            id,
+            avatar_id,
+            duration_ms,
+            data_b64,
+            waveform,
+        });
     }
 
     pub fn send_chat(
@@ -2632,6 +2669,34 @@ where
                                     );
                                 }
                             }
+                        } else if trimmed.starts_with(epilod_core::p2p::EP_BRB_PREFIX) {
+                            if !sender.eq_ignore_ascii_case(&active_username) {
+                                if let Some(brb) = epilod_core::p2p::decode_epb_brb(trimmed) {
+                                    let _ = app.emit(
+                                        "sync://party-brb",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "active": brb.active,
+                                            "durationSecs": brb.duration_secs,
+                                            "countdownSecs": brb.countdown_secs,
+                                        }),
+                                    );
+                                }
+                            }
+                        } else if trimmed.starts_with(epilod_core::p2p::EP_HIGHLIGHT_PREFIX) {
+                            if !sender.eq_ignore_ascii_case(&active_username) {
+                                if let Some(hl) = epilod_core::p2p::decode_eph_highlight(trimmed) {
+                                    let _ = app.emit(
+                                        "sync://timeline-highlight",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "positionSecs": hl.position_secs,
+                                            "label": hl.label,
+                                            "id": hl.id,
+                                        }),
+                                    );
+                                }
+                            }
                         } else if trimmed.starts_with(EP_CHAT_TEXT_PREFIX)
                             && !sender.eq_ignore_ascii_case(&active_username)
                         {
@@ -3450,6 +3515,9 @@ where
                             }
                         }
                     }
+                    SyncCommand::SetPartySpeed(_)
+                    | SyncCommand::SendSpotPing { .. }
+                    | SyncCommand::SendRoomVoiceNote { .. } => {}
                     SyncCommand::SendChat {
                         id,
                         text,

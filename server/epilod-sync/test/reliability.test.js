@@ -1544,4 +1544,163 @@ describe("Quota & Caching Hardening", () => {
     });
     sock.close();
   });
+
+  it("hydrates cached dm_ecdh_key_json for offline friends and includes selfDmEcdhKey in ready", async () => {
+    const aliceId = `w_a${"1".repeat(23)}`;
+    const bobOnlineId = `w_b${"2".repeat(23)}`;
+    const charlieOfflineId = `w_b${"3".repeat(23)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+    const edC = await generateEd25519Identity();
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobOnlineId));
+    const nowMs = Date.now();
+    const cachedKeyJson = JSON.stringify({
+      jwk: { kty: "EC", crv: "P-256", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", y: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" },
+      sig: "ab".repeat(64),
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Alice', '', ?, 'friend', ?, ?, '')",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Bob', '', ?, 'friend', ?, ?, '')",
+        bobOnlineId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Charlie', '', ?, 'friend', ?, ?, ?)",
+        charlieOfflineId,
+        edC.pubkeyHex,
+        nowMs,
+        nowMs,
+        cachedKeyJson,
+      );
+    });
+
+    // Connect Bob (marks Bob online in __online_dir_b)
+    const b = await authPresenceClient(bobOnlineId, edB, "dev_dir_b", "Bob");
+    // Connect Alice -> Bob should be online, Charlie should be offline with cached dmEcdhKey
+    const a = await authPresenceClient(aliceId, edA, "dev_dir_a", "Alice");
+    const bobEntry = a.ready.friends.find((f) => f.watcherId === bobOnlineId);
+    const charlieEntry = a.ready.friends.find((f) => f.watcherId === charlieOfflineId);
+    expect(bobEntry?.online).toBe(true);
+    expect(charlieEntry?.online).toBe(false);
+    expect(charlieEntry?.dmEcdhKey?.sig).toBe("ab".repeat(64));
+
+    a.client.close();
+    b.client.close();
+  });
+
+  it("RoomDO exposes p2pSync/coordinatorUsername, deduplicates actionId, and authorizes syncCheckpoint", async () => {
+    const roomId = `ep-p2psync-${Date.now().toString(36)}`;
+    const joinRoom = async (username, caps) => {
+      const resp = await SELF.fetch(`https://epilod.test/ws?v=1&room=${roomId}`, {
+        headers: { Upgrade: "websocket", Origin: "https://tauri.localhost" },
+      });
+      const ws = resp.webSocket;
+      ws.accept();
+      const queue = [];
+      ws.addEventListener("message", (ev) => {
+        try {
+          queue.push(JSON.parse(ev.data));
+        } catch {}
+      });
+      const nextMsg = async (type) => {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const idx = queue.findIndex((m) => m.type === type);
+          if (idx >= 0) return queue.splice(idx, 1)[0];
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error(`Timed out waiting for ${type}`);
+      };
+      ws.send(JSON.stringify({ type: "hello", room: roomId, username, claimEmpty: false, hostOnly: false, caps }));
+      const welcome = await nextMsg("welcome");
+      return { ws, welcome, nextMsg, queue };
+    };
+
+    const alice = await joinRoom("Alice", ["p2psync", "clientts"]);
+    expect(alice.welcome.serverCaps).toContain("p2psync");
+    expect(alice.welcome.roomControl.coordinatorUsername).toBe("Alice");
+    expect(alice.welcome.participants[0].p2pSync).toBe(true);
+
+    const bob = await joinRoom("Bob", ["p2psync", "clientts"]);
+    expect(bob.welcome.roomControl.coordinatorUsername).toBe("Alice");
+    const legacy = await joinRoom("Legacy", ["clientts"]);
+
+    // 1. actionId deduplication on play
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "act-dedup-1" }));
+    const st1 = await bob.nextMsg("state");
+    expect(st1.seq).toBe(1);
+    expect(st1.actionId).toBe("act-dedup-1");
+    await legacy.nextMsg("state");
+
+    // Second play with same actionId must be ignored (seq stays 1)
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "act-dedup-1" }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state")).toBe(false);
+
+    // 2. Non-coordinator (Bob) cannot send syncCheckpoint
+    bob.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 999, paused: false, seq: 10 }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(alice.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 3. Coordinator (Alice) syncCheckpoint saves state silently for p2psync peers,
+    //    and broadcasts doSeek:false to legacy non-p2psync peers.
+    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1200, paused: true, seq: 999999999 }));
+    const cpLegacy = await legacy.nextMsg("state");
+    expect(cpLegacy.reason).toBe("checkpoint");
+    expect(cpLegacy.doSeek).toBe(false);
+    expect(cpLegacy.position).toBe(1200);
+    expect(cpLegacy.paused).toBe(true);
+    expect(cpLegacy.seq).toBe(10001);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 4. Late-joining p2psync peer (Charlie) receives immediate syncCheckpoint (doSeek:true), while existing Bob gets nothing
+    await new Promise((r) => setTimeout(r, 15));
+    const charlie = await joinRoom("Charlie", ["p2psync", "clientts"]);
+    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1215, paused: false, seq: 10002 }));
+    const cpCharlie = await charlie.nextMsg("state");
+    expect(cpCharlie.reason).toBe("checkpoint");
+    expect(cpCharlie.doSeek).toBe(true);
+    expect(cpCharlie.position).toBe(1215);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 5. resync includes reason: "resync"
+    bob.ws.send(JSON.stringify({ type: "resync" }));
+    const resyncState = await bob.nextMsg("state");
+    expect(resyncState.reason).toBe("resync");
+    expect(resyncState.seq).toBe(10002);
+
+    // 6. RoomDO setSpeed clamps to [0.5, 2.0] and propagates in state + welcome
+    alice.ws.send(JSON.stringify({ type: "setSpeed", speed: 1.5, actionId: "sp-1" }));
+    const spdState = await bob.nextMsg("state");
+    expect(spdState.speed).toBe(1.5);
+    const lateJoiner = await joinRoom("LateDave", ["p2psync"]);
+    expect(lateJoiner.welcome.state.speed).toBe(1.5);
+    lateJoiner.ws.close();
+
+    // 7. Coordinator transfer on disconnect broadcasts roomControl with new coordinator & bumped coordinatorEpoch
+    const prevEpoch = bob.welcome.roomControl.coordinatorEpoch;
+    alice.ws.close();
+    const rc = await bob.nextMsg("roomControl");
+    expect(rc.roomControl.coordinatorUsername).toBe("Bob");
+    expect(rc.roomControl.coordinatorEpoch).toBeGreaterThan(prevEpoch);
+
+    bob.ws.close();
+    charlie.ws.close();
+    legacy.ws.close();
+  });
 });

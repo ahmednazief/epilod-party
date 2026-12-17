@@ -9,6 +9,10 @@ import {
 import type { DmMediaMeta } from "../../lib/dmHistory";
 import { findDmSticker } from "../../lib/dmStickers";
 import {
+  registerActiveVoiceNoteAudio,
+  unregisterActiveVoiceNoteAudio,
+} from "../../lib/voiceNoteUtils";
+import {
   AppPhotoExpiredIcon,
   AppSpoilerBlurIcon,
   AppVoiceNoteMicIcon,
@@ -209,8 +213,11 @@ export function DmVoiceNoteBubble({
     const url = dataUrlToBlobUrl(dataUrl);
     setBlobUrl(url);
     return () => {
-      audioRef.current?.pause();
-      audioRef.current = null;
+      if (audioRef.current) {
+        unregisterActiveVoiceNoteAudio(audioRef.current);
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
       if (url) URL.revokeObjectURL(url);
     };
   }, [dataUrl, ttlExpired]);
@@ -246,23 +253,45 @@ export function DmVoiceNoteBubble({
         setProgress(Math.min(1, audio.currentTime / dur));
       };
       audio.onended = () => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setProgress(0);
       };
       audio.onerror = () => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setPlayErr(true);
       };
     }
     if (playing) {
       audioRef.current.pause();
+      unregisterActiveVoiceNoteAudio(audioRef.current);
       setPlaying(false);
     } else {
+      registerActiveVoiceNoteAudio(audioRef.current, () => setPlaying(false));
       setPlaying(true);
       void audioRef.current.play().catch(() => {
+        if (audioRef.current) unregisterActiveVoiceNoteAudio(audioRef.current);
         setPlaying(false);
         setPlayErr(true);
       });
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!audioRef.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const dur =
+      Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0
+        ? audioRef.current.duration
+        : Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
+    try {
+      audioRef.current.currentTime = ratio * dur;
+      setProgress(ratio);
+    } catch {
+      // Ignore seek errors
     }
   };
 
@@ -281,7 +310,11 @@ export function DmVoiceNoteBubble({
       >
         {playing ? "❚❚" : "▶"}
       </button>
-      <div className="flex-1 flex items-center gap-[2px] h-6">
+      <div
+        onClick={handleSeek}
+        className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer"
+        title="Click to seek"
+      >
         {playErr ? (
           <span className="text-[10.5px] text-bad">Playback failed</span>
         ) : (

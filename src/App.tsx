@@ -596,7 +596,18 @@ export function App() {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const onOpenSettings = () => useAppStore.getState().openSettings();
+    const onOpenSquads = () => {
+      const fStore = useFriendsStore.getState();
+      if (!fStore.drawerOpen) fStore.openDrawer(null);
+    };
+    window.addEventListener("epilod:open-settings", onOpenSettings);
+    window.addEventListener("epilod:open-squads", onOpenSquads);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("epilod:open-settings", onOpenSettings);
+      window.removeEventListener("epilod:open-squads", onOpenSquads);
+    };
   }, [toggleFriendsDrawer]);
 
   const notifPrefs = useNotificationPrefsStore((s) => s.prefs);

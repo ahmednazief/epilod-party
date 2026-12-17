@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo } from "react";
 import {
   mpvSetAspectMode,
   mpvSetAudioDelay,
+  mpvSetPause,
   mpvSetSpeed,
   mpvSetVolume,
   safeMpvCall,
@@ -23,6 +24,7 @@ import {
   toggleMutePlayback,
 } from "../lib/playerActions";
 import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
+import { syncSendPartyBrb, syncSetPartySpeed, syncUserPause } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildAudioTrackOptions } from "../lib/tracks";
 import { useAppStore } from "../store/useAppStore";
@@ -107,8 +109,27 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const currentAudioVal = selectedAudio ? String(selectedAudio.id) : "none";
   const syncedSpeedLabel =
     Math.abs(timelineScale - 1.0) > 0.001 ? `${timelineScale.toFixed(3)}×` : "1.0×";
+  const partySpeed = useSyncStore((s) => s.partySpeed);
+  const partyBrb = useSyncStore((s) => s.partyBrb);
+  const roomControl = useSyncStore((s) => s.roomControl);
+  const canControlPartySpeed =
+    !syncConnected ||
+    !roomControl.hostControlActive ||
+    roomControl.localIsHost ||
+    roomControl.localIsAdmin;
 
   const handleSpeedClick = (nextSpeed: number) => {
+    if (syncConnected) {
+      if (!canControlPartySpeed) {
+        pushNote("info", `Only the host or an admin can change Party Speed (${partySpeed.toFixed(2)}×).`);
+        return;
+      }
+      useSyncStore.getState().setPartySpeed(nextSpeed);
+      setSpeed(nextSpeed);
+      safeMpvCall(mpvSetSpeed(nextSpeed * timelineScale), "mpvSetSpeed");
+      void syncSetPartySpeed(nextSpeed).catch(() => {});
+      return;
+    }
     if (!canChangePlaybackSpeed(syncConnected, nextSpeed, timelineScale)) {
       pushNote("info", `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`);
       return;
@@ -259,15 +280,15 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Playback Speed</span>
+          <span>{syncConnected ? "Party Speed" : "Playback Speed"}</span>
           {syncConnected && (
             <GlassHoverTip
-              label="Speed locked to room"
-              detail="Watch parties stay synced at 1× (or matched FPS)"
+              label={canControlPartySpeed ? "Synced Party Speed" : "Speed locked to host"}
+              detail={canControlPartySpeed ? "Changes playback speed for everyone in the room" : "Only the host or an admin can change Party Speed"}
             >
               <span className="inline-flex items-center gap-1 text-accent-soft normal-case tracking-normal font-medium cursor-default">
-                <AppLockIcon size={11} />
-                Synced {Math.abs(timelineScale - 1.0) > 0.001 ? `${timelineScale.toFixed(3)}×` : "1×"}
+                {!canControlPartySpeed && <AppLockIcon size={11} />}
+                {partySpeed === 1 ? "1× Synced" : `${partySpeed}× Synced`}
               </span>
             </GlassHoverTip>
           )}
@@ -276,15 +297,53 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           ariaLabel="Playback speed"
           size="sm"
           fullWidth
-          value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs(speed - p) < 0.01) ?? 1) : null}
+          value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs((syncConnected ? partySpeed : speed) - p) < 0.01) ?? 1) : null}
           items={SPEED_PRESETS.map((preset) => ({
             value: String(preset),
             label: preset === 1 ? "1×" : `${preset}×`,
-            disabled:
-              !loaded || (syncConnected && !canChangePlaybackSpeed(true, preset, timelineScale)),
+            disabled: !loaded || (syncConnected && !canControlPartySpeed),
           }))}
           onChange={(val) => handleSpeedClick(Number(val))}
         />
+        {syncConnected && loaded && (
+          <button
+            type="button"
+            onClick={() => {
+              const cur = useSyncStore.getState().partyBrb;
+              const nextActive = !cur?.active;
+              useSyncStore.getState().setPartyBrb(
+                nextActive
+                  ? {
+                      active: true,
+                      by: "You",
+                      durationSecs: 300,
+                      countdownSecs: 3,
+                      endsAtMs: Date.now() + 300_000,
+                    }
+                  : null,
+              );
+              if (nextActive) {
+                const p = usePlayerStore.getState();
+                if (p.loaded && !p.paused) {
+                  p.setPaused(true);
+                  safeMpvCall(mpvSetPause(true), "brb:pause");
+                  void syncUserPause(p.positionSecs).catch(() => {});
+                }
+              } else {
+                window.dispatchEvent(new CustomEvent("epilod:brb-resume-self"));
+              }
+              void syncSendPartyBrb({
+                active: nextActive,
+                durationSecs: nextActive ? 300 : 0,
+                countdownSecs: 3,
+              }).catch(() => {});
+            }}
+            className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs text-primary/90 hover:text-white cursor-pointer"
+          >
+            <span>Party Intermission (BRB 5m)</span>
+            <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
+          </button>
+        )}
       </div>
 
       <div className="space-y-2 px-3">

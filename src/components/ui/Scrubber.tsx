@@ -19,6 +19,7 @@ interface ScrubberProps {
   onCommit?: (val: number) => void;
   highlightRange?: { start: number; end: number } | null;
   hotspots?: Array<{ secs: number; total: number; topEmoji: string }>;
+  timelineHighlights?: Array<{ id: string; positionSecs: number; label: string; username: string }>;
   alwaysShowThumb?: boolean;
   className?: string;
 }
@@ -44,6 +45,7 @@ export function Scrubber({
   onCommit,
   highlightRange = null,
   hotspots,
+  timelineHighlights,
   alwaysShowThumb = false,
   className = "",
 }: ScrubberProps) {
@@ -291,6 +293,22 @@ export function Scrubber({
                 className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-1.5 w-1.5 rounded-full bg-amber-300/85 shadow-[0_0_6px_rgba(251,191,36,0.8)]"
                 style={{ left: `${pct}%` }}
               />
+            );
+          })}
+        {timelineHighlights &&
+          timelineHighlights.length > 0 &&
+          max > min &&
+          timelineHighlights.map((hl) => {
+            const pct = clamp(((hl.positionSecs - min) / (max - min)) * 100, 1, 99);
+            return (
+              <span
+                key={hl.id}
+                title={`${hl.label} · ${hl.username}`}
+                className="pointer-events-none absolute -top-2 -translate-x-1/2 text-[9px] leading-none text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+                style={{ left: `${pct}%` }}
+              >
+                ★
+              </span>
             );
           })}
       </div>

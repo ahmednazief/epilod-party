@@ -388,6 +388,6 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   const css = readRepoFile("src/styles/globals.css");
   const dayPillMatch = css.match(/\.ep-chat-day-pill[\s\S]*?\}/);
   assert.ok(dayPillMatch, ".ep-chat-day-pill rule must exist in src/styles/globals.css");
-  assert.equal(dayPillMatch[0].includes("rgba(18, 16, 28, 0.72)"), true);
-  assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(14px) saturate(160%)"), true);
+  assert.equal(dayPillMatch[0].includes("rgba(16, 16, 28, 0.56)"), true);
+  assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(18px) saturate(185%)"), true);
 });

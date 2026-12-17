@@ -28,6 +28,12 @@ import { decodeFriendCode, normalizeFriendHandle } from "../lib/presence";
 import { readClipboardText } from "../lib/bridge";
 import { presenceReconnect } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
+import {
+  blobToBase64,
+  createVoiceLevelSampler,
+  resolveSelectedMicConstraint,
+  type VoiceLevelSampler,
+} from "../lib/voiceNoteUtils";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
@@ -476,6 +482,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [pulsingMsgId, setPulsingMsgId] = useState<string | null>(null);
   const [inviteSentPeerId, setInviteSentPeerId] = useState<string | null>(null);
   const [knockNowMs, setKnockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const onOpenSquads = () => setSquadsModalOpen(true);
+    window.addEventListener("epilod:open-squads", onOpenSquads);
+    return () => window.removeEventListener("epilod:open-squads", onOpenSquads);
+  }, []);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
   const [hubFilter, setHubFilter] = useState<"all" | "online" | "party" | "unread">("all");
@@ -571,6 +582,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceSamplerRef = useRef<VoiceLevelSampler | null>(null);
+  const voiceStartingRef = useRef(false);
+  const voiceUnmountedRef = useRef(false);
   const recordChunksRef = useRef<BlobPart[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const [composerExpanded, setComposerExpanded] = useState(false);
@@ -608,33 +623,80 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     }
   };
 
+  const cancelVoiceRecord = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    voiceSamplerRef.current?.stop();
+    voiceSamplerRef.current = null;
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (rec && rec.state !== "inactive") {
+      recordChunksRef.current = [];
+      rec.onstop = null;
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+    setRecordingVoice(false);
+    setRecordSeconds(0);
+  };
+
+  useEffect(() => {
+    voiceUnmountedRef.current = false;
+    return () => {
+      voiceUnmountedRef.current = true;
+      cancelVoiceRecord();
+    };
+  }, []);
+
+  const drawerOpen = useFriendsStore((s) => s.drawerOpen);
+  useEffect(() => {
+    if (!drawerOpen) {
+      cancelVoiceRecord();
+    }
+  }, [drawerOpen]);
+
   const handleToggleVoiceRecord = async () => {
     if (recordingVoice) {
       mediaRecorderRef.current?.stop();
       return;
     }
-    if (!activeFriend || isPeerRemoved) return;
+    if (
+      !activeFriend ||
+      isPeerRemoved ||
+      voiceStartingRef.current ||
+      typeof MediaRecorder === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+    voiceStartingRef.current = true;
     setMediaErr(null);
     let stream: MediaStream | null = null;
-    let audioCtx: AudioContext | null = null;
-    let levelSampler: number | null = null;
+    let sampler: VoiceLevelSampler | null = null;
+    const targetPeerId = activeFriend.watcherId;
     try {
-      const selectedInput = useVoiceStore.getState().inputDevice?.trim();
-      let audioConstraint: MediaTrackConstraints | boolean = true;
-      if (selectedInput && selectedInput.toLowerCase() !== "default" && navigator.mediaDevices.enumerateDevices) {
-        const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-        const want = selectedInput.toLowerCase();
-        const match = devs.find(
-          (d) =>
-            d.kind === "audioinput" &&
-            d.deviceId &&
-            (d.label.toLowerCase().includes(want) || want.includes(d.label.toLowerCase())),
-        );
-        if (match) {
-          audioConstraint = { deviceId: { ideal: match.deviceId } };
-        }
-      }
+      const audioConstraint = await resolveSelectedMicConstraint(
+        useVoiceStore.getState().inputDevice,
+      );
       stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (
+        voiceUnmountedRef.current ||
+        !useFriendsStore.getState().drawerOpen ||
+        useFriendsStore.getState().activeChatPeerId !== targetPeerId
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      voiceStreamRef.current = stream;
       const candidates = [
         "audio/webm;codecs=opus",
         "audio/webm",
@@ -646,34 +708,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         : new MediaRecorder(stream);
       const actualMime = (rec.mimeType || preferredMime || "audio/webm").split(";")[0];
 
-      // Sample real microphone RMS levels so we build an accurate waveform and reject dead/muted mics.
-      const rmsSamples: number[] = [];
-      let peakRms = 0;
-      try {
-        audioCtx = new AudioContext();
-        if (audioCtx.state === "suspended") {
-          await audioCtx.resume().catch(() => undefined);
-        }
-        const src = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        src.connect(analyser);
-        const pcmBuf = new Float32Array(analyser.fftSize);
-        levelSampler = window.setInterval(() => {
-          if (!audioCtx || audioCtx.state !== "running") return;
-          analyser.getFloatTimeDomainData(pcmBuf);
-          let sum = 0;
-          for (let i = 0; i < pcmBuf.length; i += 1) {
-            sum += pcmBuf[i] * pcmBuf[i];
-          }
-          const rms = Math.sqrt(sum / pcmBuf.length);
-          if (rms > peakRms) peakRms = rms;
-          rmsSamples.push(rms);
-        }, 120);
-      } catch {
-        // Fallback if WebAudio analyser is unavailable; still allow recording.
-        peakRms = 0.05;
-      }
+      sampler = createVoiceLevelSampler(stream);
+      voiceSamplerRef.current = sampler;
 
       recordChunksRef.current = [];
       const startedAt = Date.now();
@@ -681,15 +717,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       rec.onstop = async () => {
-        if (levelSampler !== null) {
-          window.clearInterval(levelSampler);
-          levelSampler = null;
-        }
-        if (audioCtx) {
-          void audioCtx.close().catch(() => undefined);
-          audioCtx = null;
+        sampler?.stop();
+        if (voiceSamplerRef.current === sampler) {
+          voiceSamplerRef.current = null;
         }
         stream?.getTracks().forEach((t) => t.stop());
+        if (voiceStreamRef.current === stream) {
+          voiceStreamRef.current = null;
+        }
         if (recordTimerRef.current !== null) {
           window.clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
@@ -698,11 +733,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setRecordSeconds(0);
         const durationMs = Math.max(500, Math.min(30_000, Date.now() - startedAt));
         const blob = new Blob(recordChunksRef.current, { type: actualMime });
+        recordChunksRef.current = [];
         if (blob.size < 256) {
           setMediaErr("Voice note too short.");
           return;
         }
-        if (rmsSamples.length >= 2 && peakRms < 0.0005) {
+        if (sampler && sampler.getSampleCount() >= 2 && sampler.getPeakRms() < 0.0005) {
           setMediaErr("No audio detected from microphone — check your mic input.");
           return;
         }
@@ -710,20 +746,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           setMediaErr("Voice note exceeds size cap.");
           return;
         }
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        let binary = "";
-        for (let i = 0; i < buf.length; i += 1) binary += String.fromCharCode(buf[i]);
-        const dataB64 = btoa(binary);
-        const waveform = Array.from({ length: 16 }, (_, idx) => {
-          if (rmsSamples.length === 0) return 42;
-          const bucket = Math.min(
-            rmsSamples.length - 1,
-            Math.floor((idx / 16) * rmsSamples.length),
-          );
-          const norm = Math.min(1, rmsSamples[bucket] / Math.max(0.02, peakRms));
-          return Math.round(22 + norm * 74);
-        });
-        void sendDirectMedia(activeFriend.watcherId, {
+        const dataB64 = await blobToBase64(blob);
+        const waveform = sampler ? sampler.buildWaveform(16, 42) : Array(16).fill(42);
+        void sendDirectMedia(targetPeerId, {
           kind: "voice",
           mime: actualMime,
           dataB64,
@@ -731,7 +756,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         });
       };
       mediaRecorderRef.current = rec;
-      rec.start();
+      rec.start(250);
       setRecordingVoice(true);
       setRecordSeconds(0);
       playSoundCue("dmVoiceRecStart");
@@ -741,11 +766,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         if (secs >= 30) rec.stop();
       }, 400);
     } catch {
-      if (levelSampler !== null) window.clearInterval(levelSampler);
-      if (audioCtx) void audioCtx.close().catch(() => undefined);
+      sampler?.stop();
+      if (voiceSamplerRef.current === sampler) voiceSamplerRef.current = null;
       stream?.getTracks().forEach((t) => t.stop());
+      if (voiceStreamRef.current === stream) voiceStreamRef.current = null;
       setMediaErr("Microphone permission denied or unavailable.");
       setRecordingVoice(false);
+      setRecordSeconds(0);
+    } finally {
+      voiceStartingRef.current = false;
     }
   };
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -928,9 +957,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setPendingImage(null);
     setProfileCardOpen(false);
     setMediaErr(null);
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
+    cancelVoiceRecord();
     scrollAnchorRef.current = null;
     prevMsgLenRef.current = 0;
     wasAtBottomRef.current = true;
@@ -1404,7 +1431,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </button>
           </div>
 
-          <div ref={peerMenuRef} className="flex items-center gap-1 shrink-0 relative">
+          <div ref={peerMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
             {(bookmarkedMsgIdsByPeer[activeFriend.watcherId]?.length ?? 0) > 0 && (
               <GlassHoverTip label={bookmarksOnly ? "Show all messages" : "Saved bookmarks"}>
                 <button
@@ -1498,7 +1525,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 ) : (
                   <>
                     <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
-                    <span>{inActiveRoom ? "Invite" : "Party"}</span>
+                    {!(activeFriend.online && activeFriend.inRoom) && (
+                      <span>{inActiveRoom ? "Invite" : "Party"}</span>
+                    )}
                   </>
                 )}
               </button>
@@ -1762,7 +1791,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               void loadOlderMessages(activeFriend.watcherId);
             }
           }}
-          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-4"
+          className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-4"
         >
           {activeThread?.hasMore && (
             <div className="text-center pb-2">
@@ -1829,7 +1858,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
                   <span
                     title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                    className="ep-chat-day-pill ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                    className="ep-chat-day-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
                   >
                     {formatChatDayLabel(dayGroup.dayTimestampMs)}
                   </span>
@@ -2516,6 +2545,17 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 >
                   {activeDraft.length}/1000
                 </span>
+              )}
+              {recordingVoice && (
+                <button
+                  type="button"
+                  aria-label="Cancel voice note"
+                  title="Cancel recording"
+                  onClick={cancelVoiceRecord}
+                  className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.08] text-xs transition-colors duration-150"
+                >
+                  ✕
+                </button>
               )}
               <button
                 type="button"

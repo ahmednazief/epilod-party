@@ -301,6 +301,8 @@ function unpackSubscribers(packed) {
   return out;
 }
 
+const LAST_SEEN_PERSIST_INTERVAL_MS = 300_000;
+
 export class PresenceDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -319,6 +321,8 @@ export class PresenceDO extends DurableObject {
     this.lastPushedSnapAt = 0;
     this.onlineSubscribers = new Set();
     this.subscribersLoaded = false;
+    this.lastPersistedSeenAt = 0;
+    this.inMemoryLastSeenAt = 0;
 
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -491,6 +495,9 @@ export class PresenceDO extends DurableObject {
       }
       if (!friendCols.has("peer_marked_close_friend")) {
         this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN peer_marked_close_friend INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!friendCols.has("dm_ecdh_key_json")) {
+        this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN dm_ecdh_key_json TEXT NOT NULL DEFAULT ''");
       }
       const cursorCols = new Set(
         this.ctx.storage.sql
@@ -766,7 +773,9 @@ export class PresenceDO extends DurableObject {
       mediaLabel: online ? visible.map((s) => s.att.mediaLabel).find(Boolean) || "" : "",
       availability: online ? (latest?.availability || "online") : "offline",
       customStatus: online ? (latest?.customStatus || "") : "",
-      lastSeenAt: meta?.lastSeenAt || (authed.length > 0 ? Date.now() : (m?.lastSeenAt || 0)),
+      lastSeenAt:
+        meta?.lastSeenAt ||
+        (authed.length > 0 ? Date.now() : (this.inMemoryLastSeenAt || m?.lastSeenAt || 0)),
       dmEcdhKey: m?.dmEcdhKey || null,
     };
   }
@@ -1085,13 +1094,15 @@ export class PresenceDO extends DurableObject {
           }
           this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", peerId);
           this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", peerId);
+          const finKeyJson = fin.friend?.dmEcdhKey ? JSON.stringify(fin.friend.dmEcdhKey) : "";
           this.ctx.storage.sql.exec(
-            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+            `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, dm_ecdh_key_json, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'friend', ?, ?)`,
             peerId,
             uname,
             av,
             pk,
+            finKeyJson,
             nowMs,
             nowMs,
           );
@@ -1105,6 +1116,7 @@ export class PresenceDO extends DurableObject {
               username: uname,
               avatarId: av,
               pubkey: pk,
+              dmEcdhKey: fin.friend?.dmEcdhKey || null,
               online: Boolean(fin.friend?.online),
               inRoom: Boolean(fin.friend?.inRoom),
               mediaLabel: clampString(fin.friend?.mediaLabel || "", 80),
@@ -1434,7 +1446,7 @@ export class PresenceDO extends DurableObject {
 
       const friendRows = this.ctx.storage.sql
         .exec(
-          "SELECT peer_id, username, avatar_id, pubkey, updated_at, is_close_friend, peer_marked_close_friend FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
+          "SELECT peer_id, username, avatar_id, pubkey, updated_at, is_close_friend, peer_marked_close_friend, dm_ecdh_key_json FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
           MAX_FRIENDS,
         )
         .toArray();
@@ -1468,6 +1480,15 @@ export class PresenceDO extends DurableObject {
           let inRoom = false;
           let mediaLabel = "";
           let dmEcdhKey = null;
+          const cachedKeyJson = String(row.dm_ecdh_key_json || "");
+          if (cachedKeyJson) {
+            try {
+              const parsed = JSON.parse(cachedKeyJson);
+              if (parsed && typeof parsed === "object" && parsed.jwk && parsed.sig) {
+                dmEcdhKey = parsed;
+              }
+            } catch {}
+          }
           let lastSeenAt = Number(row.updated_at || 0);
 
           if (WATCHER_ID_RE.test(resolvedSelfId)) {
@@ -1503,12 +1524,19 @@ export class PresenceDO extends DurableObject {
                 } else {
                   this.onlineSubscribers.delete(peerId);
                 }
-                if (username !== row.username || avatarId !== row.avatar_id || pubkey !== (row.pubkey || "")) {
+                const nextKeyJson = dmEcdhKey ? JSON.stringify(dmEcdhKey) : "";
+                if (
+                  username !== row.username ||
+                  avatarId !== row.avatar_id ||
+                  pubkey !== (row.pubkey || "") ||
+                  nextKeyJson !== cachedKeyJson
+                ) {
                   this.ctx.storage.sql.exec(
-                    "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ? WHERE peer_id = ?",
+                    "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ?, dm_ecdh_key_json = ? WHERE peer_id = ?",
                     username,
                     avatarId,
                     pubkey,
+                    nextKeyJson,
                     peerId,
                   );
                 }
@@ -1628,10 +1656,12 @@ export class PresenceDO extends DurableObject {
         )
         .toArray();
 
+      const freshMeta = this.readMeta();
       this.sendJson(ws, {
         type: "ready",
         serverTimeMs: nowMs,
         myHandle,
+        selfDmEcdhKey: freshMeta?.dmEcdhKey || null,
         friends: hydratedFriends,
         requests: reqRows.map((r) => ({
           fromWatcherId: String(r.from_id),
@@ -2099,6 +2129,7 @@ export class PresenceDO extends DurableObject {
             fromUsername: snap.username,
             fromAvatarId: snap.avatarId,
             pubkey: snap.pubkey || "",
+            dmEcdhKey: snap.dmEcdhKey || null,
             friendTag,
             targetCap,
             online: true,
@@ -2122,13 +2153,15 @@ export class PresenceDO extends DurableObject {
           this.ctx.storage.transactionSync(() => {
             this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", targetId);
             this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", targetId);
+            const peerKeyJson = peer.dmEcdhKey ? JSON.stringify(peer.dmEcdhKey) : "";
             this.ctx.storage.sql.exec(
-              `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+              `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, dm_ecdh_key_json, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, 'friend', ?, ?)`,
               targetId,
               clampString(peer.username || "Friend", 32),
               clampString(peer.avatarId || "", 48),
               HEX64_RE.test(peer.pubkey || "") ? peer.pubkey.toLowerCase() : "",
+              peerKeyJson,
               nowMs,
               nowMs,
             );
@@ -2434,6 +2467,7 @@ export class PresenceDO extends DurableObject {
             pubkey: HEX64_RE.test(finalizeRes.friend.pubkey || "")
               ? finalizeRes.friend.pubkey.toLowerCase()
               : "",
+            dmEcdhKey: finalizeRes.friend.dmEcdhKey || null,
             online: Boolean(finalizeRes.friend.online),
             inRoom: Boolean(finalizeRes.friend.inRoom),
             mediaLabel: clampString(finalizeRes.friend.mediaLabel || "", 80),
@@ -2444,6 +2478,7 @@ export class PresenceDO extends DurableObject {
             username: fallbackUser,
             avatarId: fallbackAvatar,
             pubkey: "",
+            dmEcdhKey: null,
             online: false,
             inRoom: false,
             mediaLabel: "",
@@ -2453,13 +2488,15 @@ export class PresenceDO extends DurableObject {
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
         this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
+        const accKeyJson = acceptedFriend.dmEcdhKey ? JSON.stringify(acceptedFriend.dmEcdhKey) : "";
         this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, dm_ecdh_key_json, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'friend', ?, ?)`,
           fromId,
           acceptedFriend.username,
           acceptedFriend.avatarId,
           HEX64_RE.test(acceptedFriend.pubkey || "") ? acceptedFriend.pubkey.toLowerCase() : "",
+          accKeyJson,
           nowMs,
           nowMs,
         );
@@ -2952,9 +2989,15 @@ export class PresenceDO extends DurableObject {
       }
       if (!verified) return;
       const storedBundle = { jwk: sanitizedJwk, sig: rawSig };
+      const nextJson = JSON.stringify(storedBundle);
+      const prevJson = meta?.dmEcdhKey ? JSON.stringify(meta.dmEcdhKey) : "";
+      if (nextJson === prevJson) {
+        this.sendJson(ws, { type: "publishDmEcdhKeyResult", ok: true });
+        return;
+      }
       this.ctx.storage.sql.exec(
         "UPDATE presence_meta SET dm_ecdh_key_json = ? WHERE id = 1",
-        JSON.stringify(storedBundle),
+        nextJson,
       );
       this.sendJson(ws, { type: "publishDmEcdhKeyResult", ok: true });
       await this.pushStateToOnlineSubscribers(this.buildLiveSnapshot());
@@ -3031,8 +3074,10 @@ export class PresenceDO extends DurableObject {
       const payload = {
         type: msg.type,
         fromWatcherId: selfId,
-        fromUsername: msg.type === "dmKnock" ? snap?.username || att.username || "Friend" : undefined,
-        fromAvatarId: msg.type === "dmKnock" ? snap?.avatarId || att.avatarId || "" : undefined,
+        fromUsername:
+          msg.type === "dmKnock" ? snap?.username || att.username || "Friend" : undefined,
+        fromAvatarId:
+          msg.type === "dmKnock" ? snap?.avatarId || att.avatarId || "" : undefined,
         isTyping: msg.type === "dmTyping" ? Boolean(msg.isTyping) : undefined,
         upToTs: msg.type === "dmRead" && Number.isFinite(Number(msg.upToTs)) ? Number(msg.upToTs) : undefined,
         msgId: msg.type === "dmReaction" ? clampString(msg.msgId || "", 36) : undefined,
@@ -3243,11 +3288,15 @@ export class PresenceDO extends DurableObject {
         const meta = this.readMeta();
         const selfId = att.selfId || meta?.selfId || "";
         this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
-        this.ctx.storage.sql.exec(
-          "UPDATE presence_meta SET last_seen_at = ?, updated_at = ? WHERE id = 1",
-          nowMs,
-          nowMs,
-        );
+        this.inMemoryLastSeenAt = nowMs;
+        if (this.lastPersistedSeenAt === 0 || nowMs - this.lastPersistedSeenAt >= LAST_SEEN_PERSIST_INTERVAL_MS) {
+          this.lastPersistedSeenAt = nowMs;
+          this.ctx.storage.sql.exec(
+            "UPDATE presence_meta SET last_seen_at = ?, updated_at = ? WHERE id = 1",
+            nowMs,
+            nowMs,
+          );
+        }
         if (this.onlineSubscribers.size > 0 && WATCHER_ID_RE.test(selfId)) {
           await this.pushStateToOnlineSubscribers(
             {
@@ -3463,18 +3512,24 @@ export class PresenceDO extends DurableObject {
       this.flushSubscribersToAttachment();
     }
 
+    const nextKeyJson =
+      peerSnap.dmEcdhKey && typeof peerSnap.dmEcdhKey === "object"
+        ? JSON.stringify(peerSnap.dmEcdhKey)
+        : String(friendRow.dm_ecdh_key_json || "");
     if (
       cleanName !== friendRow.username ||
       cleanAv !== friendRow.avatar_id ||
       resolvedPubkey !== (friendRow.pubkey || "") ||
+      nextKeyJson !== String(friendRow.dm_ecdh_key_json || "") ||
       !isOnline ||
-      lastSeenAt > prevUpdatedAt
+      lastSeenAt - prevUpdatedAt >= LAST_SEEN_PERSIST_INTERVAL_MS
     ) {
       this.ctx.storage.sql.exec(
-        "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ?, updated_at = ? WHERE peer_id = ?",
+        "UPDATE friends SET username = ?, avatar_id = ?, pubkey = ?, dm_ecdh_key_json = ?, updated_at = ? WHERE peer_id = ?",
         cleanName,
         cleanAv,
         resolvedPubkey,
+        nextKeyJson,
         Math.max(prevUpdatedAt, lastSeenAt),
         peerId,
       );
@@ -3667,16 +3722,18 @@ export class PresenceDO extends DurableObject {
         return { ok: false, reason: "unavailable" };
       }
       const fromPubkey = HEX64_RE.test(req.pubkey || "") ? req.pubkey.toLowerCase() : "";
+      const fromKeyJson = req.dmEcdhKey && typeof req.dmEcdhKey === "object" ? JSON.stringify(req.dmEcdhKey) : "";
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", fromId);
         this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", fromId);
         this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+          `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, dm_ecdh_key_json, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'friend', ?, ?)`,
           fromId,
           fromUsername,
           fromAvatarId,
           fromPubkey,
+          fromKeyJson,
           nowMs,
           nowMs,
         );
@@ -3691,6 +3748,7 @@ export class PresenceDO extends DurableObject {
         username: fromUsername,
         avatarId: fromAvatarId,
         pubkey: fromPubkey,
+        dmEcdhKey: req.dmEcdhKey || null,
         online: Boolean(req.online),
         inRoom: Boolean(req.inRoom),
         mediaLabel: clampString(req.mediaLabel || "", 80),
@@ -3787,13 +3845,18 @@ export class PresenceDO extends DurableObject {
 
     this.ctx.storage.sql.exec("DELETE FROM outbound_requests WHERE target_id = ?", peerId);
     this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE from_id = ?", peerId);
+    const peerKeyJson =
+      peerSnap.dmEcdhKey && typeof peerSnap.dmEcdhKey === "object"
+        ? JSON.stringify(peerSnap.dmEcdhKey)
+        : "";
     this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'friend', ?, ?)`,
+      `INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, dm_ecdh_key_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'friend', ?, ?)`,
       peerId,
       cleanName,
       cleanAv,
       resolvedPubkey,
+      peerKeyJson,
       nowMs,
       nowMs,
     );
@@ -3809,6 +3872,7 @@ export class PresenceDO extends DurableObject {
       username: cleanName,
       avatarId: cleanAv,
       pubkey: resolvedPubkey,
+      dmEcdhKey: peerSnap.dmEcdhKey || null,
       online: Boolean(peerSnap.online),
       inRoom: Boolean(peerSnap.inRoom),
       mediaLabel: clampString(peerSnap.mediaLabel || "", 80),

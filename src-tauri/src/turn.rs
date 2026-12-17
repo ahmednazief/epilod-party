@@ -971,23 +971,67 @@ pub async fn allocate_turn_auto(
     }
 }
 
-/// Fallback: RFC 5766 TURN-over-TLS (`turns:...:443`) for strict firewalls blocking outbound UDP.
+/// Collects `turns:` `(host, port)` targets, prioritizing port `443` for restrictive firewalls
+/// and adding a fallback `:443` entry for `turn.cloudflare.com` if only `:5349` was returned.
+pub fn collect_tls_turn_targets(urls: &[String]) -> Vec<(String, u16)> {
+    let mut targets: Vec<(String, u16)> = Vec::new();
+    let mut cf_hosts: Vec<String> = Vec::new();
+    for u in urls {
+        if let Some((TurnTransportMode::Tls, host, port)) = parse_turn_url(u) {
+            if host.eq_ignore_ascii_case("turn.cloudflare.com")
+                && !cf_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host))
+            {
+                cf_hosts.push(host.clone());
+            }
+            if !targets
+                .iter()
+                .any(|(h, p)| h.eq_ignore_ascii_case(&host) && *p == port)
+            {
+                targets.push((host, port));
+            }
+        }
+    }
+    for host in cf_hosts {
+        if !targets
+            .iter()
+            .any(|(h, p)| h.eq_ignore_ascii_case(&host) && *p == 443)
+        {
+            targets.push((host, 443));
+        }
+    }
+    targets.sort_by_key(|(_, port)| if *port == 443 { 0u8 } else { 1u8 });
+    targets
+}
+
+/// Fallback: RFC 5766 TURN-over-TLS (`turns:...:443` preferred, then `:5349`) for strict firewalls blocking outbound UDP.
 pub async fn allocate_turn_tls(
     urls: &[String],
     username: &str,
     credential: &str,
 ) -> Result<TurnAllocation, String> {
-    let mut target: Option<(String, u16)> = None;
-    for u in urls {
-        if let Some((TurnTransportMode::Tls, host, port)) = parse_turn_url(u) {
-            target = Some((host, port));
-            break;
+    let targets = collect_tls_turn_targets(urls);
+    if targets.is_empty() {
+        return Err("No TLS TURN URL available".to_string());
+    }
+    let mut last_err = String::from("No TLS TURN URL available");
+    for (host, port) in targets {
+        match allocate_turn_tls_single(&host, port, username, credential).await {
+            Ok(alloc) => return Ok(alloc),
+            Err(e) => last_err = e,
         }
     }
-    let (host, port) = target.ok_or_else(|| "No TLS TURN URL available".to_string())?;
+    Err(last_err)
+}
+
+async fn allocate_turn_tls_single(
+    host: &str,
+    port: u16,
+    username: &str,
+    credential: &str,
+) -> Result<TurnAllocation, String> {
     let tcp = tokio::time::timeout(
         Duration::from_millis(1200),
-        TcpStream::connect((host.as_str(), port)),
+        TcpStream::connect((host, port)),
     )
     .await
     .map_err(|_| "TURN TLS TCP connect timed out".to_string())?
@@ -1002,7 +1046,7 @@ pub async fn allocate_turn_tls(
     let tls_connector = tokio_native_tls::TlsConnector::from(connector);
     let mut stream = tokio::time::timeout(
         Duration::from_millis(1500),
-        tls_connector.connect(host.as_str(), tcp),
+        tls_connector.connect(host, tcp),
     )
     .await
     .map_err(|_| "TURN TLS handshake timed out".to_string())?
@@ -2539,5 +2583,32 @@ mod tests {
         assert_eq!(alloc.health_misses, 0);
 
         srv_task.abort();
+    }
+
+    #[test]
+    fn collect_tls_turn_targets_prefers_443_and_adds_cloudflare_fallback() {
+        let urls = vec![
+            "turn:turn.cloudflare.com:3478?transport=udp".to_string(),
+            "turns:turn.cloudflare.com:5349?transport=tcp".to_string(),
+        ];
+        assert_eq!(
+            collect_tls_turn_targets(&urls),
+            vec![
+                ("turn.cloudflare.com".to_string(), 443),
+                ("turn.cloudflare.com".to_string(), 5349),
+            ]
+        );
+
+        let custom = vec![
+            "turns:relay.example.com:5349?transport=tcp".to_string(),
+            "turns:relay.example.com:443?transport=tcp".to_string(),
+        ];
+        assert_eq!(
+            collect_tls_turn_targets(&custom),
+            vec![
+                ("relay.example.com".to_string(), 443),
+                ("relay.example.com".to_string(), 5349),
+            ]
+        );
     }
 }

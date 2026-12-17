@@ -31,6 +31,13 @@ export interface PeerSeenEntry {
   seenAtMs: number;
 }
 
+export interface RoomVoiceNoteAttachment {
+  id: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}
+
 export interface ChatMessage {
   id: string;
   kind: "message" | "system";
@@ -46,6 +53,7 @@ export interface ChatMessage {
   deliveryStatus?: ChatDeliveryStatus;
   deliveryError?: string | null;
   image?: ChatImageAttachment;
+  voiceNote?: RoomVoiceNoteAttachment;
 }
 
 export interface ChatPeekItem {
@@ -148,6 +156,17 @@ interface ChatState {
   setSidebarWidth: (width: number) => void;
   setMessageDeliveryStatus: (id: string, status: ChatDeliveryStatus, error?: string | null) => void;
   recordPeerSeen: (username: string, lastMsgId: string, nowMs?: number) => void;
+  appendVoiceNoteMessage: (msg: {
+    id: string;
+    sender: string;
+    avatarId: string;
+    durationMs: number;
+    dataB64: string;
+    waveform: number[];
+    isSelf: boolean;
+    via: ChatTransportVia;
+    timestampMs?: number;
+  }) => void;
   appendLocalImageMessage: (msg: {
     id: string;
     sender: string;
@@ -251,7 +270,7 @@ export function canEditChatMessage(
   );
 }
 
-const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|CR|CS|C):/;
+const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|N|B|H|CR|CS|C):/;
 
 export function isInternalWireChatPayload(text: string): boolean {
   return INTERNAL_WIRE_CHAT_RE.test(text.trim());
@@ -283,6 +302,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
       unreadSinceId: open ? s.unreadSinceId : null,
       peeks: open ? [] : s.peeks,
     })),
+  appendVoiceNoteMessage: (msg) =>
+    set((s) => {
+      if (s.messages.some((m) => m.id === msg.id)) return s;
+      const nextMsg: ChatMessage = {
+        id: msg.id,
+        kind: "message",
+        sender: msg.sender,
+        avatarId: msg.avatarId,
+        text: "",
+        replyToId: null,
+        isSelf: msg.isSelf,
+        timestampMs: msg.timestampMs ?? Date.now(),
+        editedAtMs: null,
+        reactions: {},
+        via: msg.via,
+        deliveryStatus: "delivered",
+        voiceNote: {
+          id: msg.id,
+          durationMs: msg.durationMs,
+          dataB64: msg.dataB64,
+          waveform: msg.waveform,
+        },
+      };
+      const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
+      return {
+        messages,
+        unreadCount: s.chatOpen || msg.isSelf ? s.unreadCount : s.unreadCount + 1,
+      };
+    }),
 
   setReplyToId: (replyToId) =>
     set((s) => ({

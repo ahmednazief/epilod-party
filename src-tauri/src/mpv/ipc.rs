@@ -776,6 +776,8 @@ mod tests {
             is_default: false,
             forced: false,
             ff_index: None,
+            demux_w: None,
+            demux_h: None,
             external_filename: None,
         }];
         assert!(meta.on_tracks(stale_tracks, false, true).is_none());

@@ -66,6 +66,8 @@ export interface MpvTrack {
   forced?: boolean;
   "ff-index"?: number;
   "demux-index"?: number;
+  "demux-w"?: number;
+  "demux-h"?: number;
   selected?: boolean;
 }
 
@@ -95,6 +97,8 @@ export function normalizeMpvTrack(raw: RawMpvTrack): MpvTrack {
     forced: Boolean(raw.forced),
     ...(raw["ff-index"] !== undefined ? { "ff-index": raw["ff-index"] } : {}),
     ...(raw["demux-index"] !== undefined ? { "demux-index": raw["demux-index"] } : {}),
+    ...(raw["demux-w"] !== undefined ? { "demux-w": raw["demux-w"] } : {}),
+    ...(raw["demux-h"] !== undefined ? { "demux-h": raw["demux-h"] } : {}),
     selected: Boolean(raw.selected),
   };
 }

@@ -21,6 +21,7 @@ import {
   syncSendRatingVote,
 } from "../lib/ratings";
 import { resolveRatingWindowStart } from "../lib/ratingWindow";
+import { saveCinemaTicket } from "../lib/cinemaTickets";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { playSoundCue } from "../lib/soundEffects";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
@@ -166,6 +167,22 @@ export const RatingOverlay = memo(function RatingOverlay({
           () => undefined,
         );
       }
+      const companions = useSyncStore
+        .getState()
+        .participants.map((p) => p.username)
+        .filter((u) => u && u.toLowerCase() !== effectiveUsername.trim().toLowerCase());
+      const title =
+        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
+        activeFileName ||
+        "Movie Night";
+      saveCinemaTicket({
+        sessionKey: `${activeKey}:${useAppStore.getState().roomCode || "solo"}`,
+        title,
+        rating: score,
+        hearted: nextHearted,
+        companions,
+        roomCode: useAppStore.getState().roomCode,
+      });
     },
     [
       activeFileName,

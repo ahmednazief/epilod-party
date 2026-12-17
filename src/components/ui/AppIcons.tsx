@@ -3312,3 +3312,109 @@ export function AppDuoSparkIcon({ size = 22, className = "" }: AppIconProps) {
     </svg>
   );
 }
+
+
+/**
+ * Custom sculpted link chain icon for YouTube & web video links.
+ */
+export function AppLinkIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M10.2 13.8L13.8 10.2"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M14.5 14.2L16.3 12.4C17.9 10.8 17.9 8.2 16.3 6.6C14.7 5 12.1 5 10.5 6.6L8.7 8.4"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9.5 9.8L7.7 11.6C6.1 13.2 6.1 15.8 7.7 17.4C9.3 19 11.9 19 13.5 17.4L15.3 15.6"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom sculpted crown icon for winning poll options.
+ */
+export function AppCrownIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M4.2 17.2L3.2 8.4C3.1 7.6 4.0 7.2 4.6 7.7L8.6 11.1L11.3 6.4C11.6 5.9 12.4 5.9 12.7 6.4L15.4 11.1L19.4 7.7C20.0 7.2 20.9 7.6 20.8 8.4L19.8 17.2C19.7 17.8 19.2 18.2 18.6 18.2H5.4C4.8 18.2 4.3 17.8 4.2 17.2Z"
+        fill="currentColor"
+        fillOpacity="0.28"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function AppQrMatrixSvg({
+  matrix,
+  sizePx = 152,
+}: {
+  matrix: boolean[][];
+  sizePx?: number;
+}) {
+  const size = matrix.length;
+  return (
+    <svg
+      width={sizePx}
+      height={sizePx}
+      viewBox={`0 0 ${size} ${size}`}
+      shapeRendering="crispEdges"
+      aria-label="Scannable Friend QR Code"
+    >
+      <rect width={size} height={size} fill="#ffffff" />
+      {matrix.map((row: boolean[], r: number) =>
+        row.map((dark: boolean, c: number) =>
+          dark ? <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#0c0a14" /> : null,
+        ),
+      )}
+    </svg>
+  );
+}
+
+export function AppPollCountdownRing({
+  progress,
+  expired,
+}: {
+  progress: number;
+  expired: boolean;
+}) {
+  const circumference = 2 * Math.PI * 8.5;
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" className="-rotate-90" aria-hidden="true">
+      <circle
+        cx="12"
+        cy="12"
+        r="8.5"
+        fill="none"
+        stroke="rgba(255,255,255,0.12)"
+        strokeWidth="2"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r="8.5"
+        fill="none"
+        stroke={expired ? "rgba(255,255,255,0.28)" : "var(--color-accent-soft)"}
+        strokeWidth="2"
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - progress)}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

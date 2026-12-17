@@ -750,3 +750,124 @@ export async function onSyncPollVote(
     if (e.payload) cb(e.payload);
   });
 }
+
+export interface PartySpeedEventPayload {
+  speed: number;
+  username?: string;
+}
+
+export interface SpotPingEventPayload {
+  username: string;
+  x: number;
+  y: number;
+}
+
+export interface PartyBrbEventPayload {
+  username: string;
+  active: boolean;
+  durationSecs: number;
+  countdownSecs: number;
+}
+
+export interface TimelineHighlightEventPayload {
+  username: string;
+  id: string;
+  positionSecs: number;
+  label: string;
+}
+
+export interface RoomVoiceNoteEventPayload {
+  id: string;
+  username: string;
+  avatarId: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}
+
+export async function syncSetPartySpeed(speed: number): Promise<void> {
+  await safeInvoke("sync_set_party_speed", { speed });
+}
+
+export async function onSyncPartySpeed(
+  cb: (payload: PartySpeedEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PartySpeedEventPayload>("sync://party-speed", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendSpotPing(x: number, y: number): Promise<void> {
+  await safeInvoke("sync_send_spot_ping", { x, y });
+}
+
+export async function onSyncSpotPing(
+  cb: (payload: SpotPingEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<SpotPingEventPayload>("sync://spot-ping", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendPartyBrb(params: {
+  active: boolean;
+  durationSecs: number;
+  countdownSecs?: number;
+}): Promise<void> {
+  await safeInvoke("sync_send_party_brb", {
+    active: params.active,
+    durationSecs: params.durationSecs,
+    countdownSecs: params.countdownSecs ?? 3,
+  });
+}
+
+export async function onSyncPartyBrb(
+  cb: (payload: PartyBrbEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PartyBrbEventPayload>("sync://party-brb", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendTimelineHighlight(params: {
+  positionSecs: number;
+  label: string;
+  id?: string;
+}): Promise<void> {
+  await safeInvoke("sync_send_timeline_highlight", {
+    positionSecs: params.positionSecs,
+    label: params.label,
+    id: params.id,
+  });
+}
+
+export async function onSyncTimelineHighlight(
+  cb: (payload: TimelineHighlightEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<TimelineHighlightEventPayload>("sync://timeline-highlight", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendRoomVoiceNote(params: {
+  id: string;
+  avatarId: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}): Promise<void> {
+  await safeInvoke("sync_send_room_voice_note", params);
+}
+
+export async function onSyncRoomVoiceNote(
+  cb: (payload: RoomVoiceNoteEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<RoomVoiceNoteEventPayload>("sync://room-voice-note", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}

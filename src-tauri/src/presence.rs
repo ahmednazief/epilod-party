@@ -1669,8 +1669,10 @@ async fn run_presence_loop(
                         None => return,
                         Some(PresenceCmd::Configure(next)) => {
                             current_cfg = Some(next);
-                            backoff_secs = 2;
-                            break;
+                            if !quota_limited {
+                                backoff_secs = 2;
+                                break;
+                            }
                         }
                         Some(PresenceCmd::SetState { in_room, media_label, username, avatar_id, invisible }) => {
                             if let Some(ref mut cfg_mut) = current_cfg {
@@ -1683,7 +1685,10 @@ async fn run_presence_loop(
                         }
                         Some(PresenceCmd::Ephemeral { .. }) => {}
                         Some(PresenceCmd::WakeReconnect) => {
-                            break;
+                            if !quota_limited {
+                                backoff_secs = 2;
+                                break;
+                            }
                         }
                         Some(PresenceCmd::SendInvite { reply, .. }) => {
                             let _ = reply.send(PresenceInviteResult {

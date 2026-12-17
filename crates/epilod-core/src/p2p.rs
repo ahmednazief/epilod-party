@@ -21,6 +21,8 @@ pub const EP_CHAT_SEEN_PREFIX: &str = "~EPCS:";
 pub const EP_POLL_CREATE_PREFIX: &str = "~EPP:";
 pub const EP_POLL_VOTE_PREFIX: &str = "~EPQ:";
 pub const EP_ROOM_NAME_PREFIX: &str = "~EPN:";
+pub const EP_BRB_PREFIX: &str = "~EPB:";
+pub const EP_HIGHLIGHT_PREFIX: &str = "~EPH:";
 pub const MAX_CHAT_IMAGE_BYTES: usize = 200 * 1024;
 pub const MAX_CHAT_IMAGE_CAPTION_CHARS: usize = 220;
 pub const MAX_CHAT_BEACON_CHARS: usize = 144;
@@ -1050,6 +1052,102 @@ pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
     Some(PollVotePacket {
         poll_id,
         option_idx,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrbPacket {
+    pub active: bool,
+    pub duration_secs: u16,
+    pub countdown_secs: u8,
+}
+
+pub fn encode_epb_brb(packet: &BrbPacket) -> Option<String> {
+    let dur = packet.duration_secs.clamp(0, 1800);
+    let cd = packet.countdown_secs.min(10);
+    let mut raw = Vec::with_capacity(5);
+    raw.push(1u8);
+    raw.push(if packet.active { 1 } else { 0 });
+    raw.extend_from_slice(&dur.to_le_bytes());
+    raw.push(cd);
+    Some(format!("{EP_BRB_PREFIX}{}", encode_base64_url(&raw)))
+}
+
+pub fn decode_epb_brb(message: &str) -> Option<BrbPacket> {
+    let payload = message.trim().strip_prefix(EP_BRB_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() != 5 || bytes[0] != 1 {
+        return None;
+    }
+    Some(BrbPacket {
+        active: bytes[1] != 0,
+        duration_secs: u16::from_le_bytes([bytes[2], bytes[3]]).clamp(0, 1800),
+        countdown_secs: bytes[4].min(10),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightPacket {
+    pub id: String,
+    pub position_secs: f64,
+    pub label: String,
+}
+
+pub fn encode_eph_highlight(packet: &HighlightPacket) -> Option<String> {
+    let id = sanitize_poll_id(&packet.id)?;
+    if !packet.position_secs.is_finite() || packet.position_secs < 0.0 {
+        return None;
+    }
+    let pos_ms = (packet.position_secs * 1000.0).round().clamp(0.0, 86_400_000.0) as u32;
+    let label = sanitize_poll_text(&packet.label, 48).unwrap_or_default();
+    let id_b = id.as_bytes();
+    let lbl_b = label.as_bytes();
+    let mut raw = Vec::with_capacity(7 + id_b.len() + lbl_b.len());
+    raw.push(1u8);
+    raw.extend_from_slice(&pos_ms.to_le_bytes());
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    raw.push(lbl_b.len() as u8);
+    raw.extend_from_slice(lbl_b);
+    let encoded = format!("{EP_HIGHLIGHT_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_REACTION_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_eph_highlight(message: &str) -> Option<HighlightPacket> {
+    let payload = message.trim().strip_prefix(EP_HIGHLIGHT_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 7 || bytes[0] != 1 {
+        return None;
+    }
+    let pos_ms = u32::from_le_bytes(bytes[1..5].try_into().ok()?);
+    let mut pos = 5usize;
+    let id_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if id_len == 0 || id_len > 24 || pos + id_len > bytes.len() {
+        return None;
+    }
+    let id = sanitize_poll_id(std::str::from_utf8(&bytes[pos..pos + id_len]).ok()?)?;
+    pos += id_len;
+    let lbl_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if lbl_len > 192 || pos + lbl_len != bytes.len() {
+        return None;
+    }
+    let label = if lbl_len == 0 {
+        String::new()
+    } else {
+        sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + lbl_len]).ok()?, 48)
+            .unwrap_or_default()
+    };
+    Some(HighlightPacket {
+        id,
+        position_secs: f64::from(pos_ms) / 1000.0,
+        label,
     })
 }
 
@@ -3138,6 +3236,23 @@ impl ReliableChannel {
     pub fn is_pending(&self, msg_id: u32) -> bool {
         self.outgoing.contains_key(&msg_id)
     }
+
+    pub fn unacked_frames_for_message(&self, msg_id: u32) -> Option<Vec<P2pWireFrame>> {
+        let msg = self.outgoing.get(&msg_id)?;
+        let total = msg.chunks.len() as u16;
+        let mut frames = Vec::new();
+        for (idx, chunk) in msg.chunks.iter().enumerate() {
+            if !msg.acked.get(idx).copied().unwrap_or(false) {
+                frames.push(P2pWireFrame::Chunk {
+                    msg_id: msg.msg_id,
+                    idx: idx as u16,
+                    total,
+                    data: chunk.clone(),
+                });
+            }
+        }
+        Some(frames)
+    }
 }
 
 #[cfg(test)]
@@ -3845,6 +3960,51 @@ mod tests {
             decode_epn_room_name(&format!("~EPN:1:{}", "A".repeat(257))),
             None
         );
+    }
+
+    #[test]
+    fn epb_brb_roundtrips_and_rejects_invalid_packets() {
+        let active = encode_epb_brb(&BrbPacket {
+            active: true,
+            duration_secs: 180,
+            countdown_secs: 3,
+        })
+        .expect("encode active brb");
+        let decoded = decode_epb_brb(&active).expect("decode active brb");
+        assert!(decoded.active);
+        assert_eq!(decoded.duration_secs, 180);
+        assert_eq!(decoded.countdown_secs, 3);
+
+        let cleared = encode_epb_brb(&BrbPacket {
+            active: false,
+            duration_secs: 0,
+            countdown_secs: 0,
+        })
+        .expect("encode cleared brb");
+        let decoded_clear = decode_epb_brb(&cleared).expect("decode cleared brb");
+        assert!(!decoded_clear.active);
+        assert_eq!(decoded_clear.duration_secs, 0);
+        assert_eq!(decoded_clear.countdown_secs, 0);
+
+        assert_eq!(decode_epb_brb("~EPB:2:1:60:"), None);
+        assert_eq!(decode_epb_brb("~EPB:1:1:abc:"), None);
+    }
+
+    #[test]
+    fn eph_highlight_roundtrips_and_rejects_invalid_packets() {
+        let pkt = encode_eph_highlight(&HighlightPacket {
+            id: "id-42".to_string(),
+            position_secs: 1234.567,
+            label: "Plot twist! 😱".to_string(),
+        })
+        .expect("encode highlight");
+        let decoded = decode_eph_highlight(&pkt).expect("decode highlight");
+        assert!((decoded.position_secs - 1234.57).abs() < 0.02);
+        assert_eq!(decoded.label, "Plot twist! 😱");
+        assert_eq!(decoded.id, "id-42");
+
+        assert_eq!(decode_eph_highlight("~EPH:1:NaN::"), None);
+        assert_eq!(decode_eph_highlight("~EPH:1:-5.0::"), None);
     }
 
     #[test]

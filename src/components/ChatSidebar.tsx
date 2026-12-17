@@ -40,7 +40,7 @@ import {
 } from "../lib/chat";
 import { loadChatHistoryPage, updateChatHistoryRoomNickname } from "../lib/chatHistory";
 import { compressImageToWebP, formatBytesCompact, saveChatImageToDisk } from "../lib/chatImages";
-import { captureCleanFrozenFrame, mpvSetVisible, safeMpvCall } from "../lib/mpv";
+import { captureCleanFrozenFrame, mpvSetPause, mpvSetVisible, safeMpvCall } from "../lib/mpv";
 import { getCachedSeekbarThumbnails, getThumbnailFrameStyle } from "../lib/thumbnails";
 import {
   EMOJI_CATEGORY_TABS,
@@ -56,7 +56,10 @@ import {
   isIdentityTransform,
 } from "../lib/sourceAlignment";
 import { triggerActiveRoomRetry } from "../lib/networkRecovery";
-import { syncSendPollCreate, syncSendPollVote, syncSendRoomName } from "../lib/syncplay";
+import { syncSendPollCreate, syncSendPollVote, syncSendRoomName, syncSendRoomVoiceNote } from "../lib/syncplay";
+import { DM_MOVIE_STICKERS } from "../lib/dmStickers";
+import { syncSendPartyBrb, syncSendTimelineHighlight, syncUserPause } from "../lib/syncplay";
+import { RoomVoiceNoteBubble } from "./ui/RoomVoiceNoteBubble";
 import {
   applyTimelineTransform,
   nudgeTimelineOffset,
@@ -68,6 +71,12 @@ import { playSoundCue } from "../lib/soundEffects";
 import { isTextEntryElement } from "../lib/shortcuts";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { toggleVoiceSession } from "../lib/voiceActions";
+import {
+  blobToBase64,
+  createVoiceLevelSampler,
+  resolveSelectedMicConstraint,
+  type VoiceLevelSampler,
+} from "../lib/voiceNoteUtils";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
 import {
@@ -140,6 +149,7 @@ import {
   PlayerClockIcon,
   PlayerCollapseRightIcon,
   PlayerEditIcon,
+  PlayerHighlightIcon,
   PlayerImageIcon,
   PlayerMessageReceiptIcon,
   PlayerMoreIcon,
@@ -151,6 +161,7 @@ import {
   PlayerSendIcon,
   PlayerSmileIcon,
 } from "./ui/PlayerIcons";
+import { PollCardSurface } from "./ui/PollCardSurface";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 
 interface ChatSidebarProps {
@@ -330,6 +341,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const syncStatus = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
   const roomControl = useSyncStore((s) => s.roomControl);
+  const partyBrb = useSyncStore((s) => s.partyBrb);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const alignMode = useSyncStore((s) => s.alignMode);
@@ -551,6 +563,155 @@ export const ChatSidebar = memo(function ChatSidebar({
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const [dockExpanded, setDockExpanded] = useState(() => !docked || (reducedMotion && !exiting));
   const sendRecoilTimerRef = useRef<number | null>(null);
+  const [vnRecording, setVnRecording] = useState(false);
+  const [vnElapsedMs, setVnElapsedMs] = useState(0);
+  const vnRecorderRef = useRef<MediaRecorder | null>(null);
+  const vnStreamRef = useRef<MediaStream | null>(null);
+  const vnChunksRef = useRef<BlobPart[]>([]);
+  const vnStartMsRef = useRef(0);
+  const vnTimerRef = useRef<number | null>(null);
+  const vnSamplerRef = useRef<VoiceLevelSampler | null>(null);
+  const vnStartingRef = useRef(false);
+  const vnUnmountedRef = useRef(false);
+
+  const stopVoiceNoteRecording = useCallback((send: boolean) => {
+    if (vnTimerRef.current !== null) {
+      window.clearInterval(vnTimerRef.current);
+      vnTimerRef.current = null;
+    }
+    if (!send) {
+      vnSamplerRef.current?.stop();
+      vnSamplerRef.current = null;
+    }
+    const rec = vnRecorderRef.current;
+    vnRecorderRef.current = null;
+    if (rec && rec.state !== "inactive") {
+      if (!send) {
+        vnChunksRef.current = [];
+        rec.onstop = null;
+      }
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    if (!send && vnStreamRef.current) {
+      vnStreamRef.current.getTracks().forEach((t) => t.stop());
+      vnStreamRef.current = null;
+    }
+    setVnRecording(false);
+    setVnElapsedMs(0);
+  }, []);
+
+  useEffect(() => {
+    vnUnmountedRef.current = false;
+    return () => {
+      vnUnmountedRef.current = true;
+      stopVoiceNoteRecording(false);
+    };
+  }, [stopVoiceNoteRecording]);
+
+  const startVoiceNoteRecording = useCallback(async () => {
+    if (
+      vnRecording ||
+      vnStartingRef.current ||
+      typeof MediaRecorder === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+    vnStartingRef.current = true;
+    try {
+      const audioConstraint = await resolveSelectedMicConstraint(
+        useVoiceStore.getState().inputDevice,
+      );
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (vnUnmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      vnStreamRef.current = stream;
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      const rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 12_000 });
+      const sampler = createVoiceLevelSampler(stream);
+      vnSamplerRef.current = sampler;
+      vnChunksRef.current = [];
+      vnStartMsRef.current = Date.now();
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          vnChunksRef.current.push(ev.data);
+        }
+      };
+      rec.onstop = async () => {
+        sampler.stop();
+        if (vnSamplerRef.current === sampler) {
+          vnSamplerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        if (vnStreamRef.current === stream) {
+          vnStreamRef.current = null;
+        }
+        const durationMs = Math.max(400, Math.min(20_000, Date.now() - vnStartMsRef.current));
+        const blob = new Blob(vnChunksRef.current, { type: mimeType });
+        vnChunksRef.current = [];
+        if (blob.size < 256) {
+          setImageError("Voice note was too short.");
+          return;
+        }
+        if (sampler.getSampleCount() >= 2 && sampler.getPeakRms() < 0.0005) {
+          setImageError("No audio detected from microphone — check your mic input.");
+          return;
+        }
+        if (blob.size > 48_000) {
+          setImageError("Voice note exceeds 48 KB size limit — try a shorter clip.");
+          return;
+        }
+        const b64 = await blobToBase64(blob).catch(() => "");
+        if (!b64 || vnUnmountedRef.current) return;
+        const id = `vn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const waveform = sampler.buildWaveform(24, 40);
+        const appNow = useAppStore.getState();
+        const syncNow = useSyncStore.getState();
+        const senderName = appNow.username || "You";
+        useChatStore.getState().appendVoiceNoteMessage({
+          id,
+          sender: senderName,
+          avatarId: appNow.avatarId || "popcorn",
+          durationMs,
+          dataB64: b64,
+          waveform,
+          isSelf: true,
+          via: syncNow.status.state === "connected" ? "p2p" : "local",
+        });
+        void syncSendRoomVoiceNote({
+          id,
+          avatarId: appNow.avatarId || "popcorn",
+          durationMs,
+          dataB64: b64,
+          waveform,
+        }).catch(() => {});
+      };
+      vnRecorderRef.current = rec;
+      rec.start(250);
+      setVnRecording(true);
+      setVnElapsedMs(0);
+      vnTimerRef.current = window.setInterval(() => {
+        const elapsed = Date.now() - vnStartMsRef.current;
+        setVnElapsedMs(elapsed);
+        if (elapsed >= 20_000) {
+          stopVoiceNoteRecording(true);
+        }
+      }, 200);
+    } catch {
+      stopVoiceNoteRecording(false);
+      setImageError("Microphone permission denied or unavailable.");
+    } finally {
+      vnStartingRef.current = false;
+    }
+  }, [vnRecording, stopVoiceNoteRecording]);
 
   useEffect(() => {
     if (!docked) {
@@ -1628,7 +1789,7 @@ export const ChatSidebar = memo(function ChatSidebar({
             </button>
           );
         }
-        case "url":
+        case "url": {
           return (
             <button
               key={i}
@@ -1647,6 +1808,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               {tok.label}
             </button>
           );
+        }
         case "text":
         default:
           return <span key={i}>{tok.value}</span>;
@@ -1703,7 +1865,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         }`}
       >
         <div className="flex items-center justify-between gap-1.5">
-        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+        <div className="flex-1 min-w-0 overflow-hidden flex items-center gap-1.5">
           {soloFriendsOnly ? (
             <div className="inline-flex items-center gap-1.5 min-w-0">
               <AppFriendsHubIcon size={15} className="text-accent-bright shrink-0" />
@@ -1799,7 +1961,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           </div>
           {roomCode && (!editingRoomName || Boolean(roomNickname)) && (
             <div
-              className={`transition-opacity duration-150 shrink-0 ${
+              className={`flex min-w-0 overflow-hidden transition-opacity duration-150 ${
                 editingRoomName ? "opacity-40 pointer-events-none" : ""
               }`}
             >
@@ -1830,7 +1992,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     void handleCopyRoomLink();
                   }}
                   aria-label="Copy room code"
-                  className={`group ep-bar-pill ep-room-code-pill ep-press rounded-full inline-flex items-center gap-1.5 font-medium leading-none tracking-[0.07em] num cursor-pointer shrink-0 translate-y-[0.5px] h-6.5 px-2 text-[12px] ${
+                  className={`group ep-bar-pill ep-room-code-pill ep-press rounded-full inline-flex items-center gap-1.5 font-medium leading-none tracking-[0.07em] num cursor-pointer min-w-0 max-w-full translate-y-[0.5px] h-6.5 px-2 text-[12px] ${
                     roomCodeCopied || roomLinkCopied
                       ? "text-ok"
                       : "text-secondary hover:text-white"
@@ -2058,6 +2220,50 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <span>Pause on disconnect</span>
                     </span>
                     <GlassSwitchTrack checked={pauseOnPeerDisconnect} size="sm" />
+                  </button>
+                )}
+
+                {roomCode && syncStatus.state === "connected" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      const cur = useSyncStore.getState().partyBrb;
+                      const nextActive = !cur?.active;
+                      useSyncStore.getState().setPartyBrb(
+                        nextActive
+                          ? {
+                              active: true,
+                              by: "You",
+                              durationSecs: 300,
+                              countdownSecs: 3,
+                              endsAtMs: Date.now() + 300_000,
+                            }
+                          : null,
+                      );
+                      if (nextActive) {
+                        const p = usePlayerStore.getState();
+                        if (p.loaded && !p.paused) {
+                          p.setPaused(true);
+                          safeMpvCall(mpvSetPause(true), "brb:pause");
+                          void syncUserPause(p.positionSecs).catch(() => {});
+                        }
+                      } else {
+                        window.dispatchEvent(new CustomEvent("epilod:brb-resume-self"));
+                      }
+                      void syncSendPartyBrb({
+                        active: nextActive,
+                        durationSecs: nextActive ? 300 : 0,
+                        countdownSecs: 3,
+                      }).catch(() => {});
+                    }}
+                    className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <PlayerPauseIcon size={14} className="shrink-0 text-secondary" />
+                      <span>Intermission (BRB 5m)</span>
+                    </span>
+                    <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
                   </button>
                 )}
 
@@ -2446,7 +2652,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-7 pb-4 space-y-1"
+          className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-7 pb-4 space-y-1"
         >
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
@@ -2497,7 +2703,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
                         <span
                           title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                          className="ep-chat-day-pill ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                          className="ep-chat-day-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
                         >
                           {formatChatDayLabel(dayGroup.dayTimestampMs)}
                         </span>
@@ -2811,6 +3017,15 @@ export const ChatSidebar = memo(function ChatSidebar({
                             </div>
                           )}
 
+                          {msg.voiceNote && (
+                            <RoomVoiceNoteBubble
+                              durationMs={msg.voiceNote.durationMs}
+                              dataB64={msg.voiceNote.dataB64}
+                              waveform={msg.voiceNote.waveform}
+                              isSelf={msg.isSelf}
+                            />
+                          )}
+
                           {msg.text && (
                             <div
                               className={
@@ -3077,85 +3292,28 @@ export const ChatSidebar = memo(function ChatSidebar({
       {/* Comfortable, Cushioned Single-Surface Composer + Separate Send Button */}
       <div className="ep-chat-composer-zone px-4 pb-5 pt-2 shrink-0">
         {activePoll && (() => {
-          const expired = activePoll.closed || pollNowTick >= activePoll.expiresAtMs;
-          const remSecs = Math.max(0, Math.ceil((activePoll.expiresAtMs - pollNowTick) / 1000));
-          const allVotes = Object.values(activePoll.votes);
-          const totalVotes = allVotes.length;
-          const myChoice = activePoll.votes[effectiveUsername.trim().toLowerCase()];
           const canClose =
-            !expired &&
+            !activePoll.closed &&
+            pollNowTick < activePoll.expiresAtMs &&
             (activePoll.creator.trim().toLowerCase() === effectiveUsername.trim().toLowerCase() ||
               (roomControl.hostUsername ?? "").trim().toLowerCase() ===
                 effectiveUsername.trim().toLowerCase());
           return (
-            <div className="mb-2 rounded-2xl border border-white/12 bg-white/[0.05] px-3 py-2.5 space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-accent-soft">
-                    Poll · {expired ? "Closed" : `${remSecs}s left`}
-                  </div>
-                  <div dir="auto" className="text-[12.5px] font-semibold text-white leading-snug mt-0.5">
-                    {activePoll.question}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {canClose && (
-                    <button
-                      type="button"
-                      onClick={() => void handleVotePoll(activePoll.id, 255)}
-                      className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={dismissPoll}
-                    aria-label="Dismiss poll"
-                    className="ep-press h-5 w-5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                  >
-                    <AppCloseIcon size={10} />
-                  </button>
-                </div>
-              </div>
-              <div className="space-y-1">
-                {activePoll.options.map((opt, idx) => {
-                  const count = allVotes.filter((v) => v === idx).length;
-                  const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-                  const selected = myChoice === idx;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      disabled={expired}
-                      onClick={() => void handleVotePoll(activePoll.id, idx)}
-                      className={`relative w-full overflow-hidden rounded-xl px-2.5 py-1.5 text-left text-[11.5px] flex items-center justify-between gap-2 border transition-colors ${
-                        selected
-                          ? "border-accent-soft/65 bg-accent/20 text-white font-medium"
-                          : "border-white/10 bg-white/[0.03] text-primary/90 hover:bg-white/[0.07]"
-                      } ${expired ? "cursor-default" : "cursor-pointer"}`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-y-0 left-0 bg-accent/22 pointer-events-none transition-[width] duration-200"
-                        style={{ width: `${pct}%` }}
-                      />
-                      <span dir="auto" className="relative z-10 truncate">
-                        {opt}
-                      </span>
-                      <span className="relative z-10 text-[10.5px] num text-secondary shrink-0">
-                        {count > 0 ? `${count} (${pct}%)` : "0"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <PollCardSurface
+              poll={activePoll}
+              variant="chat"
+              nowMs={pollNowTick}
+              effectiveUsername={effectiveUsername}
+              canClose={canClose}
+              onVote={(idx) => void handleVotePoll(activePoll.id, idx)}
+              onClosePoll={() => void handleVotePoll(activePoll.id, 255)}
+              onDismiss={dismissPoll}
+            />
           );
         })()}
 
         {pollDraftOpen && (
-          <div className="mb-2 rounded-2xl border border-white/12 bg-white/[0.05] p-3 space-y-2">
+          <div className="mb-2.5 rounded-2xl border border-white/15 bg-gradient-to-b from-white/[0.08] to-white/[0.03] p-3 space-y-2.5 shadow-[0_10px_30px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.14)]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-accent-soft">
                 New Quick Poll (30s)
@@ -3168,6 +3326,25 @@ export const ChatSidebar = memo(function ChatSidebar({
               >
                 <AppCloseIcon size={10} />
               </button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[
+                { q: "Watch next episode?", opts: ["Yes, queue it!", "Take a break"] },
+                { q: "Skip intro?", opts: ["Skip", "Watch it"] },
+                { q: "Snack break (5m)?", opts: ["Yes please", "Keep rolling"] },
+              ].map((preset) => (
+                <button
+                  key={preset.q}
+                  type="button"
+                  onClick={() => {
+                    setPollQuestion(preset.q);
+                    setPollOptions(preset.opts);
+                  }}
+                  className="ep-bar-pill ep-press rounded-full px-2 py-0.5 text-[10px] text-secondary hover:text-white cursor-pointer"
+                >
+                  {preset.q}
+                </button>
+              ))}
             </div>
             <input
               type="text"
@@ -3474,6 +3651,30 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <PlayerClockIcon size={15} />
                     <span>Insert Scene Time</span>
                   </button>
+                  {mediaLoaded && syncStatus.state === "connected" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        const pos = usePlayerStore.getState().positionSecs;
+                        const id = `hl-${Date.now()}`;
+                        const label = `Highlight @ ${formatMediaTimestamp(pos)}`;
+                        useSyncStore.getState().addTimelineHighlight({
+                          id,
+                          positionSecs: pos,
+                          label,
+                          username: "You",
+                        });
+                        void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
+                        useNotificationStore.getState().push("success", `Marked ★ ${formatMediaTimestamp(pos)} for the party`);
+                      }}
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white cursor-pointer"
+                    >
+                      <PlayerHighlightIcon size={15} />
+                      <span>Mark Scene Highlight</span>
+                    </button>
+                  )}
                   {!editingMsgId && (
                     <button
                       type="button"
@@ -3489,10 +3690,65 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <span>Create Quick Poll…</span>
                     </button>
                   )}
+                  {!editingMsgId && (
+                    <div className="pt-1 mt-1 border-t border-white/10">
+                      <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-white/45">
+                        Movie Stickers
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 px-1 pb-1">
+                        {DM_MOVIE_STICKERS.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            title={st.label}
+                            disabled={syncStatus.state !== "connected"}
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              handleSend(`${st.emoji} ${st.caption}`);
+                            }}
+                            className="ep-press h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.12] flex items-center justify-center text-base cursor-pointer disabled:opacity-40"
+                          >
+                            {st.emoji}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
+
+          {!editingMsgId && syncStatus.state === "connected" && (
+            <div className="flex items-center gap-1 shrink-0">
+              {vnRecording && (
+                <GlassHoverTip label="Cancel voice note">
+                  <button
+                    type="button"
+                    onClick={() => stopVoiceNoteRecording(false)}
+                    aria-label="Cancel voice note"
+                    className="ep-press h-11 w-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-secondary hover:text-white flex items-center justify-center text-xs cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </GlassHoverTip>
+              )}
+              <GlassHoverTip label={vnRecording ? `Recording ${Math.ceil(vnElapsedMs / 1000)}s — click to send` : "Record P2P Voice Note (≤20s)"}>
+                <button
+                  type="button"
+                  onClick={() => (vnRecording ? stopVoiceNoteRecording(true) : void startVoiceNoteRecording())}
+                  aria-label={vnRecording ? "Stop and send voice note" : "Record voice note"}
+                  className={`ep-press h-11 px-3 rounded-full flex items-center justify-center shrink-0 text-xs font-medium cursor-pointer ${
+                    vnRecording
+                      ? "bg-rose-500/85 text-white animate-pulse"
+                      : "ep-bar-pill text-secondary hover:text-white"
+                  }`}
+                >
+                  {vnRecording ? `■ ${Math.ceil(vnElapsedMs / 1000)}s` : "🎙"}
+                </button>
+              </GlassHoverTip>
+            </div>
+          )}
 
           <GlassHoverTip label={editTarget ? "Save" : "Send"} disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}>
             <button

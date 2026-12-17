@@ -1040,56 +1040,29 @@ export function AvatarPicker({
 
   return (
     <div className="anim-tab-in space-y-3">
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
-        <SegmentedTabs
-          ariaLabel="Avatar style category"
-          size="xs"
-          className="min-w-0"
-          value={filter}
-          items={CATEGORY_TABS}
-          onChange={(next) => {
-            setFilter(next);
-            setExpanded(false);
-          }}
-        />
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleRandomAvatar}
-            title="Pick a random look"
-            aria-label="Pick a random look"
-            className="ep-glass-pill ep-press h-8 w-8 rounded-full inline-flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-          >
-            <AppShuffleIcon size={13} />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCustomizeClick}
-            title={isCustomActive ? "Edit custom character in Studio" : "Create custom character"}
-            className="ep-glass-pill-active ep-press h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white whitespace-nowrap cursor-pointer"
-          >
-            {isCustomActive ? (
-              <AppEditIcon size={12} className="text-white/90 shrink-0" />
-            ) : (
-              <AppStudioIcon size={13} className="text-white/90 shrink-0" />
-            )}
-            <span>Custom</span>
-          </button>
-        </div>
-      </div>
-
       {savedCustoms.length > 0 && (
-        <div className="ep-glass-well rounded-2xl p-2.5 space-y-2">
-          <div className="flex items-center justify-between px-0.5">
+        <div className="rounded-2xl bg-white/[0.03] p-2.5 space-y-2">
+          <div className="flex items-center justify-between px-0.5 gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90">
               <AppCustomCharsIcon size={13} className="text-accent-soft" />
               <span>My Characters</span>
             </span>
-            <span className="text-[10px] text-muted num">
-              {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {isCustomActive && (
+                <button
+                  type="button"
+                  onClick={handleCustomizeClick}
+                  title="Edit custom character in Studio"
+                  className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
+                >
+                  <AppEditIcon size={10.5} className="shrink-0" />
+                  <span>Edit</span>
+                </button>
+              )}
+              <span className="text-[10px] text-muted num">
+                {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
+              </span>
+            </div>
           </div>
           <div className={`grid grid-cols-4 ${gridGapClass}`}>
             {savedCustoms.map((customId, idx) => {
@@ -1145,7 +1118,42 @@ export function AvatarPicker({
         </div>
       )}
 
-      <div>
+      <div className="space-y-2.5">
+        <SegmentedTabs
+          ariaLabel="Avatar style category"
+          variant="underline"
+          value={filter}
+          items={CATEGORY_TABS}
+          onChange={(next) => {
+            setFilter(next);
+            setExpanded(false);
+          }}
+          trailing={
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleRandomAvatar}
+                title="Pick a random look"
+                aria-label="Pick a random look"
+                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+              >
+                <AppShuffleIcon size={12} />
+              </button>
+              {savedCustoms.length === 0 && (
+                <button
+                  type="button"
+                  onClick={handleCustomizeClick}
+                  title="Create custom character"
+                  className="ep-glass-pill ep-press h-6 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/90 hover:text-white whitespace-nowrap cursor-pointer"
+                >
+                  <AppStudioIcon size={11} className="shrink-0" />
+                  <span>Custom</span>
+                </button>
+              )}
+            </div>
+          }
+        />
+
         <div className={`grid grid-cols-4 ${gridGapClass}`}>
           {topPresets.map((preset) => renderPresetTile(preset))}
 

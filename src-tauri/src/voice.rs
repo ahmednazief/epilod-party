@@ -3095,6 +3095,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut was_local_speaking = false;
     let mut speaker_echo_hold_ticks: u16 = 0;
     let mut local_speaking_until: Option<Instant> = None;
+    let mut muted_speech_started_at: Option<Instant> = None;
+    let mut last_muted_hint_at: Option<Instant> = None;
     let mut auto_noise_floor_db: f32 = -58.0;
     let mut last_level_emit = Instant::now();
     let mut last_dev_check = Instant::now();
@@ -3645,6 +3647,26 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 is_open,
             );
             let now = Instant::now();
+            if muted
+                && !shared.deafened.load(Ordering::Relaxed)
+                && !mic_test
+                && speech_prob >= 0.45
+                && db >= eff_thresh.max(-44.0)
+            {
+                let started = *muted_speech_started_at.get_or_insert(now);
+                if now.duration_since(started) >= Duration::from_millis(1800)
+                    && last_muted_hint_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
+                {
+                    last_muted_hint_at = Some(now);
+                    muted_speech_started_at = None;
+                    if let Some(ref app) = *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
+                    {
+                        let _ = app.emit("voice://muted-speech", serde_json::json!({}));
+                    }
+                }
+            } else {
+                muted_speech_started_at = None;
+            }
             if active_voice {
                 local_speaking_until = Some(now + Duration::from_millis(LOCAL_SPEAKING_HOLD_MS));
             } else if eff_muted || !is_open {

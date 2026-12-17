@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export interface SegmentedTabItem<T extends string> {
   value: T;
@@ -13,7 +13,9 @@ interface SegmentedTabsProps<T extends string> {
   onChange: (value: T) => void;
   ariaLabel: string;
   size?: "xs" | "sm" | "md";
+  variant?: "tray" | "subtle" | "underline";
   fullWidth?: boolean;
+  trailing?: ReactNode;
   className?: string;
 }
 
@@ -23,7 +25,9 @@ export function SegmentedTabs<T extends string>({
   onChange,
   ariaLabel,
   size = "md",
+  variant = "tray",
   fullWidth = false,
+  trailing,
   className = "",
 }: SegmentedTabsProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -74,36 +78,60 @@ export function SegmentedTabs<T extends string>({
     prevValueRef.current = value;
   }, [value]);
 
-  const padClass = size === "xs" ? "p-[3px]" : "p-1";
-  const insetClass = size === "xs" ? "top-[3px] bottom-[3px]" : "top-1 bottom-1";
+  const isSubtle = variant === "subtle";
+  const isUnderline = variant === "underline";
+  const padClass = isUnderline ? "px-0.5" : isSubtle ? "p-[2px]" : size === "xs" ? "p-[3px]" : "p-1";
+  const insetClass = isSubtle ? "top-[2px] bottom-[2px]" : size === "xs" ? "top-[3px] bottom-[3px]" : "top-1 bottom-1";
   const btnSizeClass =
-    size === "xs"
-      ? "h-[26px] px-2.5 text-[11px]"
-      : size === "sm"
-        ? "h-8 px-2.5 text-[11px]"
-        : "h-8.5 px-3.5 py-1.5 text-xs";
+    isUnderline
+      ? "pb-1.5 text-[11.5px]"
+      : size === "xs"
+        ? isSubtle
+          ? "h-[24px] px-2.5 text-[11px]"
+          : "h-[26px] px-2.5 text-[11px]"
+        : size === "sm"
+          ? "h-8 px-2.5 text-[11px]"
+          : "h-8.5 px-3.5 py-1.5 text-xs";
 
   return (
     <div
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
-      className={`ep-glass-tray relative ${fullWidth ? "flex w-full" : "inline-flex"} items-center gap-1 ${padClass} rounded-full ${className}`}
+      className={`${
+        isUnderline
+          ? "flex w-full items-center gap-4 border-b border-white/[0.08]"
+          : `${
+              isSubtle
+                ? "bg-white/[0.035] border border-white/[0.06] gap-0.5"
+                : "ep-glass-tray gap-1"
+            } ${fullWidth ? "flex w-full" : "inline-flex"} items-center rounded-full`
+      } relative ${padClass} ${className}`}
     >
       {indicator.width > 0 && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute ${insetClass} left-0 transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]`}
+          className={
+            isUnderline
+              ? "pointer-events-none absolute -bottom-px left-0 h-[2px] rounded-full bg-white/90 transition-[transform,width] duration-[320ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]"
+              : `pointer-events-none absolute ${insetClass} left-0 transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]`
+          }
           style={{
             width: `${indicator.width}px`,
             transform: `translateX(${indicator.left}px)`,
           }}
         >
-          <span
-            data-morphing={morphing ? "true" : undefined}
-            data-pressed={pressed ? "true" : undefined}
-            className="ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full"
-          />
+          {!isUnderline && (
+            <span
+              data-morphing={morphing ? "true" : undefined}
+              data-pressed={pressed ? "true" : undefined}
+              className={
+                isSubtle
+                  ? "block h-full w-full rounded-full bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+                  : "ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full"
+              }
+            />
+          )}
         </span>
       )}
       {items.map((item) => {
@@ -128,16 +156,23 @@ export function SegmentedTabs<T extends string>({
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
-            className={`ep-press relative z-10 flex-1 ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer rounded-full disabled:opacity-35 disabled:pointer-events-none ${
+            className={`ep-press relative z-10 ${isUnderline ? "" : "flex-1 rounded-full"} ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
               active
                 ? "text-white font-semibold"
-                : "ep-tray-option text-secondary hover:text-white"
+                : isUnderline
+                  ? "text-white/45 hover:text-white/80 transition-colors"
+                  : "ep-tray-option text-secondary hover:text-white"
             }`}
           >
             {item.label}
           </button>
         );
       })}
+      {isUnderline && trailing && (
+        <div className="ml-auto pl-2 pb-1.5 min-w-0 flex items-center justify-end">
+          {trailing}
+        </div>
+      )}
     </div>
   );
 }

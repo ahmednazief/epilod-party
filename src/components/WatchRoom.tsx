@@ -32,6 +32,7 @@ import {
   PlayerEpisodesIcon,
   PlayerFollowIcon,
   PlayerFullscreenIcon,
+  PlayerHighlightIcon,
   PlayerPauseIcon,
   PlayerPlayIcon,
   PlayerRatingHeartIcon,
@@ -81,6 +82,7 @@ import {
   mpvAddSubtitle,
   mpvGetSurfaceState,
   mpvLoad,
+  mpvLoadStreamUrl,
   mpvResize,
   mpvSeek,
   mpvSetAudioDelay,
@@ -260,6 +262,11 @@ import {
   onSyncPeerAvatar,
   onSyncPollCreate,
   onSyncPollVote,
+  onSyncPartyBrb,
+  onSyncPartySpeed,
+  onSyncRoomVoiceNote,
+  onSyncSpotPing,
+  onSyncTimelineHighlight,
   onSyncRoomName,
   onSyncSubtitleShared,
   onSyncRoomControl,
@@ -274,7 +281,9 @@ import {
   syncForceResync,
   syncReconnect,
   syncSendAvatarPresence,
+  syncSendPartyBrb,
   syncSendRoomName,
+  syncSendTimelineHighlight,
   syncSetFile,
   syncSetChatImageMode,
   syncSetReady,
@@ -399,6 +408,9 @@ import { ChatSidebar } from "./ChatSidebar";
 import { EpisodesPanel } from "./EpisodesPanel";
 import { FloatingChatPeeks } from "./FloatingChatPeeks";
 import { FloatingReactionsOverlay } from "./FloatingReactionsOverlay";
+import { FloatingPollPill } from "./ui/FloatingPollPill";
+import { SpotPingOverlay } from "./SpotPingOverlay";
+import { toggleVoiceMute } from "../lib/voiceActions";
 import { SkipIntroOverlay } from "./SkipIntroOverlay";
 import { NextEpisodeOverlay } from "./NextEpisodeOverlay";
 import { RatingOverlay } from "./RatingOverlay";
@@ -584,6 +596,12 @@ export function WatchRoom() {
   const chatEdgeTabMode = useAppStore((s) => s.chatEdgeTabMode);
   const chatEdgeTabShape = useAppStore((s) => s.chatEdgeTabShape);
   const [edgeTabHovered, setEdgeTabHovered] = useState(false);
+  const [mutedSpeechHint, setMutedSpeechHint] = useState(false);
+  const [brbResumeCount, setBrbResumeCount] = useState<number | null>(null);
+  const partyBrb = useSyncStore((s) => s.partyBrb);
+  const [brbNowMs, setBrbNowMs] = useState(() => Date.now());
+  const wasBrbActiveRef = useRef(false);
+  const brbResumedBySelfRef = useRef(false);
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceMuted = useVoiceStore((s) => s.muted);
@@ -605,6 +623,76 @@ export function WatchRoom() {
       .join(","),
   );
   const lastAvatarIdRef = useRef(avatarId);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    let hideTimer: number | null = null;
+    const unlistenPromise = listen("voice://muted-speech", () => {
+      if (!active) return;
+      setMutedSpeechHint(true);
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
+      hideTimer = window.setTimeout(() => {
+        if (active) setMutedSpeechHint(false);
+      }, 4500);
+    });
+    return () => {
+      active = false;
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
+      void unlistenPromise.then((u) => u()).catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!roomCode) {
+      wasBrbActiveRef.current = false;
+      brbResumedBySelfRef.current = false;
+      setBrbResumeCount(null);
+      return;
+    }
+    if (partyBrb?.active) {
+      wasBrbActiveRef.current = true;
+      setBrbNowMs(Date.now());
+      const id = window.setInterval(() => {
+        const now = Date.now();
+        setBrbNowMs(now);
+        if (now >= partyBrb.endsAtMs) {
+          useSyncStore.getState().setPartyBrb(null);
+        }
+      }, 500);
+      return () => window.clearInterval(id);
+    }
+    if (wasBrbActiveRef.current) {
+      wasBrbActiveRef.current = false;
+      setBrbResumeCount(3);
+      const t1 = window.setTimeout(() => setBrbResumeCount(2), 1000);
+      const t2 = window.setTimeout(() => setBrbResumeCount(1), 2000);
+      const t3 = window.setTimeout(() => {
+        setBrbResumeCount(null);
+        const shouldPlay = brbResumedBySelfRef.current;
+        brbResumedBySelfRef.current = false;
+        const p = usePlayerStore.getState();
+        if (shouldPlay && p.loaded && p.paused) {
+          p.setPaused(false);
+          safeMpvCall(mpvSetPause(false), "brb:resume");
+          void syncUserPlay(p.positionSecs).catch(() => {});
+        }
+      }, 3000);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+        window.clearTimeout(t3);
+      };
+    }
+  }, [partyBrb, roomCode]);
+
+  useEffect(() => {
+    const onSelfResume = () => {
+      brbResumedBySelfRef.current = true;
+    };
+    window.addEventListener("epilod:brb-resume-self", onSelfResume);
+    return () => window.removeEventListener("epilod:brb-resume-self", onSelfResume);
+  }, []);
 
   useEffect(() => {
     if (!roomCode || syncPhase !== "connected") {
@@ -1498,7 +1586,9 @@ export function WatchRoom() {
         await enqueueMpvLifecycle(async () => {
           if (loadGenRef.current !== gen || !mountedRef.current) return;
           dispatchedLoad = true;
-          backendLoadGen = await mpvLoad(path, lifecycleGen);
+          backendLoadGen = /^https?:\/\//i.test(path)
+            ? await mpvLoadStreamUrl(path, lifecycleGen)
+            : await mpvLoad(path, lifecycleGen);
         });
         const loadStatus = dispatchedLoad
           ? loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen)
@@ -1731,6 +1821,19 @@ export function WatchRoom() {
     [loadVideoPath, pushNote],
   );
   selectEpisodeAtIndexRef.current = selectEpisodeAtIndex;
+
+  useEffect(() => {
+    const onSelectEpisode = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ index?: number; path?: string }>).detail;
+      if (typeof detail?.index === "number" && selectEpisodeAtIndexRef.current) {
+        void selectEpisodeAtIndexRef.current(detail.index, "manual");
+      } else if (detail?.path) {
+        void loadVideoPath(detail.path);
+      }
+    };
+    window.addEventListener("epilod:select-episode-index", onSelectEpisode);
+    return () => window.removeEventListener("epilod:select-episode-index", onSelectEpisode);
+  }, [loadVideoPath]);
 
   const switchToPartyEpisode = useCallback(
     async (index: number, trigger: EpisodeLoadTrigger = "manual") => {
@@ -2550,6 +2653,11 @@ export function WatchRoom() {
       activeBackendRoomRef.current = null;
       manualDisconnectRef.current = true;
       roomEventFilterRef.current.beginDisconnect();
+      if (Math.abs(useSyncStore.getState().partySpeed - 1) > 0.01) {
+        useSyncStore.getState().setPartySpeed(1.0);
+        usePlayerStore.getState().setSpeed(1.0);
+        safeMpvCall(mpvSetSpeed(1.0), "leaveRoomResetSpeed");
+      }
       void enqueueSyncLifecycle(async () => {
         await syncDisconnect();
       });
@@ -3635,6 +3743,56 @@ export function WatchRoom() {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             usePollStore.getState().castOrReceiveVote(pv.pollId, pv.username, pv.optionIdx);
           }),
+          onSyncPartySpeed((ps) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            useSyncStore.getState().setPartySpeed(ps.speed);
+            usePlayerStore.getState().setSpeed(ps.speed);
+          }),
+          onSyncSpotPing((sp) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            useSyncStore.getState().addSpotPing({
+              id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              sender: sp.username,
+              xNorm: Math.min(1, Math.max(0, sp.x)),
+              yNorm: Math.min(1, Math.max(0, sp.y)),
+            });
+          }),
+          onSyncPartyBrb((brb) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            if (brb.active) {
+              useSyncStore.getState().setPartyBrb({
+                active: true,
+                by: brb.username,
+                durationSecs: brb.durationSecs,
+                countdownSecs: brb.countdownSecs,
+                endsAtMs: Date.now() + brb.durationSecs * 1000,
+              });
+            } else {
+              useSyncStore.getState().setPartyBrb(null);
+            }
+          }),
+          onSyncTimelineHighlight((hl) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            useSyncStore.getState().addTimelineHighlight({
+              id: hl.id,
+              positionSecs: hl.positionSecs,
+              label: hl.label,
+              username: hl.username,
+            });
+          }),
+          onSyncRoomVoiceNote((vn) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            useChatStore.getState().appendVoiceNoteMessage({
+              id: vn.id,
+              sender: vn.username,
+              avatarId: vn.avatarId,
+              durationMs: vn.durationMs,
+              dataB64: vn.dataB64,
+              waveform: vn.waveform,
+              isSelf: false,
+              via: "p2p",
+            });
+          }),
           onSyncChatImageMeta((meta) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const chatStore = useChatStore.getState();
@@ -4538,7 +4696,15 @@ export function WatchRoom() {
       setPopoverPos(null);
       return;
     }
-    const updatePosition = () => setPopoverPos(computeCapsulePopoverLayout(sideTab));
+    let rafId: number | null = null;
+    const updatePosition = () => {
+      setPopoverPos(computeCapsulePopoverLayout(sideTab));
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setPopoverPos(computeCapsulePopoverLayout(sideTab));
+      });
+    };
     updatePosition();
     window.addEventListener("resize", updatePosition);
     const barEl = document.querySelector<HTMLElement>('[data-capsule-bar="true"]');
@@ -4548,6 +4714,7 @@ export function WatchRoom() {
         : null;
     if (barEl) ro?.observe(barEl);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", updatePosition);
       ro?.disconnect();
     };
@@ -5797,6 +5964,71 @@ export function WatchRoom() {
         })()
       : []),
 
+    ...(roomCode && syncStatus.state === "connected"
+      ? [
+          { type: "divider", id: "div-party-tools" } satisfies ContextMenuEntry,
+          ...(loaded
+            ? [
+                {
+                  id: "ctx-highlight",
+                  label: "Mark Scene Highlight",
+                  icon: <PlayerHighlightIcon size={14} />,
+                  onSelect: () => {
+                    const pos = usePlayerStore.getState().positionSecs;
+                    const id = `hl-${Date.now()}`;
+                    const m = Math.floor(pos / 60);
+                    const s = Math.floor(pos % 60);
+                    const label = `Highlight @ ${m}:${String(s).padStart(2, "0")}`;
+                    useSyncStore.getState().addTimelineHighlight({
+                      id,
+                      positionSecs: pos,
+                      label,
+                      username: "You",
+                    });
+                    void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
+                    pushNote("success", `Marked ★ ${m}:${String(s).padStart(2, "0")} for the party`);
+                  },
+                } satisfies ContextMenuEntry,
+              ]
+            : []),
+          {
+            id: "ctx-brb",
+            label: partyBrb?.active ? "End Intermission (I'm Back)" : "Take 5m Intermission (BRB)",
+            icon: <PlayerPauseIcon size={14} />,
+            onSelect: () => {
+              const cur = useSyncStore.getState().partyBrb;
+              const nextActive = !cur?.active;
+              useSyncStore.getState().setPartyBrb(
+                nextActive
+                  ? {
+                      active: true,
+                      by: "You",
+                      durationSecs: 300,
+                      countdownSecs: 3,
+                      endsAtMs: Date.now() + 300_000,
+                    }
+                  : null,
+              );
+              if (nextActive) {
+                const p = usePlayerStore.getState();
+                if (p.loaded && !p.paused) {
+                  p.setPaused(true);
+                  safeMpvCall(mpvSetPause(true), "brb:pause");
+                  void syncUserPause(p.positionSecs).catch(() => {});
+                }
+              } else {
+                brbResumedBySelfRef.current = true;
+              }
+              void syncSendPartyBrb({
+                active: nextActive,
+                durationSecs: nextActive ? 300 : 0,
+                countdownSecs: 3,
+              }).catch(() => {});
+            },
+          } satisfies ContextMenuEntry,
+        ]
+      : []),
+
     { type: "divider", id: "div-app" },
     {
       type: "label",
@@ -6083,6 +6315,28 @@ export function WatchRoom() {
           }`}
         >
         {!settingsOpen && !shortcutsOpen && <NotificationStrip inline />}
+        {partyBrb?.active && (
+          <div
+            data-glass-region="true"
+            className="ep-glass-pill pointer-events-auto flex items-center gap-3 rounded-full border border-white/15 bg-[#0c0a14]/90 px-4 py-2 shadow-2xl"
+          >
+            <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+            <span className="text-xs font-medium text-white">
+              Intermission · {partyBrb.by} ({Math.max(0, Math.ceil((partyBrb.endsAtMs - brbNowMs) / 1000))}s)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                brbResumedBySelfRef.current = true;
+                useSyncStore.getState().setPartyBrb(null);
+                void syncSendPartyBrb({ active: false, durationSecs: 0, countdownSecs: 3 }).catch(() => {});
+              }}
+              className="ep-press rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/25 cursor-pointer"
+            >
+              I&apos;m Back
+            </button>
+          </div>
+        )}
         {feedback && (
           <span
             key={feedback.id}
@@ -6195,6 +6449,50 @@ export function WatchRoom() {
           localUsername={effectiveUserNow}
           dockOpen={popover.mounted && popover.value?.tab === "reactions"}
         />
+        <SpotPingOverlay
+          enabled={Boolean(roomCode) && syncPhase === "connected"}
+          videoWidth={
+            tracks.find((t) => t.type === "video" && t.selected)?.["demux-w"] ??
+            tracks.find((t) => t.type === "video")?.["demux-w"] ??
+            null
+          }
+          videoHeight={
+            tracks.find((t) => t.type === "video" && t.selected)?.["demux-h"] ??
+            tracks.find((t) => t.type === "video")?.["demux-h"] ??
+            null
+          }
+          aspectMode={aspectMode}
+        />
+        <FloatingPollPill
+          chatOpen={chatSidebarOpen}
+          onOpenChat={() => setChatSidebarOpenSmooth(true)}
+        />
+        {brbResumeCount !== null && brbResumeCount > 0 && (
+          <div
+            data-glass-region="true"
+            className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
+          >
+            <div className="ep-glass-pill flex h-24 w-24 items-center justify-center rounded-full border border-white/25 bg-[#0c0a14]/88 text-4xl font-bold text-white shadow-[0_0_40px_rgba(139,92,246,0.45)] animate-pulse">
+              {brbResumeCount}
+            </div>
+          </div>
+        )}
+        {mutedSpeechHint && voiceMuted && (
+          <button
+            type="button"
+            data-glass-region="true"
+            onClick={() => {
+              setMutedSpeechHint(false);
+              if (useVoiceStore.getState().muted) {
+                toggleVoiceMute();
+              }
+            }}
+            className="ep-glass-pill pointer-events-auto absolute top-14 right-4 z-30 flex items-center gap-2 rounded-full border border-amber-400/35 bg-[#0c0a14]/90 px-3.5 py-1.5 text-xs font-medium text-amber-100 shadow-xl hover:bg-black/85 cursor-pointer"
+          >
+            <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping" />
+            <span>You&apos;re muted — click to unmute</span>
+          </button>
+        )}
         {showVideoBackdrop && !panelOpen && (
           <div
             className={`absolute inset-0 z-10 ${

@@ -156,6 +156,7 @@ export interface OfflineMediaPayload {
 export interface PresenceReadyPayload {
   serverTimeMs: number;
   myHandle?: string;
+  selfDmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
   friends: FriendPresenceRecord[];
   requests: FriendRequestRecord[];
   outboundRequests?: OutboundFriendRequestRecord[];

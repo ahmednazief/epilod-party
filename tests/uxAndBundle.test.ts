@@ -1053,7 +1053,7 @@ test("AvatarPicker hides visible name captions, enlarges avatar artwork, and pro
   assert.match(avatarSrc, /ep-avatar-reveal-tile/);
   assert.match(avatarSrc, /ep-avatar-more-slot/);
   assert.doesNotMatch(avatarSrc, /Show \$\{hiddenCount\} more characters[\s\S]{0,160}bg-white\/\[0\.045\]/);
-  assert.match(avatarSrc, /ep-glass-pill ep-press h-8[\s\S]*AppShuffleIcon/);
+  assert.match(avatarSrc, /ep-press h-6 w-6[\s\S]*AppShuffleIcon/);
 
   const globalsCss = fs.readFileSync(path.join(REPO_ROOT, "src/styles/globals.css"), "utf8");
   assert.match(globalsCss, /\.ep-avatar-more-orb\s*\{/);

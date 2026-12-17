@@ -2350,4 +2350,35 @@ describe("RoomDO baseline & hardening", () => {
     hostClient.close();
     guestClient.close();
   });
+
+  it("ROOM-VN-01: RoomDO relays roomVoiceNote up to 72KB in-memory while keeping 4KB limit for other messages", async () => {
+    const room = `vn-relay-${Date.now().toString(36)}`;
+    const a = await connect(room, { "CF-Connecting-IP": "203.0.113.221" });
+    await hello(a, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+    const b = await connect(room, { "CF-Connecting-IP": "203.0.113.222" });
+    await hello(b, { username: "Bob", room, hostOnly: false });
+
+    // Large roomVoiceNote (> 4KB) relays cleanly
+    const bigB64 = "A".repeat(8192);
+    a.send({
+      type: "roomVoiceNote",
+      id: "vn-test-1",
+      avatarId: "popcorn",
+      durationMs: 4200,
+      dataB64: bigB64,
+      waveform: [20, 60, 85, 40],
+    });
+    const relayed = await b.nextMsg("roomVoiceNote", 2500);
+    expect(relayed.id).toBe("vn-test-1");
+    expect(relayed.username).toBe("Alice");
+    expect(relayed.dataB64.length).toBe(8192);
+
+    // Non-voice-note > 4KB still rejected with PAYLOAD_TOO_LARGE
+    a.send({ type: "chat", id: "c1", text: "x".repeat(5000) });
+    const err = await a.nextMsg("error", 2500);
+    expect(err.code).toBe("PAYLOAD_TOO_LARGE");
+
+    a.close();
+    b.close();
+  });
 });
