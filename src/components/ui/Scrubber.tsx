@@ -295,23 +295,32 @@ export function Scrubber({
               />
             );
           })}
-        {timelineHighlights &&
-          timelineHighlights.length > 0 &&
-          max > min &&
-          timelineHighlights.map((hl) => {
+      </div>
+      {timelineHighlights && timelineHighlights.length > 0 && max > min && (
+        <div className="pointer-events-none absolute inset-0 z-10">
+          {timelineHighlights.map((hl) => {
             const pct = clamp(((hl.positionSecs - min) / (max - min)) * 100, 1, 99);
             return (
-              <span
+              <button
                 key={hl.id}
+                type="button"
                 title={`${hl.label} · ${hl.username}`}
-                className="pointer-events-none absolute -top-2 -translate-x-1/2 text-[9px] leading-none text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+                aria-label={`Jump to ${hl.label}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChange(hl.positionSecs, { phase: "commit" });
+                  onCommit?.(hl.positionSecs);
+                }}
+                className="pointer-events-auto absolute top-1/2 -translate-y-[calc(100%+3px)] -translate-x-1/2 text-[10px] leading-none text-amber-300 hover:text-amber-100 hover:scale-125 transition-transform drop-shadow-[0_0_6px_rgba(251,191,36,0.9)] cursor-pointer"
                 style={{ left: `${pct}%` }}
               >
                 ★
-              </span>
+              </button>
             );
           })}
-      </div>
+        </div>
+      )}
       <div
         className="pointer-events-none absolute inset-y-0 -inset-x-2 overflow-x-clip"
       >

@@ -209,7 +209,7 @@ export function GlassHoverTip({
                 ? { bottom: `${payload.value.bottom}px` }
                 : {}),
             }}
-            className="pointer-events-none fixed z-[95] -translate-x-1/2"
+            className="pointer-events-none fixed z-[145] -translate-x-1/2"
           >
             <div
               ref={tipRef}

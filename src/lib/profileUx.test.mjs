@@ -21,7 +21,13 @@ import {
   hexToRgbTriplet,
   isChromaticHex,
 } from "./avatarAccent.ts";
-import { isVerifiedUser, isVerifiedWatcherId } from "./verifiedUsers.ts";
+import {
+  getUserVerificationTier,
+  getWatcherVerificationTier,
+  isOgBetaWatcherId,
+  isVerifiedUser,
+  isVerifiedWatcherId,
+} from "./verifiedUsers.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -229,6 +235,44 @@ test("Verified badge identity resolution is bound to watcherId and resists name 
       username: "Engy",
       localUsername: "Engy",
       localWatcherId: "w_111111111111111111111111",
+    }),
+    false,
+  );
+
+  // Official accounts vs OG Beta Testers (Haneen & MAHMOUD)
+  assert.equal(getWatcherVerificationTier("w_8cb3eab1426e98babcc3aaf6"), "official");
+  assert.equal(isOgBetaWatcherId("w_8cb3eab1426e98babcc3aaf6"), false);
+  assert.equal(getWatcherVerificationTier("w_c6a71f08453822e4433e142d"), "official");
+  assert.equal(isOgBetaWatcherId("w_c6a71f08453822e4433e142d"), false);
+
+  assert.equal(isOgBetaWatcherId("w_314b0999751943e317ee1d94"), true);
+  assert.equal(isVerifiedWatcherId("w_314b0999751943e317ee1d94"), true);
+  assert.equal(getWatcherVerificationTier("w_314b0999751943e317ee1d94"), "og_beta");
+
+  assert.equal(isOgBetaWatcherId("W_89479710AB2F6E1A941D90D6"), true);
+  assert.equal(isVerifiedWatcherId("W_89479710AB2F6E1A941D90D6"), true);
+  assert.equal(getWatcherVerificationTier("W_89479710AB2F6E1A941D90D6"), "og_beta");
+
+  // OG Beta badge persists across renames and resists name spoofing
+  assert.equal(
+    getUserVerificationTier({
+      username: "RenamedUser",
+      watcherId: "w_314b0999751943e317ee1d94",
+    }),
+    "og_beta",
+  );
+  assert.equal(
+    getUserVerificationTier({
+      username: "Haneen",
+      peerWatcherIds: { haneen: "w_000000000000000000000000" },
+    }),
+    null,
+  );
+  assert.equal(
+    isVerifiedUser({
+      username: "MAHMOUD",
+      localUsername: "MAHMOUD",
+      localWatcherId: "w_999999999999999999999999",
     }),
     false,
   );

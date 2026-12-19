@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { AppHeadphonesIcon, AppMicIcon, AppVoiceWaveIcon } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ProfileAvatar";
 
@@ -12,6 +13,7 @@ interface StageSpeakerOverlayProps {
   localMuted?: boolean;
   localDeafened?: boolean;
   localCaptureHealthy?: boolean;
+  offsetBelowTitleCard?: boolean;
 }
 
 interface AnimatedSpeaker {
@@ -37,6 +39,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
   localMuted = false,
   localDeafened = false,
   localCaptureHealthy = true,
+  offsetBelowTitleCard = false,
 }: StageSpeakerOverlayProps) {
   const [rendered, setRendered] = useState<AnimatedSpeaker[]>([]);
   const holdTimersRef = useRef<Record<string, number>>({});
@@ -82,10 +85,13 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
       for (const name of activeList) {
         const key = name.trim().toLowerCase();
         if (key && !next.some((e) => e.key === key)) {
-          next.push({ name, key, exiting: false });
+          const activeCount = next.filter((e) => !e.exiting).length;
+          if (activeCount < 4) {
+            next.push({ name, key, exiting: false });
+          }
         }
       }
-      return next.slice(0, 4);
+      return next;
     });
   }, [enabled, speakers, localUsername]);
 
@@ -121,18 +127,23 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
 
   const showSelfChip =
     enabled && (!localCaptureHealthy || localDeafened || localMuted || localSpeaking);
+  const selfPresence = useAnimatedPresence(showSelfChip, EXIT_MS);
 
-  if (rendered.length === 0 && !showSelfChip) return null;
+  if (rendered.length === 0 && !selfPresence.mounted) return null;
 
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none absolute top-4 left-4 z-[38] flex flex-wrap items-center gap-1.5"
+      className={`pointer-events-none absolute left-4 z-[38] flex flex-wrap items-center gap-1.5 transition-[top] duration-200 ${
+        offsetBelowTitleCard ? "top-[104px]" : "top-4"
+      }`}
     >
-      {showSelfChip && (
+      {selfPresence.mounted && (
         <div
           data-glass-region="true"
-          className={`ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium anim-pop-in ${
+          className={`ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium ${
+            selfPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+          } ${
             !localCaptureHealthy
               ? "text-warn"
               : localDeafened || localMuted

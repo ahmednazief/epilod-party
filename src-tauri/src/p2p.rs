@@ -166,7 +166,6 @@ pub struct VoiceTransportHandle {
     sync_diag_last: std::sync::Mutex<HashMap<String, (Instant, u32)>>,
     voice_status_tx: std::sync::RwLock<Option<mpsc::Sender<(bool, bool, bool)>>>,
     turn_req_tx: std::sync::RwLock<Option<mpsc::Sender<()>>>,
-    sync_tx: std::sync::RwLock<Option<mpsc::Sender<P2pSyncInboundEvent>>>,
     rx_tx: std::sync::mpsc::SyncSender<VoiceRxPacket>,
     rx_rx: std::sync::Mutex<std::sync::mpsc::Receiver<VoiceRxPacket>>,
     rx_notify: (std::sync::Mutex<u64>, std::sync::Condvar),
@@ -219,7 +218,6 @@ impl VoiceTransportHandle {
             sync_diag_last: std::sync::Mutex::new(HashMap::new()),
             voice_status_tx: std::sync::RwLock::new(None),
             turn_req_tx: std::sync::RwLock::new(None),
-            sync_tx: std::sync::RwLock::new(None),
             rx_tx,
             rx_rx: std::sync::Mutex::new(rx_rx),
             rx_notify: (std::sync::Mutex::new(0), std::sync::Condvar::new()),
@@ -343,24 +341,6 @@ impl VoiceTransportHandle {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|tx| tx.try_send(()).is_ok())
-    }
-
-    pub fn set_sync_event_tx(&self, tx: Option<mpsc::Sender<P2pSyncInboundEvent>>) {
-        *self
-            .sync_tx
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = tx;
-    }
-
-    pub(crate) fn emit_sync_event(&self, ev: P2pSyncInboundEvent) {
-        if let Some(tx) = self
-            .sync_tx
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            let _ = tx.try_send(ev);
-        }
     }
 
     pub fn update_battery_state(&self, on_battery: bool) {
@@ -742,26 +722,6 @@ pub enum P2pControlCmd {
     PeerJoined(String),
     UpdateLocalVoiceState,
     SetTrustedPeerKeys(HashMap<String, [u8; 32]>),
-    SendSyncRequest {
-        action: String,
-        position: f64,
-        action_id: String,
-        epoch: u64,
-        file_sig: Option<String>,
-        targets: Vec<String>,
-    },
-    SendSyncState {
-        position: f64,
-        paused: bool,
-        seq: u64,
-        epoch: u64,
-        do_seek: bool,
-        action_id: Option<String>,
-        reason: Option<String>,
-        file_sig: Option<String>,
-        speed: Option<f64>,
-        targets: Vec<String>,
-    },
     SendSpotPing {
         x_mil: u16,
         y_mil: u16,
@@ -772,19 +732,6 @@ pub enum P2pControlCmd {
         duration_ms: u32,
         data_b64: String,
         waveform: Vec<u8>,
-    },
-    SendSyncRejected {
-        target_peer: String,
-        action_id: String,
-        reason: String,
-    },
-    SendSyncPlayBlocked {
-        target_peer: String,
-        action_id: String,
-        unready_users: Vec<String>,
-    },
-    SendSyncClockPing {
-        peer_key: String,
     },
     #[cfg(test)]
     TestInjectBeacon {
@@ -1021,32 +968,6 @@ enum P2pAppMessage {
         supports_bin_app: bool,
     },
     VoiceRosterRequest,
-    SyncRequest {
-        action: String,
-        position: f64,
-        action_id: String,
-        epoch: u64,
-        sender_mono_ms: f64,
-        #[serde(default)]
-        file_sig: Option<String>,
-    },
-    SyncState {
-        position: f64,
-        paused: bool,
-        seq: u64,
-        epoch: u64,
-        do_seek: bool,
-        #[serde(default)]
-        action_id: Option<String>,
-        #[serde(default)]
-        reason: Option<String>,
-        sender_mono_ms: f64,
-        sender_session_id: u32,
-        #[serde(default)]
-        file_sig: Option<String>,
-        #[serde(default)]
-        speed: Option<f64>,
-    },
     RoomVoiceNote {
         id: String,
         sender: String,
@@ -1059,71 +980,6 @@ enum P2pAppMessage {
         relay_targets: Vec<String>,
         #[serde(default)]
         ttl: u8,
-    },
-    SyncRejected {
-        action_id: String,
-        reason: String,
-    },
-    SyncPlayBlocked {
-        action_id: String,
-        unready_users: Vec<String>,
-    },
-    SyncClockPing {
-        t1: f64,
-    },
-    SyncClockPong {
-        t1: f64,
-        t2_mono: f64,
-        t3_mono: f64,
-        session_id: u32,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub enum P2pSyncInboundEvent {
-    SyncRequest {
-        sender: String,
-        action: String,
-        position: f64,
-        action_id: String,
-        epoch: u64,
-        sender_mono_ms: f64,
-        file_sig: Option<String>,
-    },
-    SyncState {
-        sender: String,
-        position: f64,
-        paused: bool,
-        seq: u64,
-        epoch: u64,
-        do_seek: bool,
-        action_id: Option<String>,
-        reason: Option<String>,
-        sender_mono_ms: f64,
-        sender_session_id: u32,
-        file_sig: Option<String>,
-        speed: Option<f64>,
-    },
-    SyncRejected {
-        sender: String,
-        action_id: String,
-        reason: String,
-    },
-    SyncPlayBlocked {
-        sender: String,
-        action_id: String,
-        unready_users: Vec<String>,
-    },
-    Acked {
-        action_id: String,
-    },
-    ClockPong {
-        peer_key: String,
-        session_id: u32,
-        t1: f64,
-        t2_mono: f64,
-        t3_mono: f64,
-        t4: f64,
     },
 }
 
@@ -4125,7 +3981,6 @@ async fn run_p2p_actor_inner(
         fallback_sent: bool,
     }
     let mut pending_chat_deliveries: Vec<PendingChatDelivery> = Vec::new();
-    let mut pending_sync_deliveries: Vec<PendingSyncDelivery> = Vec::new();
     let mut spot_ping_windows: HashMap<String, (Instant, u32)> = HashMap::new();
     let mut seen_shared_subs: VecDeque<String> = VecDeque::new();
     let mut chat_image_state = ChatImageState::default();
@@ -4199,30 +4054,10 @@ async fn run_p2p_actor_inner(
                 notified.await;
             }
         };
-        let next_dual_shot_at = pending_sync_deliveries
-            .iter()
-            .filter(|e| !e.dual_shot_sent)
-            .map(|e| e.sent_at + Duration::from_millis(15))
-            .min();
-        let sync_dual_shot_fut = async move {
-            match next_dual_shot_at {
-                Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
         tokio::select! {
             biased;
             _ = shutdown_fut => {
                 break;
-            }
-            _ = sync_dual_shot_fut => {
-                drive_pending_sync_deliveries(
-                    &mut peers,
-                    &mut pending_sync_deliveries,
-                    &voice_handle,
-                    &sock_v4,
-                    sock_v6.as_ref(),
-                ).await;
             }
             recv_res = sock_v4.recv_from(&mut udp_buf_v4), if v4_recv_paused_until.is_none_or(|t| Instant::now() >= t) => {
                 let (n, src) = match recv_res {
@@ -4383,9 +4218,6 @@ async fn run_p2p_actor_inner(
                         &nat_mode,
                         turn_alloc.as_ref(),
                     ).await;
-                }
-                if !pending_sync_deliveries.is_empty() {
-                    check_pending_sync_acks(&peers, &mut pending_sync_deliveries, &voice_handle);
                 }
             }
             turn_evt = async {
@@ -4565,9 +4397,6 @@ async fn run_p2p_actor_inner(
                         &nat_mode,
                         turn_alloc.as_ref(),
                     ).await;
-                }
-                if !pending_sync_deliveries.is_empty() {
-                    check_pending_sync_acks(&peers, &mut pending_sync_deliveries, &voice_handle);
                 }
             }
             recv_res_v6 = async {
@@ -5005,193 +4834,6 @@ async fn run_p2p_actor_inner(
                             .into_iter()
                             .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
                             .collect();
-                    }
-                    P2pControlCmd::SendSyncRequest {
-                        action,
-                        position,
-                        action_id,
-                        epoch,
-                        file_sig,
-                        targets,
-                    } => {
-                        let sender_mono_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
-                        let app_msg = P2pAppMessage::SyncRequest {
-                            action,
-                            position,
-                            action_id: action_id.clone(),
-                            epoch,
-                            sender_mono_ms,
-                            file_sig,
-                        };
-                        if let Ok(payload) = serde_json::to_vec(&app_msg) {
-                            let now_ms = epoch_ms(start_instant);
-                            let mut direct_targets = Vec::new();
-                            for t in targets {
-                                let pk = t.trim().to_ascii_lowercase();
-                                if let Some(peer) = peers.get_mut(&pk) {
-                                    if let Some(msg_id) = send_reliable_payload_tracked(
-                                        peer,
-                                        &payload,
-                                        &sock_v4,
-                                        sock_v6.as_ref(),
-                                        now_ms,
-                                        false,
-                                    )
-                                    .await
-                                    {
-                                        direct_targets.push((pk, msg_id));
-                                    }
-                                }
-                            }
-                            if !direct_targets.is_empty() {
-                                if pending_sync_deliveries.len() >= 32 {
-                                    pending_sync_deliveries.remove(0);
-                                }
-                                pending_sync_deliveries.push(PendingSyncDelivery {
-                                    action_id,
-                                    sent_at: Instant::now(),
-                                    dual_shot_sent: false,
-                                    emit_ack_on_complete: false,
-                                    direct_targets,
-                                });
-                            }
-                        }
-                    }
-                    P2pControlCmd::SendSyncState {
-                        position,
-                        paused,
-                        seq,
-                        epoch,
-                        do_seek,
-                        action_id,
-                        reason,
-                        file_sig,
-                        speed,
-                        targets,
-                    } => {
-                        let sender_mono_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
-                        let app_msg = P2pAppMessage::SyncState {
-                            position,
-                            paused,
-                            seq,
-                            epoch,
-                            do_seek,
-                            action_id: action_id.clone(),
-                            reason,
-                            sender_mono_ms,
-                            sender_session_id: local_session_id,
-                            file_sig,
-                            speed,
-                        };
-                        if let Ok(payload) = serde_json::to_vec(&app_msg) {
-                            let now_ms = epoch_ms(start_instant);
-                            let mut unique_targets: Vec<String> = Vec::new();
-                            for t in targets {
-                                let pk = t.trim().to_ascii_lowercase();
-                                if !pk.is_empty() && !unique_targets.contains(&pk) {
-                                    unique_targets.push(pk);
-                                }
-                            }
-                            let expected_count = unique_targets.len();
-                            let mut direct_targets = Vec::new();
-                            for pk in unique_targets {
-                                if let Some(peer) = peers.get_mut(&pk) {
-                                    if let Some(msg_id) = send_reliable_payload_tracked(
-                                        peer,
-                                        &payload,
-                                        &sock_v4,
-                                        sock_v6.as_ref(),
-                                        now_ms,
-                                        false,
-                                    )
-                                    .await
-                                    {
-                                        direct_targets.push((pk, msg_id));
-                                    }
-                                }
-                            }
-                            if let Some(aid) = action_id {
-                                if expected_count > 0 && direct_targets.len() == expected_count {
-                                    if pending_sync_deliveries.len() >= 32 {
-                                        pending_sync_deliveries.remove(0);
-                                    }
-                                    pending_sync_deliveries.push(PendingSyncDelivery {
-                                        action_id: aid,
-                                        sent_at: Instant::now(),
-                                        dual_shot_sent: false,
-                                        emit_ack_on_complete: true,
-                                        direct_targets,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    P2pControlCmd::SendSyncRejected {
-                        target_peer,
-                        action_id,
-                        reason,
-                    } => {
-                        let pk = target_peer.trim().to_ascii_lowercase();
-                        if let Some(peer) = peers.get_mut(&pk) {
-                            if let Ok(payload) = serde_json::to_vec(&P2pAppMessage::SyncRejected {
-                                action_id,
-                                reason,
-                            }) {
-                                let now_ms = epoch_ms(start_instant);
-                                let _ = send_reliable_payload(
-                                    peer,
-                                    &payload,
-                                    &sock_v4,
-                                    sock_v6.as_ref(),
-                                    now_ms,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                    P2pControlCmd::SendSyncPlayBlocked {
-                        target_peer,
-                        action_id,
-                        unready_users,
-                    } => {
-                        let pk = target_peer.trim().to_ascii_lowercase();
-                        if let Some(peer) = peers.get_mut(&pk) {
-                            if let Ok(payload) =
-                                serde_json::to_vec(&P2pAppMessage::SyncPlayBlocked {
-                                    action_id,
-                                    unready_users,
-                                })
-                            {
-                                let now_ms = epoch_ms(start_instant);
-                                let _ = send_reliable_payload(
-                                    peer,
-                                    &payload,
-                                    &sock_v4,
-                                    sock_v6.as_ref(),
-                                    now_ms,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                    P2pControlCmd::SendSyncClockPing { peer_key } => {
-                        let pk = peer_key.trim().to_ascii_lowercase();
-                        if let Some(peer) = peers.get_mut(&pk) {
-                            let t1 = start_instant.elapsed().as_secs_f64() * 1000.0;
-                            if let Ok(payload) =
-                                serde_json::to_vec(&P2pAppMessage::SyncClockPing { t1 })
-                            {
-                                let now_ms = epoch_ms(start_instant);
-                                let _ = send_reliable_payload(
-                                    peer,
-                                    &payload,
-                                    &sock_v4,
-                                    sock_v6.as_ref(),
-                                    now_ms,
-                                )
-                                .await;
-                            }
-                        }
                     }
                     P2pControlCmd::RemoteBeacon { username, raw_message } => {
                         if username.eq_ignore_ascii_case(&local_username) {
@@ -7899,16 +7541,6 @@ async fn run_p2p_actor_inner(
                         Arc::clone(&stun_in_flight_gen),
                     );
                 }
-                if !pending_sync_deliveries.is_empty() {
-                    drive_pending_sync_deliveries(
-                        &mut peers,
-                        &mut pending_sync_deliveries,
-                        &voice_handle,
-                        &sock_v4,
-                        sock_v6.as_ref(),
-                    )
-                    .await;
-                }
                 if !pending_chat_deliveries.is_empty() {
                     let mut idx = 0;
                     while idx < pending_chat_deliveries.len() {
@@ -8979,14 +8611,6 @@ async fn send_reliable_payload_paced(
         .is_some()
 }
 
-struct PendingSyncDelivery {
-    action_id: String,
-    sent_at: Instant,
-    dual_shot_sent: bool,
-    emit_ack_on_complete: bool,
-    direct_targets: Vec<(String, u32)>,
-}
-
 fn update_all_peers_direct(
     participants: &HashMap<String, RoomParticipantUpdate>,
     local_username: &str,
@@ -9013,62 +8637,6 @@ fn update_all_peers_direct(
         .all_peers_direct
         .store(ready, Ordering::Relaxed);
     ready
-}
-
-fn check_pending_sync_acks(
-    peers: &HashMap<String, PeerSession>,
-    pending_sync_deliveries: &mut Vec<PendingSyncDelivery>,
-    voice_handle: &VoiceTransportHandle,
-) {
-    let mut idx = 0;
-    while idx < pending_sync_deliveries.len() {
-        let entry = &mut pending_sync_deliveries[idx];
-        entry.direct_targets.retain(|(pk, msg_id)| {
-            peers.get(pk).is_some_and(|p| p.reliable.is_pending(*msg_id))
-        });
-        if entry.direct_targets.is_empty() {
-            if entry.emit_ack_on_complete {
-                voice_handle.emit_sync_event(P2pSyncInboundEvent::Acked {
-                    action_id: entry.action_id.clone(),
-                });
-            }
-            pending_sync_deliveries.remove(idx);
-            continue;
-        }
-        if entry.sent_at.elapsed() >= Duration::from_millis(600) {
-            pending_sync_deliveries.remove(idx);
-            continue;
-        }
-        idx += 1;
-    }
-}
-
-async fn drive_pending_sync_deliveries(
-    peers: &mut HashMap<String, PeerSession>,
-    pending_sync_deliveries: &mut Vec<PendingSyncDelivery>,
-    voice_handle: &VoiceTransportHandle,
-    sock_v4: &UdpSocket,
-    sock_v6: Option<&Arc<UdpSocket>>,
-) {
-    check_pending_sync_acks(peers, pending_sync_deliveries, voice_handle);
-    for entry in pending_sync_deliveries.iter_mut() {
-        if !entry.dual_shot_sent && entry.sent_at.elapsed() >= Duration::from_millis(15) {
-            entry.dual_shot_sent = true;
-            for (pk, msg_id) in &entry.direct_targets {
-                if let Some(peer) = peers.get_mut(pk) {
-                    if let Some(addr) = peer.active_addr {
-                        if let Some(frames) = peer.reliable.unacked_frames_for_message(*msg_id) {
-                            for frame in frames {
-                                if let Some(pkt) = peer.crypto.seal(&frame) {
-                                    let _ = send_via_matching_sock(sock_v4, sock_v6, &pkt, addr).await;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 async fn send_reliable_payload_tracked(
@@ -9895,62 +9463,6 @@ async fn handle_peer_app_msg(
     }
 
     match msg {
-        P2pAppMessage::SyncRequest {
-            action,
-            position,
-            action_id,
-            epoch,
-            sender_mono_ms,
-            file_sig,
-        } => {
-            let sender = peers
-                .get(peer_key)
-                .map(|p| p.username.clone())
-                .unwrap_or_else(|| peer_key.to_string());
-            voice_handle.emit_sync_event(P2pSyncInboundEvent::SyncRequest {
-                sender,
-                action,
-                position,
-                action_id,
-                epoch,
-                sender_mono_ms,
-                file_sig,
-            });
-            return;
-        }
-        P2pAppMessage::SyncState {
-            position,
-            paused,
-            seq,
-            epoch,
-            do_seek,
-            action_id,
-            reason,
-            sender_mono_ms,
-            sender_session_id,
-            file_sig,
-            speed,
-        } => {
-            let sender = peers
-                .get(peer_key)
-                .map(|p| p.username.clone())
-                .unwrap_or_else(|| peer_key.to_string());
-            voice_handle.emit_sync_event(P2pSyncInboundEvent::SyncState {
-                sender,
-                position,
-                paused,
-                seq,
-                epoch,
-                do_seek,
-                action_id,
-                reason,
-                sender_mono_ms,
-                sender_session_id,
-                file_sig,
-                speed,
-            });
-            return;
-        }
         P2pAppMessage::RoomVoiceNote {
             id,
             sender,
@@ -10024,65 +9536,6 @@ async fn handle_peer_app_msg(
                 )
                 .await;
             }
-            return;
-        }
-        P2pAppMessage::SyncRejected { action_id, reason } => {
-            let sender = peers
-                .get(peer_key)
-                .map(|p| p.username.clone())
-                .unwrap_or_else(|| peer_key.to_string());
-            voice_handle.emit_sync_event(P2pSyncInboundEvent::SyncRejected {
-                sender,
-                action_id,
-                reason,
-            });
-            return;
-        }
-        P2pAppMessage::SyncPlayBlocked {
-            action_id,
-            unready_users,
-        } => {
-            let sender = peers
-                .get(peer_key)
-                .map(|p| p.username.clone())
-                .unwrap_or_else(|| peer_key.to_string());
-            voice_handle.emit_sync_event(P2pSyncInboundEvent::SyncPlayBlocked {
-                sender,
-                action_id,
-                unready_users,
-            });
-            return;
-        }
-        P2pAppMessage::SyncClockPing { t1 } => {
-            let t_now = start_instant.elapsed().as_secs_f64() * 1000.0;
-            if let Some(peer) = peers.get_mut(peer_key) {
-                if let Ok(payload) = serde_json::to_vec(&P2pAppMessage::SyncClockPong {
-                    t1,
-                    t2_mono: t_now,
-                    t3_mono: t_now,
-                    session_id: local_session_id,
-                }) {
-                    let now_ms = epoch_ms(start_instant);
-                    let _ = send_reliable_payload(peer, &payload, sock_v4, sock_v6, now_ms).await;
-                }
-            }
-            return;
-        }
-        P2pAppMessage::SyncClockPong {
-            t1,
-            t2_mono,
-            t3_mono,
-            session_id,
-        } => {
-            let t4 = start_instant.elapsed().as_secs_f64() * 1000.0;
-            voice_handle.emit_sync_event(P2pSyncInboundEvent::ClockPong {
-                peer_key: peer_key.to_string(),
-                session_id,
-                t1,
-                t2_mono,
-                t3_mono,
-                t4,
-            });
             return;
         }
         _ => {}
@@ -10969,12 +10422,6 @@ async fn handle_peer_app_msg(
         | P2pAppMessage::ChatImageRequest { .. }
         | P2pAppMessage::VoiceState { .. }
         | P2pAppMessage::VoiceRosterRequest
-        | P2pAppMessage::SyncRequest { .. }
-        | P2pAppMessage::SyncState { .. }
-        | P2pAppMessage::SyncRejected { .. }
-        | P2pAppMessage::SyncPlayBlocked { .. }
-        | P2pAppMessage::SyncClockPing { .. }
-        | P2pAppMessage::SyncClockPong { .. }
         | P2pAppMessage::RoomVoiceNote { .. } => {}
         P2pAppMessage::OfferRequest => {
             if !peers
@@ -21702,88 +21149,6 @@ mod tests {
                 assert_eq!(content, long_sub);
             }
             _ => panic!("expected SubtitleShare"),
-        }
-    }
-
-    #[tokio::test]
-    async fn p2p_sync_state_ack_and_clock_ping_pong_roundtrip_over_udp() {
-        let (a, b, _proxy) = setup_two_peer_proxied_voice().await;
-        let (tx_a, mut rx_a) = mpsc::channel::<P2pSyncInboundEvent>(32);
-        let (tx_b, mut rx_b) = mpsc::channel::<P2pSyncInboundEvent>(32);
-        a.voice.set_sync_event_tx(Some(tx_a));
-        b.voice.set_sync_event_tx(Some(tx_b));
-
-        assert!(a.cmd_tx.try_send(P2pControlCmd::SendSyncState {
-            position: 123.45,
-            paused: false,
-            seq: 7,
-            epoch: 2,
-            do_seek: true,
-            action_id: Some("Alice:1".to_string()),
-            reason: Some("seek".to_string()),
-            file_sig: Some("sig-ep1".to_string()),
-            speed: None,
-            targets: vec!["Bob".to_string()],
-        }).is_ok());
-
-        let b_ev = tokio::time::timeout(Duration::from_secs(2), rx_b.recv())
-            .await
-            .expect("B should receive SyncState")
-            .expect("channel open");
-        match b_ev {
-            P2pSyncInboundEvent::SyncState {
-                sender,
-                position,
-                paused,
-                seq,
-                epoch,
-                do_seek,
-                action_id,
-                file_sig,
-                ..
-            } => {
-                assert!(sender.eq_ignore_ascii_case("alice"));
-                assert!((position - 123.45).abs() < 1e-6);
-                assert!(!paused);
-                assert_eq!(seq, 7);
-                assert_eq!(epoch, 2);
-                assert!(do_seek);
-                assert_eq!(action_id.as_deref(), Some("Alice:1"));
-                assert_eq!(file_sig.as_deref(), Some("sig-ep1"));
-            }
-            other => panic!("unexpected event on B: {other:?}"),
-        }
-
-        let a_ack = tokio::time::timeout(Duration::from_secs(2), rx_a.recv())
-            .await
-            .expect("A should receive Acked")
-            .expect("channel open");
-        match a_ack {
-            P2pSyncInboundEvent::Acked { action_id } => assert_eq!(action_id, "Alice:1"),
-            other => panic!("unexpected event on A: {other:?}"),
-        }
-
-        assert!(a.cmd_tx.try_send(P2pControlCmd::SendSyncClockPing {
-            peer_key: "bob".to_string(),
-        }).is_ok());
-        let a_pong = tokio::time::timeout(Duration::from_secs(2), rx_a.recv())
-            .await
-            .expect("A should receive ClockPong")
-            .expect("channel open");
-        match a_pong {
-            P2pSyncInboundEvent::ClockPong {
-                peer_key,
-                t1,
-                t2_mono,
-                t3_mono,
-                t4,
-                ..
-            } => {
-                assert_eq!(peer_key, "bob");
-                assert!(t4 >= t1);
-                assert!(t3_mono >= t2_mono);
-            }
-            other => panic!("unexpected pong event on A: {other:?}"),
         }
     }
 }

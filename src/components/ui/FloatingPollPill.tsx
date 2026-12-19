@@ -43,8 +43,8 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
   return (
     <aside
       aria-label="Live party poll"
-      style={{ bottom: "calc(var(--ep-playbar-clearance, 124px) + 14px)" }}
-      className={`pointer-events-auto absolute right-6 z-30 origin-bottom-right ${
+      style={{ bottom: "calc(var(--ep-playbar-clearance, 124px) + 62px)" }}
+      className={`pointer-events-auto absolute right-6 z-30 origin-bottom-right transition-[bottom] duration-300 ${
         exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
       }`}
     >

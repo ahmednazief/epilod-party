@@ -24,6 +24,9 @@ param(
     [string]$PatchMinVersion,
     [string]$CorePatchComponents,
     [switch]$ForceFullUpgradeOnly,
+    [switch]$Mandatory,
+    [string]$MinRequiredVersion = "",
+    [string]$MandatoryReason = "",
 
     [switch]$PreflightOnly,
     [switch]$SkipTests,
@@ -522,6 +525,9 @@ try {
             CorePatchComponents = $resolvedCorePatchComponents
         }
         if ($SkipFrontendBuild) { $buildArgs["SkipFrontendBuild"] = $true }
+        if ($Mandatory) { $buildArgs["Mandatory"] = $true }
+        if (-not [string]::IsNullOrWhiteSpace($MinRequiredVersion)) { $buildArgs["MinRequiredVersion"] = $MinRequiredVersion.Trim().TrimStart('v', 'V') }
+        if (-not [string]::IsNullOrWhiteSpace($MandatoryReason)) { $buildArgs["MandatoryReason"] = $MandatoryReason.Trim() }
         & $buildScript @buildArgs
 
         $defaultNotes = "Epilod Party v$targetVersion Windows release"
@@ -531,14 +537,22 @@ try {
             $manifestNotesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("epilod-manifest-notes-" + [System.Guid]::NewGuid().ToString("N") + ".md")
             Write-Utf8NoBomFile -Path $manifestNotesFile -Content $manifestNotes
             try {
-                Invoke-NativeChecked -FilePath "cargo" -Arguments @(
+                $packArgs = @(
                     "run", "--release", "-p", "epilod-installer-core", "--bin", "epilod-pack", "--",
                     "--write-update-manifest", $setupExe, $targetVersion, $expectedDownloadUrl, $manifestJson,
                     "--notes-file", $manifestNotesFile,
                     "--patch-exe", $coreExe,
                     "--patch-url", $expectedPatchDownloadUrl,
                     "--patch-min-version", $resolvedPatchMinVersion
-                ) -FailureMessage "epilod-pack --write-update-manifest failed"
+                )
+                if ($Mandatory) { $packArgs += "--mandatory" }
+                if (-not [string]::IsNullOrWhiteSpace($MinRequiredVersion)) {
+                    $packArgs += @("--min-required-version", $MinRequiredVersion.Trim().TrimStart('v', 'V'))
+                }
+                if (-not [string]::IsNullOrWhiteSpace($MandatoryReason)) {
+                    $packArgs += @("--mandatory-reason", $MandatoryReason.Trim())
+                }
+                Invoke-NativeChecked -FilePath "cargo" -Arguments $packArgs -FailureMessage "epilod-pack --write-update-manifest failed"
             } finally {
                 Remove-Item -Path $manifestNotesFile -Force -ErrorAction SilentlyContinue
             }

@@ -7,6 +7,76 @@ import {
   renderDiagAdminDashboardHtml,
   sanitizeAndValidateReport,
 } from "./diag.js";
+import {
+  queryAdminAnalytics,
+  queryAdminWatchers,
+  recordTelemetryEvent,
+  syncRegisteredWatchersBatch,
+} from "./telemetry.js";
+import { renderEpilodAvatarSvg } from "./adminAvatar.tsx";
+import {
+  authenticateAdminSession,
+  checkCsrfOrigin,
+  handleAddAdminUser,
+  handleAdminLogin,
+  handleAdminLogout,
+  handleChangePassword,
+  handleDeleteAdminUser,
+  handleListAdminUsers,
+  handleResetAdminUserPassword,
+} from "./adminAuth.js";
+import {
+  renderAdminDashboardCss,
+  renderAdminDashboardHtml,
+  renderAdminDashboardJs,
+} from "./adminUi.js";
+import {
+  deleteBetaIssue,
+  exportBetaIssuesMarkdown,
+  flushCfUsageCounters,
+  getBetaIssueScreenshotKey,
+  getCfQuotaSummary,
+  listBetaIssues,
+  recordBetaIssue,
+  recordServerError,
+  updateBetaIssueStatus,
+} from "./betaObservability.js";
+
+let workerHttpPending = 0;
+let adminHttpPending = 0;
+let workerHttpLastFlushMs = 0;
+
+function isAdminUsagePath(pathname) {
+  return (
+    pathname === "/health" ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    pathname.startsWith("/diag/admin")
+  );
+}
+
+function trackWorkerHttp(env, ctx, pathname) {
+  if (isAdminUsagePath(pathname)) {
+    adminHttpPending += 1;
+  } else {
+    workerHttpPending += 1;
+  }
+  const now = Date.now();
+  if (
+    env?.ANALYTICS_DB &&
+    (workerHttpPending + adminHttpPending >= 10 || now - workerHttpLastFlushMs >= 30_000)
+  ) {
+    const counts = {};
+    if (workerHttpPending > 0) counts.worker_http = workerHttpPending;
+    if (adminHttpPending > 0) counts.admin_http = adminHttpPending;
+    workerHttpPending = 0;
+    adminHttpPending = 0;
+    workerHttpLastFlushMs = now;
+    ctx?.waitUntil?.(
+      flushCfUsageCounters(env.ANALYTICS_DB, counts, now).catch(() => {})
+    );
+  }
+}
 
 const MAX_PEEK_ROOMS = 8;
 const PEEK_CACHE_TTL_MS = 15_000;
@@ -273,16 +343,26 @@ async function isRateLimited(request, env, kind) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    trackWorkerHttp(env, ctx, url.pathname);
     const corsOrigin = resolveAllowedCorsOrigin(request);
-    if (request.method === "OPTIONS" && (url.pathname.startsWith("/oauth/") || url.pathname === "/squad")) {
+    try {
+    if (
+      request.method === "OPTIONS" &&
+      (url.pathname.startsWith("/oauth/") ||
+        url.pathname === "/squad" ||
+        url.pathname === "/beta/report" ||
+        url.pathname === "/telemetry/heartbeat" ||
+        url.pathname === "/telemetry/session-end")
+    ) {
       if (request.headers.get("Origin") && !corsOrigin) {
         return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
       }
       const headers = {
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, X-Epilod-OAuth-Token, X-Squad-Token, Authorization",
+        "Access-Control-Allow-Headers":
+          "Content-Type, X-Epilod-App, X-Epilod-OAuth-Token, X-Squad-Token, Authorization",
         "Access-Control-Max-Age": "86400",
       };
       if (corsOrigin) {
@@ -297,9 +377,23 @@ export default {
           url.pathname === "/oauth/sync" ||
           url.pathname === "/oauth/unlink" ||
           url.pathname === "/squad" ||
-          url.pathname === "/diag/report")) ||
+          url.pathname === "/diag/report" ||
+          url.pathname === "/beta/report" ||
+          url.pathname === "/telemetry/heartbeat" ||
+          url.pathname === "/telemetry/session-end" ||
+          url.pathname === "/admin/api/login" ||
+          url.pathname === "/admin/api/logout" ||
+          url.pathname === "/admin/api/logout-all" ||
+          url.pathname === "/admin/api/password" ||
+          url.pathname === "/admin/api/users" ||
+          url.pathname === "/admin/api/users/reset-password" ||
+          url.pathname === "/admin/api/watchers/sync")) ||
+      (request.method === "PATCH" && url.pathname.startsWith("/admin/api/bugs/")) ||
       (request.method === "DELETE" &&
-        (url.pathname === "/diag/admin/incident" || url.pathname === "/diag/admin/prune"));
+        (url.pathname === "/diag/admin/incident" ||
+          url.pathname === "/diag/admin/prune" ||
+          url.pathname === "/admin/api/users" ||
+          url.pathname.startsWith("/admin/api/bugs/")));
     if (request.method !== "GET" && !isAllowedWrite) {
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
@@ -463,7 +557,10 @@ export default {
       }
       try {
         const stub = getPresenceStub(env, id, request);
-        return await stub.fetch(request);
+        const countryCode = String(request?.cf?.country || "XX").slice(0, 2).toUpperCase();
+        const headers = new Headers(request.headers);
+        headers.set("X-Epilod-Country", countryCode);
+        return await stub.fetch(new Request(request.url, { headers, method: request.method }));
       } catch (err) {
         if (isQuotaExceededError(err)) {
           return jsonResponse(
@@ -498,6 +595,7 @@ export default {
       const clientIpHash = await hashClientIp(request.headers.get("CF-Connecting-IP") || "unknown");
       const headers = new Headers(request.headers);
       headers.set("X-Epilod-Client", clientIpHash);
+      headers.set("X-Epilod-Country", String(request?.cf?.country || "XX").slice(0, 2).toUpperCase());
       const fwdReq = new Request(request.url, { headers, method: request.method });
 
       try {
@@ -996,6 +1094,275 @@ export default {
       }
     }
 
+    if (
+      (url.pathname === "/telemetry/heartbeat" || url.pathname === "/telemetry/session-end") &&
+      request.method === "POST"
+    ) {
+      const appHeader = request.headers.get("X-Epilod-App") || "";
+      if (!appHeader.startsWith("EpilodParty/")) {
+        return jsonResponse({ ok: false, error: "Unauthorized application identity" }, 401, {}, corsOrigin);
+      }
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
+      }
+      if (!env?.ANALYTICS_DB) {
+        return jsonResponse({ ok: false, error: "Analytics storage not configured" }, 503, {}, corsOrigin);
+      }
+      const rawText = await request.text();
+      if (TEXT_ENCODER.encode(rawText).length > 2048) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413, {}, corsOrigin);
+      }
+      let body;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400, {}, corsOrigin);
+      }
+      const out = await recordTelemetryEvent(env.ANALYTICS_DB, body, {
+        country: request?.cf?.country || "XX",
+        isSessionEnd: url.pathname === "/telemetry/session-end",
+      });
+      return jsonResponse(out, out.status || (out.ok ? 200 : 400), {}, corsOrigin);
+    }
+
+    if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
+      return new Response(renderAdminDashboardHtml(), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    }
+
+    if (url.pathname === "/admin/styles.css" && request.method === "GET") {
+      return new Response(renderAdminDashboardCss(), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (url.pathname === "/admin/app.js" && request.method === "GET") {
+      return new Response(renderAdminDashboardJs(), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (url.pathname.startsWith("/admin/api/")) {
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
+      }
+      if ((request.method === "POST" || request.method === "PATCH" || request.method === "DELETE") && !checkCsrfOrigin(request, url)) {
+        return jsonResponse({ ok: false, error: "Invalid request origin" }, 403);
+      }
+      const ipHash = await hashClientIp(request.headers.get("CF-Connecting-IP") || "unknown");
+
+      const sendAdmin = (res, extraCookie = null) => {
+        const headers = { ...(res.headers || {}) };
+        const cookie = res.cookie || extraCookie;
+        if (cookie) headers["Set-Cookie"] = cookie;
+        return jsonResponse(res.body, res.status || 200, headers);
+      };
+
+      if (url.pathname === "/admin/api/login" && request.method === "POST") {
+        return sendAdmin(await handleAdminLogin(request, env, url, ipHash));
+      }
+      if (url.pathname === "/admin/api/logout" && request.method === "POST") {
+        return sendAdmin(await handleAdminLogout(request, env, url, ipHash, false));
+      }
+      if (url.pathname === "/admin/api/logout-all" && request.method === "POST") {
+        return sendAdmin(await handleAdminLogout(request, env, url, ipHash, true));
+      }
+
+      const auth = await authenticateAdminSession(request, env, url);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status || 401);
+      }
+
+      if (url.pathname === "/admin/api/me" && request.method === "GET") {
+        return sendAdmin({ status: 200, body: { ok: true, user: auth.user } }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/stats" && request.method === "GET") {
+        const rangeDays = Number(url.searchParams.get("range") || "30");
+        const forceGithubRefresh = url.searchParams.get("refreshGithub") === "1";
+        const stats = await queryAdminAnalytics(env.ANALYTICS_DB, env, { rangeDays, forceGithubRefresh });
+        return sendAdmin({ status: 200, body: stats }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/watchers" && request.method === "GET") {
+        const out = await queryAdminWatchers(env.ANALYTICS_DB, env);
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/watchers/sync" && request.method === "POST") {
+        let syncBody = {};
+        try {
+          syncBody = await request.json();
+        } catch {}
+        const mode = syncBody?.mode === "live" ? "live" : "backfill";
+        const reset = Boolean(syncBody?.reset);
+        const out = await syncRegisteredWatchersBatch(env.ANALYTICS_DB, env, { mode, reset });
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/avatar" && request.method === "GET") {
+        const avId = url.searchParams.get("id") || "";
+        const name = url.searchParams.get("name") || "";
+        const svg = renderEpilodAvatarSvg(avId, name);
+        return new Response(svg, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/svg+xml; charset=utf-8",
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (url.pathname === "/admin/api/diagnostics" && request.method === "GET") {
+        const diagStub = getPresenceStub(env, "__error_reports_v1__", request);
+        const [summary, incRes] = await Promise.all([
+          diagStub.diagAdminSummary(),
+          diagStub.diagAdminIncidents({ limit: "30" }),
+        ]);
+        return sendAdmin(
+          { status: 200, body: { ok: true, summary, incidents: incRes?.incidents || [] } },
+          auth.refreshedCookie,
+        );
+      }
+      if (url.pathname === "/admin/api/bugs" && request.method === "GET") {
+        const out = await listBetaIssues(env.ANALYTICS_DB, {
+          status: url.searchParams.get("status") || "all",
+          category: url.searchParams.get("category") || "all",
+          kind: url.searchParams.get("kind") || "all",
+          limit: url.searchParams.get("limit") || "100",
+        });
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/bugs/export.md" && request.method === "GET") {
+        const md = await exportBetaIssuesMarkdown(env.ANALYTICS_DB, {
+          status: url.searchParams.get("status") || "open",
+          category: url.searchParams.get("category") || "all",
+          kind: url.searchParams.get("kind") || "all",
+        });
+        const headers = {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="epilod-beta-bugs.md"',
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (auth.refreshedCookie) headers["Set-Cookie"] = auth.refreshedCookie;
+        return new Response(md, { status: 200, headers });
+      }
+      if (url.pathname.startsWith("/admin/api/bugs/") && url.pathname.endsWith("/screenshot") && request.method === "GET") {
+        const id = url.pathname.slice("/admin/api/bugs/".length, -"/screenshot".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        const r2Key = await getBetaIssueScreenshotKey(env.ANALYTICS_DB, id);
+        if (!r2Key || !env.BUG_MEDIA) {
+          return jsonResponse({ ok: false, error: "Screenshot not found" }, 404);
+        }
+        const obj = await env.BUG_MEDIA.get(r2Key);
+        if (!obj) {
+          return jsonResponse({ ok: false, error: "Screenshot expired or missing" }, 404);
+        }
+        const headers = new Headers();
+        headers.set("Content-Type", obj.httpMetadata?.contentType || "image/webp");
+        headers.set("Cache-Control", "private, max-age=3600");
+        headers.set("X-Content-Type-Options", "nosniff");
+        if (auth.refreshedCookie) headers.set("Set-Cookie", auth.refreshedCookie);
+        return new Response(obj.body, { status: 200, headers });
+      }
+      if (url.pathname.startsWith("/admin/api/bugs/") && request.method === "PATCH") {
+        const id = url.pathname.slice("/admin/api/bugs/".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        let body = {};
+        try { body = await request.json(); } catch {}
+        const ok = await updateBetaIssueStatus(env.ANALYTICS_DB, id, String(body?.status || ""));
+        return sendAdmin({ status: ok ? 200 : 400, body: { ok } }, auth.refreshedCookie);
+      }
+      if (url.pathname.startsWith("/admin/api/bugs/") && request.method === "DELETE") {
+        const id = url.pathname.slice("/admin/api/bugs/".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        const ok = await deleteBetaIssue(env.ANALYTICS_DB, env.BUG_MEDIA, id);
+        return sendAdmin({ status: ok ? 200 : 404, body: { ok } }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/quota" && request.method === "GET") {
+        const days = url.searchParams.get("days") || "7";
+        const out = await getCfQuotaSummary(env.ANALYTICS_DB, { days });
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/users" && request.method === "GET") {
+        const out = await handleListAdminUsers(env.ANALYTICS_DB);
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/password" && request.method === "POST") {
+        return sendAdmin(await handleChangePassword(request, env, auth, ipHash), auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/users" && request.method === "POST") {
+        return sendAdmin(await handleAddAdminUser(request, env, auth, ipHash), auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/users/reset-password" && request.method === "POST") {
+        return sendAdmin(await handleResetAdminUserPassword(request, env, auth, ipHash), auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/users" && request.method === "DELETE") {
+        return sendAdmin(await handleDeleteAdminUser(request, env, auth, url, ipHash), auth.refreshedCookie);
+      }
+    }
+
+    if (url.pathname === "/beta/report" && request.method === "POST") {
+      if (request.headers.get("Origin") && !corsOrigin) {
+        return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
+      }
+      const appHeader = request.headers.get("X-Epilod-App") || "";
+      if (!appHeader.startsWith("EpilodParty/")) {
+        return jsonResponse({ ok: false, error: "Unauthorized application identity" }, 401, {}, corsOrigin);
+      }
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
+      }
+      const rawText = await request.text();
+      if (rawText.length > 620 * 1024) {
+        return jsonResponse({ ok: false, error: "Report payload too large" }, 413, {}, corsOrigin);
+      }
+      let body = null;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400, {}, corsOrigin);
+      }
+      try {
+        const out = await recordBetaIssue(env.ANALYTICS_DB, env.BUG_MEDIA, body);
+        if (!out.ok) {
+          return jsonResponse(out, 400, {}, corsOrigin);
+        }
+        return jsonResponse(out, 200, {}, corsOrigin);
+      } catch (err) {
+        ctx?.waitUntil?.(
+          recordServerError(env.ANALYTICS_DB, "beta/report", err, {
+            route: "/beta/report",
+            status: 500,
+          })
+        );
+        return jsonResponse({ ok: false, error: "Failed to save report" }, 500, {}, corsOrigin);
+      }
+    }
+
     return jsonResponse({ ok: false, error: "Not found" }, 404);
+    } catch (err) {
+      ctx?.waitUntil?.(
+        recordServerError(env?.ANALYTICS_DB, "worker/fetch", err, {
+          route: url.pathname,
+          status: 500,
+        })
+      );
+      return jsonResponse({ ok: false, error: "Internal server error" }, 500, {}, corsOrigin);
+    }
   },
 };

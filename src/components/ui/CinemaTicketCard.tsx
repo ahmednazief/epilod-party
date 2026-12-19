@@ -34,12 +34,15 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
 
       ctx.fillStyle = "#ffffff";
       ctx.font = "bold 20px sans-serif";
-      ctx.fillText(ticket.title.slice(0, 28), 28, 86);
+      const displayTitle =
+        ticket.title.length > 28 ? `${ticket.title.slice(0, 27)}…` : ticket.title;
+      ctx.fillText(displayTitle, 28, 86);
 
       ctx.fillStyle = "rgba(255,255,255,0.7)";
       ctx.font = "13px sans-serif";
       const peers = ticket.companions.length > 0 ? `With ${ticket.companions.join(", ")}` : "Solo Screening";
-      ctx.fillText(peers.slice(0, 42), 28, 122);
+      const displayPeers = peers.length > 42 ? `${peers.slice(0, 41)}…` : peers;
+      ctx.fillText(displayPeers, 28, 122);
 
       ctx.fillStyle = "rgba(255,255,255,0.45)";
       ctx.font = "12px monospace";

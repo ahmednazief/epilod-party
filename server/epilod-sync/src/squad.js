@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { flushCfUsageCounters } from "./betaObservability.js";
 
 const MAX_SQUAD_MEMBERS = 6;
 const MAX_SQUAD_MESSAGES = 40;
@@ -95,6 +96,28 @@ export class SquadDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.schemaReady = false;
+    this.usageCounters = {};
+    this.lastUsageFlushAt = 0;
+  }
+
+  bumpUsage(category, amount = 1) {
+    if (!category) return;
+    this.usageCounters[category] = (this.usageCounters[category] || 0) + amount;
+  }
+
+  flushUsageIfDue(nowMs = Date.now()) {
+    if (!this.env?.ANALYTICS_DB) return;
+    const keys = Object.keys(this.usageCounters);
+    if (keys.length === 0) return;
+    let total = 0;
+    for (const k of keys) total += this.usageCounters[k] || 0;
+    if (total < 10 && nowMs - this.lastUsageFlushAt < 30_000) return;
+    const snap = this.usageCounters;
+    this.usageCounters = {};
+    this.lastUsageFlushAt = nowMs;
+    this.ctx.waitUntil(
+      flushCfUsageCounters(this.env.ANALYTICS_DB, snap, nowMs).catch(() => {}),
+    );
   }
 
   ensureSchema() {
@@ -142,6 +165,11 @@ export class SquadDO extends DurableObject {
     this.ensureSchema();
     const url = new URL(request.url);
     const nowMs = Date.now();
+    this.bumpUsage("squads", 1);
+    if (request.method === "POST") {
+      this.bumpUsage("sqlite_writes", 1);
+    }
+    this.flushUsageIfDue(nowMs);
     const corsOrigin = (request.headers.get("X-Epilod-Cors-Origin") || "").trim() || null;
     const squadId = clampText(url.searchParams.get("id") || "", 40);
 

@@ -95,6 +95,26 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     setInviteAck(false);
   }, [activeDmPeek?.id, activeDmPeek?.createdAt]);
 
+  const ackTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (ackTimerRef.current !== null) {
+        window.clearTimeout(ackTimerRef.current);
+        ackTimerRef.current = null;
+      }
+    };
+  }, [activeDmPeek?.id, activeDmPeek?.createdAt]);
+
+  const scheduleAckDismiss = (delayMs: number) => {
+    if (ackTimerRef.current !== null) {
+      window.clearTimeout(ackTimerRef.current);
+    }
+    ackTimerRef.current = window.setTimeout(() => {
+      ackTimerRef.current = null;
+      dismissPeek();
+    }, delayMs);
+  };
+
   useEffect(() => {
     if (!activeDmPeek) return;
     if (hovered || replyOpen || sentAck || inviteAck) return;
@@ -138,9 +158,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         setReplyText("");
         setReplyOpen(false);
         setSentAck(true);
-        setTimeout(() => {
-          dismissPeek();
-        }, 750);
+        scheduleAckDismiss(750);
       }
     });
   };
@@ -149,18 +167,16 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     void sendPartyInviteInDm(peek.fromWatcherId).then((ok) => {
       if (ok) {
         setInviteAck(true);
-        setTimeout(() => {
-          dismissPeek();
-        }, 800);
+        scheduleAckDismiss(800);
       }
     });
   };
 
   const handleQuickReact = (emoji: string) => {
-    if (peek.kind !== "dm") return;
-    toggleDmReaction(peek.fromWatcherId, peek.id, emoji);
+    if (peek.kind !== "dm" || !peek.msgId) return;
+    toggleDmReaction(peek.fromWatcherId, peek.msgId, emoji);
     setSentAck(true);
-    setTimeout(() => dismissPeek(), 550);
+    scheduleAckDismiss(550);
   };
 
   return (
@@ -309,37 +325,24 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                 <span>Sent</span>
               </span>
             ) : (
-              <div className="flex items-center gap-0.5">
-                {(["👍", "😂", "🍿"] as const).map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => handleQuickReact(em)}
-                    title={`React ${em}`}
-                    className="ep-press h-6 w-6 rounded-full hover:bg-white/[0.12] flex items-center justify-center text-[12px] cursor-pointer"
-                  >
-                    {em}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (replyOpen && replyText.trim()) {
-                      setDraft(peek.fromWatcherId, replyText);
-                    }
-                    setReplyOpen((v) => !v);
-                    setTimeout(() => inputRef.current?.focus(), 40);
-                  }}
-                  aria-label="Quick reply"
-                  title="Quick reply"
-                  className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
-                    replyOpen ? "text-white" : "text-secondary hover:text-white"
-                  }`}
-                >
-                  <AppQuickReplyIcon size={11} className="text-accent-bright" />
-                  <span>Reply</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (replyOpen && replyText.trim()) {
+                    setDraft(peek.fromWatcherId, replyText);
+                  }
+                  setReplyOpen((v) => !v);
+                  setTimeout(() => inputRef.current?.focus(), 40);
+                }}
+                aria-label="Quick reply"
+                title="Quick reply"
+                className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+                  replyOpen ? "text-white" : "text-secondary hover:text-white"
+                }`}
+              >
+                <AppQuickReplyIcon size={11} className="text-accent-bright" />
+                <span>Reply</span>
+              </button>
             )
           )}
 
@@ -396,9 +399,9 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               onClick={dismissPeek}
               aria-label="Dismiss notification"
               className={`${
-                peek.kind === "partyInvite"
+                peek.kind === "partyInvite" || replyOpen
                   ? "opacity-100"
-                  : "opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+                  : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150"
               } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer`}
             >
               <AppCloseIcon size={10.5} />
@@ -410,35 +413,53 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
       {/* Inline Quick-Reply Composer */}
       {peek.kind === "dm" && (
         <AnimatedCollapse open={replyOpen} variant="liquid" durationMs={240}>
-          <div className="relative z-[1] pt-2.5 flex items-center gap-1.5">
-            <input
-              ref={inputRef}
-              type="text"
-              dir="auto"
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendQuickReply();
-                } else if (e.key === "Escape") {
-                  e.stopPropagation();
-                  setReplyOpen(false);
-                }
-              }}
-              placeholder={`Reply to ${peek.fromUsername}…`}
-              aria-label={`Quick reply to ${peek.fromUsername}`}
-              className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={!replyText.trim()}
-              onClick={handleSendQuickReply}
-              aria-label="Send quick reply"
-              className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
-            >
-              <PlayerSendIcon size={11} />
-            </button>
+          <div className="relative z-[1] pt-2.5 space-y-2">
+            {peek.msgId && (
+              <div className="flex items-center gap-1">
+                <span className="text-[10.5px] text-white/45 mr-1">Quick react</span>
+                {(["👍", "😂", "🍿", "❤️"] as const).map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => handleQuickReact(em)}
+                    title={`React ${em}`}
+                    className="ep-press h-6.5 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center text-[12px] cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={inputRef}
+                type="text"
+                dir="auto"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendQuickReply();
+                  } else if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setReplyOpen(false);
+                  }
+                }}
+                placeholder={`Reply to ${peek.fromUsername}…`}
+                aria-label={`Quick reply to ${peek.fromUsername}`}
+                className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!replyText.trim()}
+                onClick={handleSendQuickReply}
+                aria-label="Send quick reply"
+                className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <PlayerSendIcon size={11} />
+              </button>
+            </div>
           </div>
         </AnimatedCollapse>
       )}

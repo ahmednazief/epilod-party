@@ -17,6 +17,7 @@ import {
   AppSpoilerBlurIcon,
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
+import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
   dataUrl: string | null;
@@ -239,8 +240,7 @@ export function DmVoiceNoteBubble({
     );
   }
 
-  const togglePlay = () => {
-    setPlayErr(false);
+  const ensureAudio = (): HTMLAudioElement => {
     if (!audioRef.current) {
       const audio = new Audio(blobUrl);
       audioRef.current = audio;
@@ -263,15 +263,21 @@ export function DmVoiceNoteBubble({
         setPlayErr(true);
       };
     }
+    return audioRef.current;
+  };
+
+  const togglePlay = () => {
+    setPlayErr(false);
+    const audio = ensureAudio();
     if (playing) {
-      audioRef.current.pause();
-      unregisterActiveVoiceNoteAudio(audioRef.current);
+      audio.pause();
+      unregisterActiveVoiceNoteAudio(audio);
       setPlaying(false);
     } else {
-      registerActiveVoiceNoteAudio(audioRef.current, () => setPlaying(false));
+      registerActiveVoiceNoteAudio(audio, () => setPlaying(false));
       setPlaying(true);
-      void audioRef.current.play().catch(() => {
-        if (audioRef.current) unregisterActiveVoiceNoteAudio(audioRef.current);
+      void audio.play().catch(() => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setPlayErr(true);
       });
@@ -279,16 +285,16 @@ export function DmVoiceNoteBubble({
   };
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!audioRef.current) return;
+    const audio = ensureAudio();
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const dur =
-      Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0
-        ? audioRef.current.duration
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
         : Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
     try {
-      audioRef.current.currentTime = ratio * dur;
+      audio.currentTime = ratio * dur;
       setProgress(ratio);
     } catch {
       // Ignore seek errors
@@ -299,6 +305,7 @@ export function DmVoiceNoteBubble({
     ? mediaMeta.waveform
     : [22, 48, 72, 38, 86, 54, 66, 30, 74, 44, 62, 28];
   const sec = Math.max(1, Math.round((mediaMeta.durationMs || 3000) / 1000));
+  const durationLabel = `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
 
   return (
     <div className="flex items-center gap-2.5 min-w-[180px] max-w-[230px] py-0.5">
@@ -306,9 +313,9 @@ export function DmVoiceNoteBubble({
         type="button"
         onClick={togglePlay}
         aria-label={playing ? "Pause voice note" : "Play voice note"}
-        className="ep-press h-7 w-7 rounded-full bg-white/[0.14] hover:bg-white/[0.22] flex items-center justify-center text-[11px] text-white shrink-0 cursor-pointer"
+        className="ep-press h-7 w-7 rounded-full bg-white/[0.14] hover:bg-white/[0.22] flex items-center justify-center text-white shrink-0 cursor-pointer"
       >
-        {playing ? "❚❚" : "▶"}
+        {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
       <div
         onClick={handleSeek}
@@ -332,7 +339,7 @@ export function DmVoiceNoteBubble({
           })
         )}
       </div>
-      <span className="text-[10px] font-mono text-secondary shrink-0">0:{sec.toString().padStart(2, "0")}</span>
+      <span className="num text-[10px] font-mono text-secondary shrink-0">{durationLabel}</span>
     </div>
   );
 }

@@ -21,3 +21,5 @@ Thumbs.db
 *.p12
 *.pfx
 *.jwk
+# Local beta bug exports & screenshots (fetched from R2/D1)
+.beta-reports/

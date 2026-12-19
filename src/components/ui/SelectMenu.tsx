@@ -39,6 +39,7 @@ export function SelectMenu<T extends string = string>({
 }: SelectMenuProps<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const highlightedIdxRef = useRef<number>(-1);
@@ -98,6 +99,9 @@ export function SelectMenu<T extends string = string>({
       if (listRef.current && e.target instanceof Node && listRef.current.contains(e.target)) {
         return;
       }
+      if (!(e.target instanceof Node) || !rootRef.current || !e.target.contains(rootRef.current)) {
+        return;
+      }
       setOpen(false);
     };
 
@@ -138,6 +142,7 @@ export function SelectMenu<T extends string = string>({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
         return;
       }
       if (options.length === 0) return;
@@ -207,6 +212,7 @@ export function SelectMenu<T extends string = string>({
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
+                  triggerRef.current?.focus();
                 }}
                 className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
                   active ? "text-white font-medium" : "text-secondary hover:text-primary"
@@ -235,6 +241,7 @@ export function SelectMenu<T extends string = string>({
     <div ref={rootRef} className={`relative w-full ${className}`}>
       {variant === "row" ? (
         <button
+          ref={triggerRef}
           type="button"
           role="combobox"
           aria-label={ariaLabel}
@@ -242,6 +249,12 @@ export function SelectMenu<T extends string = string>({
           aria-haspopup="listbox"
           disabled={disabled}
           onClick={() => setOpen((o) => !o)}
+          onKeyDown={(e) => {
+            if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              setOpen(true);
+            }
+          }}
           className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-3 text-left text-xs disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
             open ? "bg-white/[0.085] text-white" : "text-secondary hover:text-white"
           }`}
@@ -267,6 +280,7 @@ export function SelectMenu<T extends string = string>({
         </button>
       ) : (
         <button
+          ref={triggerRef}
           type="button"
           role="combobox"
           aria-label={ariaLabel}
@@ -274,6 +288,12 @@ export function SelectMenu<T extends string = string>({
           aria-haspopup="listbox"
           disabled={disabled}
           onClick={() => setOpen((o) => !o)}
+          onKeyDown={(e) => {
+            if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              setOpen(true);
+            }
+          }}
           className="ep-glass-select ep-press w-full h-9.5 px-3.5 flex items-center justify-between gap-2 text-left text-xs text-primary rounded-xl disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
         >
           <span className="flex items-center gap-2 min-w-0">

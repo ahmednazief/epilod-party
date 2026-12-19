@@ -74,6 +74,11 @@ import { useVoiceStore } from "./store/useVoiceStore";
 import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
 import { isNetworkMetered } from "./lib/updater";
+import { startTelemetry } from "./lib/telemetry";
+import { startErrorCapture } from "./lib/errorCapture";
+import { BugReportOverlay } from "./components/BugReportOverlay";
+import { OgBetaWelcomeModal } from "./components/ui/OgBetaWelcomeModal";
+import { MandatoryUpdateModal } from "./components/ui/MandatoryUpdateModal";
 import { voiceListDevices } from "./lib/voice";
 
 const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
@@ -96,6 +101,15 @@ export function App() {
 
   const [settingsEverOpened, setSettingsEverOpened] = useState(settingsOpen);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(shortcutsOpen);
+
+  useEffect(() => {
+    const stopTelemetry = startTelemetry();
+    const stopErrorCapture = startErrorCapture();
+    return () => {
+      stopTelemetry();
+      stopErrorCapture();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDesktop()) return;
@@ -744,6 +758,8 @@ export function App() {
         <SocialToastStack />
         <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
         <WebviewPermissionModal />
+        <BugReportOverlay />
+        <MandatoryUpdateModal />
       </div>
     );
   }
@@ -764,6 +780,9 @@ export function App() {
       <SocialToastStack />
       <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
       <WebviewPermissionModal />
+      <BugReportOverlay />
+      <OgBetaWelcomeModal />
+      <MandatoryUpdateModal />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal open={settingsOpen} onClose={closeSettings} />

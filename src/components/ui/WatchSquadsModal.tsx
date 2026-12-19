@@ -64,18 +64,35 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
     }
   });
 
+  const inviteMenuRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (inviteOpen) {
+          setInviteOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  }, [open, onClose, inviteOpen]);
+
+  useEffect(() => {
+    if (!inviteOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (inviteMenuRef.current && !inviteMenuRef.current.contains(e.target as Node)) {
+        setInviteOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [inviteOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -248,7 +265,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
         aria-modal="true"
         aria-label="Squad Lounge"
         onClick={(e) => e.stopPropagation()}
-        className={`ep-glass-sheet relative z-10 flex h-[560px] w-full max-w-[780px] flex-col overflow-hidden rounded-[26px] ${
+        className={`ep-glass-sheet relative z-10 flex h-[560px] max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[26px] ${
           exiting ? "anim-modal-out" : "anim-modal-in"
         }`}
       >
@@ -389,7 +406,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 relative">
+                  <div ref={inviteMenuRef} className="flex items-center gap-1.5 relative">
                     <button
                       type="button"
                       onClick={() => setInviteOpen((v) => !v)}

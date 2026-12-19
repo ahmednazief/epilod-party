@@ -26,7 +26,6 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   formatAutoSyncStage,
   summarizeAutoSyncOutcome,
-  type AutoSyncFixTone,
 } from "../lib/autoSyncSummary";
 import { isDesktop } from "../lib/bridge";
 import { formatUserError } from "../lib/errors";
@@ -91,13 +90,6 @@ const QUICK_SIZES = [
 ] as const;
 
 const SHAREABLE_SUB_EXT_RE = /\.(srt|vtt|ass|ssa)$/i;
-
-const FIX_BADGE_TONE_CLASS: Record<AutoSyncFixTone, string> = {
-  accent: "bg-accent/20 text-accent-soft",
-  good: "bg-ok/15 text-ok",
-  warn: "bg-warn/15 text-warn",
-  neutral: "bg-white/8 text-secondary",
-};
 
 function applyStyleNow(
   overrides?: Parameters<typeof buildSubStyleParams>[1],
@@ -624,7 +616,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
   );
 
   return (
-    <div role="menu" aria-label="Subtitle options" className="flex flex-col gap-4">
+    <div role="region" aria-label="Subtitle options" className="flex flex-col gap-4">
       {/* Top Quick Actions */}
       <div className="space-y-1">
         <button
@@ -927,13 +919,16 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                         saveSeriesTrackPref(seriesKey, { subLang });
                       }
                     }
-                    void selectSubTrack(t.id, tracks, {
-                      mpvSetSubTrack,
-                      mpvSetSubDelay,
-                      setDelaySecs,
-                      setSubtitleVisible: setVisible,
-                      clearExternalTrackState: clearLoadedTrack,
-                    });
+                    void safeMpvCall(
+                      selectSubTrack(t.id, tracks, {
+                        mpvSetSubTrack,
+                        mpvSetSubDelay,
+                        setDelaySecs,
+                        setSubtitleVisible: setVisible,
+                        clearExternalTrackState: clearLoadedTrack,
+                      }).then(() => applyStyleNow({ visible: true })),
+                      "selectSubTrack",
+                    );
                   }}
                   className={`ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-1.5 text-left text-xs cursor-pointer ${
                     active ? "text-white font-medium" : "text-primary/90 hover:text-white"
@@ -1148,44 +1143,28 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           {autoSyncSummary && !autoSyncBusy && (
             <div
               data-testid="autosync-summary-card"
-              className="rounded-xl bg-white/[0.04] border border-white/10 p-2.5 space-y-2"
+              title={[
+                ...autoSyncSummary.fixes.map((f) => f.label),
+                ...autoSyncSummary.segmentDetails,
+                `${autoSyncSummary.confidenceLabel} · ${autoSyncSummary.elapsedLabel}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              className="rounded-xl bg-white/[0.04] border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-medium text-primary">
-                  <AppCheckIcon size={13} className="text-ok shrink-0" />
-                  <span className="truncate">{autoSyncSummary.headline}</span>
-                </span>
-                {canUndoAutoSync && (
-                  <button
-                    type="button"
-                    onClick={() => void handleUndoAutoSync()}
-                    className="ep-press px-2 py-0.5 rounded-full bg-white/8 hover:bg-white/14 text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
-                  >
-                    Undo
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {autoSyncSummary.fixes.map((fix) => (
-                  <span
-                    key={fix.label}
-                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium num ${FIX_BADGE_TONE_CLASS[fix.tone]}`}
-                  >
-                    {fix.label}
-                  </span>
-                ))}
-              </div>
-
-              {autoSyncSummary.segmentDetails.length > 0 && (
-                <div className="text-[10px] text-secondary/90 num leading-relaxed">
-                  {autoSyncSummary.segmentDetails.join(" · ")}
-                </div>
+              <span className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-medium text-primary">
+                <AppCheckIcon size={13} className="text-ok shrink-0" />
+                <span className="truncate">{autoSyncSummary.headline}</span>
+              </span>
+              {canUndoAutoSync && (
+                <button
+                  type="button"
+                  onClick={() => void handleUndoAutoSync()}
+                  className="ep-press px-2 py-0.5 rounded-full bg-white/8 hover:bg-white/14 text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
+                >
+                  Undo
+                </button>
               )}
-
-              <div className="text-[10px] text-muted num">
-                {autoSyncSummary.confidenceLabel} · {autoSyncSummary.elapsedLabel}
-              </div>
             </div>
           )}
 
@@ -1214,7 +1193,9 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 safeMpvCall(mpvSetSubDelay(0), "mpvSetSubDelay");
                 const appNow = useAppStore.getState();
                 const durNow = usePlayerStore.getState().durationSecs;
-                clearPerFileSubtitlePref(buildMediaFileKey(appNow.selectedFileName, durNow));
+                savePerFileSubtitlePref(buildMediaFileKey(appNow.selectedFileName, durNow), {
+                  delaySecs: 0,
+                });
               }}
               className="ep-glass-pill ep-press h-8 rounded-full text-muted hover:text-white disabled:opacity-30 cursor-pointer"
             >
@@ -1242,31 +1223,31 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
 
       {/* Quick Size & Colors */}
       <div className="space-y-2.5">
-        <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Appearance</span>
-          <div className="flex items-center gap-2">
-            {SUBTITLE_COLORS.map((c) => {
-              const active = color.toUpperCase() === c.hex.toUpperCase();
-              return (
-                <button
-                  key={c.hex}
-                  type="button"
-                  aria-label={`Color ${c.label}`}
-                  title={c.label}
-                  onClick={() => {
-                    setColor(c.hex);
-                    applyStyleNow();
-                  }}
-                  className={`ep-press h-4 w-4 rounded-full border border-white/25 cursor-pointer ${
-                    active
-                      ? "ring-2 ring-accent-soft shadow-[0_0_8px_rgba(167,139,250,0.45)] scale-110"
-                      : "opacity-80 hover:opacity-100"
-                  }`}
-                  style={{ backgroundColor: c.hex }}
-                />
-              );
-            })}
-          </div>
+        <div className="px-3 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
+          Appearance
+        </div>
+        <div className="px-3 flex items-center gap-2.5">
+          {SUBTITLE_COLORS.map((c) => {
+            const active = color.toUpperCase() === c.hex.toUpperCase();
+            return (
+              <button
+                key={c.hex}
+                type="button"
+                aria-label={`Color ${c.label}`}
+                title={c.label}
+                onClick={() => {
+                  setColor(c.hex);
+                  applyStyleNow();
+                }}
+                className={`ep-press h-4.5 w-4.5 rounded-full border border-white/25 cursor-pointer ${
+                  active
+                    ? "ring-2 ring-accent-soft shadow-[0_0_8px_rgba(167,139,250,0.45)] scale-110"
+                    : "opacity-80 hover:opacity-100"
+                }`}
+                style={{ backgroundColor: c.hex }}
+              />
+            );
+          })}
         </div>
 
         <SegmentedTabs

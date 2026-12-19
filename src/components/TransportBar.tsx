@@ -25,7 +25,6 @@ import {
 import { computeRoomSyncHealth } from "../lib/syncHealth";
 import {
   syncForceResync,
-  syncSendTimelineHighlight,
   syncSetPartySpeed,
   syncSetScrubbing,
   syncUserSeek,
@@ -68,7 +67,6 @@ import {
   PlayerChatIcon,
   PlayerEpisodesIcon,
   PlayerFullscreenIcon,
-  PlayerHighlightIcon,
   PlayerPauseIcon,
   PlayerPlayIcon,
   PlayerReactionsIcon,
@@ -1728,29 +1726,6 @@ export const TransportBar = memo(function TransportBar({
     <>
       {syncConnected && loaded && (
         <>
-          {!isMini && fitLevel < 2 && (
-            <button
-              type="button"
-              onClick={() => {
-                const pos = usePlayerStore.getState().positionSecs;
-                const id = `hl-${Date.now()}`;
-                const label = `Highlight @ ${formatClock(pos)}`;
-                useSyncStore.getState().addTimelineHighlight({
-                  id,
-                  positionSecs: pos,
-                  label,
-                  username: "You",
-                });
-                void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
-                useNotificationStore.getState().push("success", `Marked ★ ${formatClock(pos)} for the party`);
-              }}
-              aria-label="Mark timeline highlight"
-              title="Mark highlight on timeline"
-              className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
-            >
-              <PlayerHighlightIcon size={16} />
-            </button>
-          )}
           {Math.abs(partySpeed - 1) > 0.01 && (
             <button
               type="button"
@@ -1952,6 +1927,7 @@ export const TransportBar = memo(function TransportBar({
         ref={capsuleBarRef}
         data-glass-region="true"
         data-capsule-bar="true"
+        data-transport-bar="true"
         data-bar-tier={barLayout.tier}
         data-bar-style={fullWidthPlayBar ? "full-width" : "floating"}
         onMouseEnter={() => onBarHoverChange?.(true)}
@@ -1976,7 +1952,7 @@ export const TransportBar = memo(function TransportBar({
                 </button>
               )}
             </div>
-            <div className="max-h-[42vh] overflow-visible">{expandedDrawer}</div>
+            <div className="max-h-[42vh] overflow-y-auto">{expandedDrawer}</div>
           </div>
         )}
 
@@ -2010,14 +1986,14 @@ export const TransportBar = memo(function TransportBar({
               {transportCluster}
             </div>
             </div>
-            <div className="flex items-center justify-between gap-2 w-full min-w-0">
+            <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 w-full min-w-0">
               <div className="flex items-center gap-0.5 min-w-0">
                 <div className="flex items-center gap-0.5 shrink-0">
                   {partyControls}
                 </div>
                 {volumeControl}
               </div>
-              <div className="flex items-center gap-0.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-center gap-0.5 shrink-0">
                 {mediaItems}
               </div>
             </div>

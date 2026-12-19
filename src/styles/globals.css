@@ -1215,28 +1215,19 @@ button.ep-glass-pill:active:not(:disabled) {
 }
 
 .ep-room-name-editor {
-  background: rgba(255, 255, 255, 0.065);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
-    0 2px 10px -4px rgba(0, 0, 0, 0.45);
-  transition:
-    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: rgba(0, 0, 0, 0.34);
+  border: 0;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ep-room-name-editor:hover {
-  background: rgba(255, 255, 255, 0.085);
-  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.40);
 }
 
 .ep-room-name-editor:focus-within {
-  background: rgba(255, 255, 255, 0.095);
-  border-color: rgba(167, 139, 250, 0.45);
-  box-shadow:
-    0 0 0 3px rgba(139, 92, 246, 0.14),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.44);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.42);
 }
 
 /* 6-digit OTP Liquid Glass digit slots */
@@ -1421,9 +1412,9 @@ button.ep-glass-pill:active:not(:disabled) {
 
 .ep-reaction-icon-btn {
   position: relative;
-  background-color: transparent;
-  border: 1px solid transparent;
-  box-shadow: none;
+  background-color: transparent !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
   transition:
     transform 240ms var(--spring-fluid),
     background-color 95ms var(--ease-glass),
@@ -1431,12 +1422,6 @@ button.ep-glass-pill:active:not(:disabled) {
     box-shadow 100ms var(--ease-glass),
     filter 220ms var(--ease-glass),
     opacity 160ms var(--ease-glass);
-}
-
-.ep-reaction-icon-btn {
-  background-color: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
 }
 
 .ep-reaction-icon-btn:hover:not(:disabled),
@@ -2352,7 +2337,7 @@ button.ep-glass-pill:active:not(:disabled) {
   grid-template-columns: 0fr;
   opacity: 0;
   transform: translate3d(4px, 0, 0) scale(0.88);
-  margin-left: -6px;
+  margin-left: 0;
   overflow: hidden;
   pointer-events: none;
   transition:
@@ -2764,22 +2749,26 @@ button:hover > .ep-avatar-more-orb {
 @keyframes ep-inline-edit-in {
   from {
     opacity: 0;
-    transform: translateX(-5px) scale(0.985);
+    transform: scale(0.985);
+    filter: blur(2px);
   }
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: scale(1);
+    filter: blur(0);
   }
 }
 
 @keyframes ep-inline-label-in {
   from {
     opacity: 0;
-    transform: translateY(2px);
+    transform: scale(0.985);
+    filter: blur(2px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: scale(1);
+    filter: blur(0);
   }
 }
 
@@ -2793,11 +2782,13 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .anim-inline-edit-in {
-  animation: ep-inline-edit-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: left center;
+  animation: ep-inline-edit-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .anim-inline-label-in {
-  animation: ep-inline-label-in 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: left center;
+  animation: ep-inline-label-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ep-lobby-card {
@@ -3772,28 +3763,30 @@ button:hover > .ep-avatar-more-orb {
   min-height: 0;
 }
 
+.ep-collapse[data-settled="true"] > .ep-collapse-inner {
+  overflow: visible;
+}
+
 .ep-collapse-liquid {
   transition:
-    grid-template-rows 220ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 150ms cubic-bezier(0.32, 0.72, 0, 1);
+    grid-template-rows 220ms cubic-bezier(0.25, 0.8, 0.25, 1),
+    opacity 160ms ease-out;
 }
 
 .ep-collapse-liquid[data-open="true"] {
   transition:
-    grid-template-rows 260ms var(--spring-soft),
+    grid-template-rows 240ms cubic-bezier(0.25, 0.8, 0.25, 1),
     opacity 180ms ease-out;
 }
 
 .ep-collapse-liquid > .ep-collapse-inner {
-  transform-origin: top center;
-  transform: translateY(-6px) scale(0.975);
-  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1);
-  will-change: transform;
+  transform: none;
+  transition: none;
 }
 
 .ep-collapse-liquid[data-open="true"] > .ep-collapse-inner {
-  transform: translateY(0) scale(1);
-  transition: transform 260ms var(--spring-fluid);
+  transform: none;
+  transition: none;
 }
 
 .ep-chrome-transition {
@@ -4252,6 +4245,8 @@ button:hover > .ep-avatar-more-orb {
 }
 
 .ep-chat-hover-pill {
+  isolation: isolate;
+  transform: translateZ(0);
   background: linear-gradient(
     165deg,
     rgba(26, 26, 44, 0.44) 0%,
@@ -4510,9 +4505,9 @@ button:hover > .ep-avatar-more-orb {
     inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.085),
     0 4px 14px -6px rgba(0, 0, 0, 0.42);
   transition:
-    background-color 260ms var(--ease-glass),
-    box-shadow 280ms var(--ease-glass),
-    padding 300ms var(--spring-soft);
+    background-color 200ms ease-out,
+    box-shadow 200ms ease-out,
+    padding 220ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 .ep-chat-voice-strip[data-joined="true"] {
@@ -4580,22 +4575,16 @@ button:hover > .ep-avatar-more-orb {
 @keyframes ep-voice-strip-swap {
   from {
     opacity: 0;
-    transform: translateY(3px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes ep-voice-avatar-pop {
   0% {
     opacity: 0;
-    transform: scale(0.65);
-  }
-  65% {
-    opacity: 1;
-    transform: scale(1.06);
+    transform: scale(0.9);
   }
   100% {
     opacity: 1;
@@ -4606,11 +4595,11 @@ button:hover > .ep-avatar-more-orb {
 @keyframes ep-voice-row-in {
   0% {
     opacity: 0;
-    transform: translateY(10px) scale(0.91);
+    transform: translate3d(0, 4px, 0);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -4621,39 +4610,39 @@ button:hover > .ep-avatar-more-orb {
   }
   100% {
     opacity: 0;
-    transform: scale(0.65);
+    transform: scale(0.9);
   }
 }
 
 @keyframes ep-voice-row-out {
   0% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
   100% {
     opacity: 0;
-    transform: translateY(6px) scale(0.92);
+    transform: translate3d(0, 2px, 0);
   }
 }
 
 .ep-voice-strip-swap {
-  animation: ep-voice-strip-swap 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ep-voice-strip-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ep-voice-avatar-pop {
-  animation: ep-voice-avatar-pop 240ms var(--spring-fluid) both;
+  animation: ep-voice-avatar-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ep-voice-avatar-out {
-  animation: ep-voice-avatar-out 200ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  animation: ep-voice-avatar-out 150ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
 .ep-voice-row-in {
-  animation: ep-voice-row-in 380ms var(--spring-fluid) both;
+  animation: ep-voice-row-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ep-voice-row-out {
-  animation: ep-voice-row-out 220ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  animation: ep-voice-row-out 150ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
 .ep-chat-composer-zone {
@@ -5317,143 +5306,13 @@ button:hover > .ep-avatar-more-orb {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .anim-pop-in,
-  .anim-pop-out,
-  .ep-fluid-overlay-in,
-  .ep-fluid-overlay-out,
-  .ep-title-card-in,
-  .ep-title-card-out,
-  .ep-presence-popup-in,
-  .ep-presence-popup-out,
-  .ep-orbit-spinner,
-  .anim-inline-edit-in,
-  .anim-inline-label-in,
-  .ep-live-beacon::after,
-  .ep-popover-bloom,
-  .ep-popover-bloom-out,
-  .ep-capsule-morph,
-  .anim-backdrop-in,
-  .anim-backdrop-out,
-  .anim-modal-in,
-  .anim-modal-out,
-  .anim-fade-slide-up,
-  .anim-fade-slide-down,
-  .anim-tab-in,
-  .anim-submenu-push,
-  .anim-submenu-pop,
-  .ep-card-height-morph,
-  .ep-card-pane,
-  .ep-home-tab-pill,
-  .ep-party-spacer,
-  .ep-recent-card-in,
-  .ep-pinned-ambient,
-  .ep-row-actions-pill,
-  .anim-drawer-bloom,
-  .ep-collapse,
-  .ep-collapse-liquid,
-  .ep-collapse-liquid > .ep-collapse-inner,
-  .ep-avatar-reveal-tile,
-  .ep-avatar-more-slot,
-  .ep-chrome-transition,
-  .ep-switch-track,
-  .ep-switch-slide,
-  .ep-switch-thumb,
-  .ep-toggle-pill,
-  .ep-toggle-pill::before,
-  .ep-episode-droplet,
-  .anim-icon-pop,
-  .anim-drop-float,
-  .ep-eq-bar,
-  .ep-reaction-icon-btn,
-  .ep-reaction-icon-btn svg,
-  .ep-vol-btn::after,
-  .ep-vol-icon,
-  .ep-vol-speaker,
-  .ep-vol-liquid,
-  .ep-vol-sheen,
-  .ep-vol-wave,
-  .ep-duo-greet-left,
-  .ep-duo-greet-right,
-  .ep-duo-hand-left,
-  .ep-duo-hand-right,
-  .ep-duo-spark,
-  .ep-vol-mute-x,
-  .ep-vol-slash,
-  .ep-warning-action,
-  .ep-seek-cue-back-in,
-  .ep-seek-cue-forward-in,
-  .ep-seek-cue-back-out,
-  .ep-seek-cue-forward-out,
-  .ep-seek-bubble-bounce-a,
-  .ep-seek-bubble-bounce-b,
-  .ep-mic-cue-in,
-  .ep-mic-cue-out,
-  .ep-mic-halo-muted,
-  .ep-mic-halo-live,
-  .ep-chat-msg-in-left,
-  .ep-chat-msg-in-right,
-  .ep-chat-jumbo-in,
-  .ep-chat-react-pop,
-  .ep-chat-react-out,
-  .ep-chat-react-emoji-in,
-  .ep-chat-react-count-in,
-  .ep-chat-send-btn,
-  .ep-chat-send-recoil,
-  .ep-chat-hover-pill,
-  .ep-chat-typing-dot,
-  .ep-invite-card-in,
-  .ep-invite-card-out,
-  .ep-invite-progress,
-  .anim-invite-bell,
-  .ep-friends-drawer-in,
-  .ep-friends-drawer-out,
-  .ep-typing-dot,
-  .ep-chat-target-pulse,
-  .ep-chat-dock-slot,
-  .ep-chat-dock-panel,
-  .ep-chat-sidebar-in,
-  .ep-chat-sidebar-out,
-  .ep-chat-edge-rail,
-  .ep-voice-strip-swap,
-  .ep-voice-avatar-pop,
-  .ep-voice-avatar-out,
-  .ep-voice-row-in,
-  .ep-voice-row-out,
-  .ep-peek-bubble-in,
-  .ep-peek-bubble-out,
-  .ep-presence-popup-in,
-  .ep-presence-popup-out,
-  .ep-profile-content-swap,
-  .ep-voice-wave-speaking .ep-voice-wave-bar,
-  .ep-presence-ring,
-  .ep-presence-badge,
-  .ep-presence-strip-in,
-  .ep-presence-chip-in,
-  .ep-presence-avatar-in,
-  .ep-presence-count-pop,
-  .ep-live-wave-in,
-  .ep-live-wave-outer,
-  .ep-pin-pop,
-  .anim-studio-pop,
-  .ep-profile-card-in,
-  .ep-profile-card-out,
-  .ep-profile-card-in-up,
-  .ep-profile-card-out-up,
-  .ep-hover-tip-in,
-  .ep-hover-tip-out,
-  .ep-stage-in,
-  .ep-stage-out,
-  .ep-lobby-dock-in,
-  .ep-lobby-dock-out,
-  .ep-idle-hero-in,
-  .ep-idle-hero-out,
-  .ep-pane-in,
-  .ep-pane-out,
-  .animate-ping,
-  .animate-pulse,
-  .animate-spin {
-    animation: none !important;
-    transition: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-timing-function: var(--ease-calm) !important;
   }
 }
 
@@ -5886,7 +5745,7 @@ aside.ep-glass-capsule .ep-glass-tray {
 }
 
 aside.ep-glass-capsule .ep-glass-pill,
-aside.ep-glass-capsule .ep-bar-pill:not([data-tone="speaking"]),
+aside.ep-glass-capsule .ep-bar-pill:not([data-tone]):not(.ep-room-code-pill):not(.ep-party-pill),
 aside.ep-glass-capsule .ep-glass-select {
   background-color: rgba(255, 255, 255, 0.055);
   background-image: linear-gradient(
@@ -5921,7 +5780,7 @@ aside.ep-glass-capsule .ep-chat-day-pill {
 }
 
 aside.ep-glass-capsule button.ep-glass-pill:hover:not(:disabled),
-aside.ep-glass-capsule .ep-bar-pill:not([data-tone="speaking"]):hover:not(:disabled),
+aside.ep-glass-capsule .ep-bar-pill:not([data-tone]):not(.ep-room-code-pill):not(.ep-party-pill):hover:not(:disabled),
 aside.ep-glass-capsule .ep-glass-select:hover:not(:disabled) {
   background-color: rgba(255, 255, 255, 0.095);
   border-color: rgba(255, 255, 255, 0.20);
@@ -6725,4 +6584,23 @@ html[data-reduced-motion="true"] .ep-pane-pop-in {
   transform-box: fill-box;
   transform-origin: center;
   animation: ep-duo-spark 940ms var(--spring-fluid) both;
+}
+
+@keyframes ep-spot-ping-ring {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.95;
+  }
+  45% {
+    transform: scale(1.15);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.ep-spot-ping-ring {
+  animation: ep-spot-ping-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }

@@ -11,7 +11,8 @@ export const SocialToastStack = memo(function SocialToastStack() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed top-14 right-4 z-[85] flex flex-col items-end gap-2 w-[344px] max-w-[calc(100vw-24px)]"
+      style={{ right: "calc(16px + var(--ep-right-dock-offset, 0px))" }}
+      className="pointer-events-none fixed top-14 z-[85] flex flex-col items-end gap-2 w-[344px] max-w-[calc(100vw-24px)] transition-[right] duration-250 ease-out"
     >
       <PartyInviteToast />
       <DirectMessagePeekToast />

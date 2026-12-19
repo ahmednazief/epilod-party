@@ -1347,7 +1347,12 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   <button
                     ref={voiceSetupBtnRef}
                     type="button"
-                    onClick={() => setVoiceSetupOpen((cur) => !cur)}
+                    onClick={() => {
+                      setInviteOpen(false);
+                      setOpenMemberUser(null);
+                      setBtConfirmOpen(false);
+                      setVoiceSetupOpen((cur) => !cur);
+                    }}
                     aria-label="Voice Settings"
                     aria-expanded={voiceSetupOpen}
                     className={`ep-bar-icon-btn ep-press h-7.5 w-7.5 rounded-full flex items-center justify-center cursor-pointer ${
@@ -1393,6 +1398,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     type="button"
                     onClick={() => {
                       setVoiceSetupOpen(false);
+                      setOpenMemberUser(null);
+                      setBtConfirmOpen(false);
                       setInviteOpen((cur) => !cur);
                     }}
                     aria-label="Invite recent watchers"

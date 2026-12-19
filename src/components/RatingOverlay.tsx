@@ -39,10 +39,12 @@ export const RatingOverlay = memo(function RatingOverlay({
   popoverOpen = false,
   contextMenuOpen = false,
   belowTitleBar = true,
+  inline = false,
 }: {
   popoverOpen?: boolean;
   contextMenuOpen?: boolean;
   belowTitleBar?: boolean;
+  inline?: boolean;
 }) {
   const enabled = useAppStore((s) => s.outroRatingEnabled);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
@@ -203,7 +205,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     popoverOpen || contextMenuOpen || settingsOpen || shortcutsOpen || miniMode;
 
   useEffect(() => {
-    if (!open || !activeKey || modalOrMiniBlocked) return;
+    if (!open || !activeKey || modalOrMiniBlocked || barCollapsed) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
@@ -238,7 +240,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, activeKey, modalOrMiniBlocked, close, triggerRatingSound]);
+  }, [open, activeKey, modalOrMiniBlocked, barCollapsed, close, triggerRatingSound]);
 
   // Auto-collapse the rating bar shortly after voting while letting voter bubbles linger
   useEffect(() => {
@@ -301,6 +303,20 @@ export const RatingOverlay = memo(function RatingOverlay({
   const containerVisible = open && Boolean(activeKey) && !modalOrMiniBlocked;
   const barVisible = containerVisible && !barCollapsed;
   const barPresence = useAnimatedPresence(barVisible, 240);
+
+  useEffect(() => {
+    if (!barVisible) {
+      setBarHovered(false);
+      setHoverScore(null);
+      setHoverHeart(false);
+    }
+  }, [barVisible]);
+
+  useEffect(() => {
+    if (!containerVisible) {
+      setVotersHovered(false);
+    }
+  }, [containerVisible]);
   const containerPresence = useAnimatedPresence(containerVisible, 240);
 
   useLayoutEffect(() => {
@@ -442,10 +458,24 @@ export const RatingOverlay = memo(function RatingOverlay({
 
   return (
     <div
-      className={`absolute inset-x-0 z-40 pointer-events-none flex flex-col items-center gap-1.5 px-4 transition-[top] duration-300 ${
-        belowTitleBar ? "top-14" : "top-10"
-      }`}
+      className={
+        inline
+          ? "relative z-10 pointer-events-none flex flex-col items-center gap-1.5 w-full"
+          : `absolute inset-x-0 z-40 pointer-events-none flex flex-col items-center gap-1.5 px-4 transition-[top] duration-300 ${
+              belowTitleBar ? "top-14" : "top-10"
+            }`
+      }
     >
+      {barPresence.mounted && isManualDifferentEpisode && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none text-[10.5px] font-medium text-white/65 whitespace-nowrap max-w-[320px] truncate px-2.5 py-0.5 rounded-full bg-black/45 border border-white/10 ${
+            barPresence.exiting ? "ep-fluid-overlay-out" : "ep-fluid-overlay-in"
+          }`}
+        >
+          {activeTitle}
+        </div>
+      )}
       {barPresence.mounted && (
         <div
           ref={barRef}
@@ -466,7 +496,7 @@ export const RatingOverlay = memo(function RatingOverlay({
             <div
               aria-hidden="true"
               style={{ transform: `translate3d(${hintCenterX}px, 0, 0)` }}
-              className="pointer-events-none absolute -top-9 left-0 z-20 transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)]"
+              className="pointer-events-none absolute top-full mt-1.5 left-0 z-30 transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)]"
             >
               <div className="-translate-x-1/2">
                 <div
@@ -482,16 +512,6 @@ export const RatingOverlay = memo(function RatingOverlay({
                   <kbd className="ep-reaction-kbd">{hintKey}</kbd>
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* Short title badge when manually rating a different episode */}
-          {isManualDifferentEpisode && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-5 left-1/2 -translate-x-1/2 text-[10.5px] font-medium text-white/60 whitespace-nowrap max-w-[260px] truncate"
-            >
-              {activeTitle}
             </div>
           )}
 

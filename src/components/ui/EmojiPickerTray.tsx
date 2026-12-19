@@ -85,7 +85,7 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
           dir="auto"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search emoji (e.g. gun, مسدس, fire)…"
+          placeholder="Search emoji…"
           className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
         />
         {query && (

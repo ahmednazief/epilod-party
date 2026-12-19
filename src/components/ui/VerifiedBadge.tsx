@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { getOrCreateWatcherIdentity } from "../../lib/presence";
-import { isVerifiedUser } from "../../lib/verifiedUsers";
+import { getUserVerificationTier } from "../../lib/verifiedUsers";
 import { useAppStore } from "../../store/useAppStore";
 import { AppVerifiedSealIcon } from "./AppIcons";
 import { GlassHoverTip } from "./GlassHoverTip";
@@ -22,9 +22,9 @@ interface VerifiedBadgeProps {
 }
 
 /**
- * Epilod-harmonized Anvum-style scalloped rosette verification seal.
- * Renders only when the target resolves to a verified watcherId, with a
- * non-intrusive glass "Verified" tooltip on hover.
+ * Epilod-harmonized verification seal.
+ * Official accounts render a violet scalloped rosette; OG Beta Testers render
+ * a warm champagne-gold rounded-hexagon crest with a tailored tooltip.
  */
 export function VerifiedBadge({
   username,
@@ -38,7 +38,7 @@ export function VerifiedBadge({
   const localUsername = useAppStore((s) => s.username);
   const localWatcherId = getOrCreateWatcherIdentity().watcherId;
 
-  const verified = isVerifiedUser({
+  const tier = getUserVerificationTier({
     watcherId,
     username,
     peerWatcherIds,
@@ -46,20 +46,26 @@ export function VerifiedBadge({
     localWatcherId,
   });
 
-  if (!verified) return null;
+  if (!tier) return null;
 
   const px = SIZE_PX[size];
+  const label = tier === "og_beta" ? "Verified OG Beta Tester" : "Verified";
+  const glowClass =
+    tier === "og_beta"
+      ? "drop-shadow-[0_0_6px_rgba(245,158,11,0.42)]"
+      : "drop-shadow-[0_0_6px_rgba(139,92,246,0.45)]";
 
   const badgeEl = (
     <span
       className={`group/verified relative inline-flex shrink-0 items-center justify-center align-middle select-none ${className}`}
-      aria-label="Verified"
+      aria-label={label}
       tabIndex={-1}
     >
       <AppVerifiedSealIcon
         size={px}
         gradId={gradId}
-        className="drop-shadow-[0_0_6px_rgba(139,92,246,0.45)] transition-transform duration-150 group-hover/verified:scale-110"
+        variant={tier}
+        className={`${glowClass} transition-transform duration-150 group-hover/verified:scale-110`}
       />
     </span>
   );
@@ -69,7 +75,7 @@ export function VerifiedBadge({
   }
 
   return (
-    <GlassHoverTip label="Verified" placement="top" delayMs={80}>
+    <GlassHoverTip label={label} placement="top" delayMs={80}>
       {badgeEl}
     </GlassHoverTip>
   );

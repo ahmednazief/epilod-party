@@ -3004,6 +3004,7 @@ pub struct ReliableChannel {
     outgoing: BTreeMap<u32, OutgoingMsg>,
     incoming: BTreeMap<u32, IncomingMsg>,
     completed_ids: VecDeque<u32>,
+    acked_ids: VecDeque<u32>,
 }
 
 impl ReliableChannel {
@@ -3013,6 +3014,7 @@ impl ReliableChannel {
             outgoing: BTreeMap::new(),
             incoming: BTreeMap::new(),
             completed_ids: VecDeque::new(),
+            acked_ids: VecDeque::new(),
         }
     }
 
@@ -3167,6 +3169,10 @@ impl ReliableChannel {
                     }
                     if msg.acked.iter().all(|&a| a) {
                         self.outgoing.remove(&msg_id);
+                        self.acked_ids.push_back(msg_id);
+                        while self.acked_ids.len() > 64 {
+                            self.acked_ids.pop_front();
+                        }
                     }
                 }
                 (Vec::new(), None)
@@ -3235,6 +3241,10 @@ impl ReliableChannel {
 
     pub fn is_pending(&self, msg_id: u32) -> bool {
         self.outgoing.contains_key(&msg_id)
+    }
+
+    pub fn is_acked(&self, msg_id: u32) -> bool {
+        self.acked_ids.contains(&msg_id)
     }
 
     pub fn unacked_frames_for_message(&self, msg_id: u32) -> Option<Vec<P2pWireFrame>> {
@@ -4334,5 +4344,32 @@ mod tests {
             Some(&pk),
         )
         .is_err());
+    }
+
+    #[test]
+    fn reliable_channel_distinguishes_acked_from_evicted_messages() {
+        let mut sender = ReliableChannel::new();
+        let mut receiver = ReliableChannel::new();
+
+        let (acked_id, frames) = sender.enqueue_message(b"hello sync").unwrap();
+        assert!(sender.is_pending(acked_id));
+        assert!(!sender.is_acked(acked_id));
+        for frame in frames {
+            let (acks, _) = receiver.handle_frame(frame);
+            for ack in acks {
+                sender.handle_frame(ack);
+            }
+        }
+        assert!(!sender.is_pending(acked_id));
+        assert!(sender.is_acked(acked_id));
+
+        // Evict an unacked message by pushing 25 unacked messages (> 24 cap)
+        let (first_unacked_id, _) = sender.enqueue_message(b"evict-me").unwrap();
+        for i in 0..24 {
+            let msg = format!("fill-{i}");
+            assert!(sender.enqueue_message(msg.as_bytes()).is_some());
+        }
+        assert!(!sender.is_pending(first_unacked_id));
+        assert!(!sender.is_acked(first_unacked_id));
     }
 }

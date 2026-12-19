@@ -29,7 +29,7 @@ export function ViewportPlaceholder({
 
   const offsetClass =
     clearanceBottom === "extended"
-      ? "-translate-y-24"
+      ? "-translate-y-[min(6rem,18vh)]"
       : clearanceBottom === "bar"
         ? "-translate-y-6"
         : "translate-y-0";

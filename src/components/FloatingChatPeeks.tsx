@@ -63,11 +63,10 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   // Keep exiting items mounted briefly for smooth liquid fade/slide out
   useEffect(() => {
     if (hidden) {
-      for (const timer of exitTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      exitTimersRef.current.clear();
-      setRendered((prev) => (prev.length === 0 ? prev : []));
+      setHoveredPeek(false);
+      setRendered((prev) =>
+        prev.length === 0 ? prev : prev.map((e) => (e.exiting ? e : { ...e, exiting: true })),
+      );
       return;
     }
 
@@ -102,6 +101,12 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   }, [peeks, hidden]);
 
   useEffect(() => {
+    if (rendered.length === 0) {
+      setHoveredPeek(false);
+    }
+  }, [rendered.length]);
+
+  useEffect(() => {
     for (const entry of rendered) {
       if (!entry.exiting || exitTimersRef.current.has(entry.item.id)) continue;
       const id = entry.item.id;
@@ -121,7 +126,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
     return () => window.clearTimeout(settled);
   }, [rendered.length, chromeVisible, fullWidthPlayBar, chatOpen, popoverOpen]);
 
-  if (hidden || rendered.length === 0) {
+  if (rendered.length === 0) {
     return null;
   }
 
@@ -166,6 +171,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
             <button
               type="button"
               onClick={() => {
+                setHoveredPeek(false);
                 dismissPeek(item.id);
                 onOpenChat();
               }}
@@ -203,6 +209,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                setHoveredPeek(false);
                 dismissPeek(item.id);
               }}
               aria-label="Dismiss message peek"

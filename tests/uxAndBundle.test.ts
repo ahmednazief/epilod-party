@@ -559,9 +559,14 @@ test("Modal glass sheets keep unnested sibling backdrops and emit unprefixed bac
   assert.match(builtCss, /\.ep-otp-box\.ep-otp-box-verifying:focus/);
   const reducedMotionSection =
     builtCss.slice(builtCss.indexOf("prefers-reduced-motion:reduce"));
-  assert.match(reducedMotionSection, /\.animate-ping/);
-  assert.match(reducedMotionSection, /\.animate-pulse/);
-  assert.match(reducedMotionSection, /\.animate-spin/);
+  const hasUniversalReducedMotion = /\*,\s*:before,\s*:after\{[^}]*animation-duration:\.01ms!important/.test(
+    reducedMotionSection,
+  );
+  if (!hasUniversalReducedMotion) {
+    assert.match(reducedMotionSection, /\.animate-ping/);
+    assert.match(reducedMotionSection, /\.animate-pulse/);
+    assert.match(reducedMotionSection, /\.animate-spin/);
+  }
   assert.match(builtCss, /\.ep-glass-bottom-bar\{[^}]*backdrop-filter:blur\(/);
   assert.match(builtCss, /\.ep-settings-sidebar\{/);
   assert.match(builtCss, /\.ep-settings-sidebar:{1,2}before\{/);

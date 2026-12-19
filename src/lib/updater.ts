@@ -27,6 +27,9 @@ export interface ReleaseManifest {
   fileName?: string | null;
   signature?: string | null;
   patch?: PatchPackageManifest | null;
+  mandatory?: boolean;
+  minRequiredVersion?: string | null;
+  mandatoryReason?: string | null;
 }
 
 export interface AppUpdateStatus {
@@ -253,6 +256,38 @@ function getPreviewFallbackStatus(
     isPatchUpdate: false,
     message: "Epilod Party v0.1.0 is up to date",
   };
+}
+
+export function compareSemver(a: string, b: string): number {
+  const parse = (raw: string): [number, number, number] => {
+    const clean = raw.trim().replace(/^[vV]/, "").split("-")[0] ?? "";
+    const parts = clean.split(".").map((n) => {
+      const parsed = Number.parseInt(n, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] < pb[i]) return -1;
+    if (pa[i] > pb[i]) return 1;
+  }
+  return 0;
+}
+
+export function isUpdateMandatory(status: AppUpdateStatus | null | undefined): boolean {
+  if (!status || !status.availableRelease || status.availability === "upToDate") {
+    return false;
+  }
+  if (status.availableRelease.mandatory === true) {
+    return true;
+  }
+  const minReq = status.availableRelease.minRequiredVersion?.trim();
+  if (minReq) {
+    return compareSemver(status.currentVersion, minReq) < 0;
+  }
+  return false;
 }
 
 export async function getUpdateStatus(): Promise<AppUpdateStatus> {

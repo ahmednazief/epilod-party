@@ -240,6 +240,10 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       } catch {
         set({ isApplying: false, error: message });
       }
+    } finally {
+      if (get().isApplying) {
+        set({ isApplying: false });
+      }
     }
   },
 

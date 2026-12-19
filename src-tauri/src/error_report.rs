@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 const DEFAULT_DIAG_ENDPOINT: &str = "https://epilod-sync.ahmednazief.workers.dev/diag/report";
-const MAX_BREADCRUMBS: usize = 12;
+const MAX_BREADCRUMBS: usize = 40;
 const MAX_MEM_QUEUE: usize = 64;
 const MAX_DISK_QUEUE: usize = 32;
 const MAX_BATCH_REPORTS: usize = 10;
@@ -493,6 +493,12 @@ impl ErrorReporter {
             event: sanitize_text(event, 64),
             detail: sanitize_text(detail, 256),
         });
+    }
+
+    /// Returns a snapshot of the most recent sanitized breadcrumbs for beta bug reports.
+    pub fn recent_breadcrumbs(&self) -> Vec<ErrorBreadcrumb> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.breadcrumbs.iter().cloned().collect()
     }
 
     /// Records a confirmed error/failure report and schedules non-blocking background upload.

@@ -10,6 +10,8 @@ import {
   queryDiagSummary,
   verifyDiagToken,
 } from "./diag.js";
+import { recordPresenceLifecycle } from "./telemetry.js";
+import { flushCfUsageCounters } from "./betaObservability.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const MAX_PRESENCE_MSG_BYTES = 8192;
@@ -323,6 +325,8 @@ export class PresenceDO extends DurableObject {
     this.subscribersLoaded = false;
     this.lastPersistedSeenAt = 0;
     this.inMemoryLastSeenAt = 0;
+    this.usageCounters = {};
+    this.lastUsageFlushAt = 0;
 
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -527,7 +531,28 @@ export class PresenceDO extends DurableObject {
     return att;
   }
 
+  bumpUsage(category, amount = 1) {
+    if (!category) return;
+    this.usageCounters[category] = (this.usageCounters[category] || 0) + amount;
+  }
+
+  flushUsageIfDue(nowMs = Date.now(), force = false) {
+    if (!this.env?.ANALYTICS_DB) return;
+    const keys = Object.keys(this.usageCounters);
+    if (keys.length === 0) return;
+    let total = 0;
+    for (const k of keys) total += this.usageCounters[k] || 0;
+    if (!force && total < 20 && nowMs - this.lastUsageFlushAt < 60_000) return;
+    const snap = this.usageCounters;
+    this.usageCounters = {};
+    this.lastUsageFlushAt = nowMs;
+    this.ctx.waitUntil(
+      flushCfUsageCounters(this.env.ANALYTICS_DB, snap, nowMs).catch(() => {}),
+    );
+  }
+
   saveAttachment(ws, att) {
+    this.bumpUsage("sqlite_writes", 1);
     this.attCache.set(ws, att);
     ws.serializeAttachment(att);
   }
@@ -918,6 +943,7 @@ export class PresenceDO extends DurableObject {
     const [client, server] = Object.values(pair);
     const challengeNonce = randomHexBytes(16);
     const challengeIssuedAt = Date.now();
+    this.bumpUsage("ws_upgrades", 1);
     this.ctx.acceptWebSocket(server);
     this.saveAttachment(server, {
       authed: false,
@@ -926,6 +952,7 @@ export class PresenceDO extends DurableObject {
       mediaLabel: "",
       username: "",
       avatarId: "",
+      country: String(request.headers.get("X-Epilod-Country") || request?.cf?.country || "XX").slice(0, 2).toUpperCase(),
       connectedAt: challengeIssuedAt,
       authChallenge: challengeNonce,
       challengeIssuedAt,
@@ -1204,6 +1231,8 @@ export class PresenceDO extends DurableObject {
     } catch {
       return;
     }
+    this.bumpUsage("presence_friends", 1);
+    this.flushUsageIfDue(Date.now(), false);
     if (!msg || typeof msg !== "object") return;
     if (raw.length > MAX_PRESENCE_MSG_BYTES && msg.type !== "sendDirectMedia") {
       return;
@@ -1405,6 +1434,8 @@ export class PresenceDO extends DurableObject {
         }
       }
       this.ensureSubscribersHydrated();
+      const initActivity = Boolean(msg.inRoom) ? "in_room" : cleanMediaLabel ? "solo" : "idle";
+      const countryCode = preAtt.country || "XX";
       const att = {
         authed: true,
         selfId: resolvedSelfId,
@@ -1414,7 +1445,11 @@ export class PresenceDO extends DurableObject {
         mediaLabel: cleanMediaLabel,
         username: cleanUsername,
         avatarId: cleanAvatarId,
+        country: countryCode,
         connectedAt: nowMs,
+        onlineSinceAt: nowMs,
+        lastAnalyticsAt: nowMs,
+        analyticsActivity: initActivity,
       };
       this.saveAttachment(ws, att);
 
@@ -1629,6 +1664,28 @@ export class PresenceDO extends DurableObject {
         false,
       );
 
+      if (this.env?.ANALYTICS_DB && WATCHER_ID_RE.test(resolvedSelfId)) {
+        this.ctx.waitUntil(
+          recordPresenceLifecycle(this.env.ANALYTICS_DB, {
+            watcherId: resolvedSelfId,
+            event: "connect",
+            inRoom: att.inRoom,
+            hasMedia: Boolean(cleanMediaLabel),
+            country: countryCode,
+            onlineSinceMs: nowMs,
+            elapsedSec: 0,
+            username: cleanUsername,
+            avatarId: cleanAvatarId,
+            handle: myHandle,
+            availability: att.invisible ? "invisible" : (att.availability || "online"),
+            mediaLabel: cleanMediaLabel,
+            customStatus: att.customStatus || "",
+            friendsCount: friendRows.length,
+            nowMs,
+          }).catch(() => {}),
+        );
+      }
+
       const outboundRows = this.ctx.storage.sql
         .exec(
           "SELECT target_id, target_username, target_avatar_id, created_at FROM outbound_requests ORDER BY created_at DESC LIMIT ?",
@@ -1749,6 +1806,15 @@ export class PresenceDO extends DurableObject {
         nextCustomStatus !== (att.customStatus || "");
       const metaBefore = profileChanged ? this.readMeta() : null;
 
+      const prevAnalyticsAct =
+        att.analyticsActivity || (att.inRoom ? "in_room" : att.mediaLabel ? "solo" : "idle");
+      const nextAnalyticsAct = nextInRoom ? "in_room" : nextMediaLabel ? "solo" : "idle";
+      const lastAnalyticsAt = Number(att.lastAnalyticsAt || att.connectedAt || nowMs);
+      const shouldFlushTime =
+        nextAnalyticsAct !== prevAnalyticsAct || nowMs - lastAnalyticsAt >= 3 * 60_000;
+      const shouldSyncAnalytics = shouldFlushTime || profileChanged || presenceChanged;
+      const elapsedAnalyticsSec = shouldFlushTime ? Math.max(0, (nowMs - lastAnalyticsAt) / 1000) : 0;
+
       att.inRoom = nextInRoom;
       att.invisible = nextInvisible;
       att.mediaLabel = nextMediaLabel;
@@ -1756,8 +1822,16 @@ export class PresenceDO extends DurableObject {
       att.avatarId = nextAvatarId;
       att.availability = nextAvailability;
       att.customStatus = nextCustomStatus;
+      if (shouldFlushTime) {
+        att.lastAnalyticsAt = nowMs;
+        att.analyticsActivity = nextAnalyticsAct;
+      }
       this.saveAttachment(ws, att);
 
+      let resolvedHandle =
+        metaBefore?.handleName && metaBefore?.handleTag
+          ? `${metaBefore.handleName}#${metaBefore.handleTag}`
+          : "";
       if (profileChanged) {
         this.ctx.storage.sql.exec(
           "UPDATE presence_meta SET username = ?, avatar_id = ?, updated_at = ? WHERE id = 1",
@@ -1776,11 +1850,42 @@ export class PresenceDO extends DurableObject {
                 ? `${metaBefore.handleName}#${metaBefore.handleTag}`
                 : "";
             const nextHandle = await this.ensureUserHandle(selfId, nextUsername, tagPlain, false);
-            if (nextHandle && nextHandle !== prevHandle) {
-              this.broadcastToAuthed({ type: "handleUpdated", handle: nextHandle });
+            if (nextHandle) {
+              resolvedHandle = nextHandle;
+              if (nextHandle !== prevHandle) {
+                this.broadcastToAuthed({ type: "handleUpdated", handle: nextHandle });
+              }
             }
           }
         }
+      }
+
+      if (shouldSyncAnalytics && this.env?.ANALYTICS_DB && WATCHER_ID_RE.test(selfId)) {
+        if (!resolvedHandle) {
+          const curMeta = this.readMeta();
+          if (curMeta?.handleName && curMeta?.handleTag) {
+            resolvedHandle = `${curMeta.handleName}#${curMeta.handleTag}`;
+          }
+        }
+        this.ctx.waitUntil(
+          recordPresenceLifecycle(this.env.ANALYTICS_DB, {
+            watcherId: selfId,
+            event: "state",
+            prevActivity: prevAnalyticsAct,
+            inRoom: nextInRoom,
+            hasMedia: Boolean(nextMediaLabel),
+            country: att.country || "XX",
+            onlineSinceMs: att.onlineSinceAt || att.connectedAt || nowMs,
+            elapsedSec: elapsedAnalyticsSec,
+            username: nextUsername,
+            avatarId: nextAvatarId,
+            handle: resolvedHandle,
+            availability: nextInvisible ? "invisible" : nextAvailability,
+            mediaLabel: nextMediaLabel,
+            customStatus: nextCustomStatus,
+            nowMs,
+          }).catch(() => {}),
+        );
       }
 
       if (!nextInRoom && !this.getAuthedSockets().some((s) => Boolean(s.att.inRoom))) {
@@ -3287,6 +3392,32 @@ export class PresenceDO extends DurableObject {
         const nowMs = Date.now();
         const meta = this.readMeta();
         const selfId = att.selfId || meta?.selfId || "";
+        const prevAnalyticsAct =
+          att.analyticsActivity || (att.inRoom ? "in_room" : att.mediaLabel ? "solo" : "idle");
+        const lastAnalyticsAt = Number(att.lastAnalyticsAt || att.connectedAt || nowMs);
+        const elapsedAnalyticsSec = Math.max(0, (nowMs - lastAnalyticsAt) / 1000);
+        if (this.env?.ANALYTICS_DB && WATCHER_ID_RE.test(selfId)) {
+          const closeHandle =
+            meta?.handleName && meta?.handleTag ? `${meta.handleName}#${meta.handleTag}` : "";
+          this.ctx.waitUntil(
+            recordPresenceLifecycle(this.env.ANALYTICS_DB, {
+              watcherId: selfId,
+              event: "disconnect",
+              prevActivity: prevAnalyticsAct,
+              inRoom: false,
+              hasMedia: false,
+              country: att.country || "XX",
+              onlineSinceMs: att.onlineSinceAt || att.connectedAt || nowMs,
+              elapsedSec: elapsedAnalyticsSec,
+              username: att.username || meta?.username || "",
+              avatarId: att.avatarId || meta?.avatarId || "",
+              handle: closeHandle,
+              availability: "offline",
+              friendsCount: this.countActiveFriends(),
+              nowMs,
+            }).catch(() => {}),
+          );
+        }
         this.ctx.storage.sql.exec("UPDATE room_tokens SET revoked = 1 WHERE revoked = 0");
         this.inMemoryLastSeenAt = nowMs;
         if (this.lastPersistedSeenAt === 0 || nowMs - this.lastPersistedSeenAt >= LAST_SEEN_PERSIST_INTERVAL_MS) {
@@ -3329,6 +3460,7 @@ export class PresenceDO extends DurableObject {
     try {
       ws.close();
     } catch {}
+    this.flushUsageIfDue(Date.now(), true);
   }
 
   async webSocketError(ws) {
@@ -4385,6 +4517,65 @@ export class PresenceDO extends DurableObject {
     if (!record || typeof record !== "object") return { ok: false };
     await this.ctx.storage.put("oauthBinding", record);
     return { ok: true };
+  }
+
+  async adminListHandleClaims() {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT handle_key, watcher_id, updated_at FROM handle_claims ORDER BY updated_at DESC LIMIT 500")
+      .toArray();
+    return rows.map((r) => ({
+      handleKey: String(r.handle_key || ""),
+      watcherId: String(r.watcher_id || ""),
+      updatedAt: Number(r.updated_at || 0),
+    }));
+  }
+
+  async adminGetProfile() {
+    const m = this.readMeta();
+    const authed = this.getAuthedSockets();
+    const friendRows = this.ctx.storage.sql
+      .exec("SELECT peer_id, username, avatar_id, updated_at FROM friends WHERE status = 'friend' LIMIT 60")
+      .toArray();
+    if (!m && authed.length === 0 && friendRows.length === 0) {
+      return { ok: false };
+    }
+    const visible = authed.filter((s) => !s.att.invisible);
+    const latest = visible.length > 0
+      ? visible[visible.length - 1].att
+      : authed.length > 0
+        ? authed[authed.length - 1].att
+        : null;
+    return {
+      ok: true,
+      watcherId: latest?.selfId || m?.selfId || "",
+      username: latest?.username || m?.username || "",
+      avatarId: latest?.avatarId || m?.avatarId || "",
+      handle: m?.handleName && m?.handleTag ? `${m.handleName}#${m.handleTag}` : "",
+      online: authed.length > 0,
+      invisible: authed.length > 0 ? Boolean(latest?.invisible) : false,
+      inRoom: authed.length > 0 && authed.some((s) => Boolean(s.att.inRoom)),
+      mediaLabel: authed.length > 0 ? authed.map((s) => s.att.mediaLabel).find(Boolean) || "" : "",
+      availability:
+        authed.length > 0
+          ? latest?.invisible
+            ? "invisible"
+            : latest?.availability || "online"
+          : "offline",
+      customStatus: authed.length > 0 ? latest?.customStatus || "" : "",
+      country: latest?.country || "XX",
+      friendsCount: friendRows.length,
+      lastSeenAt:
+        authed.length > 0
+          ? Date.now()
+          : Number(this.inMemoryLastSeenAt || m?.lastSeenAt || m?.updatedAt || 0),
+      updatedAt: Number(m?.updatedAt || 0),
+      friendPeers: friendRows.map((f) => ({
+        watcherId: String(f.peer_id || ""),
+        username: String(f.username || ""),
+        avatarId: String(f.avatar_id || ""),
+        updatedAt: Number(f.updated_at || 0),
+      })),
+    };
   }
 
   async oauthClearBinding() {

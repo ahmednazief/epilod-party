@@ -128,7 +128,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
         }}
         aria-label="Friends & Direct Messages"
         title={isOffline ? "Friends (Offline — reconnecting)" : "Friends (Alt+F)"}
-        className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-[26px] rounded-full inline-flex items-center justify-center cursor-pointer ${
+        className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
           hasUnread
             ? "px-2.5 gap-1.5 text-white"
             : showHomeAvatarStack
@@ -137,9 +137,9 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                 ? "px-2.5 gap-1.5 text-secondary hover:text-white"
                 : variant === "room"
                   ? glassControls
-                    ? "w-[26px] text-white/90 hover:text-white"
-                    : "w-[26px] text-white/80 hover:text-white"
-                  : "w-[26px] text-secondary hover:text-white"
+                    ? "w-7 text-white/90 hover:text-white"
+                    : "w-7 text-white/80 hover:text-white"
+                  : "w-7 text-secondary hover:text-white"
         }`}
       >
         <AppFriendsHubIcon

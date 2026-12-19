@@ -3,6 +3,7 @@ import {
   registerActiveVoiceNoteAudio,
   unregisterActiveVoiceNoteAudio,
 } from "../../lib/voiceNoteUtils";
+import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
 
 interface RoomVoiceNoteBubbleProps {
   durationMs: number;
@@ -118,6 +119,7 @@ export function RoomVoiceNoteBubble({
   };
 
   const secs = Math.max(1, Math.round(durationMs / 1000));
+  const durationLabel = `${Math.floor(secs / 60)}:${(secs % 60).toString().padStart(2, "0")}`;
 
   return (
     <div
@@ -131,13 +133,13 @@ export function RoomVoiceNoteBubble({
         type="button"
         onClick={togglePlay}
         aria-label={playing ? "Pause voice note" : "Play voice note"}
-        className="ep-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/18 text-white hover:bg-white/28 cursor-pointer text-[11px]"
+        className="ep-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/18 text-white hover:bg-white/28 cursor-pointer"
       >
-        {playing ? "❚❚" : "▶"}
+        {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
       <div
         onClick={handleSeek}
-        className="flex flex-1 items-end gap-[2px] h-5 cursor-pointer"
+        className="flex flex-1 items-center gap-[2px] h-6 cursor-pointer"
         title="Click to seek"
       >
         {playErr ? (
@@ -157,8 +159,8 @@ export function RoomVoiceNoteBubble({
           })
         )}
       </div>
-      <span className="num text-[10px] font-medium text-white/75 shrink-0">
-        {secs}s
+      <span className="num text-[10px] font-mono text-white/75 shrink-0">
+        {durationLabel}
       </span>
     </div>
   );

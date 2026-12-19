@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 export interface SegmentedTabItem<T extends string> {
   value: T;
   label: string;
+  badge?: number | string;
+  muted?: boolean;
   disabled?: boolean;
   title?: string;
 }
@@ -156,15 +158,20 @@ export function SegmentedTabs<T extends string>({
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
-            className={`ep-press relative z-10 ${isUnderline ? "" : "flex-1 rounded-full"} ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+            className={`ep-press relative z-10 inline-flex items-center justify-center gap-1 ${isUnderline ? "" : "flex-1 rounded-full"} ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
               active
                 ? "text-white font-semibold"
-                : isUnderline
-                  ? "text-white/45 hover:text-white/80 transition-colors"
-                  : "ep-tray-option text-secondary hover:text-white"
+                : item.muted
+                  ? "text-secondary/60 opacity-50 hover:opacity-80 hover:text-white transition-opacity"
+                  : isUnderline
+                    ? "text-white/45 hover:text-white/80 transition-colors"
+                    : "ep-tray-option text-secondary hover:text-white"
             }`}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {item.badge !== undefined && (
+              <span className="num text-[10px] font-semibold opacity-70">{item.badge}</span>
+            )}
           </button>
         );
       })}

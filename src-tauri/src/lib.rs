@@ -20,6 +20,8 @@ pub mod power;
 pub mod presence;
 pub mod oauth;
 #[cfg(windows)]
+pub mod screenshot;
+#[cfg(windows)]
 pub mod sparse_align;
 pub mod storage;
 #[cfg(windows)]
@@ -2488,6 +2490,26 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn capture_app_window_screenshot(
+        window: tauri::WebviewWindow,
+    ) -> Result<crate::screenshot::CapturedWindowScreenshot, String> {
+        let hwnd = window
+            .hwnd()
+            .map_err(|e| format!("Failed to get window handle: {e}"))?
+            .0 as isize;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::screenshot::capture_hwnd_png_data_url(hwnd)
+        })
+        .await
+        .map_err(|e| format!("Screenshot task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn get_recent_breadcrumbs() -> Vec<crate::error_report::ErrorBreadcrumb> {
+        crate::error_report::ErrorReporter::global().recent_breadcrumbs()
+    }
+
+    #[tauri::command]
     async fn update_get_status(
         state: State<'_, AppState>,
     ) -> Result<crate::updater::AppUpdateStatusDto, String> {
@@ -4102,6 +4124,8 @@ mod windows_app {
                 voice_stop_diagnostic_capture,
                 read_clipboard_text,
                 resolve_webview_permission,
+                capture_app_window_screenshot,
+                get_recent_breadcrumbs,
             ])
             .run(tauri::generate_context!())
             .expect("error while running Epilod Party");

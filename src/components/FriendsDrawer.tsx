@@ -54,6 +54,7 @@ import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
 import { WatchTogetherCard, WatchTogetherStatsPopover } from "./ui/WatchTogetherCard";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { EmojiPickerTray } from "./ui/EmojiPickerTray";
+import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import {
   compressImageToWebP,
   DM_IMAGE_MAX_BYTES,
@@ -552,21 +553,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setAttachMenuOpen(false);
       }
     };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPeerMenuOpen(false);
-        setWatchStatsOpen(false);
-        setQuietMenuOpen(false);
-        setPrivacyMenuOpen(false);
-        setEmojiPickerOpen(false);
-        setAttachMenuOpen(false);
-      }
-    };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [peerMenuOpen, watchStatsOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen, attachMenuOpen]);
 
@@ -602,9 +591,43 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [mediaErr, setMediaErr] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [customStatusDraft, setCustomStatusDraft] = useState(customStatus);
+  const customStatusTimerRef = useRef<number | null>(null);
   const [profileCardOpen, setProfileCardOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [squadsModalOpen, setSquadsModalOpen] = useState(false);
+
+  useEffect(() => {
+    setCustomStatusDraft(customStatus);
+  }, [customStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (customStatusTimerRef.current !== null) {
+        window.clearTimeout(customStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const prevPendingImgUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevPendingImgUrlRef.current;
+    const next = pendingImage?.objectUrl ?? null;
+    if (prev && prev !== next) {
+      URL.revokeObjectURL(prev);
+    }
+    prevPendingImgUrlRef.current = next;
+  }, [pendingImage?.objectUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (prevPendingImgUrlRef.current) {
+        URL.revokeObjectURL(prevPendingImgUrlRef.current);
+        prevPendingImgUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const handleAttachImageBlob = async (blob: Blob) => {
     setMediaErr(null);
@@ -659,10 +682,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
   const drawerOpen = useFriendsStore((s) => s.drawerOpen);
   useEffect(() => {
-    if (!drawerOpen) {
+    if (standalone && !drawerOpen) {
       cancelVoiceRecord();
     }
-  }, [drawerOpen]);
+  }, [drawerOpen, standalone]);
 
   const handleToggleVoiceRecord = async () => {
     if (recordingVoice) {
@@ -690,7 +713,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
       if (
         voiceUnmountedRef.current ||
-        !useFriendsStore.getState().drawerOpen ||
+        (standalone && !useFriendsStore.getState().drawerOpen) ||
         useFriendsStore.getState().activeChatPeerId !== targetPeerId
       ) {
         stream.getTracks().forEach((t) => t.stop());
@@ -820,7 +843,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     return list;
   }, [rawActiveMessages, pendingDelete, activeFriend, bookmarksOnly, bookmarkedMsgIdsByPeer]);
 
-  const activeDraft = activeFriend ? draftsByPeer[activeFriend.watcherId] ?? "" : "";
+  const activeDraft = editingMsg
+    ? editDraft
+    : activeFriend
+      ? draftsByPeer[activeFriend.watcherId] ?? ""
+      : "";
   const isPeerTyping = Boolean(activeFriend?.typingAt);
 
   const sortedFriends = useMemo(() => {
@@ -851,6 +878,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   }, [friends, hubFilter, hubSearch, friendPrefsByPeer]);
 
   const onlineCount = useMemo(() => friends.filter((f) => f.online).length, [friends]);
+  const inPartyCount = useMemo(
+    () => friends.filter((f) => f.online && f.inRoom).length,
+    [friends],
+  );
+  const unreadFriendsCount = useMemo(
+    () => friends.filter((f) => f.unreadCount > 0).length,
+    [friends],
+  );
+  const showFilterTabs =
+    onlineCount > 0 || inPartyCount > 0 || unreadFriendsCount > 0 || hubFilter !== "all";
 
   const currentRoomId = useMemo(() => {
     const clean = roomCode.trim();
@@ -916,7 +953,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     maybeMarkRead();
     window.addEventListener("focus", maybeMarkRead);
     return () => window.removeEventListener("focus", maybeMarkRead);
-  }, [activeFriend?.watcherId, activeMessages.length, markThreadRead]);
+  }, [activeFriend?.watcherId, activeFriend?.online, activeMessages.length, markThreadRead]);
 
   // Commit any pending delete when switching peers or unmounting
   const commitPendingDelete = (item: { peerId: string; msg: DirectMessageEntry; timer: number } | null) => {
@@ -941,6 +978,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setRevealedSpoilers({});
     setReplyingToMsg(null);
     setEditingMsg(null);
+    setEditDraft("");
     setEmojiPickerOpen(false);
     setReactingToMsgId(null);
     setPeerMenuOpen(false);
@@ -1015,22 +1053,35 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   // LIFO Escape priority inside Friends & DMs before bubbling to close the drawer
   useEffect(() => {
     const hasInnerLayer =
+      Boolean(lightboxUrl) ||
+      Boolean(externalLinkConfirm) ||
       Boolean(contextMenu) ||
       Boolean(friendContextMenu) ||
       Boolean(reactingToMsgId) ||
       threadSearchOpen ||
+      stickerPickerOpen ||
       emojiPickerOpen ||
       peerMenuOpen ||
+      watchStatsOpen ||
       quietMenuOpen ||
       privacyMenuOpen ||
+      attachMenuOpen ||
       Boolean(replyingToMsg || editingMsg) ||
       addExpanded ||
       Boolean(activeChatPeerId);
-    if (!hasInnerLayer) return;
+    if (!hasInnerLayer || profileCardOpen || qrModalOpen || squadsModalOpen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
+      if (lightboxUrl) {
+        setLightboxUrl(null);
+        return;
+      }
+      if (externalLinkConfirm) {
+        setExternalLinkConfirm(null);
+        return;
+      }
       if (contextMenu || friendContextMenu) {
         setContextMenu(null);
         setFriendContextMenu(null);
@@ -1046,16 +1097,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setThreadSearchResults(null);
         return;
       }
-      if (emojiPickerOpen || peerMenuOpen || quietMenuOpen || privacyMenuOpen) {
+      if (stickerPickerOpen) {
+        setStickerPickerOpen(false);
+        return;
+      }
+      if (emojiPickerOpen || peerMenuOpen || watchStatsOpen || quietMenuOpen || privacyMenuOpen || attachMenuOpen) {
         setEmojiPickerOpen(false);
         setPeerMenuOpen(false);
+        setWatchStatsOpen(false);
         setQuietMenuOpen(false);
         setPrivacyMenuOpen(false);
+        setAttachMenuOpen(false);
         return;
       }
       if (replyingToMsg || editingMsg) {
-        if (editingMsg && activeFriend) {
-          setDraft(activeFriend.watcherId, "");
+        if (editingMsg) {
+          setEditDraft("");
         }
         setEditingMsg(null);
         setReplyingToMsg(null);
@@ -1072,21 +1129,27 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
+    profileCardOpen,
+    qrModalOpen,
+    squadsModalOpen,
+    lightboxUrl,
+    externalLinkConfirm,
     contextMenu,
     friendContextMenu,
     reactingToMsgId,
     threadSearchOpen,
+    stickerPickerOpen,
     emojiPickerOpen,
     peerMenuOpen,
+    watchStatsOpen,
     quietMenuOpen,
     privacyMenuOpen,
+    attachMenuOpen,
     replyingToMsg,
     editingMsg,
-    activeFriend,
     addExpanded,
     activeChatPeerId,
     openChat,
-    setDraft,
   ]);
 
   // Dismiss context menus on outside click
@@ -1209,16 +1272,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!text) return;
 
     if (editingMsg) {
+      if (text === editingMsg.text.trim()) {
+        setEditingMsg(null);
+        setEditDraft("");
+        return;
+      }
       const ok = editDirectMessage(activeFriend.watcherId, editingMsg.id, text);
       if (ok) {
         setEditingMsg(null);
-        setDraft(activeFriend.watcherId, "");
+        setEditDraft("");
       }
       return;
     }
 
     const replyId = replyingToMsg?.id;
     setDraft(activeFriend.watcherId, "");
+    notifyTyping(activeFriend.watcherId, false);
     setReplyingToMsg(null);
     setEmojiPickerOpen(false);
     wasAtBottomRef.current = true;
@@ -1241,11 +1310,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
   const handleComposerChange = (value: string) => {
     if (!activeFriend) return;
+    if (editingMsg) {
+      setEditDraft(value);
+      return;
+    }
     setDraft(activeFriend.watcherId, value);
     const now = Date.now();
-    if (value.trim() && !editingMsg && now - lastTypingPingRef.current > 2400) {
+    if (!value.trim()) {
+      lastTypingPingRef.current = 0;
+      notifyTyping(activeFriend.watcherId, false);
+    } else if (now - lastTypingPingRef.current > 2400) {
       lastTypingPingRef.current = now;
-      notifyTyping(activeFriend.watcherId);
+      notifyTyping(activeFriend.watcherId, true);
     }
   };
 
@@ -1253,7 +1329,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!activeFriend) return;
     pushRecentEmoji(emoji);
     const input = composerRef.current;
-    const current = draftsByPeer[activeFriend.watcherId] ?? "";
+    const current = editingMsg ? editDraft : draftsByPeer[activeFriend.watcherId] ?? "";
     const start = input?.selectionStart ?? current.length;
     const end = input?.selectionEnd ?? current.length;
     const next = `${current.slice(0, start)}${emoji}${current.slice(end)}`;
@@ -1284,9 +1360,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       if (editingMsg) {
         e.stopPropagation();
         setEditingMsg(null);
-        if (activeFriend) {
-          setDraft(activeFriend.watcherId, "");
-        }
+        setEditDraft("");
       } else if (replyingToMsg) {
         e.stopPropagation();
         setReplyingToMsg(null);
@@ -1306,7 +1380,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!activeFriend || !msg.isSelf || msg.kind !== "text") return;
     setReplyingToMsg(null);
     setEditingMsg(msg);
-    setDraft(activeFriend.watcherId, msg.text);
+    setEditDraft(msg.text);
     setContextMenu(null);
     setTimeout(() => composerRef.current?.focus(), 20);
   };
@@ -1370,7 +1444,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               "--duo-right-rgb": resolveAvatarAccentRgb(peerAvatar),
             } as CSSProperties
           }
-          className={`ep-dm-header-zone border-b border-white/[0.06] px-3.5 pb-2.5 flex flex-col shrink-0 ${
+          className={`ep-dm-header-zone border-b border-white/[0.06] px-4 pb-2.5 flex flex-col shrink-0 ${
             standalone ? "pt-[52px]" : "pt-2.5"
           }`}
         >
@@ -1705,7 +1779,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         )}
 
         <AnimatedCollapse open={threadSearchOpen} variant="liquid" durationMs={190}>
-          <div className="px-3.5 pt-2 pb-1 shrink-0 space-y-1.5">
+          <div className="px-4 pt-2 pb-1 shrink-0 space-y-1.5">
             <div className="ep-add-capsule h-8 rounded-full px-3 flex items-center gap-2">
               <AppSearchIcon size={12} className="text-muted shrink-0" />
               <input
@@ -1791,7 +1865,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               void loadOlderMessages(activeFriend.watcherId);
             }
           }}
-          className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-4"
+          className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-4"
         >
           {activeThread?.hasMore && (
             <div className="text-center pb-2">
@@ -2022,6 +2096,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           aria-label="Reply"
                           onClick={() => {
                             setEditingMsg(null);
+                            setEditDraft("");
                             setReplyingToMsg(msg);
                             composerRef.current?.focus();
                           }}
@@ -2289,11 +2364,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 type="button"
                 aria-label="Cancel"
                 onClick={() => {
-                  setEditingMsg(null);
-                  setReplyingToMsg(null);
-                  if (editingMsg && activeFriend) {
-                    setDraft(activeFriend.watcherId, "");
+                  if (editingMsg) {
+                    setEditingMsg(null);
+                    setEditDraft("");
                   }
+                  setReplyingToMsg(null);
                 }}
                 className="text-muted hover:text-white cursor-pointer shrink-0"
               >
@@ -2512,6 +2587,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 value={activeDraft}
                 maxLength={1000}
                 onChange={(e) => handleComposerChange(e.target.value)}
+                onBlur={() => {
+                  if (activeFriend && !editingMsg) {
+                    lastTypingPingRef.current = 0;
+                    notifyTyping(activeFriend.watcherId, false);
+                  }
+                }}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={(e) => {
                   const items = e.clipboardData?.items;
@@ -2552,9 +2633,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   aria-label="Cancel voice note"
                   title="Cancel recording"
                   onClick={cancelVoiceRecord}
-                  className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.08] text-xs transition-colors duration-150"
+                  className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.08] transition-colors duration-150"
                 >
-                  ✕
+                  <AppCloseIcon size={12} />
                 </button>
               )}
               <button
@@ -2651,6 +2732,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 type="button"
                 onClick={() => {
                   setEditingMsg(null);
+                  setEditDraft("");
                   setReplyingToMsg(contextMenu.msg);
                   setContextMenu(null);
                   composerRef.current?.focus();
@@ -2660,18 +2742,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <PlayerReplyIcon size={12} />
                 <span>Reply</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(contextMenu.msg.text);
-                  setContextMenu(null);
-                  pushNote("info", "Message copied");
-                }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
-              >
-                <PartyCopyIcon size={12} />
-                <span>Copy text</span>
-              </button>
+              {Boolean(contextMenu.msg.text?.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(contextMenu.msg.text);
+                    setContextMenu(null);
+                    pushNote("info", "Message copied");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <PartyCopyIcon size={12} />
+                  <span>Copy text</span>
+                </button>
+              )}
               {contextMenu.msg.isSelf && contextMenu.msg.kind === "text" && (
                 <button
                   type="button"
@@ -2901,13 +2985,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <div className="text-[12px] font-medium text-white">Quiet while playing</div>
                   <div className="text-[10.5px] text-muted">Keep movie audio clean</div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    quietWhilePlaying ? "bg-accent justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={quietWhilePlaying} size="sm" />
               </button>
               <button
                 type="button"
@@ -2918,13 +2996,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <div className="text-[12px] font-medium text-white">Mute DM sounds</div>
                   <div className="text-[10.5px] text-muted">Silence chimes, keep popups</div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    dmSoundsMuted ? "bg-warn justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={dmSoundsMuted} size="sm" />
               </button>
               <button
                 type="button"
@@ -2935,13 +3007,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <div className="text-[12px] font-medium text-white">Pause DM popups</div>
                   <div className="text-[10.5px] text-muted">Hide peeks &amp; desktop toasts</div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    dmMuted ? "bg-warn justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={dmMuted} size="sm" />
               </button>
             </div>
           )}
@@ -2951,7 +3017,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       {/* Scrollable Body (zero dividing lines, zero collapse-unmount margin snap) */}
       <div
         ref={friendsListRef}
-        className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col"
+        className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-4 py-2 flex flex-col"
       >
         {void timeTick}
         {presenceConnectionState === "offline" && (
@@ -3075,7 +3141,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     aria-label={`Block ${req.fromUsername}`}
                     title="Block user"
                     onClick={() => void handleRespondRequest(req.fromWatcherId, "block")}
-                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
+                    className="hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
                   >
                     <AppShieldBlockIcon size={11} />
                   </button>
@@ -3163,7 +3229,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         </AnimatedCollapse>
 
         {/* Search & Filter Tabs */}
-        {friends.length > 0 && (
+        {friends.length > 0 && (friends.length >= 5 || showFilterTabs) && (
           <div className="pb-2.5 space-y-2 shrink-0">
             {friends.length >= 5 && (
               <div className="ep-add-capsule h-8.5 rounded-full px-3 flex items-center gap-2">
@@ -3188,22 +3254,46 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 )}
               </div>
             )}
-            <SegmentedTabs<"all" | "online" | "party" | "unread">
-              ariaLabel="Filter friends list"
-              size="sm"
-              fullWidth
-              value={hubFilter}
-              onChange={(next) => {
-                setHubFilter(next);
-                playSoundCue("tabSlide");
-              }}
-              items={[
-                { value: "all", label: "All" },
-                { value: "online", label: "Online" },
-                { value: "party", label: "In Party" },
-                { value: "unread", label: "Unread" },
-              ]}
-            />
+            <AnimatedCollapse open={showFilterTabs} variant="liquid" durationMs={220}>
+              <SegmentedTabs<"all" | "online" | "party" | "unread">
+                ariaLabel="Filter friends list"
+                size="sm"
+                fullWidth
+                value={hubFilter}
+                onChange={(next) => {
+                  setHubFilter(next);
+                  playSoundCue("tabSlide");
+                }}
+                items={[
+                  { value: "all", label: "All" },
+                  {
+                    value: "online",
+                    label: "Online",
+                    badge: onlineCount > 0 ? onlineCount : undefined,
+                    muted: onlineCount === 0,
+                    title: onlineCount === 0 ? "No friends online" : `${onlineCount} online`,
+                  },
+                  {
+                    value: "party",
+                    label: "In Party",
+                    badge: inPartyCount > 0 ? inPartyCount : undefined,
+                    muted: inPartyCount === 0,
+                    title:
+                      inPartyCount === 0 ? "No friends in a party" : `${inPartyCount} in a party`,
+                  },
+                  {
+                    value: "unread",
+                    label: "Unread",
+                    badge: unreadFriendsCount > 0 ? unreadFriendsCount : undefined,
+                    muted: unreadFriendsCount === 0,
+                    title:
+                      unreadFriendsCount === 0
+                        ? "No unread messages"
+                        : `${unreadFriendsCount} unread`,
+                  },
+                ]}
+              />
+            </AnimatedCollapse>
           </div>
         )}
 
@@ -3396,7 +3486,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             if (sendKnock(f.watcherId)) setKnockNowMs(Date.now());
                           }}
                           aria-label={`Ask ${f.username} to join`}
-                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
+                          className="hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex ep-bar-icon-btn h-7 w-7 rounded-full items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
                         >
                           <AppHandWaveKnockIcon size={13} />
                         </button>
@@ -3426,9 +3516,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           aria-label={`Invite ${f.username}`}
                           className={`${
                             quickInvitedIds[f.watcherId]
-                              ? "opacity-100 text-ok"
-                              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-accent-bright"
-                          } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center hover:bg-white/[0.1] cursor-pointer`}
+                              ? "inline-flex text-ok"
+                              : "hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex text-accent-bright"
+                          } ep-bar-icon-btn h-7 w-7 rounded-full items-center justify-center hover:bg-white/[0.1] cursor-pointer`}
                         >
                           {quickInvitedIds[f.watcherId] ? (
                             <AppCheckIcon size={12} />
@@ -3731,8 +3821,38 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <input
                 type="text"
                 maxLength={48}
-                value={customStatus}
-                onChange={(e) => setCustomStatus(e.target.value)}
+                value={customStatusDraft}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomStatusDraft(next);
+                  if (customStatusTimerRef.current !== null) {
+                    window.clearTimeout(customStatusTimerRef.current);
+                  }
+                  customStatusTimerRef.current = window.setTimeout(() => {
+                    customStatusTimerRef.current = null;
+                    setCustomStatus(next);
+                  }, 500);
+                }}
+                onBlur={() => {
+                  if (customStatusTimerRef.current !== null) {
+                    window.clearTimeout(customStatusTimerRef.current);
+                    customStatusTimerRef.current = null;
+                  }
+                  if (customStatusDraft.trim() !== customStatus) {
+                    setCustomStatus(customStatusDraft);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (customStatusTimerRef.current !== null) {
+                      window.clearTimeout(customStatusTimerRef.current);
+                      customStatusTimerRef.current = null;
+                    }
+                    setCustomStatus(customStatusDraft);
+                    e.currentTarget.blur();
+                  }
+                }}
                 placeholder="Set custom status (max 48)…"
                 className="ep-glass-input w-full h-7 px-2 rounded-lg text-[11px] text-white placeholder:text-muted/70 focus:outline-none"
               />
@@ -3787,8 +3907,17 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen, closeDrawer]);
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     setResizing(true);
     const startX = e.clientX;
     const startW = width;
@@ -3799,6 +3928,12 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
       latestW = next;
       setWidth(next);
     };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      resizeCleanupRef.current = null;
+    };
     const onUp = () => {
       setResizing(false);
       try {
@@ -3806,16 +3941,25 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
       } catch {
         // ignore
       }
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      cleanup();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    resizeCleanupRef.current = cleanup;
   };
 
-  if (!presence.mounted && !drawerOpen) return null;
-
   const isOpenSlot = drawerOpen && entered && !presence.exiting;
+
+  useEffect(() => {
+    const offset = isOpenSlot ? `${width}px` : "0px";
+    document.documentElement.style.setProperty("--ep-right-dock-offset", offset);
+    return () => {
+      document.documentElement.style.setProperty("--ep-right-dock-offset", "0px");
+    };
+  }, [isOpenSlot, width]);
+
+  if (!presence.mounted && !drawerOpen) return null;
 
   return (
     <div

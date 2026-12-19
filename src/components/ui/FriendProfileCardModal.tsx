@@ -57,6 +57,8 @@ export function FriendProfileCardModal({
   const roomCode = useAppStore((s) => s.roomCode);
 
   const { mounted, exiting } = useAnimatedPresence(open && Boolean(friend), 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(Boolean(open && friend && !exiting), dialogRef);
   const [nickInput, setNickInput] = useState(
     friend ? friendPrefsByPeer[friend.watcherId]?.nickname || "" : "",
   );
@@ -85,10 +87,14 @@ export function FriendProfileCardModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
   if (!mounted || !friend || typeof document === "undefined") return null;
@@ -121,6 +127,7 @@ export function FriendProfileCardModal({
       />
 
       <div
+        ref={dialogRef}
         onPointerDown={(e) => e.stopPropagation()}
         style={
           {
@@ -170,24 +177,9 @@ export function FriendProfileCardModal({
               {prefs.nickname?.trim() || friend.username}
             </h3>
             <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
-            {(friend.peerMarkedCloseFriend || friend.isCloseFriend || prefs.closeFriend) && (
-              <GlassHoverTip
-                label={
-                  friend.peerMarkedCloseFriend && (friend.isCloseFriend || prefs.closeFriend)
-                    ? "Mutual Close Friends"
-                    : friend.peerMarkedCloseFriend
-                      ? "Added you to Close Friends"
-                      : "In your Close Friends"
-                }
-              >
-                <AppCloseFriendStarIcon
-                  size={13}
-                  className={
-                    friend.peerMarkedCloseFriend
-                      ? "text-emerald-300 shrink-0 drop-shadow-[0_0_6px_rgba(52,211,153,0.6)]"
-                      : "text-amber-300 shrink-0"
-                  }
-                />
+            {!friend.peerMarkedCloseFriend && (friend.isCloseFriend || prefs.closeFriend) && (
+              <GlassHoverTip label="In your Close Friends">
+                <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
               </GlassHoverTip>
             )}
           </div>
@@ -239,7 +231,7 @@ export function FriendProfileCardModal({
               }`}
             >
               <AppCloseFriendStarIcon size={12} />
-              <span>{prefs.closeFriend ? "Close Friend" : "Close Friend"}</span>
+              <span>{prefs.closeFriend ? "In Close Friends" : "Close Friend"}</span>
             </button>
 
             <button

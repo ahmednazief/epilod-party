@@ -119,13 +119,13 @@ export function SpotPingOverlay({
           <div
             key={ping.id}
             style={{ left: `${px}px`, top: `${py}px` }}
-            className="absolute -translate-x-1/2 -translate-y-1/2"
+            className="ep-spot-ping absolute h-0 w-0"
           >
-            <span className="block h-10 w-10 rounded-full border-2 border-[var(--color-accent)] bg-[var(--color-accent)]/20 animate-ping" />
-            <span className="absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--color-accent)] shadow-[0_0_12px_rgba(139,92,246,0.9)]" />
+            <span className="ep-spot-ping-ring pointer-events-none absolute left-0 top-0 h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--color-accent)] bg-[var(--color-accent)]/20" />
+            <span className="pointer-events-none absolute left-0 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--color-accent)] shadow-[0_0_12px_rgba(139,92,246,0.9)]" />
             <span
               dir="auto"
-              className="mt-1 block -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg"
+              className="pointer-events-none absolute left-0 top-5 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg"
             >
               {ping.sender}
             </span>

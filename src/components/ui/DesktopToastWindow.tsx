@@ -111,6 +111,7 @@ export function DesktopToastWindow() {
             void invoke("win_toast_click", { inviteId: payload.inviteId }).catch(() => undefined);
           }
         }}
+        key={payload.seq}
         style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
         className="ep-desktop-toast-card w-full h-full rounded-[18px] px-3.5 py-2.5 flex items-center gap-3 cursor-pointer anim-pop-in"
       >
@@ -129,7 +130,7 @@ export function DesktopToastWindow() {
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold text-white truncate leading-snug">
+          <div dir="auto" className="text-[13px] font-semibold text-white truncate leading-snug">
             {payload.title}
           </div>
           <p dir="auto" className="text-[12px] text-white/68 leading-snug line-clamp-2 mt-0.5">

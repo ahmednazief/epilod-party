@@ -506,7 +506,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   );
 
   return (
-    <div ref={stripRef} className="px-5 pb-2 shrink-0">
+    <div ref={stripRef} className="px-4 pb-2 shrink-0">
       <div
         data-joined={voiceEnabled && voiceJoined ? "true" : "false"}
         data-expanded={voiceEnabled && voiceJoined && expanded ? "true" : "false"}
@@ -675,10 +675,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             {/* Compact Voice Control Row (smoothly liquid-collapses when expanded) */}
             <AnimatedCollapse
               open={!expanded}
-              durationMs={320}
+              durationMs={240}
               variant="liquid"
-              className="-mx-1.5 -my-1"
-              innerClassName="px-1.5 py-1"
             >
               <div className="flex items-center justify-between gap-1 min-w-0 overflow-visible">
               <button
@@ -807,11 +805,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             </AnimatedCollapse>
 
             {/* Expandable Accordion: Discord-style Tile Grid for small rooms, clean list for larger rooms */}
-            <AnimatedCollapse open={expanded} durationMs={440} variant="liquid">
-              <div className="pt-0.5 space-y-2">
+            <AnimatedCollapse open={expanded} durationMs={240} variant="liquid">
+              <div className="pt-0.5 pb-1 space-y-2">
                 {!hideParticipants && renderedVoiceMembers.length > 0 && (
                   renderedVoiceMembers.length <= 4 ? (
-                    <div className="grid grid-cols-2 gap-2.5 px-0.5 py-1">
+                    <div className="grid grid-cols-2 gap-2.5 py-1.5">
                       {renderedVoiceMembers.map(({ entry: { participant: p, meta }, exiting }, idx) => {
                         const isMenuOpen =
                           memberMenuCoords?.peerKey === meta.peerKey && openMemberUser === meta.peerKey;
@@ -1154,13 +1152,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                   )
                 )}
 
-                {expanded && (
-                  <div className="flex justify-center pt-0.5">
-                    <div className="inline-flex items-center p-1 rounded-full bg-white/[0.045] ring-1 ring-white/[0.07]">
-                      {renderVoiceControlsCluster(expandedSetupBtnRef)}
-                    </div>
+                <div className="flex justify-center pt-0.5">
+                  <div className="inline-flex items-center p-1 rounded-full bg-white/[0.045] ring-1 ring-white/[0.07]">
+                    {renderVoiceControlsCluster(expandedSetupBtnRef)}
                   </div>
-                )}
+                </div>
 
                 {hasVoiceWarning && (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-secondary px-1.5 pt-0.5">

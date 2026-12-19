@@ -527,6 +527,7 @@ export function WatchRoom() {
   const localReady = useSyncStore((s) => s.localReady);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
+  const partySpeed = useSyncStore((s) => s.partySpeed);
   const alignMode = useSyncStore((s) => s.alignMode);
   const subVisible = useSubtitleStore((s) => s.visible);
   const setSubVisible = useSubtitleStore((s) => s.setVisible);
@@ -652,15 +653,34 @@ export function WatchRoom() {
     }
     if (partyBrb?.active) {
       wasBrbActiveRef.current = true;
+      brbResumedBySelfRef.current = false;
+      setBrbResumeCount(null);
       setBrbNowMs(Date.now());
       const id = window.setInterval(() => {
         const now = Date.now();
         setBrbNowMs(now);
         if (now >= partyBrb.endsAtMs) {
-          useSyncStore.getState().setPartyBrb(null);
+          const syncNow = useSyncStore.getState();
+          const effUser = resolveEffectiveUsername(syncNow.status, useAppStore.getState().username);
+          const lock = getControllerLockState(
+            syncNow.status.state === "connected",
+            syncNow.participants,
+            effUser,
+            syncNow.roomControl,
+          );
+          const isInitiator =
+            partyBrb.by.trim().length > 0 &&
+            partyBrb.by.trim().toLowerCase() === effUser.trim().toLowerCase();
+          if (isInitiator || (!lock.lockedForLocalUser && (lock.localIsHost || lock.localIsController))) {
+            brbResumedBySelfRef.current = true;
+          }
+          syncNow.setPartyBrb(null);
         }
       }, 500);
-      return () => window.clearInterval(id);
+      return () => {
+        window.clearInterval(id);
+        setBrbResumeCount(null);
+      };
     }
     if (wasBrbActiveRef.current) {
       wasBrbActiveRef.current = false;
@@ -673,9 +693,7 @@ export function WatchRoom() {
         brbResumedBySelfRef.current = false;
         const p = usePlayerStore.getState();
         if (shouldPlay && p.loaded && p.paused) {
-          p.setPaused(false);
-          safeMpvCall(mpvSetPause(false), "brb:resume");
-          void syncUserPlay(p.positionSecs).catch(() => {});
+          togglePlayback({ showFeedback: true });
         }
       }, 3000);
       return () => {
@@ -1559,6 +1577,7 @@ export function WatchRoom() {
       });
       if (prevSelectedPath && prevSelectedPath.toLowerCase() !== path.toLowerCase()) {
         useSyncStore.getState().resetTimelineAlignment();
+        useSyncStore.getState().clearTimelineHighlights();
       }
       usePlaylistStore.getState().selectByPath(path);
       useSubtitleStore.getState().clearLoadedTrack();
@@ -2021,6 +2040,7 @@ export function WatchRoom() {
     useRatingStore.getState().close(false);
     useSyncStore.getState().setLocalReady(false);
     useSyncStore.getState().resetTimelineAlignment();
+    useSyncStore.getState().clearTimelineHighlights();
 
     if (useAppStore.getState().roomCode) {
       void syncSetReady(false, false).catch(() => undefined);
@@ -2974,6 +2994,7 @@ export function WatchRoom() {
                 eofHandledLoadGenRef.current = loadGenRef.current;
                 void selectEpisodeAtIndexRef.current?.(eofCheck.nextIndex, "autoNext");
               } else if (
+                playlist.autoPlayNext &&
                 playlist.queue.length > 0 &&
                 !lockNow.lockedForLocalUser &&
                 !loadInFlightRef.current &&
@@ -2982,7 +3003,7 @@ export function WatchRoom() {
                 const nextQ = playlist.shiftQueue();
                 if (nextQ) {
                   eofHandledLoadGenRef.current = loadGenRef.current;
-                  void loadVideoPath(nextQ.path);
+                  void loadVideoPath(nextQ.path, undefined, { trigger: "autoNext" });
                 }
               }
             } else if (decision.kind === "error") {
@@ -3746,7 +3767,9 @@ export function WatchRoom() {
           onSyncPartySpeed((ps) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setPartySpeed(ps.speed);
-            usePlayerStore.getState().setSpeed(ps.speed);
+            const eff = ps.speed * useSyncStore.getState().timelineScale;
+            usePlayerStore.getState().setSpeed(eff);
+            safeMpvCall(mpvSetSpeed(eff), "onSyncPartySpeed:mpvSetSpeed");
           }),
           onSyncSpotPing((sp) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
@@ -4390,14 +4413,16 @@ export function WatchRoom() {
       void syncSetReady(true, false);
     }
 
-    if (shouldResetSpeedForSync(syncConnected, speed, timelineScale)) {
-      usePlayerStore.getState().setSpeed(timelineScale);
-      safeMpvCall(mpvSetSpeed(timelineScale), "mpvSetSpeed");
+    const targetSpeed = partySpeed * timelineScale;
+    if (shouldResetSpeedForSync(syncConnected, speed, targetSpeed)) {
+      usePlayerStore.getState().setSpeed(targetSpeed);
+      safeMpvCall(mpvSetSpeed(targetSpeed), "mpvSetSpeed");
     }
   }, [
     durationSecs,
     hashFilenames,
     loaded,
+    partySpeed,
     roomCode,
     selectedFileName,
     selectedFilePath,
@@ -5416,7 +5441,8 @@ export function WatchRoom() {
     ...([0.75, 1.0, 1.25, 1.5, 2.0] as const).map((preset) => {
       const active = Math.abs(speed - preset) < 0.01;
       const disabled =
-        !loaded || (syncConnectedNow && !canChangePlaybackSpeed(true, preset, timelineScale));
+        !loaded ||
+        (syncConnectedNow && !canChangePlaybackSpeed(true, preset, partySpeed * timelineScale));
       return {
         id: `ctx-speed-${preset}`,
         label: preset === 1 ? "1.0× (Normal)" : `${preset}×`,
@@ -5983,7 +6009,7 @@ export function WatchRoom() {
                       id,
                       positionSecs: pos,
                       label,
-                      username: "You",
+                      username: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
                     });
                     void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
                     pushNote("success", `Marked ★ ${m}:${String(s).padStart(2, "0")} for the party`);
@@ -6002,7 +6028,7 @@ export function WatchRoom() {
                 nextActive
                   ? {
                       active: true,
-                      by: "You",
+                      by: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
                       durationSecs: 300,
                       countdownSecs: 3,
                       endsAtMs: Date.now() + 300_000,
@@ -6322,7 +6348,7 @@ export function WatchRoom() {
           >
             <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
             <span className="text-xs font-medium text-white">
-              Intermission · {partyBrb.by} ({Math.max(0, Math.ceil((partyBrb.endsAtMs - brbNowMs) / 1000))}s)
+              Intermission · {partyBrb.by} ({formatClock(Math.max(0, Math.ceil((partyBrb.endsAtMs - brbNowMs) / 1000)))})
             </span>
             <button
               type="button"
@@ -6371,6 +6397,12 @@ export function WatchRoom() {
         {syncStatus.state === "connected" && alignMode && !panelOpen && (
           <AlignModePill timelineScale={timelineScale} />
         )}
+        <RatingOverlay
+          inline
+          popoverOpen={popover.mounted}
+          contextMenuOpen={Boolean(contextMenu)}
+          belowTitleBar={showWindowBar}
+        />
       </div>
 
       {/* Full-window video viewport: title bar and glass play bar float directly over the film */}
@@ -6499,8 +6531,15 @@ export function WatchRoom() {
               chromeIdle ? "cursor-none" : "cursor-default"
             }`}
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => (chromeIdle ? wakeChrome() : hideChrome())}
-            onDoubleClick={toggleFullscreen}
+            onClick={(e) => {
+              if (e.altKey) return;
+              if (chromeIdle) wakeChrome();
+              else hideChrome();
+            }}
+            onDoubleClick={(e) => {
+              if (e.altKey) return;
+              toggleFullscreen();
+            }}
             aria-hidden="true"
           />
         )}
@@ -6633,13 +6672,8 @@ export function WatchRoom() {
         onNextEpisode={handleOutroNextEpisode}
       />
 
-      <RatingOverlay
-        popoverOpen={popover.mounted}
-        contextMenuOpen={Boolean(contextMenu)}
-        belowTitleBar={showWindowBar}
-      />
-
       <StageSpeakerOverlay
+        offsetBelowTitleCard={!miniMode && Boolean(episodeTitleCard)}
         enabled={
           Boolean(roomCode) &&
           voiceEnabled &&

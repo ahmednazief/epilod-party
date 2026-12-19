@@ -253,6 +253,7 @@ function readFriendPrefsFromStorage(): Record<string, LocalFriendPrefs> {
         nickname: typeof obj.nickname === "string" ? obj.nickname.slice(0, 32) : undefined,
         notifyOnline: Boolean(obj.notifyOnline),
         closeFriend: Boolean(obj.closeFriend),
+        verifiedSafetyKey: Boolean(obj.verifiedSafetyKey),
       };
     }
     return out;
@@ -898,7 +899,7 @@ interface FriendsStoreState {
   toggleDmReaction: (peerId: string, msgId: string, emoji: string) => void;
   editDirectMessage: (peerId: string, msgId: string, newText: string) => boolean;
   deleteDirectMessage: (peerId: string, msgId: string) => boolean;
-  notifyTyping: (peerId: string) => void;
+  notifyTyping: (peerId: string, isTyping?: boolean) => void;
   markThreadRead: (peerId: string) => void;
   markThreadUnread: (peerId: string, msgId?: string | null) => void;
   setDraft: (peerId: string, text: string) => void;
@@ -1234,6 +1235,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             },
           };
         });
+        if (get().activeChatPeerId === cleanId) {
+          get().markThreadRead(cleanId);
+        }
       });
     }
 
@@ -2125,6 +2129,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       });
       if (wasAdded) {
         persistDirectMessage(peerId, friendName, entry);
+        if (!isEcho && isViewing) {
+          get().markThreadRead(peerId);
+        }
         if (!isEcho && isViewing && !state.dmSoundsMuted) {
           playSoundCue("dmInThreadSoftPop", { moviePlaying: isMoviePlayingNow() });
         } else if (
@@ -3589,18 +3596,22 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     return true;
   },
 
-  notifyTyping: (peerId) => {
+  notifyTyping: (peerId, isTyping = true) => {
     const cleanId = peerId.trim().toLowerCase();
     const friend = get().friends.find((f) => f.watcherId === cleanId);
     if (!friend || !friend.online) return;
     const now = Date.now();
-    const prev = typingSentAtByPeer.get(cleanId) ?? 0;
-    if (now - prev < TYPING_THROTTLE_MS) return;
-    typingSentAtByPeer.set(cleanId, now);
+    if (isTyping) {
+      const prev = typingSentAtByPeer.get(cleanId) ?? 0;
+      if (now - prev < TYPING_THROTTLE_MS) return;
+      typingSentAtByPeer.set(cleanId, now);
+    } else {
+      typingSentAtByPeer.delete(cleanId);
+    }
     void presenceSendEphemeral({
       type: "dmTyping",
       targetId: cleanId,
-      isTyping: true,
+      isTyping,
     }).catch(() => undefined);
   },
 
@@ -3617,12 +3628,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         return { friends: nextFriends };
       });
     }
-    if (!friend.online) return;
     const thread = get().threadsByPeer[cleanId];
     const latestTs =
       thread && thread.messages.length > 0
         ? thread.messages[thread.messages.length - 1].timestampMs
-        : Date.now();
+        : serverNowMs();
     const prevSent = lastSentReadTsByPeer.get(cleanId) ?? 0;
     const existingPending = pendingReadByPeer.get(cleanId);
     const maxKnown = Math.max(prevSent, existingPending?.upToTs ?? 0);

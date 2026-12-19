@@ -156,19 +156,20 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
 
   const [autoProgress, setAutoProgress] = useState(0);
 
+  const activeDelayMs = postRatingQuickAdvance
+    ? AUTO_NEXT_POST_RATING_DELAY_MS
+    : AUTO_NEXT_OUTRO_DELAY_MS;
+
   useEffect(() => {
     if (!shouldAutoAdvance || !currentKey) {
       setAutoProgress(0);
       return;
     }
-    const delayMs = postRatingQuickAdvance
-      ? AUTO_NEXT_POST_RATING_DELAY_MS
-      : AUTO_NEXT_OUTRO_DELAY_MS;
     const startMs = performance.now();
     let fired = false;
     const timer = window.setInterval(() => {
       const elapsed = performance.now() - startMs;
-      const ratio = Math.min(1, elapsed / delayMs);
+      const ratio = Math.min(1, elapsed / activeDelayMs);
       setAutoProgress(ratio);
       if (ratio >= 1 && !fired) {
         fired = true;
@@ -182,7 +183,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     return () => {
       window.clearInterval(timer);
     };
-  }, [shouldAutoAdvance, currentKey, markOutroAutoAdvanced, postRatingQuickAdvance]);
+  }, [shouldAutoAdvance, currentKey, markOutroAutoAdvanced, activeDelayMs]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -196,7 +197,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
 
   const remainingSecs = Math.max(
     1,
-    Math.ceil((AUTO_NEXT_OUTRO_DELAY_MS * (1 - autoProgress)) / 1000),
+    Math.ceil((activeDelayMs * (1 - autoProgress)) / 1000),
   );
   const titleText = current.isDetectedOutro
     ? `Detected ending · Up next: ${current.nextLabel}`

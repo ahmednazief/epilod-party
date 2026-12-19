@@ -1629,24 +1629,44 @@ describe("Quota & Caching Hardening", () => {
       return { ws, welcome, nextMsg, queue };
     };
 
-    const alice = await joinRoom("Alice", ["p2psync", "clientts"]);
-    expect(alice.welcome.serverCaps).toContain("p2psync");
+    const alice = await joinRoom("Alice", ["p2psync2", "clientts"]);
+    expect(alice.welcome.serverCaps).not.toContain("p2psync2");
+    expect(alice.welcome.serverCaps).not.toContain("p2psync");
     expect(alice.welcome.roomControl.coordinatorUsername).toBe("Alice");
-    expect(alice.welcome.participants[0].p2pSync).toBe(true);
+    expect(alice.welcome.participants[0].p2pSync).toBe(false);
 
-    const bob = await joinRoom("Bob", ["p2psync", "clientts"]);
+    let bob = await joinRoom("Bob", ["p2psync2", "clientts"]);
     expect(bob.welcome.roomControl.coordinatorUsername).toBe("Alice");
+
+    // 1b. Legacy 2-part actionId ("Bob:1") reused across reconnect is scoped per connection and NOT dropped
+    bob.ws.send(JSON.stringify({ type: "seek", position: 100, actionId: "Bob:1" }));
+    const bobSeek1 = await alice.nextMsg("state");
+    expect(bobSeek1.position).toBe(100);
+    expect(bobSeek1.seq).toBe(1);
+    const firstBobActionId = bobSeek1.actionId;
+
+    bob.ws.close();
+    await new Promise((r) => setTimeout(r, 30));
+    bob = await joinRoom("Bob", ["p2psync2", "clientts"]);
+    bob.ws.send(JSON.stringify({ type: "seek", position: 250, actionId: "Bob:1" }));
+    const bobSeek2 = await alice.nextMsg("state");
+    expect(bobSeek2.position).toBe(250);
+    expect(bobSeek2.seq).toBe(2);
+    expect(bobSeek2.actionId).not.toBe(firstBobActionId);
+    await bob.nextMsg("state");
+
     const legacy = await joinRoom("Legacy", ["clientts"]);
 
-    // 1. actionId deduplication on play
-    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "act-dedup-1" }));
+    // 1. 3-part session-tagged actionId ("Alice:sess1a2b:1") is preserved verbatim & deduplicated on play
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "Alice:sess1a2b:1" }));
     const st1 = await bob.nextMsg("state");
-    expect(st1.seq).toBe(1);
-    expect(st1.actionId).toBe("act-dedup-1");
+    expect(st1.seq).toBe(3);
+    expect(st1.actionId).toBe("Alice:sess1a2b:1");
+    await alice.nextMsg("state");
     await legacy.nextMsg("state");
 
-    // Second play with same actionId must be ignored (seq stays 1)
-    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "act-dedup-1" }));
+    // Second play with same actionId must be ignored (seq stays 3)
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "Alice:sess1a2b:1" }));
     await new Promise((r) => setTimeout(r, 40));
     expect(bob.queue.some((m) => m.type === "state")).toBe(false);
 
@@ -1663,14 +1683,14 @@ describe("Quota & Caching Hardening", () => {
     expect(cpLegacy.doSeek).toBe(false);
     expect(cpLegacy.position).toBe(1200);
     expect(cpLegacy.paused).toBe(true);
-    expect(cpLegacy.seq).toBe(10001);
+    expect(cpLegacy.seq).toBe(10003);
     await new Promise((r) => setTimeout(r, 40));
     expect(bob.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
 
-    // 4. Late-joining p2psync peer (Charlie) receives immediate syncCheckpoint (doSeek:true), while existing Bob gets nothing
+    // 4. Late-joining p2psync2 peer (Charlie) receives immediate syncCheckpoint (doSeek:true), while existing Bob gets nothing
     await new Promise((r) => setTimeout(r, 15));
-    const charlie = await joinRoom("Charlie", ["p2psync", "clientts"]);
-    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1215, paused: false, seq: 10002 }));
+    const charlie = await joinRoom("Charlie", ["p2psync2", "clientts"]);
+    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1215, paused: false, seq: 10004 }));
     const cpCharlie = await charlie.nextMsg("state");
     expect(cpCharlie.reason).toBe("checkpoint");
     expect(cpCharlie.doSeek).toBe(true);
@@ -1682,13 +1702,13 @@ describe("Quota & Caching Hardening", () => {
     bob.ws.send(JSON.stringify({ type: "resync" }));
     const resyncState = await bob.nextMsg("state");
     expect(resyncState.reason).toBe("resync");
-    expect(resyncState.seq).toBe(10002);
+    expect(resyncState.seq).toBe(10004);
 
     // 6. RoomDO setSpeed clamps to [0.5, 2.0] and propagates in state + welcome
     alice.ws.send(JSON.stringify({ type: "setSpeed", speed: 1.5, actionId: "sp-1" }));
     const spdState = await bob.nextMsg("state");
     expect(spdState.speed).toBe(1.5);
-    const lateJoiner = await joinRoom("LateDave", ["p2psync"]);
+    const lateJoiner = await joinRoom("LateDave", ["p2psync2"]);
     expect(lateJoiner.welcome.state.speed).toBe(1.5);
     lateJoiner.ws.close();
 

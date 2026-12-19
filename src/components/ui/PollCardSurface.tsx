@@ -53,7 +53,7 @@ export function PollCardSurface({
     <div data-glass-region="true" className={surfaceClass}>
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
-          <div className="relative mt-0.5 h-6 w-6 shrink-0 flex items-center justify-center">
+          <div className="relative mt-0.5 h-7 w-7 shrink-0 flex items-center justify-center">
             <AppPollCountdownRing progress={progress} expired={expired} />
             <span className="absolute text-[8.5px] font-semibold num text-white/85">
               {expired ? "0" : remSecs}

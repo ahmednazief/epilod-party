@@ -28,6 +28,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clearLocalMatchCache } from "../hooks/usePartyFileMismatch";
 import { isDesktop, safeInvoke } from "../lib/bridge";
+import { isTelemetryEnabled, setTelemetryEnabled } from "../lib/telemetry";
 import { presenceRpc } from "../lib/presence";
 import {
   clearAllChatHistory,
@@ -349,6 +350,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const commitUsername = useAppStore((s) => s.commitUsername);
   const setAvatarId = useAppStore((s) => s.setAvatarId);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
+  const [telemetryEnabled, setTelemetryEnabledState] = useState<boolean>(() => isTelemetryEnabled());
   const setServerEndpoint = useAppStore((s) => s.setServerEndpoint);
   const setServerPassword = useAppStore((s) => s.setServerPassword);
   const setStoreAllowShares = useAppStore((s) => s.setAllowNetworkShares);
@@ -967,7 +969,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <button
                 type="button"
                 onClick={() => setAdvancedOpen((o) => !o)}
-                className="ep-press w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
+                className="ep-press w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5">
                   <AppWrenchIcon size={13} active={advancedOpen} />
@@ -1008,7 +1010,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <button
                 type="button"
                 onClick={() => useAppStore.getState().openShortcuts()}
-                className="ep-menu-row ep-press w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
+                className="ep-menu-row ep-press w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   <AppKeyboardIcon size={13} className="shrink-0" />
@@ -1642,6 +1644,16 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   tip="Automatically pauses playback if a friend disconnects or leaves the party"
                   checked={pauseOnPeerDisconnect}
                   onChange={setPauseOnPeerDisconnect}
+                />
+
+                <ComfortSwitchRow
+                  title="Anonymous Usage Analytics"
+                  tip="Shares anonymous session counts and app version to improve Epilod Party (never collects names, files, or IPs)"
+                  checked={telemetryEnabled}
+                  onChange={(enabled) => {
+                    setTelemetryEnabled(enabled);
+                    setTelemetryEnabledState(enabled);
+                  }}
                 />
               </div>
             )}

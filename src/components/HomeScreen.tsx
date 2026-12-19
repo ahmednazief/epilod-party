@@ -101,6 +101,7 @@ import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
+import { hasRoomNameEmoji, RoomNameEmoji } from "./ui/RoomNameEmoji";
 import { LogoMark } from "./ui/LogoMark";
 import { OtpCodeInput } from "./ui/OtpCodeInput";
 import {
@@ -2614,7 +2615,11 @@ export function HomeScreen() {
               />
             ) : (
               <div className="ep-room-poster-fallback w-[54px] h-[76px] rounded-[8px] flex items-center justify-center shrink-0">
-                <WatchPartyIcon bare size={20} className="text-white/40" />
+                {hasRoomNameEmoji(room.nickname) ? (
+                  <RoomNameEmoji name={room.nickname} size={28} />
+                ) : (
+                  <WatchPartyIcon bare size={20} className="text-white/40" />
+                )}
               </div>
             )}
 
@@ -2907,7 +2912,11 @@ export function HomeScreen() {
               isCard ? "w-[34px] h-[48px]" : "w-[32px] h-[45px]"
             } rounded-[6px] flex items-center justify-center shrink-0`}
           >
-            <WatchPartyIcon bare size={isCard ? 15 : 14} className="text-white/35" />
+            {hasRoomNameEmoji(room.nickname) ? (
+              <RoomNameEmoji name={room.nickname} size={isCard ? 22 : 20} />
+            ) : (
+              <WatchPartyIcon bare size={isCard ? 15 : 14} className="text-white/35" />
+            )}
           </div>
         )}
 
@@ -3105,11 +3114,11 @@ export function HomeScreen() {
               }}
               title="Edit your display name and profile avatar"
               aria-expanded={editingName}
-              className={`ep-glass-pill ep-press h-8 inline-flex items-center gap-2.5 pl-1 pr-3 rounded-full cursor-pointer ${
+              className={`ep-glass-pill ep-press h-7 inline-flex items-center gap-2 pl-1 pr-3 rounded-full cursor-pointer ${
                 editingName ? "ring-1 ring-accent/65" : ""
               }`}
             >
-              <ProfileAvatar avatarId={avatarId} size={24} />
+              <ProfileAvatar avatarId={avatarId} size={22} />
               <span className="inline-flex items-center gap-[3px] min-w-0">
                 <span
                   className={`text-xs font-medium max-w-[96px] sm:max-w-[140px] truncate ${
@@ -3141,7 +3150,7 @@ export function HomeScreen() {
                   openSettings("prefs");
                 }}
                 aria-label="Preferences"
-                className="ep-glass-pill ep-press h-[26px] inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
+                className="ep-glass-pill ep-press h-7 inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
                 <PlayerSettingsIcon size={14} />
                 <span className="hidden min-[900px]:inline">Preferences</span>
@@ -3462,18 +3471,6 @@ export function HomeScreen() {
                               </div>
                             </button>
                             <div className="flex items-center gap-1 shrink-0">
-                              {isMissing && item.seriesEntry && (
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className="text-[11px] text-warn">Folder not found</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
-                                    className="ep-press px-2 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer"
-                                  >
-                                    Locate folder
-                                  </button>
-                                </div>
-                              )}
                               {!isMissing && (
                                 <button
                                   type="button"
@@ -3502,6 +3499,18 @@ export function HomeScreen() {
                               )}
                             </div>
                           </div>
+                          {isMissing && item.seriesEntry && (
+                            <div className="flex items-center justify-between gap-2 pl-[52px]">
+                              <span className="text-[11px] text-warn">Folder not found</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
+                                className="ep-press px-2.5 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer shrink-0"
+                              >
+                                Locate folder
+                              </button>
+                            </div>
+                          )}
                           {item.progressRatio !== null && (
                             <div
                               aria-hidden="true"
@@ -3880,11 +3889,6 @@ export function HomeScreen() {
               </div>
             )}
 
-            {error && (
-              <p role="alert" className="anim-pop-in text-xs text-bad text-center">
-                {error}
-              </p>
-            )}
             </div>
             <div
               aria-hidden="true"
@@ -3893,9 +3897,14 @@ export function HomeScreen() {
             />
           </div>
         )}
+        {error && (
+          <p role="alert" className="anim-pop-in relative z-20 mt-3 text-xs text-bad text-center max-w-[440px] px-4">
+            {error}
+          </p>
+        )}
       </main>
 
-      <div className="h-4 relative z-10" aria-hidden="true" />
+      <div className="relative z-10" aria-hidden="true" />
 
       {dragBanner.mounted && (
         <div

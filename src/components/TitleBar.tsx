@@ -1,5 +1,6 @@
 import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/window";
 import {
+  AppBugReportIcon,
   AppCloseIcon,
   AppDownloadIcon,
   AppMaximizeIcon,
@@ -12,6 +13,7 @@ import {
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { isDesktop } from "../lib/bridge";
+import { openBugReport } from "../lib/errorCapture";
 import { windowDragFromMaximized } from "../lib/mpv";
 import { useAppStore } from "../store/useAppStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
@@ -398,6 +400,21 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
               </button>
             </GlassHoverTip>
           )}
+
+          <GlassHoverTip
+            label="Report Issue"
+            detail="Snip screen & send (Ctrl+Shift+B)"
+            placement="bottom"
+          >
+            <button
+              type="button"
+              aria-label="Report issue and capture screenshot"
+              onClick={() => openBugReport()}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer text-white/70 hover:text-white"
+            >
+              <AppBugReportIcon size={13} />
+            </button>
+          </GlassHoverTip>
 
           <GlassHoverTip
             label={alwaysOnTop ? "Pinned on top" : "Always on top"}

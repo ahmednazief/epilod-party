@@ -6,7 +6,12 @@ import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { usePlaylistStore } from "../../store/usePlaylistStore";
 import { useRecentRoomsStore, type RecentRoomEntry } from "../../store/useRecentRoomsStore";
-import { AppSearchIcon } from "./AppIcons";
+import {
+  AppSearchIcon,
+  AppSparkleIcon,
+  AppWatchInviteTicketIcon,
+  AppWatchlistFilmIcon,
+} from "./AppIcons";
 import { PresenceAvatar } from "./PresenceAvatar";
 import { resolvePeerAvatarId } from "./ProfileAvatar";
 import { VerifiedBadge } from "./VerifiedBadge";
@@ -51,9 +56,10 @@ export function QuickSwitcherModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { mounted, exiting } = useAnimatedPresence(open, 170);
+  const { mounted, exiting } = useAnimatedPresence(open, 200);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  useModalFocusTrap(mounted, dialogRef);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  useModalFocusTrap(open && !exiting, dialogRef);
 
   const friends = useFriendsStore((s) => s.friends);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
@@ -161,6 +167,32 @@ export function QuickSwitcherModal({
     setSelectedIdx((i) => Math.min(i, Math.max(0, results.length - 1)));
   }, [results.length]);
 
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[selectedIdx]?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIdx]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIdx((i) => Math.min(Math.max(0, results.length - 1), i + 1));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedIdx((i) => Math.max(0, i - 1));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose, results.length]);
+
   const activateItem = (item: SpotlightItem | undefined) => {
     if (!item) return;
     if (item.kind === "friend") {
@@ -198,7 +230,7 @@ export function QuickSwitcherModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[115] flex items-start justify-center pt-24 px-4"
+      className="fixed inset-0 z-[115] flex items-start justify-center pt-[min(6rem,12vh)] px-4"
       data-glass-region="true"
     >
       <div
@@ -226,16 +258,7 @@ export function QuickSwitcherModal({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setSelectedIdx((i) => Math.min(results.length - 1, i + 1));
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setSelectedIdx((i) => Math.max(0, i - 1));
-              } else if (e.key === "Enter" && results[selectedIdx]) {
+              if (e.key === "Enter" && results[selectedIdx]) {
                 e.preventDefault();
                 activateItem(results[selectedIdx]);
               }
@@ -249,7 +272,7 @@ export function QuickSwitcherModal({
           </kbd>
         </div>
 
-        <div className="mt-2.5 max-h-72 overflow-y-auto space-y-1">
+        <div className="mt-2.5 max-h-[min(18rem,55vh)] overflow-y-auto space-y-1">
           {results.length === 0 ? (
             <div className="py-7 text-center text-xs text-muted">
               No matching friends, rooms, or actions
@@ -260,6 +283,9 @@ export function QuickSwitcherModal({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={() => activateItem(item)}
@@ -276,8 +302,14 @@ export function QuickSwitcherModal({
                         title={item.friend.username}
                       />
                     ) : (
-                      <span className="h-7 w-7 rounded-full bg-white/[0.07] flex items-center justify-center text-xs shrink-0">
-                        {item.kind === "room" ? "🍿" : item.kind === "media" ? "🎬" : "⚡"}
+                      <span className="h-7 w-7 rounded-full bg-white/[0.07] text-accent-soft flex items-center justify-center shrink-0">
+                        {item.kind === "room" ? (
+                          <AppWatchInviteTicketIcon size={13} />
+                        ) : item.kind === "media" ? (
+                          <AppWatchlistFilmIcon size={13} />
+                        ) : (
+                          <AppSparkleIcon size={13} />
+                        )}
                       </span>
                     )}
                     <div className="min-w-0">

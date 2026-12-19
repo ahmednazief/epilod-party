@@ -256,7 +256,7 @@ test("UI components wire unified play-block & peer-not-ready handlers cleanly", 
   assert.match(watchRoomSrc, /onMpvSurfaceClick\(\(\) => \{\s*if \(active\) hideChrome\(\);/);
   assert.match(
     watchRoomSrc,
-    /onPointerDown=\{\(e\) => e\.stopPropagation\(\)\}\s*onClick=\{\(\) => \(chromeIdle \? wakeChrome\(\) : hideChrome\(\)\)\}/,
+    /onPointerDown=\{\(e\) => e\.stopPropagation\(\)\}\s*onClick=\{\(e\) => \{\s*if \(e\.altKey\) return;\s*if \(chromeIdle\) wakeChrome\(\);\s*else hideChrome\(\);\s*\}\}/,
   );
 
   assert.equal(roomPanelSrc.includes("Not ready"), true);

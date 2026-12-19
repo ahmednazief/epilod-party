@@ -2637,6 +2637,9 @@ mod tests {
             file_name: Some("Epilod Party Setup.exe".to_string()),
             signature: None,
             patch: None,
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         };
         (exe_path, manifest)
     }
@@ -2775,6 +2778,9 @@ mod tests {
                 file_name: Some("Epilod.Party.CoreUpdate.exe".into()),
                 signature: None,
             }),
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         }
     }
 

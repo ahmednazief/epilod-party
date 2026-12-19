@@ -1,4 +1,5 @@
 import {
+  AppChevronIcon,
   AppCloseIcon,
   AppFolderIcon,
   AppPlusIcon,
@@ -714,9 +715,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           onClick={() => moveQueueItem(qItem.id, -1)}
                           aria-label={`Move ${qTitle} up`}
                           title="Move up"
-                          className="ep-press px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
+                          className="ep-press p-1 rounded-md text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
                         >
-                          ↑
+                          <AppChevronIcon direction="up" size={12} />
                         </button>
                         <button
                           type="button"
@@ -724,9 +725,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           onClick={() => moveQueueItem(qItem.id, 1)}
                           aria-label={`Move ${qTitle} down`}
                           title="Move down"
-                          className="ep-press px-1.5 py-0.5 rounded-md text-[10px] text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
+                          className="ep-press p-1 rounded-md text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
                         >
-                          ↓
+                          <AppChevronIcon direction="down" size={12} />
                         </button>
                         <button
                           type="button"

@@ -78,6 +78,9 @@ fn main() {
         let mut patch_exe_arg: Option<PathBuf> = None;
         let mut patch_url_arg: Option<String> = None;
         let mut patch_min_ver_arg: Option<String> = None;
+        let mut mandatory = false;
+        let mut min_required_version: Option<String> = None;
+        let mut mandatory_reason: Option<String> = None;
         let mut idx = 6;
         while idx < args.len() {
             if args[idx] == "--sign-key" {
@@ -107,6 +110,29 @@ fn main() {
                     process::exit(2);
                 };
                 patch_min_ver_arg = Some(val.trim().trim_start_matches(['v', 'V']).to_string());
+                idx += 2;
+            } else if args[idx] == "--mandatory" {
+                mandatory = true;
+                idx += 1;
+            } else if args[idx] == "--min-required-version" {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("--min-required-version requires a semver string");
+                    process::exit(2);
+                };
+                let norm = val.trim().trim_start_matches(['v', 'V']).to_string();
+                if !norm.is_empty() {
+                    min_required_version = Some(norm);
+                }
+                idx += 2;
+            } else if args[idx] == "--mandatory-reason" {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("--mandatory-reason requires a text string");
+                    process::exit(2);
+                };
+                let trimmed = val.trim().to_string();
+                if !trimmed.is_empty() {
+                    mandatory_reason = Some(trimmed);
+                }
                 idx += 2;
             } else if args[idx] == "--notes-file" {
                 let Some(path) = args.get(idx + 1) else {
@@ -193,6 +219,9 @@ fn main() {
                     file_name: Some(file_name),
                     signature: None,
                     patch,
+                    mandatory,
+                    min_required_version,
+                    mandatory_reason,
                 };
                 if let Some(key_spec) = signing_input {
                     match load_signing_seed(&key_spec) {
@@ -255,7 +284,7 @@ fn main() {
     //   epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>] [--components <core,mpv,fonts,syncplay>]
     if args.len() < 3 {
         eprintln!(
-            "Usage:\n  epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>] [--components <list>]\n  epilod-pack --attach-sfx <base-exe> <archive.epkg> <out-setup-exe>\n  epilod-pack --write-update-manifest <setup-exe> <version> <download-url> <out-json> [notes | --notes-file <path>] [--sign-key <hex-or-file>] [--patch-exe <path> --patch-url <url> [--patch-min-version <ver>]]"
+            "Usage:\n  epilod-pack <source-staging-dir> <output-epkg-path> [--version <ver>] [--components <list>]\n  epilod-pack --attach-sfx <base-exe> <archive.epkg> <out-setup-exe>\n  epilod-pack --write-update-manifest <setup-exe> <version> <download-url> <out-json> [notes | --notes-file <path>] [--sign-key <hex-or-file>] [--patch-exe <path> --patch-url <url> [--patch-min-version <ver>]] [--mandatory] [--min-required-version <ver>] [--mandatory-reason <text>]"
         );
         process::exit(2);
     }

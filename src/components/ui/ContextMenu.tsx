@@ -480,7 +480,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         }}
         className={`ep-glass-submenu ep-context-menu ${
           exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-        } fixed z-[55] ${
+        } fixed z-[135] ${
           compact ? "w-[188px]" : "w-[276px]"
         } max-w-[calc(100vw-24px)] overflow-hidden rounded-[16px] py-1.5 flex flex-col select-none`}
       >
@@ -508,7 +508,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           }}
           className={`ep-glass-submenu ep-context-menu ${
             subPresence.exiting || exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-          } fixed z-[60] w-[256px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[18px] py-2 flex flex-col select-none`}
+          } fixed z-[136] w-[256px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[18px] py-2 flex flex-col select-none`}
         >
           <div
             ref={subScrollRef}

@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { extractWatcherIdFromPayload, recordRoomActivityBatch } from "./telemetry.js";
+import { flushCfUsageCounters, recordServerError } from "./betaObservability.js";
 import { signDiagToken } from "./diag.js";
 
 const MAX_ROOM_USERS = 16;
@@ -16,7 +18,7 @@ const LIVENESS_ALARM_MS = 60_000;
 const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
-const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof", "p2psync"];
+const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof"];
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -138,6 +140,11 @@ function defaultRoomState() {
   };
 }
 
+function extractAvatarIdFromPayload(raw) {
+  if (typeof raw !== "string" || !raw.startsWith("~EP2:AV:")) return "";
+  return raw.slice("~EP2:AV:".length).trim().slice(0, 48);
+}
+
 function clampSpeed(v) {
   return typeof v === "number" && Number.isFinite(v) ? Math.max(0.5, Math.min(2.0, Math.round(v * 100) / 100)) : 1;
 }
@@ -207,6 +214,9 @@ export class RoomDO extends DurableObject {
     this.badPasswordMap = new Map();
     this.persistedRateLimitsState = null;
     this.recentActionIds = [];
+    this.lastRoomAnalyticsAt = 0;
+    this.knownRoomName = "";
+    this.usageCounters = {};
 
     // Zero-compute edge auto-response for lightweight keepalive pings.
     this.ctx.setWebSocketAutoResponse(
@@ -223,9 +233,72 @@ export class RoomDO extends DurableObject {
     return att;
   }
 
+  bumpUsage(category, amount = 1) {
+    if (!category) return;
+    this.usageCounters[category] = (this.usageCounters[category] || 0) + amount;
+  }
+
+  takeUsageCounters() {
+    const cur = this.usageCounters;
+    this.usageCounters = {};
+    return cur;
+  }
+
   saveAttachment(ws, att) {
+    this.bumpUsage("sqlite_writes", 1);
     this.attCache.set(ws, att);
     ws.serializeAttachment(att);
+  }
+
+  syncRoomAnalytics(roomName, nowMs = Date.now(), force = false, departedPeer = null) {
+    if (roomName) this.knownRoomName = roomName;
+    const rName = roomName || this.knownRoomName;
+    if (!rName || !this.env?.ANALYTICS_DB) return;
+    if (!force && !departedPeer && nowMs - this.lastRoomAnalyticsAt < 60_000) return;
+    this.lastRoomAnalyticsAt = nowMs;
+    const active = this.getActiveSockets();
+    const peers = [];
+    for (const { ws, att } of active) {
+      const prevSync = Number(att.lastAnalyticsSyncAt || att.joinedAt || nowMs);
+      const elapsedSec = Math.max(0, Math.round((nowMs - prevSync) / 1000));
+      att.lastAnalyticsSyncAt = nowMs;
+      if (typeof ws?.serializeAttachment === "function") {
+        this.saveAttachment(ws, att);
+      }
+      peers.push({
+        peerKey: att.clientId || `${att.clientKey || "anon"}:${(att.username || "").toLowerCase()}`,
+        watcherId: extractWatcherIdFromPayload(att.watcherPayload),
+        username: clampString(att.username || "", 32),
+        avatarId: extractAvatarIdFromPayload(att.avatarPayload),
+        mediaLabel: att.file?.name ? clampString(att.file.name, 80) : "",
+        sessionKey: att.connId || String(att.joinedAt || nowMs),
+        clientVersion: att.clientVersion || "",
+        country: att.country || "XX",
+        inVoice: Boolean(att.inVoice),
+        hasFile: Boolean(att.file),
+        joinedAtMs: att.joinedAt || nowMs,
+        elapsedSec,
+        ended: false,
+      });
+    }
+    if (departedPeer) {
+      peers.push(departedPeer);
+    }
+    const voiceCount = active.filter(({ att }) => Boolean(att?.inVoice)).length;
+    const usageSnap = this.takeUsageCounters();
+    const hasUsage = Object.keys(usageSnap).length > 0;
+    this.ctx.waitUntil(
+      Promise.all([
+        recordRoomActivityBatch(this.env.ANALYTICS_DB, {
+          roomName: rName,
+          peers,
+          voiceCount,
+          activeCount: active.length,
+          nowMs,
+        }),
+        hasUsage ? flushCfUsageCounters(this.env.ANALYTICS_DB, usageSnap, nowMs) : Promise.resolve(),
+      ]).catch(() => {}),
+    );
   }
 
   ensureSchema() {
@@ -263,6 +336,7 @@ export class RoomDO extends DurableObject {
 
   recordPersistedBadPassword(clientKey, startMs, count) {
     this.ensureSchema();
+    this.bumpUsage("sqlite_writes", 1);
     this.persistedRateLimitsState = true;
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO room_rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
@@ -274,6 +348,7 @@ export class RoomDO extends DurableObject {
 
   clearPersistedBadPassword(clientKey) {
     this.ensureSchema();
+    this.bumpUsage("sqlite_writes", 1);
     this.ctx.storage.sql.exec("DELETE FROM room_rate_limits WHERE bucket = ?", `pw:${clientKey}`);
   }
 
@@ -299,6 +374,7 @@ export class RoomDO extends DurableObject {
         allowed = false;
         return;
       }
+      this.bumpUsage("sqlite_writes", 1);
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO room_rate_limits (bucket, window_start, count) VALUES (?, ?, ?)",
         bucket,
@@ -330,6 +406,7 @@ export class RoomDO extends DurableObject {
   }
 
   saveState(state) {
+    this.bumpUsage("sqlite_writes", 1);
     this.cachedState = state;
     this.ensureSchema();
     this.ctx.storage.sql.exec(
@@ -417,7 +494,7 @@ export class RoomDO extends DurableObject {
         inVoice: Boolean(att.inVoice),
         voiceMuted: Boolean(att.inVoice && att.voiceMuted),
         voiceDeafened: Boolean(att.inVoice && att.voiceDeafened),
-        p2pSync: hasCap(att, "p2psync"),
+        p2pSync: false,
       };
     });
   }
@@ -768,6 +845,7 @@ export class RoomDO extends DurableObject {
     const [client, server] = Object.values(pair);
 
     const nowMs = Date.now();
+    this.bumpUsage("ws_upgrades", 1);
     this.ctx.acceptWebSocket(server);
     this.saveAttachment(server, {
       joined: false,
@@ -780,6 +858,9 @@ export class RoomDO extends DurableObject {
       joinedAt: nowMs,
       lastMsgAt: nowMs,
       clientKey,
+      country: String(request.headers.get("X-Epilod-Country") || request?.cf?.country || "XX")
+        .slice(0, 2)
+        .toUpperCase(),
       clientId: null,
       caps: [],
       clientVersion: null,
@@ -800,6 +881,18 @@ export class RoomDO extends DurableObject {
     if (preAtt?.watcher) {
       return;
     }
+    try {
+      await this.dispatchWebSocketMessage(ws, message);
+    } catch (err) {
+      this.ctx.waitUntil(
+        recordServerError(this.env?.ANALYTICS_DB, "room/ws", err, {
+          room: preAtt?.room || this.knownRoomName,
+        }).catch(() => {}),
+      );
+    }
+  }
+
+  async dispatchWebSocketMessage(ws, message) {
 
     if (typeof message !== "string") {
       this.addStrike(ws);
@@ -868,6 +961,7 @@ export class RoomDO extends DurableObject {
           clientMs: typeof msg.clientMs === "number" ? msg.clientMs : 0,
           serverTimeMs: nowMs,
         });
+        this.syncRoomAnalytics(att.room, nowMs, false);
         return;
       }
       if (msg.type !== "hello") {
@@ -877,6 +971,7 @@ export class RoomDO extends DurableObject {
       if (att.helloInFlight) {
         return;
       }
+      this.bumpUsage("room_lifecycle", 1);
       await this.handleHello(ws, att, msg, nowMs);
       return;
     }
@@ -885,6 +980,7 @@ export class RoomDO extends DurableObject {
 
     switch (msg.type) {
       case "ping": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "ping")) return;
         if (typeof msg.rttMs === "number" && Number.isFinite(msg.rttMs) && msg.rttMs >= 0) {
           const nextRtt = Math.min(9999, Math.round(msg.rttMs));
@@ -900,12 +996,14 @@ export class RoomDO extends DurableObject {
           clientMs: typeof msg.clientMs === "number" ? msg.clientMs : 0,
           serverTimeMs: nowMs,
         });
+        this.syncRoomAnalytics(att.room, nowMs, false);
         return;
       }
 
       case "play":
       case "pause":
       case "seek": {
+        this.bumpUsage("playback_sync", 1);
         if (!this.checkRateLimit(ws, "playback")) {
           log("warn", "rate.limited", {
             room: att.room,
@@ -1056,14 +1154,20 @@ export class RoomDO extends DurableObject {
 
         const rawActionId =
           typeof msg.actionId === "string" ? clampString(msg.actionId, 64) : "";
-        if (rawActionId) {
-          if (this.recentActionIds.includes(rawActionId)) {
+        const hasClientSessionTag = rawActionId.split(":").length >= 3;
+        const scopedActionId = rawActionId
+          ? hasClientSessionTag
+            ? rawActionId
+            : `${att.connId || "c0"}:${rawActionId}`
+          : "";
+        if (scopedActionId) {
+          if (this.recentActionIds.includes(scopedActionId)) {
             return;
           }
           if (this.recentActionIds.length >= 128) {
             this.recentActionIds.shift();
           }
-          this.recentActionIds.push(rawActionId);
+          this.recentActionIds.push(scopedActionId);
         }
 
         state.position = pos;
@@ -1083,15 +1187,17 @@ export class RoomDO extends DurableObject {
           doSeek,
           speed: clampSpeed(state.speed),
         };
-        if (rawActionId) {
-          broadcastObj.actionId = rawActionId;
+        if (scopedActionId) {
+          broadcastObj.actionId = scopedActionId;
         }
         this.broadcastJson(broadcastObj);
         this.saveState(state);
+        this.syncRoomAnalytics(att.room, nowMs, false);
         return;
       }
 
       case "syncCheckpoint": {
+        this.bumpUsage("playback_sync", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         const coord = this.resolveCoordinatorUsername(state);
         if (!coord || coord.toLowerCase() !== (att.username || "").toLowerCase()) {
@@ -1110,9 +1216,9 @@ export class RoomDO extends DurableObject {
         this.saveState(state);
         for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
           if (peerWs === ws) continue;
-          const isLegacy = !hasCap(peerAtt, "p2psync");
+          const isLegacy = !hasCap(peerAtt, "p2psync2");
           const joinedAt = peerAtt.joinedAt || 0;
-          const isNewcomer = !isLegacy && nowMs - joinedAt < 5_000 && joinedAt > prevServerTimeMs;
+          const isNewcomer = !isLegacy && nowMs - joinedAt < 15_000 && joinedAt > prevServerTimeMs;
           if (!isLegacy && !isNewcomer) continue;
           this.sendJson(peerWs, {
             type: "state",
@@ -1130,15 +1236,22 @@ export class RoomDO extends DurableObject {
       }
 
       case "setSpeed": {
+        this.bumpUsage("playback_sync", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         if (!this.canControlPlayback(att.room, state, att, nowMs)) return;
         const nextSpeed = clampSpeed(msg.speed);
         const rawActionId =
           typeof msg.actionId === "string" ? clampString(msg.actionId, 64) : "";
-        if (rawActionId) {
-          if (this.recentActionIds.includes(rawActionId)) return;
+        const hasClientSessionTag = rawActionId.split(":").length >= 3;
+        const scopedActionId = rawActionId
+          ? hasClientSessionTag
+            ? rawActionId
+            : `${att.connId || "c0"}:${rawActionId}`
+          : "";
+        if (scopedActionId) {
+          if (this.recentActionIds.includes(scopedActionId)) return;
           if (this.recentActionIds.length >= 128) this.recentActionIds.shift();
-          this.recentActionIds.push(rawActionId);
+          this.recentActionIds.push(scopedActionId);
         }
         const curPos = this.projectedPosition(state, nowMs);
         state.position = curPos;
@@ -1159,13 +1272,14 @@ export class RoomDO extends DurableObject {
           speed: nextSpeed,
           reason: "speed",
         };
-        if (rawActionId) payload.actionId = rawActionId;
+        if (scopedActionId) payload.actionId = scopedActionId;
         this.broadcastJson(payload);
         this.saveState(state);
         return;
       }
 
       case "resync": {
+        this.bumpUsage("playback_sync", 1);
         if (!this.checkRateLimit(ws, "ping")) return;
         this.sendJson(ws, {
           type: "state",
@@ -1182,6 +1296,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "status": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "status")) return;
         const prevBuf = Boolean(att.buffering);
         const prevPos = att.reportedPosition;
@@ -1218,10 +1333,12 @@ export class RoomDO extends DurableObject {
         if (prevBuf !== nextBuf || lagDelta >= 1.0 || rttChanged) {
           this.broadcastParticipants(att.room, state);
         }
+        this.syncRoomAnalytics(att.room, nowMs, false);
         return;
       }
 
       case "file": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         const hadFileBefore = Boolean(att.file);
         att.file = sanitizeFile(msg.file);
@@ -1256,6 +1373,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "ready": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         const nextReady = Boolean(msg.isReady);
         const manual = Boolean(msg.manual);
@@ -1278,6 +1396,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "setAdmin": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         const isHost = Boolean(
           state.hostOnly &&
@@ -1321,6 +1440,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "releaseHost": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "control")) return;
         const isHost = Boolean(
           state.hostOnly &&
@@ -1345,6 +1465,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "voiceStatus": {
+        this.bumpUsage("voice_signaling", 1);
         if (!this.checkRateLimit(ws, "status")) return;
         const nextInVoice = Boolean(msg.inVoice);
         const nextMuted = nextInVoice && Boolean(msg.muted);
@@ -1359,11 +1480,13 @@ export class RoomDO extends DurableObject {
           att.voiceDeafened = nextDeafened;
           this.saveAttachment(ws, att);
           this.broadcastParticipants(att.room, state);
+          this.syncRoomAnalytics(att.room, nowMs, true);
         }
         return;
       }
 
       case "requestDiagToken": {
+        this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "diagToken")) return;
         if (!this.env?.PRESENCE) {
           this.sendJson(ws, { type: "diagToken", enabled: false });
@@ -1400,6 +1523,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "requestTurnCredentials": {
+        this.bumpUsage("voice_signaling", 1);
         if (!this.env?.TURN_KEY_ID || !this.env?.TURN_API_TOKEN) {
           this.sendJson(ws, { type: "turnCredentials", enabled: false });
           return;
@@ -1477,6 +1601,7 @@ export class RoomDO extends DurableObject {
             this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "malformed" });
             return;
           }
+          this.bumpUsage("turn_grants", 1);
           this.sendJson(ws, {
             type: "turnCredentials",
             enabled: true,
@@ -1492,6 +1617,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "p2pSignal": {
+        this.bumpUsage("voice_signaling", 1);
         const payload = clampString(msg.payload, 1024);
         if (!payload) return;
         const isAvatar = payload.startsWith("~EP2:AV:");
@@ -1527,11 +1653,16 @@ export class RoomDO extends DurableObject {
         );
         if (isAvatar) {
           await this.notifyWatchers();
+          this.syncRoomAnalytics(att.room, sigNowMs, true);
+        }
+        if (isWatcher) {
+          this.syncRoomAnalytics(att.room, sigNowMs, true);
         }
         return;
       }
 
       case "chat": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const id = clampString(msg.id, 32);
         const text = clampString(msg.text, MAX_CHAT_CHARS, { allowNewlines: true, allowJoiners: true });
@@ -1572,6 +1703,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "roomVoiceNote": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "voiceNote")) return;
         const id = clampString(msg.id, 40);
         const dataB64 = typeof msg.dataB64 === "string" ? msg.dataB64.trim() : "";
@@ -1600,6 +1732,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "chatEdit": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
         const text = clampString(msg.text, MAX_CHAT_CHARS, { allowNewlines: true, allowJoiners: true });
@@ -1617,6 +1750,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "chatDelete": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
         if (!targetMsgId) return;
@@ -1632,6 +1766,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "chatReact": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const targetMsgId = clampString(msg.targetMsgId, 32);
         const emoji = clampString(msg.emoji, 48, { allowJoiners: true });
@@ -1649,6 +1784,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "chatSeen": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const lastMsgId = clampString(msg.lastMsgId, 32);
         if (!lastMsgId) return;
@@ -1664,6 +1800,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "introSkipVote": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const segKey = clampString(msg.segKey, 128);
         if (!segKey) return;
@@ -1679,6 +1816,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "reaction": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
         const emoji = clampString(msg.emoji, 48, { allowJoiners: true });
         const avatarId = clampString(msg.avatarId || "", 32);
@@ -1698,6 +1836,7 @@ export class RoomDO extends DurableObject {
       }
 
       case "typing": {
+        this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "typing")) return;
         this.broadcastJson(
           {
@@ -1973,6 +2112,9 @@ export class RoomDO extends DurableObject {
       state.setBy = username;
     }
 
+    if (isEmptyReset || active.length === 0) {
+      this.recentActionIds = [];
+    }
     if (active.length === 0 || !state.sessionStartedAt) {
       state.sessionStartedAt = nowMs;
     }
@@ -1980,6 +2122,7 @@ export class RoomDO extends DurableObject {
     this.cachedState = state;
 
     att.joined = true;
+    att.connId = `${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     att.username = username;
     att.clientId = incomingClientId;
     att.isHost = Boolean(issuedHostToken);
@@ -1990,6 +2133,7 @@ export class RoomDO extends DurableObject {
     att.voiceDeafened = att.inVoice && Boolean(msg.voiceDeafened);
     att.file = sanitizeFile(msg.file);
     att.lastMsgAt = nowMs;
+    att.lastAnalyticsSyncAt = nowMs;
     att.caps = sanitizeCaps(msg.caps);
     att.clientVersion =
       typeof msg.clientVersion === "string" ? clampString(msg.clientVersion, 32) || null : null;
@@ -2081,6 +2225,7 @@ export class RoomDO extends DurableObject {
       this.broadcastParticipants(att.room, state, ws);
     }
     await this.notifyWatchers();
+    this.syncRoomAnalytics(att.room, nowMs, true);
     await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
   }
 
@@ -2106,11 +2251,27 @@ export class RoomDO extends DurableObject {
     const departedUsername = att.username;
     const roomName = att.room;
     const wasHost = Boolean(att.isHost);
+    const nowMs = Date.now();
+    const prevSync = Number(att.lastAnalyticsSyncAt || att.joinedAt || nowMs);
+    const departedPeer = {
+      peerKey: att.clientId || `${att.clientKey || "anon"}:${(departedUsername || "").toLowerCase()}`,
+      watcherId: extractWatcherIdFromPayload(att.watcherPayload),
+      username: clampString(departedUsername || "", 32),
+      avatarId: extractAvatarIdFromPayload(att.avatarPayload),
+      mediaLabel: "",
+      sessionKey: att.connId || String(att.joinedAt || nowMs),
+      clientVersion: att.clientVersion || "",
+      country: att.country || "XX",
+      inVoice: Boolean(att.inVoice),
+      hasFile: Boolean(att.file),
+      joinedAtMs: att.joinedAt || nowMs,
+      elapsedSec: Math.max(0, Math.round((nowMs - prevSync) / 1000)),
+      ended: true,
+    };
     att.joined = false;
     att.isHost = false;
     this.saveAttachment(ws, att);
 
-    const nowMs = Date.now();
     const state = this.loadState();
     const remaining = this.getActiveSockets();
 
@@ -2148,6 +2309,7 @@ export class RoomDO extends DurableObject {
       await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
     }
     await this.notifyWatchers();
+    this.syncRoomAnalytics(roomName, nowMs, true, departedPeer);
   }
 
   async alarm() {

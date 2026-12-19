@@ -242,7 +242,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
   const notReadyCount = Math.max(0, participants.length - readyCount);
 
   return (
-    <div ref={stripRef} className="px-5 shrink-0">
+    <div ref={stripRef} className="px-4 shrink-0">
       <AnimatedCollapse
         open={visible}
         durationMs={240}

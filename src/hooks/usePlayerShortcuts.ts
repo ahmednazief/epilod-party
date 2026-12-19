@@ -29,6 +29,8 @@ import {
 import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
 import { syncUserSeek } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
+import { buildMediaFileKey } from "../lib/resume";
+import { savePerFileSubtitlePref } from "../lib/subtitlePrefs";
 import {
   formatDelaySigned,
   formatTrackAnnouncement,
@@ -142,7 +144,7 @@ export function usePlayerShortcuts({
         return;
       }
 
-      if (e.code === "KeyR") {
+      if (appState.roomCode && e.code === "KeyR") {
         e.preventDefault();
         onWakeChrome?.();
         toggleReadyStatus();
@@ -287,7 +289,7 @@ export function usePlayerShortcuts({
         onWakeChrome?.();
         const delta = e.code === "BracketRight" ? 0.1 : -0.1;
         const nextSpeed = Math.round(Math.max(0.25, Math.min(3.0, player.speed + delta)) * 100) / 100;
-        const targetSpeed = sync.timelineScale;
+        const targetSpeed = sync.partySpeed * sync.timelineScale;
         if (!canChangePlaybackSpeed(syncConnected, nextSpeed, targetSpeed)) {
           pushNote(
             "info",
@@ -368,6 +370,12 @@ export function usePlayerShortcuts({
         onWakeChrome?.();
         const delta = e.shiftKey ? 0.1 : -0.1;
         const nextDelay = sub.nudgeDelay(delta);
+        if (appState.selectedFileName) {
+          savePerFileSubtitlePref(
+            buildMediaFileKey(appState.selectedFileName, player.durationSecs),
+            { delaySecs: nextDelay },
+          );
+        }
         player.flashFeedback(`Sub ${formatDelaySigned(nextDelay)}`);
         safeMpvCall(mpvSetSubDelay(nextDelay), "shortcut:mpvSetSubDelay");
       }

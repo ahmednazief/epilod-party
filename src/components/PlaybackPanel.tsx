@@ -24,6 +24,7 @@ import {
   toggleMutePlayback,
 } from "../lib/playerActions";
 import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
+import { resolveEffectiveUsername } from "../lib/syncController";
 import { syncSendPartyBrb, syncSetPartySpeed, syncUserPause } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildAudioTrackOptions } from "../lib/tracks";
@@ -315,7 +316,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
                 nextActive
                   ? {
                       active: true,
-                      by: "You",
+                      by: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
                       durationSecs: 300,
                       countdownSecs: 3,
                       endsAtMs: Date.now() + 300_000,

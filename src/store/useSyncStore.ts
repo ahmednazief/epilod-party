@@ -102,6 +102,7 @@ interface SyncState {
     label: string;
     username: string;
   }) => void;
+  clearTimelineHighlights: () => void;
   addSpotPing: (ping: {
     id: string;
     sender: string;
@@ -249,6 +250,7 @@ export const useSyncStore = create<SyncState>((set) => ({
       const next = [...s.timelineHighlights, hl].slice(-40);
       return { timelineHighlights: next };
     }),
+  clearTimelineHighlights: () => set({ timelineHighlights: [] }),
   addSpotPing: (ping) =>
     set((s) => {
       const now = Date.now();

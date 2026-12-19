@@ -4,7 +4,10 @@ param(
     [switch]$AllowUnsignedUpdates,
     [string]$PatchMinVersion = "",
     [string]$CorePatchComponents = "core",
-    [switch]$SkipPatch
+    [switch]$SkipPatch,
+    [switch]$Mandatory,
+    [string]$MinRequiredVersion = "",
+    [string]$MandatoryReason = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -177,6 +180,16 @@ try {
 
         $CoreSizeMb = [Math]::Round(((Get-Item $FinalCoreExe).Length / 1MB), 2)
         Write-Host "==> Built Core-only patch updater: $FinalCoreExe ($CoreSizeMb MB, minVersion=$EffectivePatchMin)"
+    }
+
+    if ($Mandatory) {
+        $ManifestArgs += "--mandatory"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($MinRequiredVersion)) {
+        $ManifestArgs += @("--min-required-version", $MinRequiredVersion.Trim().TrimStart('v', 'V'))
+    }
+    if (-not [string]::IsNullOrWhiteSpace($MandatoryReason)) {
+        $ManifestArgs += @("--mandatory-reason", $MandatoryReason.Trim())
     }
 
     Write-Host "==> Generating verified release update manifest..."

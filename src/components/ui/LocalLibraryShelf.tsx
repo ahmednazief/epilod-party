@@ -5,6 +5,7 @@ import type { SeriesProgressEntry } from "../../lib/seriesProgress";
 import { useRecentRoomsStore } from "../../store/useRecentRoomsStore";
 import { useResumeStore } from "../../store/useResumeStore";
 import { useSeriesProgressStore } from "../../store/useSeriesProgressStore";
+import { AppWatchInviteTicketIcon, AppWatchlistFilmIcon } from "./AppIcons";
 
 interface LibraryCard {
   id: string;
@@ -103,7 +104,7 @@ export function LocalLibraryShelf({
         </span>
         <span className="text-[10px] text-white/35 num">{cards.length} items</span>
       </div>
-      <div className="flex gap-2.5 overflow-x-auto pb-1">
+      <div className="ep-menu-scroll flex gap-2.5 overflow-x-auto pb-1">
         {cards.map((card) => {
           const poster = posterUrls[card.id];
           return (
@@ -124,8 +125,12 @@ export function LocalLibraryShelf({
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center text-2xl opacity-60">
-                    {card.kind === "series" ? "📺" : "🎬"}
+                  <div className="flex h-full w-full items-center justify-center text-white/40">
+                    {card.kind === "series" ? (
+                      <AppWatchInviteTicketIcon size={24} />
+                    ) : (
+                      <AppWatchlistFilmIcon size={24} />
+                    )}
                   </div>
                 )}
                 <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />

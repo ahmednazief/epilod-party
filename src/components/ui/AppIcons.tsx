@@ -3225,13 +3225,17 @@ export function AppDeterministicQrMatrix({ seed }: { seed: string }) {
 
 
 /**
- * Custom 10-petal scalloped rosette verification seal (used by VerifiedBadge).
+ * Custom verification seal (used by VerifiedBadge).
+ * "official": 10-petal scalloped rosette in violet/indigo.
+ * "og_beta": rounded-hexagon crest in warm champagne-gold/amber.
  */
 export function AppVerifiedSealIcon({
   size = 15,
   gradId,
+  variant = "official",
   className = "",
-}: AppIconProps & { gradId: string }) {
+}: AppIconProps & { gradId: string; variant?: "official" | "og_beta" }) {
+  const isOgBeta = variant === "og_beta";
   return (
     <svg
       width={size}
@@ -3242,16 +3246,31 @@ export function AppVerifiedSealIcon({
       className={className}
     >
       <defs>
-        <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#C4B5FD" />
-          <stop offset="48%" stopColor="#8B5CF6" />
-          <stop offset="100%" stopColor="#6366F1" />
-        </linearGradient>
+        {isOgBeta ? (
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE68A" />
+            <stop offset="50%" stopColor="#F59E0B" />
+            <stop offset="100%" stopColor="#B45309" />
+          </linearGradient>
+        ) : (
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#C4B5FD" />
+            <stop offset="48%" stopColor="#8B5CF6" />
+            <stop offset="100%" stopColor="#6366F1" />
+          </linearGradient>
+        )}
       </defs>
-      <path
-        d="M12 1.65L14.12 3.31L16.78 2.86L17.83 5.34L20.38 6.18L20.13 8.87L21.95 10.85L20.52 13.13L21.22 15.73L18.87 17.02L18.27 19.65L15.58 19.65L13.78 21.65L12 20.43L10.22 21.65L8.42 19.65L5.73 19.65L5.13 17.02L2.78 15.73L3.48 13.13L2.05 10.85L3.87 8.87L3.62 6.18L6.17 5.34L7.22 2.86L9.88 3.31L12 1.65Z"
-        fill={`url(#${gradId})`}
-      />
+      {isOgBeta ? (
+        <path
+          d="M10.4 2.6C11.39 2.03 12.61 2.03 13.6 2.6L18.9 5.66C19.89 6.23 20.5 7.29 20.5 8.43V15.57C20.5 16.71 19.89 17.77 18.9 18.34L13.6 21.4C12.61 21.97 11.39 21.97 10.4 21.4L5.1 18.34C4.11 17.77 3.5 16.71 3.5 15.57V8.43C3.5 7.29 4.11 6.23 5.1 5.66L10.4 2.6Z"
+          fill={`url(#${gradId})`}
+        />
+      ) : (
+        <path
+          d="M12 1.65L14.12 3.31L16.78 2.86L17.83 5.34L20.38 6.18L20.13 8.87L21.95 10.85L20.52 13.13L21.22 15.73L18.87 17.02L18.27 19.65L15.58 19.65L13.78 21.65L12 20.43L10.22 21.65L8.42 19.65L5.73 19.65L5.13 17.02L2.78 15.73L3.48 13.13L2.05 10.85L3.87 8.87L3.62 6.18L6.17 5.34L7.22 2.86L9.88 3.31L12 1.65Z"
+          fill={`url(#${gradId})`}
+        />
+      )}
       <path
         d="M8.65 12.25L10.95 14.55L15.65 9.55"
         stroke="#FFFFFF"
@@ -3414,6 +3433,52 @@ export function AppPollCountdownRing({
         strokeDasharray={circumference}
         strokeDashoffset={circumference * (1 - progress)}
         strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom beveled crystal viewfinder icon with lavender focus spark for Bug Report / Snip.
+ */
+export function AppBugReportIcon({ size = 14, active = false, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M4.5 9V6.8C4.5 5.53 5.53 4.5 6.8 4.5H9"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15 4.5H17.2C18.47 4.5 19.5 5.53 19.5 6.8V9"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M19.5 15V17.2C19.5 18.47 18.47 19.5 17.2 19.5H15"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9 19.5H6.8C5.53 19.5 4.5 18.47 4.5 17.2V15"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r="2.4"
+        fill={active ? "#DDD6FE" : "none"}
+        stroke="#DDD6FE"
+        strokeWidth="1.65"
       />
     </svg>
   );

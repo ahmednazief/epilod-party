@@ -165,6 +165,7 @@ test("All remaining app and installer controls use dedicated custom crystal icon
     path.normalize("src/components/ui/MenuIcons.tsx"),
     path.normalize("src/components/ui/PlayerIcons.tsx"),
     path.normalize("src/components/ui/ProfileAvatar.tsx"),
+    path.normalize("src/components/ui/RoomNameEmoji.tsx"),
     path.normalize("src/components/ui/avatar/AvatarCustomizerStudio.tsx"),
     path.normalize("installer/src/components/InstallerIcons.tsx"),
   ]);

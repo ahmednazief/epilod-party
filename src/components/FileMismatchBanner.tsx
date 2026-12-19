@@ -138,7 +138,7 @@ export function FileMismatchBanner({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-secondary leading-snug mt-0.5 truncate">{item.message}</p>
+              <p title={item.message} className="text-[11px] text-secondary leading-snug mt-0.5 line-clamp-2">{item.message}</p>
             </div>
 
             <button
