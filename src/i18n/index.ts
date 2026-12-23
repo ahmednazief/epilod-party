@@ -112,11 +112,11 @@ export function switchLocaleWithTransition(
     return;
   }
 
-  const reduced =
-    document.documentElement.dataset.reducedMotion === "true" ||
-    (typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  if (reduced) {
+  const calmMotion = document.documentElement.dataset.reducedMotion === "true";
+  const osReduced =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (calmMotion) {
     apply();
     return;
   }
@@ -124,10 +124,13 @@ export function switchLocaleWithTransition(
   const seq = ++localeTransitionSeq;
   const videoActive = document.documentElement.classList.contains("ep-video-active");
   const doc = document as Document & {
-    startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    startViewTransition?: (cb: () => void) => {
+      ready?: Promise<void>;
+      finished: Promise<void>;
+    };
   };
 
-  if (!videoActive && typeof doc.startViewTransition === "function") {
+  if (!osReduced && !videoActive && typeof doc.startViewTransition === "function") {
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 720;
     let x = vw / 2;
@@ -148,11 +151,10 @@ export function switchLocaleWithTransition(
       }
     }
 
-    const endRadius = Math.hypot(Math.max(x, vw - x), Math.max(y, vh - y));
+    const endRadius = Math.ceil(Math.hypot(Math.max(x, vw - x), Math.max(y, vh - y)));
+    const cx = Math.round(x);
+    const cy = Math.round(y);
     const root = document.documentElement;
-    root.style.setProperty("--locale-vt-x", `${Math.round(x)}px`);
-    root.style.setProperty("--locale-vt-y", `${Math.round(y)}px`);
-    root.style.setProperty("--locale-vt-r", `${Math.ceil(endRadius)}px`);
     root.dataset.localeSwitching = "true";
 
     const vt = doc.startViewTransition(() => {
@@ -162,12 +164,28 @@ export function switchLocaleWithTransition(
         apply();
       }
     });
+    void vt.ready
+      ?.then(() => {
+        if (seq !== localeTransitionSeq) return;
+        root.animate(
+          {
+            clipPath: [
+              `circle(0px at ${cx}px ${cy}px)`,
+              `circle(${endRadius}px at ${cx}px ${cy}px)`,
+            ],
+          },
+          {
+            duration: 440,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            pseudoElement: "::view-transition-new(root)",
+            fill: "both",
+          },
+        );
+      })
+      .catch(() => undefined);
     void vt.finished.finally(() => {
       if (seq !== localeTransitionSeq) return;
       delete root.dataset.localeSwitching;
-      root.style.removeProperty("--locale-vt-x");
-      root.style.removeProperty("--locale-vt-y");
-      root.style.removeProperty("--locale-vt-r");
     });
     return;
   }

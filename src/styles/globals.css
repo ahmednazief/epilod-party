@@ -6267,14 +6267,9 @@ html[data-reduced-motion="true"] .ep-pane-pop-in {
   animation: ep-spot-ping-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-/* Crisp Telegram-style Circular Reveal when switching EN <-> AR (LTR <-> RTL). */
-@keyframes ep-locale-circle-in {
-  from {
-    clip-path: circle(0px at var(--locale-vt-x, 50%) var(--locale-vt-y, 50%));
-  }
-  to {
-    clip-path: circle(var(--locale-vt-r, 150vmax) at var(--locale-vt-x, 50%) var(--locale-vt-y, 50%));
-  }
+/* Crisp Telegram-style Circular Reveal (driven via WAAPI in src/i18n/index.ts). */
+html[data-locale-switching="true"]::view-transition-group(root) {
+  animation-duration: 440ms;
 }
 
 html[data-locale-switching="true"]::view-transition-old(root),
@@ -6289,7 +6284,6 @@ html[data-locale-switching="true"]::view-transition-old(root) {
 
 html[data-locale-switching="true"]::view-transition-new(root) {
   z-index: 2;
-  animation: ep-locale-circle-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Clean opacity-only fallback when View Transitions API is unavailable. */
