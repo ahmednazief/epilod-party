@@ -3,6 +3,7 @@ import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
 import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationPrefsStore } from "../../store/useNotificationPrefsStore";
 import { AnimatedCollapse } from "./AnimatedCollapse";
@@ -28,6 +29,8 @@ const PARTY_INVITE_PEEK_TTL_MS = 18000;
  */
 export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const activeDmPeek = useFriendsStore((s) => s.activeDmPeek);
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const dismissPeek = useFriendsStore((s) => s.dismissPeek);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
   const respondFriendRequest = useFriendsStore((s) => s.respondFriendRequest);
@@ -252,7 +255,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         <button
           type="button"
           onClick={handleOpenChat}
-          className="flex-1 min-w-0 text-left cursor-pointer"
+          className="flex-1 min-w-0 text-start cursor-pointer"
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="inline-flex items-center gap-[3px] min-w-0">
@@ -263,7 +266,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             </span>
             {peek.kind === "partyInvite" && (
               <span className="text-[12.5px] font-normal text-white/52 shrink-0">
-                invited you
+                {isAr ? "دعاك للمشاهدة" : "invited you"}
               </span>
             )}
             {peek.kind === "knock" && (
@@ -341,7 +344,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                 }`}
               >
                 <AppQuickReplyIcon size={11} className="text-accent-bright" />
-                <span>Reply</span>
+                <span>{isAr ? "رد" : "Reply"}</span>
               </button>
             )
           )}
@@ -361,7 +364,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               ) : (
                 <>
                   <AppWatchInviteTicketIcon size={11} />
-                  <span>Invite</span>
+                  <span>{isAr ? "دعوة" : "Invite"}</span>
                 </>
               )}
             </button>

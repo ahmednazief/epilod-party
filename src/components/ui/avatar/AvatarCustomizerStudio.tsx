@@ -52,6 +52,18 @@ type StudioTab =
   | "outfit"
   | "extras";
 
+import { useI18n } from "../../../i18n";
+
+const STUDIO_TAB_AR: Record<StudioTab, string> = {
+  skin: "لون البشرة",
+  hair: "الشعر والحجاب",
+  eyes: "العيون والحواجب",
+  face: "التعبير واللحية",
+  glasses: "النظارات",
+  outfit: "الملابس",
+  extras: "الإكسسوارات والخلفية",
+};
+
 const STUDIO_ICON_TABS: ReadonlyArray<{
   id: StudioTab;
   label: string;
@@ -200,6 +212,8 @@ export function AvatarCustomizerStudio({
   onBack,
   compact = false,
 }: AvatarCustomizerStudioProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const initialRecipeRef = useRef<CustomAvatarRecipe>(decodeCustomAvatar(initialId));
   const [recipe, setRecipe] = useState<CustomAvatarRecipe>(() =>
     decodeCustomAvatar(initialId),
@@ -550,8 +564,8 @@ export function AvatarCustomizerStudio({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-label={label}
-                title={label}
+                aria-label={isAr ? STUDIO_TAB_AR[id] : label}
+                title={isAr ? STUDIO_TAB_AR[id] : label}
                 onPointerDown={() => {
                   if (active) setRailPressed(true);
                 }}

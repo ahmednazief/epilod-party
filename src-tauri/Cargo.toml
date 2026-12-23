@@ -1,20 +1,18 @@
 [package]
 name = "epilod-party"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "GPL-3.0-only"
 
 [lib]
 name = "epilod_party_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 # Embeds the built frontend (../dist) into the binary. Without it Tauri compiles in "dev" mode and the
 # window loads devUrl (http://localhost:1420) instead of the bundled UI. `tauri build` enables this
 # automatically; plain `cargo build --release` (scripts/build-installer.ps1) must pass it explicitly.
 custom-protocol = ["tauri/custom-protocol"]
-# Feature gate for v1.1 acoustic echo cancellation (checked in CI alongside default build).
-aec = []
 # Enforce at compile time that EPILOD_UPDATE_PUBKEY is embedded in the release binary.
 require-signed-updates = ["epilod-core/require-signed-updates"]
 
@@ -25,7 +23,7 @@ flate2 = "1"
 epilod-core = { path = "../crates/epilod-core" }
 
 [target.'cfg(windows)'.dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39.1"

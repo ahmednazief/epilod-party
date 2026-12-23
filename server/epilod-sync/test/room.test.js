@@ -2381,4 +2381,72 @@ describe("RoomDO baseline & hardening", () => {
     a.close();
     b.close();
   });
+
+  it("ROOM-MOD-01: RoomDO supports setRoomLock, kickPeer, hostMutePeer, and subDelaySync", async () => {
+    const room = `mod-test-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.231" });
+    await hello(host, { username: "Host", room, hostOnly: true, claimEmpty: true });
+
+    const guest = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    await hello(guest, { username: "Guest", room, hostOnly: false });
+
+    // 1. Lock room -> blocks new outsider with ROOM_LOCKED (4031)
+    host.send({ type: "setRoomLock", locked: true });
+    const lockMsg = await host.nextMsg("roomLockChanged", 2500);
+    expect(lockMsg.locked).toBe(true);
+    expect(lockMsg.by).toBe("Host");
+    const guestLockMsg = await guest.nextMsg("roomLockChanged", 2500);
+    expect(guestLockMsg.locked).toBe(true);
+
+    const intruder = await connect(room, { "CF-Connecting-IP": "203.0.113.233" });
+    intruder.send({ type: "hello", username: "Intruder", room, clientId: "intruder-1" });
+    const lockErr = await intruder.nextMsg("error", 2500);
+    expect(lockErr.code).toBe("ROOM_LOCKED");
+    intruder.close();
+
+    // 1b. Existing admitted guest who briefly drops CAN reconnect to the locked room
+    guest.close();
+    const guestReconnect = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    await hello(guestReconnect, { username: "Guest", room, hostOnly: false });
+
+    // 2. Host mutes guest's mic -> delivers hostMuted to target
+    host.send({ type: "hostMutePeer", username: "Guest" });
+    const muteMsg = await guestReconnect.nextMsg("hostMuted", 2500);
+    expect(muteMsg.by).toBe("Host");
+
+    // 3. Subtitle delay sync -> clamps & relays to other peers
+    host.send({
+      type: "subDelaySync",
+      delaySecs: 1.45,
+      fileKey: "movie.mkv|7200",
+      subFileName: "movie.ar.srt",
+      fromMagicSync: true,
+    });
+    const delayMsg = await guestReconnect.nextMsg("subDelaySync", 2500);
+    expect(delayMsg.delaySecs).toBe(1.45);
+    expect(delayMsg.fileKey).toBe("movie.mkv|7200");
+    expect(delayMsg.fromMagicSync).toBe(true);
+    expect(delayMsg.by).toBe("Host");
+
+    // Unlock room -> outsider can join
+    host.send({ type: "setRoomLock", locked: false });
+    const unlockMsg = await host.nextMsg("roomLockChanged", 2500);
+    expect(unlockMsg.locked).toBe(false);
+
+    // 4. Kick guest -> sends KICKED error and blocks immediate rejoin
+    host.send({ type: "kickPeer", username: "Guest" });
+    const kickedErr = await guestReconnect.nextMsg("error", 2500);
+    expect(kickedErr.code).toBe("KICKED");
+    const kickedBroadcast = await host.nextMsg("peerKicked", 2500);
+    expect(kickedBroadcast.username).toBe("Guest");
+
+    const guestRetry = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    guestRetry.send({ type: "hello", username: "Guest", room, clientId: "guest-retry" });
+    const rejoinErr = await guestRetry.nextMsg("error", 2500);
+    expect(rejoinErr.code).toBe("KICKED");
+
+    guestRetry.close();
+    guestReconnect.close();
+    host.close();
+  });
 });

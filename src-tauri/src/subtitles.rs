@@ -828,6 +828,37 @@ pub async fn download_online_subtitle_impl(
         return Err("Missing subtitle download URL or file ID.".to_string());
     };
 
+    let lang = normalize_subtitle_lang_code(req.language.as_deref().unwrap_or("eng"));
+    let tag = short_subtitle_cache_tag(req.video_path.as_deref(), &download_url);
+    let video_name = req
+        .video_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    let req_file_name = req.file_name.clone();
+    let lang_for_task = lang.clone();
+    let cached_name_check = build_cached_subtitle_filename(
+        video_name.as_deref(),
+        req_file_name.as_deref(),
+        Some(&lang_for_task),
+        &tag,
+    );
+    let cached_dest_check = subtitle_cache_dir().join(&cached_name_check);
+    if cached_dest_check.is_file()
+        && fs::metadata(&cached_dest_check).is_ok_and(|m| m.len() > 0)
+    {
+        return Ok(DownloadedSubtitleDto {
+            subtitle_path: cached_dest_check.to_string_lossy().into_owned(),
+            file_name: req
+                .file_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(cached_name_check),
+            language_label: subtitle_lang_display_name(&lang),
+            language: lang,
+            match_kind: req.match_kind.unwrap_or_else(|| "imdb".to_string()),
+        });
+    }
+
     let raw_bytes = https_request_bytes(
         "GET",
         &download_url,
@@ -838,15 +869,6 @@ pub async fn download_online_subtitle_impl(
     .await?;
 
     let clean_utf8 = sanitize_subtitle_download_bytes(&raw_bytes)?;
-    let lang = normalize_subtitle_lang_code(req.language.as_deref().unwrap_or("eng"));
-    let tag = short_subtitle_cache_tag(req.video_path.as_deref(), &download_url);
-    let video_name = req
-        .video_path
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name())
-        .map(|n| n.to_string_lossy().into_owned());
-    let req_file_name = req.file_name.clone();
-    let lang_for_task = lang.clone();
 
     let (dest_path, cached_name) =
         tokio::task::spawn_blocking(move || -> Result<(PathBuf, String), String> {

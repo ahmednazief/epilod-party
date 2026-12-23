@@ -4,6 +4,7 @@ import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { isOgBetaWatcherId } from "../../lib/verifiedUsers";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { AppBugReportIcon, AppCloseIcon, AppVerifiedSealIcon } from "./AppIcons";
 
 const OG_BETA_WELCOME_STORAGE_KEY = "epilod_og_beta_welcome_seen_v1";
@@ -22,6 +23,8 @@ function hasSeenWelcome(): boolean {
 }
 
 export function OgBetaWelcomeModal() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const gradId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const username = useAppStore((s) => s.username);
@@ -75,10 +78,10 @@ export function OgBetaWelcomeModal() {
   const trimmedName = username?.trim() ?? "";
   const isDefaultName = !trimmedName || trimmedName.toLowerCase() === "viewer";
   const heading = !isDefaultName
-    ? `Welcome, ${trimmedName}`
+    ? (isAr ? `أهلاً، ${trimmedName}` : `Welcome, ${trimmedName}`)
     : previewMode
-      ? "Welcome, Haneen"
-      : "Welcome to the OG Beta";
+      ? (isAr ? "أهلاً، Haneen" : "Welcome, Haneen")
+      : (isAr ? "أهلاً بك في النسخة التجريبية المبكرة" : "Welcome to the OG Beta");
 
   return (
     <div
@@ -99,6 +102,7 @@ export function OgBetaWelcomeModal() {
 
       <div
         ref={dialogRef}
+        dir={dir}
         onPointerDown={(e) => e.stopPropagation()}
         className={`ep-glass-sheet relative z-10 w-full max-w-[420px] rounded-[24px] p-6 border border-white/[0.10] shadow-2xl space-y-5 ${
           exiting ? "anim-modal-out" : "anim-modal-in"
@@ -117,7 +121,7 @@ export function OgBetaWelcomeModal() {
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-amber-300/90">
-                OG Beta Tester
+                {isAr ? "عضو تجريبي مبكر (OG)" : "OG Beta Tester"}
               </div>
               <h2
                 id="ep-og-beta-title"
@@ -131,8 +135,8 @@ export function OgBetaWelcomeModal() {
           <button
             type="button"
             onClick={handleDismiss}
-            aria-label="Close"
-            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0 -mr-1 -mt-1"
+            aria-label={isAr ? "إغلاق" : "Close"}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0 -me-1 -mt-1"
           >
             <AppCloseIcon size={13} />
           </button>
@@ -140,15 +144,24 @@ export function OgBetaWelcomeModal() {
 
         {/* Body */}
         <div className="space-y-3 text-[13px] leading-[1.6] text-white/75">
-          <p>
-            You&apos;ve got the OG Beta Tester badge now 💛 Thanks for
-            jumping in early and testing Epilod Party.
-          </p>
-          <p>
-            Spot anything weird, buggy, or off while watching? Hit the bug icon up top
-            or use the shortcut below to send a quick report with a screenshot straight
-            to us.
-          </p>
+          {isAr ? (
+            <>
+              <p>حصلت على شارة المختبِر التجريبي المبكر 💛 شكراً لانضمامك وتجربتك لـ Epilod Party.</p>
+              <p>لو لاحظت أي مشكلة أو خلل أثناء المشاهدة، اضغط أيقونة الإبلاغ بالأعلى أو استخدم الاختصار التالي لإرسال بلاغ سريع مع لقطة شاشة.</p>
+            </>
+          ) : (
+            <>
+              <p>
+                You&apos;ve got the OG Beta Tester badge now 💛 Thanks for
+                jumping in early and testing Epilod Party.
+              </p>
+              <p>
+                Spot anything weird, buggy, or off while watching? Hit the bug icon up top
+                or use the shortcut below to send a quick report with a screenshot straight
+                to us.
+              </p>
+            </>
+          )}
         </div>
 
         {/* Shortcut Hint */}
@@ -156,10 +169,10 @@ export function OgBetaWelcomeModal() {
           <div className="flex items-center gap-2.5 min-w-0">
             <AppBugReportIcon size={15} className="text-amber-300/90 shrink-0" />
             <span className="text-[12.5px] font-medium text-white/85 truncate">
-              Report an issue anytime
+              {isAr ? "يمكنك الإبلاغ عن أي مشكلة في أي وقت" : "Report an issue anytime"}
             </span>
           </div>
-          <kbd className="rounded-lg bg-white/[0.08] px-2.5 py-1 text-[11px] font-mono font-medium text-white/80 shrink-0">
+          <kbd dir="ltr" className="rounded-lg bg-white/[0.08] px-2.5 py-1 text-[11px] font-mono font-medium text-white/80 shrink-0">
             Ctrl + Shift + B
           </kbd>
         </div>
@@ -171,7 +184,7 @@ export function OgBetaWelcomeModal() {
             onClick={handleDismiss}
             className="ep-glass-primary-pill ep-press h-9 px-5 rounded-full text-[12.5px] font-semibold text-white cursor-pointer"
           >
-            Got it
+            {isAr ? "فهمت" : "Got it"}
           </button>
         </div>
       </div>

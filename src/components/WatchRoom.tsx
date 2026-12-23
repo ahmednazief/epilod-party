@@ -270,6 +270,10 @@ import {
   onSyncRoomName,
   onSyncSubtitleShared,
   onSyncRoomControl,
+  onSyncRoomLock,
+  onSyncPeerKicked,
+  onSyncHostMuted,
+  onSyncSubDelaySync,
   onSyncRoomRerolled,
   onSyncRoomState,
   onSyncServerOverride,
@@ -326,7 +330,11 @@ import {
   pickMatchingSubTrack,
   saveSeriesTrackPref,
 } from "../lib/seriesTrackPrefs";
-import { applySharedRoomSubtitle } from "../lib/sharedSubtitleActions";
+import {
+  applyRoomSubtitleDelay,
+  applySharedRoomSubtitle,
+  formatSubDelayTag,
+} from "../lib/sharedSubtitleActions";
 import { getPerFileSubtitlePref } from "../lib/subtitlePrefs";
 import {
   buildEpisodeKey,
@@ -373,6 +381,7 @@ import {
 import { enqueueReactionBurst } from "../store/useReactionStore";
 import { useChatStore } from "../store/useChatStore";
 import { useSyncStore } from "../store/useSyncStore";
+import { getLocale, t as tr } from "../i18n";
 import { useVoiceStore } from "../store/useVoiceStore";
 import {
   onVoiceDevicesChanged,
@@ -454,6 +463,10 @@ export function WatchRoom() {
     fullWidthPlayBar,
     settingsOpen,
     shortcutsOpen,
+    myRatingsOpen,
+    discordRpcEnabled,
+    discordRpcPrivacy,
+    discordRpcAllowJoin,
     selectedFilePath,
     selectedFileName,
   } = useAppStore(
@@ -468,6 +481,10 @@ export function WatchRoom() {
       fullWidthPlayBar: s.fullWidthPlayBar,
       settingsOpen: s.settingsOpen,
       shortcutsOpen: s.shortcutsOpen,
+      myRatingsOpen: s.myRatingsOpen,
+      discordRpcEnabled: s.discordRpcEnabled,
+      discordRpcPrivacy: s.discordRpcPrivacy,
+      discordRpcAllowJoin: s.discordRpcAllowJoin,
       selectedFilePath: s.selectedFilePath,
       selectedFileName: s.selectedFileName,
     })),
@@ -510,6 +527,7 @@ export function WatchRoom() {
   const paused = usePlayerStore((s) => s.paused);
   const muted = usePlayerStore((s) => s.muted);
   const pausedPosHalf = usePlayerStore((s) => (s.paused ? Math.round(s.positionSecs * 2) : 0));
+  const discordPosBucket = usePlayerStore((s) => (s.loaded && !s.paused ? Math.floor(s.positionSecs / 15) : -1));
   const durationSecs = usePlayerStore((s) => s.durationSecs);
   const speed = usePlayerStore((s) => s.speed);
   const looping = usePlayerStore((s) => s.looping);
@@ -563,10 +581,10 @@ export function WatchRoom() {
       ? `${displayMedia.subtitle} — ${displayMedia.title}`
       : displayMedia.title || selectedFileName
     : roomCode
-      ? "Watch Theater"
-      : "Media Player";
+      ? (getLocale() === "ar" ? "غرفة المشاهدة" : "Watch Theater")
+      : (getLocale() === "ar" ? "مشغل الفيديو" : "Media Player");
 
-  const showcaseCfg = getActiveShowcaseConfig();
+  const showcaseCfg = import.meta.env.DEV ? getActiveShowcaseConfig() : null;
   const [sideTab, setSideTab] = useState<SideTab>(showcaseCfg?.initialTab ?? "room");
   const [panelOpen, setPanelOpen] = useState(Boolean(showcaseCfg?.initialTab));
   const [chromeIdle, setChromeIdle] = useState(false);
@@ -1027,7 +1045,7 @@ export function WatchRoom() {
     }
   }, []);
 
-  const saveCurrentResumePosition = useCallback(() => {
+  const saveCurrentResumePosition = useCallback((captureThumb = true) => {
     const appNow = useAppStore.getState();
     if (!appNow.rememberPlaybackPosition) return;
     const pNow = usePlayerStore.getState();
@@ -1042,7 +1060,7 @@ export function WatchRoom() {
       fileName: appNow.selectedFileName,
       linkedRoomId,
     });
-    if (appNow.selectedFilePath && !useVoiceStore.getState().joined) {
+    if (captureThumb && appNow.selectedFilePath && !useVoiceStore.getState().joined) {
       void captureResumeThumbnail(appNow.selectedFilePath, pNow.positionSecs, key);
     }
     lastResumeSaveAtRef.current = Date.now();
@@ -1053,7 +1071,7 @@ export function WatchRoom() {
   contextMenuOpenRef.current = contextMenu !== null;
 
   const canAutoHideChromeNow = useCallback(() => {
-    if (getActiveShowcaseConfig() !== null) return false;
+    if (import.meta.env.DEV && getActiveShowcaseConfig() !== null) return false;
     const p = usePlayerStore.getState();
     const app = useAppStore.getState();
     const sync = useSyncStore.getState();
@@ -1067,6 +1085,7 @@ export function WatchRoom() {
       !contextMenuOpenRef.current &&
       !app.settingsOpen &&
       !app.shortcutsOpen &&
+      !app.myRatingsOpen &&
       !p.playerError
     );
   }, []);
@@ -1213,6 +1232,7 @@ export function WatchRoom() {
     if (
       aNow.settingsOpen ||
       aNow.shortcutsOpen ||
+      aNow.myRatingsOpen ||
       Boolean(pNow.playerError) ||
       dialogOpenRef.current
     ) {
@@ -1409,7 +1429,11 @@ export function WatchRoom() {
       const clientSeekSeq = nextClientSeekSeq();
       p.setEndedAtEof(false);
       p.setPositionSecs(clamped);
-      p.flashFeedback(`Jumped to ${formatClock(clamped)}`);
+      p.flashFeedback(
+        getLocale() === "ar"
+          ? `الانتقال إلى ${formatClock(clamped)}`
+          : `Jumped to ${formatClock(clamped)}`,
+      );
       safeMpvCall(mpvSeek(clamped, { clientSeekSeq }), "chat:mpvSeek");
       if (syncConnected && !sync.alignMode) {
         void syncUserSeek(clamped);
@@ -1481,7 +1505,12 @@ export function WatchRoom() {
         safeMpvCall(mpvSetDialogueBoost(true), "mpvSetDialogueBoost:start");
       }
       safeMpvCall(
-        mpvSetVisible(!appState.settingsOpen && !appState.shortcutsOpen && !playerNow.playerError),
+        mpvSetVisible(
+          !appState.settingsOpen &&
+            !appState.shortcutsOpen &&
+            !appState.myRatingsOpen &&
+            !playerNow.playerError,
+        ),
         "mpvSetVisible:start",
       );
     }).finally(() => {
@@ -2450,7 +2479,7 @@ export function WatchRoom() {
     if (
       introChapters.length === 0 &&
       curIntroState.segments.some((s) => s.source === "audioMatch") &&
-      (!outroNextEnabled || Boolean(curIntroState.outro))
+      (!(outroNextEnabled || outroRatingEnabled) || Boolean(curIntroState.outro))
     ) {
       introCheckedSigRef.current = reqSig;
       return;
@@ -2496,6 +2525,7 @@ export function WatchRoom() {
     loaded,
     segmentDetectEnabled,
     outroNextEnabled,
+    outroRatingEnabled,
     selectedFilePath,
     durationSecs,
     introChapters,
@@ -2743,7 +2773,12 @@ export function WatchRoom() {
           setViewportTick((t) => t + 1);
           const appState = useAppStore.getState();
           safeMpvCall(
-            mpvSetVisible(!appState.settingsOpen && !appState.shortcutsOpen && !p.playerError),
+            mpvSetVisible(
+              !appState.settingsOpen &&
+                !appState.shortcutsOpen &&
+                !appState.myRatingsOpen &&
+                !p.playerError,
+            ),
             "mpvSetVisible:reconcile",
           );
           if (!st.hasMedia && p.loaded && !loadInFlightRef.current) {
@@ -2842,7 +2877,7 @@ export function WatchRoom() {
               jumpedFromEarlyToEndRef.current = true;
             }
             if (Date.now() - lastResumeSaveAtRef.current >= 10_000) {
-              saveCurrentResumePosition();
+              saveCurrentResumePosition(false);
             }
             markCurrentEpisodeWatchedIfEligible(false);
             lastLoopSyncAtRef.current = detectAndSyncLoopWrap(
@@ -3500,6 +3535,79 @@ export function WatchRoom() {
             if (!roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             useSyncStore.getState().setRoomControl(rc);
           }),
+          onSyncRoomLock((evt) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            const prev = useSyncStore.getState().roomControl;
+            useSyncStore.getState().setRoomControl({ ...prev, locked: evt.locked });
+            playSoundCue(evt.locked ? "roomLocked" : "roomUnlocked");
+            const selfName = resolveEffectiveUsername(
+              useSyncStore.getState().status,
+              useAppStore.getState().username,
+            )
+              .trim()
+              .toLowerCase();
+            const actorLabel = evt.by.trim().toLowerCase() === selfName ? "You" : evt.by;
+            pushNote(
+              "info",
+              evt.locked
+                ? actorLabel === "You"
+                  ? tr("room.youLocked")
+                  : tr("room.peerLocked", { actor: actorLabel })
+                : actorLabel === "You"
+                  ? tr("room.youUnlocked")
+                  : tr("room.peerUnlocked", { actor: actorLabel }),
+              3800,
+              "room-lock-notice",
+            );
+          }),
+          onSyncHostMuted((evt) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            const vState = useVoiceStore.getState();
+            if (vState.joined && !vState.muted) {
+              vState.setMuted(true);
+              void import("../lib/voice").then((m) => m.voiceSetMute(true)).catch(() => undefined);
+            }
+            playSoundCue("micMuted");
+            pushNote("info", tr("room.hostMutedYou", { actor: evt.by }), 4200, "host-muted-notice");
+          }),
+          onSyncPeerKicked((evt) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            const selfName = resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username).trim().toLowerCase();
+            if (evt.username.trim().toLowerCase() === selfName) {
+              pushNote("error", tr("room.youWereRemoved", { actor: evt.by }), 5200, "kicked-notice");
+              void syncDisconnect().catch(() => undefined);
+              useAppStore.getState().leaveRoom();
+              return;
+            }
+            pushNote("info", tr("room.peerWasRemoved", { name: evt.username }), 3500, "peer-kicked-notice");
+          }),
+          onSyncSubDelaySync((evt) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            const pNow = usePlayerStore.getState();
+            if (!pNow.loaded) return;
+            if (!pNow.tracks.some((t) => t.type === "sub" && t.selected)) return;
+            const localFileKey = buildMediaFileKey(
+              useAppStore.getState().selectedFileName,
+              pNow.durationSecs,
+            );
+            if (evt.fileKey && localFileKey && evt.fileKey !== localFileKey) return;
+            const currentDelay = useSubtitleStore.getState().delaySecs;
+            if (Math.abs(currentDelay - evt.delaySecs) < 0.04) return;
+            playSoundCue("subSyncPushed", { moviePlaying: pNow.loaded && !pNow.paused });
+            const tag = formatSubDelayTag(evt.delaySecs);
+            pushNote(
+              "info",
+              tr("sub.peerSyncedSubs", { actor: evt.by, delay: tag }),
+              7000,
+              "sub-delay-sync",
+              {
+                label: tr("common.apply"),
+                onClick: () => {
+                  void applyRoomSubtitleDelay(evt.delaySecs);
+                },
+              },
+            );
+          }),
           onSyncControlNotice((notice) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const formatted = formatControlNoticeMessage(
@@ -3533,22 +3641,36 @@ export function WatchRoom() {
               localKey === vote.key ? currentFileName : null,
               Boolean(vote.hearted),
             );
-            if (localKey && localKey !== vote.key) {
-              const peer = useSyncStore
-                .getState()
-                .participants.find(
-                  (p) => p.username.trim().toLowerCase() === vote.username.trim().toLowerCase(),
-                );
-              if (!peer || peer.sourceRelation !== "differentMedia") {
-                rStore.receivePeerVote(
-                  localKey,
-                  vote.username,
-                  vote.avatarId,
-                  vote.score,
-                  currentFileName,
-                  Boolean(vote.hearted),
-                );
-              }
+            const peer =
+              localKey && localKey !== vote.key
+                ? useSyncStore
+                    .getState()
+                    .participants.find(
+                      (p) => p.username.trim().toLowerCase() === vote.username.trim().toLowerCase(),
+                    )
+                : undefined;
+            const matchesCurrentMedia =
+              Boolean(localKey) &&
+              (localKey === vote.key || !peer || peer.sourceRelation !== "differentMedia");
+            if (localKey && localKey !== vote.key && matchesCurrentMedia) {
+              rStore.receivePeerVote(
+                localKey,
+                vote.username,
+                vote.avatarId,
+                vote.score,
+                currentFileName,
+                Boolean(vote.hearted),
+              );
+            }
+            if (
+              matchesCurrentMedia &&
+              localKey &&
+              useAppStore.getState().outroRatingEnabled &&
+              usePlayerStore.getState().loaded
+            ) {
+              const displayTitle =
+                (currentFileName ? formatCleanMediaLabel(currentFileName) : "") || "Current video";
+              rStore.openForKey(localKey, displayTitle, currentFileName);
             }
           }),
           onSyncReaction((reaction) => {
@@ -4026,12 +4148,13 @@ export function WatchRoom() {
             if (changed && prevVoice.joined) {
               prevVoice.flashMicCue(st.muted || st.deafened);
               const p = usePlayerStore.getState();
+              const isAr = getLocale() === "ar";
               p.flashFeedback(
                 st.deafened
-                  ? "Audio & Mic Deafened"
+                  ? (isAr ? "تم كتم السماعات والمايك" : "Audio & Mic Deafened")
                   : st.muted
-                    ? "Mic Muted"
-                    : "Mic Unmuted",
+                    ? (isAr ? "تم كتم المايك" : "Mic Muted")
+                    : (isAr ? "تم تشغيل المايك" : "Mic Unmuted"),
               );
               const cue = deafChanged
                 ? st.deafened
@@ -4227,8 +4350,8 @@ export function WatchRoom() {
     }
   }, [stageRect, surfaceHoldPending]);
 
-  const modalPresence = useAnimatedPresence(settingsOpen || shortcutsOpen, 200);
-  const modalBlockingVideo = settingsOpen || shortcutsOpen || modalPresence.mounted;
+  const modalPresence = useAnimatedPresence(settingsOpen || shortcutsOpen || myRatingsOpen, 200);
+  const modalBlockingVideo = settingsOpen || shortcutsOpen || myRatingsOpen || modalPresence.mounted;
   const videoSurfacePaused = modalBlockingVideo;
 
   const wasSurfaceHiddenByOverlayRef = useRef(false);
@@ -4324,6 +4447,7 @@ export function WatchRoom() {
     contextMenu,
     settingsOpen,
     shortcutsOpen,
+    myRatingsOpen,
     playerError,
     alignMode,
     wakeChrome,
@@ -5009,6 +5133,166 @@ export function WatchRoom() {
       setChromeIdle(true);
     }
   }, [miniMode]);
+
+  // Discord Rich Presence (silent when Discord is closed or disabled)
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let cancelled = false;
+    void import("../lib/discordRpc").then(
+      ({ buildDiscordPresencePayload, scheduleDiscordRpcUpdate, discordRpcClear }) => {
+        if (cancelled) return;
+        const appNow = useAppStore.getState();
+        const pNow = usePlayerStore.getState();
+        const sNow = useSyncStore.getState();
+        if (!appNow.discordRpcEnabled) {
+          void discordRpcClear();
+          return;
+        }
+        const payload = buildDiscordPresencePayload({
+          enabled: appNow.discordRpcEnabled,
+          privacy: appNow.discordRpcPrivacy,
+          allowJoin: appNow.discordRpcAllowJoin,
+          roomCode: appNow.roomCode,
+          hasPassword: Boolean(appNow.serverPassword),
+          roomLocked: Boolean(sNow.roomControl.locked),
+          participantCount: Math.max(1, sNow.participants.length),
+          fileName: appNow.selectedFileName,
+          loaded: pNow.loaded,
+          paused: pNow.paused,
+          positionSecs: pNow.positionSecs,
+          durationSecs: pNow.durationSecs,
+        });
+        scheduleDiscordRpcUpdate(payload, appNow.serverEndpoint);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    discordRpcEnabled,
+    discordRpcPrivacy,
+    discordRpcAllowJoin,
+    roomCode,
+    serverPassword,
+    selectedFileName,
+    loaded,
+    paused,
+    discordPosBucket,
+    participants.length,
+    roomControl.locked,
+  ]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    return () => {
+      void import("../lib/discordRpc").then((m) => m.discordRpcClear());
+    };
+  }, []);
+
+  // Auto Mini-Mode on app blur/focus (optional, off by default)
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let enteredAutoMini = false;
+    let unlisten: (() => void) | null = null;
+    void listen<{ focused: boolean }>("window://focus", (e) => {
+      if (timer) clearTimeout(timer);
+      const focused = Boolean(e.payload?.focused);
+      timer = setTimeout(() => {
+        const appNow = useAppStore.getState();
+        const pNow = usePlayerStore.getState();
+        if (!appNow.autoMiniModeOnBlur) return;
+        if (
+          !focused &&
+          pNow.loaded &&
+          !pNow.paused &&
+          !appNow.miniMode &&
+          !pNow.isFullscreen &&
+          !appNow.settingsOpen &&
+          !appNow.shortcutsOpen &&
+          !appNow.myRatingsOpen &&
+          !dialogOpenRef.current &&
+          !loadInFlightRef.current
+        ) {
+          enteredAutoMini = true;
+          window.dispatchEvent(new CustomEvent("epilod:set-mini-mode", { detail: { enabled: true } }));
+        } else if (focused && enteredAutoMini && appNow.miniMode) {
+          enteredAutoMini = false;
+          window.dispatchEvent(new CustomEvent("epilod:set-mini-mode", { detail: { enabled: false } }));
+        }
+      }, 260);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unlisten?.();
+    };
+  }, []);
+
+  // System Tray menu actions + Windows Media Keys (Play/Pause, Next/Previous, Mute Mic)
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+    const handlePlayPauseAction = () => {
+      const pNow = usePlayerStore.getState();
+      if (!pNow.loaded) return;
+      const appNow = useAppStore.getState();
+      const sNow = useSyncStore.getState();
+      const connected = sNow.status.state === "connected" && Boolean(appNow.roomCode);
+      if (connected) {
+        const effUser = resolveEffectiveUsername(sNow.status, appNow.username);
+        const lock = getControllerLockState(true, sNow.participants, effUser, sNow.roomControl);
+        if (lock.lockedForLocalUser) {
+          pushNote("info", "Only the host or an admin can control playback.");
+          return;
+        }
+        if (pNow.paused) {
+          void syncUserPlay(pNow.positionSecs).catch(() => undefined);
+        } else {
+          void syncUserPause(pNow.positionSecs).catch(() => undefined);
+        }
+      } else {
+        safeMpvCall(mpvSetPause(!pNow.paused), "mediaKey:mpvSetPause");
+      }
+    };
+    void Promise.all([
+      listen<{ action: string }>("app://tray-action", (e) => {
+        if (!active) return;
+        const action = e.payload?.action;
+        if (action === "play-pause") {
+          handlePlayPauseAction();
+        } else if (action === "toggle-mic") {
+          const vNow = useVoiceStore.getState();
+          if (vNow.joined) {
+            void toggleVoiceMute();
+          }
+        }
+      }),
+      listen<{ action: string }>("app://media-key", (e) => {
+        if (!active) return;
+        const action = e.payload?.action;
+        if (action === "play-pause") {
+          handlePlayPauseAction();
+        } else if (action === "next") {
+          handleNextEpisode();
+        } else if (action === "previous") {
+          handlePrevEpisode();
+        }
+      }),
+    ]).then((fns) => {
+      if (!active) {
+        for (const fn of fns) fn();
+        return;
+      }
+      unlisteners.push(...fns);
+    });
+    return () => {
+      active = false;
+      for (const fn of unlisteners) fn();
+    };
+  }, [pushNote, handleNextEpisode, handlePrevEpisode]);
 
   useEffect(() => {
     return () => {
@@ -5880,7 +6164,7 @@ export function WatchRoom() {
                 disabled: !syncConnectedNow,
                 onSelect: () => {
                   void syncForceResync().then(() => {
-                    usePlayerStore.getState().flashFeedback("Synced");
+                    usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "تمت المزامنة" : "Synced");
                   });
                 },
               },
@@ -5893,7 +6177,7 @@ export function WatchRoom() {
                   void navigator.clipboard
                     ?.writeText(roomCode)
                     .then(() => {
-                      usePlayerStore.getState().flashFeedback("Room code copied");
+                      usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "تم نسخ كود الغرفة" : "Room code copied");
                     })
                     .catch(() => undefined);
                 },

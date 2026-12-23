@@ -9,6 +9,7 @@ import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { getTicketsWithFriend } from "../../lib/cinemaTickets";
 import { CinemaTicketCard } from "./CinemaTicketCard";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import {
   useFriendsStore,
   type FriendItem,
@@ -45,6 +46,8 @@ export function FriendProfileCardModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const setFriendPref = useFriendsStore((s) => s.setFriendPref);
   const sharedWatchlistByPeer = useFriendsStore((s) => s.sharedWatchlistByPeer);
@@ -113,6 +116,7 @@ export function FriendProfileCardModal({
 
   return createPortal(
     <div
+      dir={dir}
       role="dialog"
       aria-modal="true"
       aria-label={`${prefs.nickname?.trim() || friend.username} profile`}
@@ -215,7 +219,7 @@ export function FriendProfileCardModal({
           {hasMatchingFile && (
             <div className="mt-2.5 rounded-full bg-ok/12 px-3 py-1 text-[11px] text-ok inline-flex items-center gap-1.5">
               <AppCheckIcon size={12} />
-              <span>You have this file ready locally</span>
+              <span>{isAr ? "هذا الفيديو جاهز على جهازك" : "You have this file ready locally"}</span>
             </div>
           )}
 
@@ -231,7 +235,11 @@ export function FriendProfileCardModal({
               }`}
             >
               <AppCloseFriendStarIcon size={12} />
-              <span>{prefs.closeFriend ? "In Close Friends" : "Close Friend"}</span>
+              <span>
+                {prefs.closeFriend
+                  ? (isAr ? "من المقربين" : "In Close Friends")
+                  : (isAr ? "صديق مقرّب" : "Close Friend")}
+              </span>
             </button>
 
             <button
@@ -244,7 +252,7 @@ export function FriendProfileCardModal({
               }`}
             >
               <AppMuteFriendIcon size={12} muted={Boolean(prefs.muted)} />
-              <span>{prefs.muted ? "Muted" : "Mute"}</span>
+              <span>{prefs.muted ? (isAr ? "مكتوم" : "Muted") : (isAr ? "كتم" : "Mute")}</span>
             </button>
 
             {screen === "room" && roomCode.trim() && (
@@ -257,7 +265,7 @@ export function FriendProfileCardModal({
                 className="ep-glass-accent-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <AppWatchInviteTicketIcon size={12} className="text-accent-soft" />
-                <span>Invite</span>
+                <span>{isAr ? "دعوة" : "Invite"}</span>
               </button>
             )}
           </div>
@@ -275,7 +283,9 @@ export function FriendProfileCardModal({
             }}
             className="rounded-2xl bg-white/[0.045] focus-within:bg-white/[0.07] transition-colors px-3.5 h-9.5 flex items-center gap-2.5"
           >
-            <span className="text-[11px] font-medium text-white/45 shrink-0">Nickname</span>
+            <span className="text-[11px] font-medium text-white/45 shrink-0">
+              {isAr ? "اللقب" : "Nickname"}
+            </span>
             <input
               type="text"
               value={nickInput}
@@ -293,7 +303,7 @@ export function FriendProfileCardModal({
                     : "bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white"
                 }`}
               >
-                {savedNick ? "Saved" : "Save"}
+                {savedNick ? (isAr ? "تم الحفظ" : "Saved") : (isAr ? "حفظ" : "Save")}
               </button>
             )}
           </form>
@@ -315,7 +325,7 @@ export function FriendProfileCardModal({
                 value={watchlistInput}
                 maxLength={48}
                 onChange={(e) => setWatchlistInput(e.target.value)}
-                placeholder="Add to shared watchlist…"
+                placeholder={isAr ? "أضف إلى قائمة المشاهدة المشتركة…" : "Add to shared watchlist…"}
                 className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-white/35 focus:outline-none"
               />
               {watchlistInput.trim().length > 0 && (
@@ -323,7 +333,7 @@ export function FriendProfileCardModal({
                   type="submit"
                   className="ep-press px-2.5 py-1 rounded-full bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white text-[11px] font-medium cursor-pointer shrink-0"
                 >
-                  Add
+                  {isAr ? "إضافة" : "Add"}
                 </button>
               )}
             </form>
@@ -357,7 +367,7 @@ export function FriendProfileCardModal({
             return (
               <div className="space-y-1.5 pt-1">
                 <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-white/45">
-                  Cinema Tickets Together
+                  {isAr ? "ذكريات المشاهدة معاً" : "Cinema Tickets Together"}
                 </div>
                 {tickets.map((t) => (
                   <CinemaTicketCard key={t.id} ticket={t} />
@@ -380,9 +390,11 @@ export function FriendProfileCardModal({
                     size={12}
                     className={prefs.verifiedSafetyKey ? "text-ok" : "text-white/50"}
                   />
-                  <span>Safety Number</span>
+                  <span>{isAr ? "رمز الأمان" : "Safety Number"}</span>
                   {prefs.verifiedSafetyKey && (
-                    <span className="text-[10px] text-ok font-medium">· Verified</span>
+                    <span className="text-[10px] text-ok font-medium">
+                      {isAr ? "· موثّق" : "· Verified"}
+                    </span>
                   )}
                 </span>
                 <AppChevronIcon

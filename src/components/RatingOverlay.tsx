@@ -28,6 +28,7 @@ import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
 import { useIntroStore } from "../store/useIntroStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useI18n } from "../i18n";
 import { useRatingStore } from "../store/useRatingStore";
 import { useSyncStore } from "../store/useSyncStore";
 
@@ -46,6 +47,8 @@ export const RatingOverlay = memo(function RatingOverlay({
   belowTitleBar?: boolean;
   inline?: boolean;
 }) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const enabled = useAppStore((s) => s.outroRatingEnabled);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const localUsernameRaw = useAppStore((s) => s.username);
@@ -53,6 +56,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
+  const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
   const miniMode = useAppStore((s) => s.miniMode);
 
   const loaded = usePlayerStore((s) => s.loaded);
@@ -156,6 +160,11 @@ export const RatingOverlay = memo(function RatingOverlay({
     (score: number, heartedOverride?: boolean) => {
       if (!activeKey) return;
       const nextHearted = heartedOverride !== undefined ? heartedOverride : myHearted;
+      const displayTitle =
+        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
+        activeTitle ||
+        activeFileName ||
+        "Movie Night";
       castLocalVote(
         activeKey,
         effectiveUsername,
@@ -163,6 +172,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         score,
         activeFileName ?? selectedFileName,
         nextHearted,
+        displayTitle,
       );
       if (syncStatus.state === "connected" && activeKey === currentKey) {
         void syncSendRatingVote(activeKey, score, localAvatarId, nextHearted).catch(
@@ -173,10 +183,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         .getState()
         .participants.map((p) => p.username)
         .filter((u) => u && u.toLowerCase() !== effectiveUsername.trim().toLowerCase());
-      const title =
-        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
-        activeFileName ||
-        "Movie Night";
+      const title = displayTitle;
       saveCinemaTicket({
         sessionKey: `${activeKey}:${useAppStore.getState().roomCode || "solo"}`,
         title,
@@ -202,7 +209,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   submitScoreRef.current = submitScore;
 
   const modalOrMiniBlocked =
-    popoverOpen || contextMenuOpen || settingsOpen || shortcutsOpen || miniMode;
+    popoverOpen || contextMenuOpen || settingsOpen || shortcutsOpen || myRatingsOpen || miniMode;
 
   useEffect(() => {
     if (!open || !activeKey || modalOrMiniBlocked || barCollapsed) return;
@@ -722,12 +729,12 @@ export const RatingOverlay = memo(function RatingOverlay({
           </button>
 
           {/* Exact-width label slot sized to longest rating word: zero horizontal jitter */}
-          <div className="hidden sm:grid items-center shrink-0 pl-0.5">
+          <div dir={dir} className="hidden sm:grid items-center shrink-0 ps-0.5">
             <span
               aria-hidden="true"
               className="col-start-1 row-start-1 text-[11px] font-medium num invisible pointer-events-none select-none whitespace-nowrap"
             >
-              10 · Masterpiece
+              {isAr ? "10 · تحفة فنية" : "10 · Masterpiece"}
             </span>
             <span
               className="col-start-1 row-start-1 text-[11px] font-medium truncate num transition-colors duration-150 text-white/45"
@@ -735,14 +742,14 @@ export const RatingOverlay = memo(function RatingOverlay({
             >
               {displayScore !== null
                 ? `${formatRatingScore(displayScore)} · ${getRatingLabel(displayScore)}`
-                : "Rate 1–10"}
+                : (isAr ? "قيّم 1–10" : "Rate 1–10")}
             </span>
           </div>
 
           <button
             type="button"
             onClick={() => close(true)}
-            aria-label="Close rating"
+            aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
             className="w-6.5 h-6.5 rounded-lg hover:bg-white/15 flex items-center justify-center text-white/60 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
           >
             <AppCloseIcon size={11} />

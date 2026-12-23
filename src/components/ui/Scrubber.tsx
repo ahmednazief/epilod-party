@@ -183,6 +183,7 @@ export function Scrubber({
   return (
     <div
       ref={trackRef}
+      dir="ltr"
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label={ariaLabel}

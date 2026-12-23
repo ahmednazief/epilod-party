@@ -1,7 +1,6 @@
 import { useAppStore } from "../store/useAppStore";
 import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
 import { runTransactionalRestore } from "./backupTransactional";
-import { safeInvoke } from "./bridge";
 import { getExportableWatcherIdentityJson } from "./presence";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -63,6 +62,8 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.startWhenAllReady",
   "ep.reducedMotion",
   "ep.lowPowerMode",
+  "ep.locale",
+  "ep.arabicHintSeen.v1",
   "ep.allowNetworkShares",
   "ep.customLibraryFolders",
   "ep.skipIntroMode",
@@ -284,46 +285,6 @@ export function buildBackupEnvelopeJson(appVersion = "0.1.5"): string {
     data,
   };
   return JSON.stringify(envelope);
-}
-
-export async function buildEncryptedBackupEnvelopeJson(
-  passphrase: string,
-  appVersion = "0.3.2",
-): Promise<string> {
-  if (!passphrase || passphrase.length < 8) {
-    throw new Error("Backup passphrase must be at least 8 characters.");
-  }
-  const plainJson = buildBackupEnvelopeJson(appVersion);
-  const parsed = JSON.parse(plainJson) as EpilodBackupEnvelope;
-  return safeInvoke<string>("backup_encrypt_envelope", {
-    envelopeJson: plainJson,
-    passphrase,
-    appVersion,
-    createdAt: parsed.createdAt,
-  });
-}
-
-export async function parseAndDecryptBackupEnvelope(
-  rawJson: string,
-  passphrase?: string,
-): Promise<BackupPreviewSummary> {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(rawJson) as Record<string, unknown>;
-  } catch {
-    throw new Error("This file is not valid JSON.");
-  }
-  if (parsed && parsed.format === "epilod-backup-enc") {
-    if (!passphrase) {
-      throw new Error("Passphrase required to decrypt this backup.");
-    }
-    const decryptedJson = await safeInvoke<string>("backup_decrypt_envelope", {
-      encryptedJson: rawJson,
-      passphrase,
-    });
-    return parseAndValidateBackup(decryptedJson);
-  }
-  return parseAndValidateBackup(rawJson);
 }
 
 export function parseAndValidateBackup(rawJson: string): BackupPreviewSummary {
@@ -692,6 +653,8 @@ export async function applyBackupEnvelope(
 
 let unloadListenerAttached = false;
 
+let lastWrittenJsonByDomain: Partial<Record<StorageDomain, string>> = {};
+
 async function writeAllUserdataDomainsOnce(): Promise<boolean> {
   const payload = collectBackupData(false);
   const domains: Record<StorageDomain, unknown> = {
@@ -703,11 +666,19 @@ async function writeAllUserdataDomainsOnce(): Promise<boolean> {
   };
   let allSucceeded = true;
   await Promise.all(
-    (Object.entries(domains) as Array<[StorageDomain, unknown]>).map(([domain, val]) =>
-      storageWriteDomain(domain, JSON.stringify(val)).catch(() => {
-        allSucceeded = false;
-      }),
-    ),
+    (Object.entries(domains) as Array<[StorageDomain, unknown]>).map(([domain, val]) => {
+      const json = JSON.stringify(val);
+      if (lastWrittenJsonByDomain[domain] === json) {
+        return Promise.resolve();
+      }
+      return storageWriteDomain(domain, json)
+        .then(() => {
+          lastWrittenJsonByDomain[domain] = json;
+        })
+        .catch(() => {
+          allSucceeded = false;
+        });
+    }),
   );
   return allSucceeded;
 }
@@ -736,6 +707,7 @@ export function hasPendingUserdataSyncState(): boolean {
 }
 
 export async function syncAllUserdataDomainsNow(): Promise<boolean> {
+  lastWrittenJsonByDomain = {};
   return userdataSyncCoordinator.forceSyncNow();
 }
 

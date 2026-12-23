@@ -323,8 +323,8 @@ test("Shortcuts, UI components, WatchRoom, and Rust IPC wire Smart Skip Intro cl
     "utf8"
   );
   assert.match(settingsSrc, /Skip Intro/);
-  assert.match(settingsSrc, /"manual", label: "Manual"/);
-  assert.match(settingsSrc, /"auto", label: "Auto-Skip"/);
+  assert.match(settingsSrc, /"manual",\s*label:.*"Manual"/);
+  assert.match(settingsSrc, /"auto",\s*label:.*"Auto-Skip"/);
   assert.doesNotMatch(settingsSrc, /Smart Intro Detection|Auto-Skip Detected Intros/);
 
   const playbackSrc = fs.readFileSync(
@@ -513,7 +513,7 @@ test("Outro Next Episode detection, persistence, overlay wiring, and settings au
     "utf8"
   );
   assert.match(settingsSrc, /Next Episode on Outro/);
-  assert.match(settingsSrc, /"auto", label: "Auto-Next"/);
+  assert.match(settingsSrc, /"auto",\s*label:.*"Auto-Next"/);
 
   const watchRoomSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),

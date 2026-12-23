@@ -242,6 +242,7 @@ describe("Worker Presence & RoomDO Network Reliability", () => {
     const nowMs = Date.now();
 
     await runInDurableObject(stub, async (instance) => {
+      instance.ensureUserSchema();
       // Seed 61 (> MAX_FRIENDS=60) active friends
       for (let i = 0; i < 61; i++) {
         const fid = `w_${String(i).padStart(24, "0")}`;
@@ -1014,6 +1015,7 @@ describe("Batch 6 Watch Squads", () => {
     const bobStub = env.PRESENCE.getByName(bobId);
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1023,6 +1025,7 @@ describe("Batch 6 Watch Squads", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1164,6 +1167,7 @@ describe("Batch 6 Watch Squads", () => {
     const bobStub = env.PRESENCE.getByName(bobId);
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1173,6 +1177,7 @@ describe("Batch 6 Watch Squads", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1232,6 +1237,7 @@ describe("Batch 6 Watch Squads", () => {
     const nowMs = Date.now();
 
     await runInDurableObject(stub, async (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Sender', '', ?, 'friend', ?, ?)",
         senderId,
@@ -1332,6 +1338,7 @@ describe("Batch 6 Watch Squads", () => {
     const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1341,6 +1348,7 @@ describe("Batch 6 Watch Squads", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1472,6 +1480,7 @@ describe("Quota & Caching Hardening", () => {
     const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1481,6 +1490,7 @@ describe("Quota & Caching Hardening", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1561,6 +1571,7 @@ describe("Quota & Caching Hardening", () => {
       sig: "ab".repeat(64),
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Alice', '', ?, 'friend', ?, ?, '')",
         aliceId,
@@ -1570,6 +1581,7 @@ describe("Quota & Caching Hardening", () => {
       );
     });
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Bob', '', ?, 'friend', ?, ?, '')",
         bobOnlineId,

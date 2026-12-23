@@ -247,7 +247,13 @@ test("Shortcuts, UI components, WatchRoom, and Rust P2P/Syncplay layers wire liv
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
     "utf8",
   );
-  assert.equal(settings.includes("Floating Party Reactions"), true);
+  const enI18n = fs.readFileSync(path.join(REPO_ROOT, "src/i18n/en.ts"), "utf8");
+  assert.equal(
+    settings.includes("Floating Party Reactions") ||
+      (settings.includes("settings.floatingReactions") &&
+        enI18n.includes("Floating Party Reactions")),
+    true,
+  );
 
   const rustLib = fs.readFileSync(path.join(REPO_ROOT, "src-tauri/src/lib.rs"), "utf8");
   assert.equal(rustLib.includes("sync_send_reaction"), true);

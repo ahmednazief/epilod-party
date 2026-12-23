@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useAppStore } from "../../store/useAppStore";
 
 export interface SegmentedTabItem<T extends string> {
   value: T;
@@ -35,10 +36,12 @@ export function SegmentedTabs<T extends string>({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const prevValueRef = useRef<T | null>(value);
+  const locale = useAppStore((s) => s.locale);
   const [indicator, setIndicator] = useState<{ left: number; width: number }>({
     left: 0,
     width: 0,
   });
+  const [hasMeasured, setHasMeasured] = useState(false);
   const [morphing, setMorphing] = useState(false);
   const [pressed, setPressed] = useState(false);
 
@@ -56,19 +59,36 @@ export function SegmentedTabs<T extends string>({
         setIndicator({ left: 0, width: 0 });
         return;
       }
-      setIndicator({
-        left: activeBtn.offsetLeft,
-        width: activeBtn.offsetWidth,
-      });
+      const nextLeft = activeBtn.offsetLeft;
+      const nextWidth = activeBtn.offsetWidth;
+      if (nextWidth <= 0) return;
+      setIndicator((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth },
+      );
+      setHasMeasured(true);
     };
 
     measure();
+    const rafId = window.requestAnimationFrame(measure);
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     ro?.observe(container);
+    for (const btn of Object.values(buttonRefs.current)) {
+      if (btn) ro?.observe(btn);
+    }
+    let cancelled = false;
+    if (typeof document !== "undefined" && "fonts" in document) {
+      void (document as Document & { fonts?: FontFaceSet }).fonts?.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
     return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [value, items]);
+  }, [value, items, locale]);
 
   useEffect(() => {
     if (prevValueRef.current !== null && value !== null && prevValueRef.current !== value) {
@@ -115,8 +135,12 @@ export function SegmentedTabs<T extends string>({
           aria-hidden="true"
           className={
             isUnderline
-              ? "pointer-events-none absolute -bottom-px left-0 h-[2px] rounded-full bg-white/90 transition-[transform,width] duration-[320ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]"
-              : `pointer-events-none absolute ${insetClass} left-0 transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)] will-change-[transform,width]`
+              ? `pointer-events-none absolute -bottom-px left-0 h-[2px] rounded-full bg-white/90 ${
+                  hasMeasured ? "transition-[transform,width] duration-[320ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]" : ""
+                } will-change-[transform,width]`
+              : `pointer-events-none absolute ${insetClass} left-0 ${
+                  hasMeasured ? "transition-[transform,width] duration-[380ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]" : ""
+                } will-change-[transform,width]`
           }
           style={{
             width: `${indicator.width}px`,

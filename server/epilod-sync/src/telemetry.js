@@ -1,4 +1,5 @@
 import { describeAvatarLabel, isValidAvatarId, renderEpilodAvatarSvg, resolveEffectiveAvatarId } from "./adminAvatar.tsx";
+import { getAllWatcherControlsMap, listIpBans } from "./watcherModeration.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const MAX_PAYLOAD_BYTES = 2048;
@@ -63,7 +64,8 @@ const SCHEMA_STATEMENTS = [
     media_label TEXT NOT NULL DEFAULT '',
     custom_status TEXT NOT NULL DEFAULT '',
     friends_count INTEGER NOT NULL DEFAULT 0,
-    in_voice_now INTEGER NOT NULL DEFAULT 0
+    in_voice_now INTEGER NOT NULL DEFAULT 0,
+    last_ip_hash TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE INDEX IF NOT EXISTS idx_installs_last_hb ON installs(last_heartbeat_ms)`,
   `CREATE INDEX IF NOT EXISTS idx_installs_first_seen ON installs(first_seen_ms)`,
@@ -71,6 +73,8 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_installs_online ON installs(is_online, last_heartbeat_ms)`,
   `CREATE INDEX IF NOT EXISTS idx_installs_watcher_id ON installs(watcher_id)`,
   `CREATE INDEX IF NOT EXISTS idx_installs_last_seen ON installs(last_seen_ms DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_installs_lower_username ON installs(LOWER(username)) WHERE watcher_id != ''`,
+  `CREATE INDEX IF NOT EXISTS idx_installs_online_last_seen ON installs(is_online DESC, last_seen_ms DESC)`,
   `CREATE TABLE IF NOT EXISTS live_rooms (
     room_hash TEXT PRIMARY KEY,
     participant_count INTEGER NOT NULL DEFAULT 0,
@@ -161,6 +165,44 @@ const SCHEMA_STATEMENTS = [
     detail TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit_log(ts_ms DESC)`,
+  `CREATE TABLE IF NOT EXISTS watcher_controls (
+    watcher_id TEXT PRIMARY KEY,
+    badge_tier TEXT NOT NULL DEFAULT 'none',
+    badge_label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    ban_reason TEXT NOT NULL DEFAULT '',
+    ban_expires_at_ms INTEGER,
+    voice_muted INTEGER NOT NULL DEFAULT 0,
+    chat_muted INTEGER NOT NULL DEFAULT 0,
+    admin_note TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_watcher_controls_status ON watcher_controls(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_watcher_controls_badge ON watcher_controls(badge_tier)`,
+  `CREATE TABLE IF NOT EXISTS ip_bans (
+    ip_hash TEXT PRIMARY KEY,
+    reason TEXT NOT NULL DEFAULT '',
+    source_watcher_id TEXT NOT NULL DEFAULT '',
+    source_username TEXT NOT NULL DEFAULT '',
+    expires_at_ms INTEGER,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ip_bans_expires ON ip_bans(expires_at_ms)`,
+  `CREATE TABLE IF NOT EXISTS global_broadcasts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'info',
+    active INTEGER NOT NULL DEFAULT 1,
+    expires_at_ms INTEGER,
+    delivered_live INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_global_broadcasts_active ON global_broadcasts(active, created_at_ms DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_target_ts ON admin_audit_log(target, ts_ms DESC)`,
 ];
 
 const initializedDbs = new WeakMap();
@@ -172,33 +214,38 @@ export async function ensureAnalyticsSchema(db) {
   const promise = (async () => {
     const stmts = SCHEMA_STATEMENTS.map((sql) => db.prepare(sql));
     await db.batch(stmts);
-    try {
-      await db.prepare("ALTER TABLE installs ADD COLUMN is_online INTEGER NOT NULL DEFAULT 0").run();
-    } catch {}
-    try {
-      await db.prepare("ALTER TABLE installs ADD COLUMN online_since_ms INTEGER").run();
-    } catch {}
+    const infoRes = await db.prepare("PRAGMA table_info(installs)").all().catch(() => null);
+    const existingCols = new Set((infoRes?.results || []).map((row) => String(row.name || "")));
+    const installMigrations = [
+      ["is_online", "ALTER TABLE installs ADD COLUMN is_online INTEGER NOT NULL DEFAULT 0"],
+      ["online_since_ms", "ALTER TABLE installs ADD COLUMN online_since_ms INTEGER"],
+      ["watcher_id", "ALTER TABLE installs ADD COLUMN watcher_id TEXT NOT NULL DEFAULT ''"],
+      ["username", "ALTER TABLE installs ADD COLUMN username TEXT NOT NULL DEFAULT ''"],
+      ["handle", "ALTER TABLE installs ADD COLUMN handle TEXT NOT NULL DEFAULT ''"],
+      ["avatar_id", "ALTER TABLE installs ADD COLUMN avatar_id TEXT NOT NULL DEFAULT ''"],
+      ["availability", "ALTER TABLE installs ADD COLUMN availability TEXT NOT NULL DEFAULT 'offline'"],
+      ["media_label", "ALTER TABLE installs ADD COLUMN media_label TEXT NOT NULL DEFAULT ''"],
+      ["custom_status", "ALTER TABLE installs ADD COLUMN custom_status TEXT NOT NULL DEFAULT ''"],
+      ["friends_count", "ALTER TABLE installs ADD COLUMN friends_count INTEGER NOT NULL DEFAULT 0"],
+      ["in_voice_now", "ALTER TABLE installs ADD COLUMN in_voice_now INTEGER NOT NULL DEFAULT 0"],
+      ["last_ip_hash", "ALTER TABLE installs ADD COLUMN last_ip_hash TEXT NOT NULL DEFAULT ''"],
+    ];
+    for (const [col, stmt] of installMigrations) {
+      if (existingCols.size === 0 || !existingCols.has(col)) {
+        try {
+          await db.prepare(stmt).run();
+        } catch {}
+      }
+    }
     try {
       await db.prepare("CREATE INDEX IF NOT EXISTS idx_installs_online ON installs(is_online, last_heartbeat_ms)").run();
     } catch {}
-    const profileMigrations = [
-      "ALTER TABLE installs ADD COLUMN watcher_id TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN username TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN handle TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN avatar_id TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN availability TEXT NOT NULL DEFAULT 'offline'",
-      "ALTER TABLE installs ADD COLUMN media_label TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN custom_status TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE installs ADD COLUMN friends_count INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE installs ADD COLUMN in_voice_now INTEGER NOT NULL DEFAULT 0",
-      "CREATE INDEX IF NOT EXISTS idx_installs_watcher_id ON installs(watcher_id)",
-      "CREATE INDEX IF NOT EXISTS idx_installs_last_seen ON installs(last_seen_ms DESC)",
-    ];
-    for (const stmt of profileMigrations) {
-      try {
-        await db.prepare(stmt).run();
-      } catch {}
-    }
+    try {
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_installs_watcher_id ON installs(watcher_id)").run();
+    } catch {}
+    try {
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_installs_last_seen ON installs(last_seen_ms DESC)").run();
+    } catch {}
   })();
   initializedDbs.set(db, promise);
   try {
@@ -620,6 +667,7 @@ export async function recordPresenceLifecycle(
     mediaLabel = "",
     customStatus = "",
     friendsCount = null,
+    ipHash = "",
     nowMs = Date.now(),
   } = {}
 ) {
@@ -639,6 +687,7 @@ export async function recordPresenceLifecycle(
   const cleanMedia = isOnline ? cleanProfileStr(mediaLabel, 80) : "";
   const cleanCustomStatus = isOnline ? cleanProfileStr(customStatus, 64) : "";
   const safeFriendsCount = Number.isFinite(Number(friendsCount)) && Number(friendsCount) >= 0 ? Math.floor(Number(friendsCount)) : -1;
+  const cleanIpHash = typeof ipHash === "string" && /^[0-9a-f]{16}$/i.test(ipHash.trim()) ? ipHash.trim().toLowerCase() : "";
   const sessionStartMs = Number(onlineSinceMs) > 0 ? Number(onlineSinceMs) : nowMs;
   const sessionId = `ps_${anonId.slice(2, 18)}_${Math.floor(sessionStartMs / 1000)}`;
   const dayUtc = formatUtcDay(nowMs);
@@ -676,8 +725,8 @@ export async function recordPresenceLifecycle(
             app_version, os_label, country, last_activity, last_room_size,
             used_voice, used_subtitles, total_seconds, watch_party_seconds,
             solo_seconds, idle_seconds, session_count, is_online, online_since_ms,
-            watcher_id, username, handle, avatar_id, availability, media_label, custom_status, friends_count
-          ) VALUES (?, ?, ?, ?, '0.4.x', 'Windows', ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            watcher_id, username, handle, avatar_id, availability, media_label, custom_status, friends_count, last_ip_hash
+          ) VALUES (?, ?, ?, ?, '0.4.x', 'Windows', ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           anonId,
@@ -701,7 +750,8 @@ export async function recordPresenceLifecycle(
           cleanAvail,
           cleanMedia,
           cleanCustomStatus,
-          Math.max(0, safeFriendsCount)
+          Math.max(0, safeFriendsCount),
+          cleanIpHash
         )
     );
   } else {
@@ -729,7 +779,8 @@ export async function recordPresenceLifecycle(
             media_label = ?,
             custom_status = ?,
             friends_count = CASE WHEN ? >= 0 THEN ? ELSE friends_count END,
-            in_voice_now = CASE WHEN ? = 0 THEN 0 ELSE in_voice_now END
+            in_voice_now = CASE WHEN ? = 0 THEN 0 ELSE in_voice_now END,
+            last_ip_hash = CASE WHEN ? != '' THEN ? ELSE last_ip_hash END
           WHERE install_id = ?`
         )
         .bind(
@@ -760,6 +811,8 @@ export async function recordPresenceLifecycle(
           safeFriendsCount,
           safeFriendsCount,
           isOnline,
+          cleanIpHash,
+          cleanIpHash,
           anonId
         )
     );
@@ -913,7 +966,48 @@ export async function recordRoomActivityBatch(
     const fallbackId = peer.peerKey
       ? `r_${(await sha256Hex(`epilod-anon-room-peer-v1:${String(peer.peerKey)}`)).slice(0, 30)}`
       : "";
-    const watcherAnonId = WATCHER_ID_RE.test(rawWatcher) ? await hashAnonWatcherId(rawWatcher) : "";
+    let resolvedWatcherId = WATCHER_ID_RE.test(rawWatcher) ? rawWatcher : "";
+    let watcherAnonId = resolvedWatcherId ? await hashAnonWatcherId(resolvedWatcherId) : "";
+    const peerUsername = cleanProfileStr(peer.username, 32);
+    const peerAvatarId = cleanAvatarIdStr(peer.avatarId);
+
+    // When RoomDO flushes a peer before ~EP2:WT arrives, attribute it to a matching registered account
+    if (!resolvedWatcherId && peerUsername) {
+      const lowerName = peerUsername.toLowerCase();
+      if (lowerName !== "viewer" && lowerName !== "room guest") {
+        const candidates = await db
+          .prepare(
+            `SELECT install_id, watcher_id, avatar_id, total_seconds
+             FROM installs
+             WHERE watcher_id != '' AND LOWER(username) = LOWER(?)
+             ORDER BY is_online DESC, total_seconds DESC, last_seen_ms DESC
+             LIMIT 5`
+          )
+          .bind(peerUsername)
+          .all();
+        const rows = candidates?.results || [];
+        let matched = null;
+        if (rows.length > 0) {
+          if (peerAvatarId) {
+            matched = rows.find((r) => String(r.avatar_id || "").trim() === peerAvatarId) || null;
+          }
+          if (!matched) {
+            const distinctWatchers = new Set(rows.map((r) => String(r.watcher_id || "")).filter(Boolean));
+            const activeRows = rows.filter((r) => Number(r.total_seconds || 0) > 0);
+            if (distinctWatchers.size === 1) {
+              matched = rows[0];
+            } else if (activeRows.length === 1) {
+              matched = activeRows[0];
+            }
+          }
+        }
+        if (matched) {
+          resolvedWatcherId = String(matched.watcher_id || "");
+          watcherAnonId = String(matched.install_id || "");
+        }
+      }
+    }
+
     const installId = watcherAnonId || fallbackId;
     if (!installId) continue;
 
@@ -1017,7 +1111,7 @@ export async function recordRoomActivityBatch(
                 ghostSessCnt,
                 Number(ghost.is_online || 0),
                 ghost.online_since_ms ?? null,
-                WATCHER_ID_RE.test(rawWatcher) ? rawWatcher : String(ghost.watcher_id || ""),
+                resolvedWatcherId || String(ghost.watcher_id || ""),
                 String(ghost.username || ""),
                 String(ghost.handle || ""),
                 String(ghost.avatar_id || ""),
@@ -1110,9 +1204,7 @@ export async function recordRoomActivityBatch(
     const isBrandNewInstall = !existingInstall;
     const isNewSession = !existingSession;
     const endedAtVal = ended ? nowMs : null;
-    const peerWatcherId = WATCHER_ID_RE.test(rawWatcher) ? rawWatcher : "";
-    const peerUsername = cleanProfileStr(peer.username, 32);
-    const peerAvatarId = cleanAvatarIdStr(peer.avatarId);
+    const peerWatcherId = resolvedWatcherId;
     const peerMediaLabel = !ended ? cleanProfileStr(peer.mediaLabel, 80) : "";
 
     const peerBatch = [];
@@ -2237,7 +2329,7 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
   const liveCutoffMs = nowMs - LIVE_WINDOW_MS;
   const presenceCutoffMs = nowMs - PRESENCE_STALE_MS;
 
-  const [rowsRes, syncCacheRow] = await Promise.all([
+  const [rowsRes, syncCacheRow, controlsMap, activeIpBans] = await Promise.all([
     db
       .prepare(
         `SELECT
@@ -2246,7 +2338,7 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
           used_voice, used_subtitles, total_seconds, watch_party_seconds,
           solo_seconds, idle_seconds, session_count, is_online, online_since_ms,
           watcher_id, username, handle, avatar_id, availability,
-          media_label, custom_status, friends_count, in_voice_now
+          media_label, custom_status, friends_count, in_voice_now, last_ip_hash
         FROM installs
         ORDER BY is_online DESC, last_seen_ms DESC
         LIMIT 300`
@@ -2255,7 +2347,10 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
     db
       .prepare("SELECT payload_json FROM github_cache WHERE cache_key = 'watchers_backfill_v1'")
       .first(),
+    getAllWatcherControlsMap(db, nowMs),
+    listIpBans(db, nowMs),
   ]);
+  const bannedIpSet = new Set(activeIpBans.map((b) => b.ipHash));
 
   let syncState = { done: false, shardCursor: 0, totalShards: 256 };
   if (syncCacheRow?.payload_json) {
@@ -2326,18 +2421,21 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
       country: String(r.country || "XX"),
       totalHours: Math.round((Number(r.total_seconds || 0) / 3600) * 10) / 10,
       watchPartyHours: Math.round((Number(r.watch_party_seconds || 0) / 3600) * 10) / 10,
+      rawWatchPartySeconds: Number(r.watch_party_seconds || 0),
       totalSeconds: Number(r.total_seconds || 0),
       sessionCount: Number(r.session_count || 0),
       firstSeenMs: Number(r.first_seen_ms || 0),
       lastSeenMs: Number(r.last_seen_ms || 0),
+      lastIpHash: String(r.last_ip_hash || "").trim().toLowerCase(),
       duplicateCount: 0,
       altHandles: [],
     };
   });
 
-  // Sort primary accounts first so dormant/reinstalled 0h/0-friend handles collapse cleanly into the active person
+  // Sort registered primary accounts first so dormant/reinstalled handles and named guest rows collapse cleanly
   rawWatchers.sort(
     (a, b) =>
+      (b.isRegistered ? 1 : 0) - (a.isRegistered ? 1 : 0) ||
       (b.online ? 1 : 0) - (a.online ? 1 : 0) ||
       b.totalSeconds - a.totalSeconds ||
       b.friendsCount - a.friendsCount ||
@@ -2348,19 +2446,47 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
   for (const u of rawWatchers) {
     const uName = u.username.toLowerCase();
     const isDormantDupCandidate = !u.online && u.totalSeconds === 0 && u.friendsCount === 0;
-    const primary = isDormantDupCandidate
-      ? watchers.find(
+    const isNamedGuest = !u.isRegistered && uName !== "" && uName !== "room guest" && uName !== "viewer";
+    let primary = null;
+    if (isNamedGuest) {
+      primary =
+        (u.rawAvatarId
+          ? watchers.find(
+              (p) => p.isRegistered && p.username.toLowerCase() === uName && u.rawAvatarId === p.rawAvatarId
+            )
+          : null) ||
+        watchers.find((p) => p.isRegistered && p.username.toLowerCase() === uName) ||
+        null;
+    } else if (isDormantDupCandidate) {
+      primary =
+        watchers.find(
           (p) =>
             p.username.toLowerCase() === uName &&
             (u.rawAvatarId === "" || u.rawAvatarId === p.rawAvatarId)
-        )
-      : null;
+        ) || null;
+    }
 
     if (primary) {
       primary.duplicateCount += 1;
       if (u.handle) primary.altHandles.push(u.handle);
       if (u.firstSeenMs > 0 && (primary.firstSeenMs === 0 || u.firstSeenMs < primary.firstSeenMs)) {
         primary.firstSeenMs = u.firstSeenMs;
+      }
+      if (isNamedGuest) {
+        primary.totalSeconds += u.totalSeconds;
+        primary.rawWatchPartySeconds += u.rawWatchPartySeconds;
+        primary.totalHours = Math.round((primary.totalSeconds / 3600) * 10) / 10;
+        primary.watchPartyHours = Math.round((primary.rawWatchPartySeconds / 3600) * 10) / 10;
+        primary.sessionCount += u.sessionCount;
+        primary.lastSeenMs = Math.max(primary.lastSeenMs, u.lastSeenMs);
+        if (u.online) {
+          if (!primary.online) {
+            primary.online = true;
+            primary.statusKind = u.statusKind;
+            primary.activity = u.activity;
+          }
+          if (u.inVoiceNow) primary.inVoiceNow = true;
+        }
       }
       continue;
     }
@@ -2374,6 +2500,8 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
   let inPartyNow = 0;
   let inVoiceNow = 0;
   let customAvatarCount = 0;
+  let verifiedCount = 0;
+  let restrictedCount = 0;
 
   for (const u of watchers) {
     if (u.isRegistered) registeredAccounts += 1;
@@ -2384,10 +2512,24 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
       if (u.inVoiceNow) inVoiceNow += 1;
     }
     if (u.isCustomAvatar) customAvatarCount += 1;
+    const ctrl =
+      WATCHER_ID_RE.test(u.watcherId || "") ? controlsMap.get(u.watcherId.toLowerCase()) : null;
+    u.badgeTier = ctrl?.badgeTier || "none";
+    u.badgeLabel = ctrl?.badgeLabel || "";
+    u.moderationStatus = ctrl?.status || "active";
+    u.banReason = ctrl?.banReason || "";
+    u.banExpiresAtMs = ctrl?.banExpiresAtMs || null;
+    u.voiceMuted = Boolean(ctrl?.voiceMuted);
+    u.chatMuted = Boolean(ctrl?.chatMuted);
+    u.adminNote = ctrl?.adminNote || "";
+    u.ipBanned = Boolean(u.lastIpHash && bannedIpSet.has(u.lastIpHash));
+    if (u.badgeTier !== "none") verifiedCount += 1;
+    if (u.moderationStatus !== "active" || u.voiceMuted || u.chatMuted || u.ipBanned) restrictedCount += 1;
     if (!avatars[u.avatarId]) {
       avatars[u.avatarId] = renderEpilodAvatarSvg(u.avatarId, u.username);
     }
     delete u.rawAvatarId;
+    delete u.rawWatchPartySeconds;
   }
 
   return {
@@ -2402,6 +2544,9 @@ export async function queryAdminWatchers(db, env, { nowMs = Date.now() } = {}) {
       inPartyNow,
       inVoiceNow,
       customAvatarCount,
+      verifiedCount,
+      restrictedCount,
+      activeIpBansCount: activeIpBans.length,
     },
     sync: syncState,
     watchers,

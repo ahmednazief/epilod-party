@@ -102,6 +102,9 @@ pub fn write_userdata_domain_in(root: &Path, domain: &str, json_str: &str) -> Re
     let path = resolve_domain_path(root, domain)?;
     if path.is_file() {
         if let Ok(prev) = fs::read(&path) {
+            if prev == json_str.as_bytes() {
+                return Ok(());
+            }
             if !prev.is_empty() && serde_json::from_slice::<serde_json::Value>(&prev).is_ok() {
                 let bak_path = path.with_extension("json.bak");
                 let _ = write_atomic(&bak_path, &prev);
@@ -354,6 +357,8 @@ pub fn compute_storage_stats_with_dirs(
     if let Some(local) = local_root {
         other_cache_bytes = other_cache_bytes
             .saturating_add(dir_size_and_files(&local.join("cache").join("subs")).0)
+            .saturating_add(dir_size_and_files(&local.join("cache").join("dm_media")).0)
+            .saturating_add(dir_size_and_files(&local.join("cache").join("autosync")).0)
             .saturating_add(dir_size_and_files(&local.join("updates")).0)
             .saturating_add(dir_size_and_files(&local.join("logs")).0);
     }
@@ -409,6 +414,8 @@ pub fn clear_storage_cache_with_dirs(
             }
             if let Some(local) = local_root {
                 freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("subs")));
+                freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("dm_media")));
+                freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("autosync")));
                 freed = freed.saturating_add(clear_dir_contents(&local.join("updates")));
             }
         }

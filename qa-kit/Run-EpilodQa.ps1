@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
-  [string]$InstallerPath = "D:\My Projects\Applications\Epilod-Party\target\release\Epilod Party Setup.exe",
-  [string]$AppVersion = "0.4.3",
+  [string]$InstallerPath = "",
+  [string]$AppVersion = "0.5.0",
   [string]$ExpectedInstallerSha256 = "",
   [string]$ExePath = "",
   [string]$EvidenceRoot = "",
@@ -11,6 +11,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $InstallerPath) {
+  $InstallerPath = Join-Path (Split-Path -Parent $scriptDir) "target\release\Epilod Party Setup.exe"
+}
 . (Join-Path $scriptDir "lib\QaHelpers.ps1")
 
 if (-not $ExePath) {
@@ -70,7 +73,7 @@ elseif (-not (Test-Path $ExePath)) {
 $installerHashBefore = if (Test-Path $InstallerPath) { (Get-FileHash $InstallerPath -Algorithm SHA256).Hash } else { $null }
 $exeHashBefore       = if (Test-Path $ExePath) { (Get-FileHash $ExePath -Algorithm SHA256).Hash } else { $null }
 
-if (-not $abortReason -and $installerHashBefore -ne $ExpectedInstallerSha256) {
+if (-not $abortReason -and $ExpectedInstallerSha256 -and $installerHashBefore -ne $ExpectedInstallerSha256) {
   $abortReason = "Frozen installer SHA-256 mismatch: expected $ExpectedInstallerSha256, got $installerHashBefore."
 }
 

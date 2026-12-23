@@ -6,7 +6,7 @@
 //! the close-up primary speaker in the session and gates out competing speakers.
 
 use std::f32::consts::PI;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
@@ -27,13 +27,8 @@ const FBANK_SPEC_BINS: usize = FBANK_N_FFT / 2 + 1;
 const FBANK_LOW_HZ: f32 = 20.0;
 const FBANK_HIGH_HZ: f32 = 7600.0;
 
-static CAMPPLUS_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
-
-fn campplus_onnx_bytes() -> Result<&'static [u8], String> {
-    CAMPPLUS_ONNX_CACHE
-        .get_or_init(|| load_and_unpack_epcw("campplus_sv_16k.epcw", "campplus_sv_16k"))
-        .as_deref()
-        .map_err(|e| e.clone())
+fn campplus_onnx_bytes() -> Result<Vec<u8>, String> {
+    load_and_unpack_epcw("campplus_sv_16k.epcw", "campplus_sv_16k")
 }
 
 #[inline]
@@ -94,7 +89,7 @@ impl CampPlusSpeakerEmbedder {
             .with_inter_threads(1)
             .map_err(|e| format!("CAM++ inter_threads failed: {e}"))?;
         let session = builder
-            .commit_from_memory(model_bytes)
+            .commit_from_memory(&model_bytes)
             .map_err(|e| format!("CAM++ session creation failed: {e}"))?;
 
         let mut povey_win = [0.0f32; FBANK_WIN_LEN];

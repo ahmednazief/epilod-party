@@ -15,8 +15,10 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import { isDesktop } from "../lib/bridge";
 import { openBugReport } from "../lib/errorCapture";
 import { windowDragFromMaximized } from "../lib/mpv";
+import { playSoundCue } from "../lib/soundEffects";
 import { useAppStore } from "../store/useAppStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
+import { useI18n } from "../i18n";
 
 function isTitleBarInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -39,6 +41,7 @@ interface TitleBarProps {
 }
 
 export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls = false }: TitleBarProps) {
+  const { t } = useI18n();
   const [isMaximized, setIsMaximized] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -143,6 +146,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
   const handleToggleMiniMode = async () => {
     const next = !miniMode;
     setMiniMode(next);
+    playSoundCue("miniModeSnap");
     if (!isDesktop()) return;
     try {
       const win = getCurrentWindow();
@@ -185,6 +189,18 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, miniMode]);
+
+  useEffect(() => {
+    const onSetMini = (e: Event) => {
+      const enabled = Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      if (enabled !== miniMode) {
+        void handleToggleMiniMode();
+      }
+    };
+    window.addEventListener("epilod:set-mini-mode", onSetMini);
+    return () => window.removeEventListener("epilod:set-mini-mode", onSetMini);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [miniMode]);
 
   const handleMaximizedTitleMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
     if (!isDesktop() || !isMaximized || e.button !== 0 || isTitleBarInteractiveTarget(e.target)) {
@@ -368,7 +384,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
               }
               className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer shrink-0"
             >
-              <span>{isUpdatePaused ? "Resume" : "Update"}</span>
+              <span>{isUpdatePaused ? t("title.resume") : t("title.update")}</span>
             </button>
           </div>
         ) : null}
@@ -382,8 +398,8 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
         <div className="flex items-center gap-1 pl-1" data-tauri-drag-region="false">
           {screen === "room" && (
             <GlassHoverTip
-              label={miniMode ? "Exit Mini Mode" : "Mini Mode"}
-              detail={miniMode ? "Restore full window" : "480×270 compact window"}
+              label={miniMode ? t("title.exitMiniMode") : t("title.miniMode")}
+              detail={miniMode ? t("title.restoreWindow") : t("title.compactWindow")}
               placement="bottom"
               accent={miniMode ? "admin" : "default"}
             >
@@ -402,8 +418,8 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           )}
 
           <GlassHoverTip
-            label="Report Issue"
-            detail="Snip screen & send (Ctrl+Shift+B)"
+            label={t("title.reportIssue")}
+            detail={t("title.reportIssueDetail")}
             placement="bottom"
           >
             <button
@@ -417,8 +433,8 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           </GlassHoverTip>
 
           <GlassHoverTip
-            label={alwaysOnTop ? "Pinned on top" : "Always on top"}
-            detail={alwaysOnTop ? "Click to unpin window" : "Keep window above other apps"}
+            label={alwaysOnTop ? t("title.pinnedOnTop") : t("title.alwaysOnTop")}
+            detail={alwaysOnTop ? t("title.unpinDetail") : t("title.pinDetail")}
             placement="bottom"
             accent={alwaysOnTop ? "admin" : "default"}
           >
@@ -437,7 +453,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label="Minimize window"
+            aria-label={t("title.minimize")}
             onClick={() => void handleMinimize()}
             className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
           >
@@ -446,7 +462,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label={isMaximized ? "Restore window" : "Maximize window"}
+            aria-label={isMaximized ? t("title.restore") : t("title.maximize")}
             onClick={() => void handleToggleMaximize()}
             className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
           >
@@ -455,7 +471,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label="Close window"
+            aria-label={t("title.close")}
             onClick={() => void handleClose()}
             className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
           >

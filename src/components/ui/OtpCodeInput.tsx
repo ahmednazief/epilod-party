@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { normalizeAsciiDigits } from "../../i18n/digits";
 
 interface OtpCodeInputProps {
   value: string;
@@ -11,7 +12,7 @@ interface OtpCodeInputProps {
 }
 
 function toSixSlots(raw: string): string[] {
-  const clean = raw.replace(/\D/g, "").slice(0, 6);
+  const clean = normalizeAsciiDigits(raw).replace(/\D/g, "").slice(0, 6);
   return Array.from({ length: 6 }, (_, i) => clean[i] ?? "");
 }
 
@@ -34,7 +35,7 @@ export function OtpCodeInput({
   // Sync external updates (e.g. "Paste Code" button or reset) without collapsing intentional gaps while typing.
   useEffect(() => {
     const joined = slotsRef.current.join("");
-    const normalizedExternal = value.replace(/\D/g, "").slice(0, 6);
+    const normalizedExternal = normalizeAsciiDigits(value).replace(/\D/g, "").slice(0, 6);
     if (normalizedExternal !== joined) {
       setSlots(toSixSlots(normalizedExternal));
       if (normalizedExternal.length < 6) {
@@ -75,7 +76,7 @@ export function OtpCodeInput({
   };
 
   const applyPastedDigits = (startIndex: number, rawText: string) => {
-    const digits = rawText.replace(/\D/g, "").slice(0, 6);
+    const digits = normalizeAsciiDigits(rawText).replace(/\D/g, "").slice(0, 6);
     if (!digits) return;
 
     // Pasting a full 6-digit code into any box populates all 6 slots from box 0.
@@ -95,7 +96,7 @@ export function OtpCodeInput({
 
   const handleSlotChange = (index: number, rawInput: string) => {
     if (disabled || verifying) return;
-    const digits = rawInput.replace(/\D/g, "");
+    const digits = normalizeAsciiDigits(rawInput).replace(/\D/g, "");
 
     if (digits.length === 0) {
       const nextSlots = [...slots];
@@ -226,6 +227,7 @@ export function OtpCodeInput({
 
   return (
     <div
+      dir="ltr"
       className={`px-1 py-1 flex items-center ${compact ? "gap-2.5" : "gap-3.5"}`}
       role="group"
       aria-label="6-digit Watch Party room code"

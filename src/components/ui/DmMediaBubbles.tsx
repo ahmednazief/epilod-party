@@ -18,6 +18,7 @@ import {
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
+import { getLocale } from "../../i18n";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
   dataUrl: string | null;
@@ -77,7 +78,7 @@ export function DmImageBubble({
   if (loading) {
     return (
       <div className="w-48 h-32 rounded-xl bg-white/[0.06] animate-pulse flex items-center justify-center text-[11px] text-muted">
-        Loading photo...
+        {getLocale() === "ar" ? "جارٍ تحميل الصورة…" : "Loading photo..."}
       </div>
     );
   }
@@ -86,7 +87,7 @@ export function DmImageBubble({
     return (
       <div className="w-52 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2.5 flex items-center gap-2 text-[11px] text-muted">
         <AppPhotoExpiredIcon size={15} className="shrink-0 opacity-75" />
-        <span>Photo expired to save space</span>
+        <span>{getLocale() === "ar" ? "انتهت صلاحية الصورة لتوفير المساحة" : "Photo expired to save space"}</span>
       </div>
     );
   }
@@ -226,7 +227,7 @@ export function DmVoiceNoteBubble({
   if (loading && !ttlExpired) {
     return (
       <div className="w-44 h-9 rounded-xl bg-white/[0.06] animate-pulse flex items-center px-3 text-[11px] text-muted">
-        Loading voice...
+        {getLocale() === "ar" ? "جارٍ تحميل الرسالة الصوتية…" : "Loading voice..."}
       </div>
     );
   }
@@ -235,7 +236,7 @@ export function DmVoiceNoteBubble({
     return (
       <div className="w-48 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 flex items-center gap-2 text-[11px] text-muted">
         <AppVoiceNoteMicIcon size={14} className="shrink-0 opacity-70" />
-        <span>Voice note expired</span>
+        <span>{getLocale() === "ar" ? "انتهت صلاحية الرسالة الصوتية" : "Voice note expired"}</span>
       </div>
     );
   }
@@ -323,7 +324,7 @@ export function DmVoiceNoteBubble({
         title="Click to seek"
       >
         {playErr ? (
-          <span className="text-[10.5px] text-bad">Playback failed</span>
+          <span className="text-[10.5px] text-bad">{getLocale() === "ar" ? "فشل التشغيل" : "Playback failed"}</span>
         ) : (
           bars.map((v, i) => {
             const active = i / bars.length <= progress;
@@ -393,7 +394,7 @@ export function DmLinkPreviewCard({
     <button
       type="button"
       onClick={() => onOpenUrl(url)}
-      className="mt-1.5 w-full max-w-[260px] text-left rounded-xl border border-white/[0.12] bg-black/25 hover:bg-black/35 p-2 flex items-center gap-2.5 transition-colors cursor-pointer"
+      className="mt-1.5 w-full max-w-[260px] text-start rounded-xl border border-white/[0.12] bg-black/25 hover:bg-black/35 p-2 flex items-center gap-2.5 transition-colors cursor-pointer"
     >
       {preview.imageUrl && (
         <img

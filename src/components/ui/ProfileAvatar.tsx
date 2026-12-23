@@ -16,6 +16,8 @@ import {
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import { SegmentedTabs } from "./SegmentedTabs";
+import { getLocale, useI18n } from "../../i18n";
+import { LtrToken } from "./LtrToken";
 import { AvatarCustomizerStudio } from "./avatar/AvatarCustomizerStudio";
 import { CustomAvatarSvgContent } from "./avatar/CustomAvatarRenderer";
 import {
@@ -101,7 +103,16 @@ export const AVATAR_PRESETS: readonly AvatarPreset[] = [
 
 export const DEFAULT_AVATAR_ID: AvatarId = "snoo-violet";
 
-const VALID_PRESET_AVATAR_IDS = new Set<string>(AVATAR_PRESETS.map((p) => p.id));
+let validPresetAvatarIdsCache: Set<string> | null = null;
+function getValidPresetAvatarIds(): Set<string> {
+  if (!validPresetAvatarIdsCache) {
+    if (!Array.isArray(AVATAR_PRESETS)) {
+      return new Set<string>([DEFAULT_AVATAR_ID]);
+    }
+    validPresetAvatarIdsCache = new Set<string>(AVATAR_PRESETS.map((p) => p.id));
+  }
+  return validPresetAvatarIdsCache;
+}
 
 const PRESET_ACCENT_HEX: Record<PresetAvatarId, string> = {
   nova: "#8B5CF6",
@@ -148,7 +159,7 @@ export function resolveAvatarAccentRgb(id: AvatarId): string {
 }
 
 export function isValidAvatarId(raw: string): raw is AvatarId {
-  return VALID_PRESET_AVATAR_IDS.has(raw) || isValidCustomAvatarId(raw);
+  return getValidPresetAvatarIds().has(raw) || isValidCustomAvatarId(raw);
 }
 
 export function resolveValidAvatarId(raw: unknown): AvatarId {
@@ -880,13 +891,6 @@ interface AvatarPickerProps {
   onStudioModeChange?: (active: boolean) => void;
 }
 
-const CATEGORY_TABS: ReadonlyArray<{ value: "all" | AvatarCategory; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "girls", label: "Girls" },
-  { value: "boys", label: "Boys" },
-  { value: "characters", label: "Mascots" },
-];
-
 const COLLAPSED_GRID_LIMIT = 16;
 
 export function AvatarPicker({
@@ -895,6 +899,7 @@ export function AvatarPicker({
   compact = false,
   onStudioModeChange,
 }: AvatarPickerProps) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<"all" | AvatarCategory>("all");
   const [expanded, setExpanded] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
@@ -1045,7 +1050,7 @@ export function AvatarPicker({
           <div className="flex items-center justify-between px-0.5 gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90">
               <AppCustomCharsIcon size={13} className="text-accent-soft" />
-              <span>My Characters</span>
+              <span>{getLocale() === "ar" ? "شخصياتي" : "My Characters"}</span>
             </span>
             <div className="flex items-center gap-2 shrink-0">
               {isCustomActive && (
@@ -1056,7 +1061,7 @@ export function AvatarPicker({
                   className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
                 >
                   <AppEditIcon size={10.5} className="shrink-0" />
-                  <span>Edit</span>
+                  <span>{getLocale() === "ar" ? "تعديل" : "Edit"}</span>
                 </button>
               )}
               <span className="text-[10px] text-muted num">
@@ -1123,7 +1128,12 @@ export function AvatarPicker({
           ariaLabel="Avatar style category"
           variant="underline"
           value={filter}
-          items={CATEGORY_TABS}
+          items={[
+            { value: "all", label: t("avatar.all") },
+            { value: "girls", label: t("avatar.girls") },
+            { value: "boys", label: t("avatar.boys") },
+            { value: "characters", label: t("avatar.mascots") },
+          ]}
           onChange={(next) => {
             setFilter(next);
             setExpanded(false);
@@ -1133,8 +1143,8 @@ export function AvatarPicker({
               <button
                 type="button"
                 onClick={handleRandomAvatar}
-                title="Pick a random look"
-                aria-label="Pick a random look"
+                title={t("avatar.random")}
+                aria-label={t("avatar.random")}
                 className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
               >
                 <AppShuffleIcon size={12} />
@@ -1143,11 +1153,11 @@ export function AvatarPicker({
                 <button
                   type="button"
                   onClick={handleCustomizeClick}
-                  title="Create custom character"
+                  title={t("avatar.customTip")}
                   className="ep-glass-pill ep-press h-6 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/90 hover:text-white whitespace-nowrap cursor-pointer"
                 >
                   <AppStudioIcon size={11} className="shrink-0" />
-                  <span>Custom</span>
+                  <span>{t("avatar.custom")}</span>
                 </button>
               )}
             </div>
@@ -1174,8 +1184,8 @@ export function AvatarPicker({
                 aria-hidden={expanded || undefined}
                 inert={expanded || undefined}
                 tabIndex={expanded ? -1 : undefined}
-                aria-label={`Show ${hiddenCount} more characters`}
-                title={`Show ${hiddenCount} more characters`}
+                aria-label={t("avatar.showMore", { count: hiddenCount })}
+                title={t("avatar.showMore", { count: hiddenCount })}
                 data-revealed={expanded ? "true" : "false"}
                 className="ep-avatar-more-slot ep-press absolute inset-0 rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer"
               >
@@ -1183,8 +1193,8 @@ export function AvatarPicker({
                   style={{ width: avatarSize, height: avatarSize }}
                   className="ep-avatar-more-orb relative overflow-hidden rounded-full flex flex-col items-center justify-center text-white/95"
                 >
-                  <span className="relative z-10 text-[12.5px] font-bold leading-none num">+{hiddenCount}</span>
-                  <span className="relative z-10 text-[9.5px] font-medium leading-tight text-secondary">more</span>
+                  <LtrToken className="relative z-10 text-[12.5px] font-bold leading-none">+{hiddenCount}</LtrToken>
+                  <span className="relative z-10 text-[9.5px] font-medium leading-tight text-secondary">{t("avatar.more")}</span>
                 </span>
               </button>
             </div>
@@ -1209,7 +1219,7 @@ export function AvatarPicker({
                 aria-expanded={expanded}
                 className="ep-glass-pill ep-press h-7.5 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
               >
-                <span>Show fewer</span>
+                <span>{getLocale() === "ar" ? "عرض أقل" : "Show fewer"}</span>
                 <AppChevronIcon direction="down" size={11} className="rotate-180" />
               </button>
             </div>

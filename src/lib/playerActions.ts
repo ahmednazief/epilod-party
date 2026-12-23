@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import {
   captureFrozenBackdropFrame,
   getLastCapturedBackdropFrame,
@@ -7,7 +8,6 @@ import {
   mpvSetLoop,
   mpvSetMute,
   mpvSetPause,
-  mpvSetSubDelay,
   mpvSetSubStyle,
   mpvSetSubTrack,
   mpvSetVisible,
@@ -46,12 +46,10 @@ import {
   saveSeriesTrackPref,
 } from "./seriesTrackPrefs";
 import {
-  formatTrackAnnouncement,
   isBitmapSubtitleTrack,
   isClosedCaptionTrack,
   normalizeSubtitleLang,
   selectAudioTrack,
-  selectSubTrack,
 } from "./tracks";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
@@ -141,7 +139,8 @@ export function setMutePlayback(
 
   player.setMuted(nextMuted);
   if (options?.flash !== false) {
-    player.flashFeedback(nextMuted ? "Muted" : "Unmuted");
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(nextMuted ? (isAr ? "تم كتم الصوت" : "Muted") : (isAr ? "تم تشغيل الصوت" : "Unmuted"));
   }
   safeMpvCall(setMute(nextMuted), "setMutePlayback:mpvSetMute");
 
@@ -174,7 +173,12 @@ export function setDialogueBoostPlayback(
   const setBoost = options?.deps?.mpvSetDialogueBoost ?? mpvSetDialogueBoost;
   player.setDialogueBoost(enabled);
   if (options?.flash !== false) {
-    player.flashFeedback(enabled ? "Dialogue Boost On" : "Dialogue Boost Off");
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(
+      enabled
+        ? (isAr ? "تم تفعيل تعزيز الحوار" : "Dialogue Boost On")
+        : (isAr ? "تم إيقاف تعزيز الحوار" : "Dialogue Boost Off"),
+    );
   }
   safeMpvCall(setBoost(enabled), "setDialogueBoostPlayback:mpvSetDialogueBoost");
 }
@@ -314,7 +318,12 @@ export function toggleLoopPlayback(deps?: LoopActionDeps): void {
   const setLoop = deps?.mpvSetLoop ?? mpvSetLoop;
 
   player.setLooping(nextLooping);
-  player.flashFeedback(nextLooping ? "Loop On" : "Loop Off");
+  {
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(
+      nextLooping ? (isAr ? "التكرار مفعّل" : "Loop On") : (isAr ? "التكرار موقوف" : "Loop Off"),
+    );
+  }
   safeMpvCall(setLoop(nextLooping), "toggleLoopPlayback:mpvSetLoop");
 
   if (
@@ -609,7 +618,7 @@ export function ensureSubtitlesOn(): void {
     safeMpvCall(mpvSetSubTrack(pick.id));
   }
   pushSubStyle(true);
-  player.flashFeedback("Subtitles On");
+  player.flashFeedback(getLocale() === "ar" ? "تم إظهار الترجمة" : "Subtitles On");
 }
 
 export function toggleSubtitlesVisibility(): void {
@@ -618,57 +627,13 @@ export function toggleSubtitlesVisibility(): void {
   const sub = useSubtitleStore.getState();
   const nextVis = !sub.visible;
   sub.setVisible(nextVis);
-  player.flashFeedback(nextVis ? "Subtitles On" : "Subtitles Off");
+  {
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(
+      nextVis ? (isAr ? "تم إظهار الترجمة" : "Subtitles On") : (isAr ? "تم إخفاء الترجمة" : "Subtitles Off"),
+    );
+  }
   pushSubStyle(nextVis);
-}
-
-export function cycleSubtitleTrack(): void {
-  const player = usePlayerStore.getState();
-  if (!player.loaded) return;
-  const sub = useSubtitleStore.getState();
-  const subTracks = player.tracks.filter((t) => t.type === "sub");
-  if (subTracks.length === 0) {
-    player.flashFeedback("No subtitle tracks");
-    return;
-  }
-  const currentIdx = subTracks.findIndex((t) => t.selected);
-  const nextTrack =
-    currentIdx === -1
-      ? subTracks[0]
-      : currentIdx + 1 < subTracks.length
-        ? subTracks[currentIdx + 1]
-        : null;
-
-  safeMpvCall(
-    selectSubTrack(nextTrack ? nextTrack.id : null, player.tracks, {
-      mpvSetSubTrack,
-      mpvSetSubDelay,
-      setDelaySecs: sub.setDelaySecs,
-      setSubtitleVisible: sub.setVisible,
-      clearExternalTrackState: sub.clearLoadedTrack,
-    }),
-  );
-  player.flashFeedback(
-    formatTrackAnnouncement(
-      nextTrack,
-      "sub",
-      nextTrack ? player.detectedSubLangs[nextTrack.id] : null,
-    ),
-  );
-}
-
-export function cycleAudioTrack(): void {
-  const player = usePlayerStore.getState();
-  if (!player.loaded) return;
-  const audioTracks = player.tracks.filter((t) => t.type === "audio");
-  if (audioTracks.length === 0) {
-    player.flashFeedback("No audio tracks");
-    return;
-  }
-  const currentIdx = audioTracks.findIndex((t) => t.selected);
-  const nextTrack = audioTracks[(currentIdx + 1) % audioTracks.length];
-  selectAudioTrackOption(nextTrack.id);
-  player.flashFeedback(formatTrackAnnouncement(nextTrack, "audio"));
 }
 
 export function togglePlayback(options?: { showFeedback?: boolean }): void {
@@ -718,7 +683,7 @@ export function togglePlayback(options?: { showFeedback?: boolean }): void {
     player.setPositionSecs(0);
     player.setPaused(false);
     if (options?.showFeedback) {
-      player.flashFeedback("Replay");
+      player.flashFeedback(getLocale() === "ar" ? "إعادة التشغيل" : "Replay");
     }
     void (async () => {
       try {
@@ -739,7 +704,8 @@ export function togglePlayback(options?: { showFeedback?: boolean }): void {
   const nextPaused = !player.paused;
   player.setPaused(nextPaused);
   if (options?.showFeedback) {
-    player.flashFeedback(nextPaused ? "Paused" : "Playing");
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(nextPaused ? (isAr ? "إيقاف مؤقت" : "Paused") : (isAr ? "تشغيل" : "Playing"));
   }
   void safeMpvCall(mpvSetPause(nextPaused), "playback:mpvSetPause");
   if (syncConnected && !aligning) {
@@ -789,9 +755,16 @@ export function toggleReadyStatus(): void {
     pausePlaybackLocally("ready:mpvSetPause", connected);
   }
 
-  player.flashFeedback(
-    target ? "Ready" : pausedByNotReady ? "Paused · Not Ready" : "Not Ready",
-  );
+  {
+    const isAr = getLocale() === "ar";
+    player.flashFeedback(
+      target
+        ? (isAr ? "جاهز" : "Ready")
+        : pausedByNotReady
+          ? (isAr ? "إيقاف مؤقت · غير جاهز" : "Paused · Not Ready")
+          : (isAr ? "غير جاهز" : "Not Ready"),
+    );
+  }
 
   if (target) {
     useNotificationStore.getState().dismissByTag(peerNotReadyTag(effectiveUsername));
@@ -947,7 +920,7 @@ export class SyncDisconnectTracker {
       5500,
       LOCAL_DISCONNECT_TAG,
     );
-    player.flashFeedback("Disconnected · Paused");
+    player.flashFeedback(getLocale() === "ar" ? "انقطع الاتصال · إيقاف مؤقت" : "Disconnected · Paused");
     return true;
   }
 }

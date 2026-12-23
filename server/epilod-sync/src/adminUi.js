@@ -22,10 +22,30 @@ export function renderAdminDashboardHtml() {
   </div>
 
   <div id="app" class="ep-app-root">
-    <div class="ep-boot-splash">
-      <div class="ep-glass-sheet ep-boot-card">
-        <div class="ep-boot-spinner"></div>
-        <span>Loading Epilod Party…</span>
+    <div class="ep-boot-shell" aria-busy="true" aria-label="Loading dashboard">
+      <div class="ep-boot-topbar">
+        <div class="ep-boot-brand">
+          <div class="ep-skeleton ep-boot-logo"></div>
+          <div class="ep-skeleton ep-boot-wordmark"></div>
+        </div>
+        <div class="ep-skeleton ep-boot-nav"></div>
+        <div class="ep-skeleton ep-boot-user"></div>
+      </div>
+      <div class="ep-boot-main">
+        <div class="ep-boot-head">
+          <div class="ep-boot-head-copy">
+            <div class="ep-skeleton ep-boot-title"></div>
+            <div class="ep-skeleton ep-boot-subtitle"></div>
+          </div>
+          <div class="ep-skeleton ep-boot-action"></div>
+        </div>
+        <div class="ep-metrics-grid ep-metrics-4">
+          <div class="ep-skeleton ep-boot-kpi"></div>
+          <div class="ep-skeleton ep-boot-kpi"></div>
+          <div class="ep-skeleton ep-boot-kpi"></div>
+          <div class="ep-skeleton ep-boot-kpi"></div>
+        </div>
+        <div class="ep-skeleton ep-boot-panel"></div>
       </div>
     </div>
   </div>
@@ -411,21 +431,104 @@ html, body {
   flex-direction: column;
 }
 
-.ep-boot-splash {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: 24px;
+.ep-boot-shell {
+  width: 100%;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
 }
 
-.ep-boot-card {
-  padding: 18px 24px;
-  border-radius: 20px;
+.ep-boot-topbar {
+  height: 64px;
+  max-width: 1320px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 28px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 13px;
-  color: var(--color-secondary);
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ep-boot-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ep-boot-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.ep-boot-wordmark {
+  width: 104px;
+  height: 16px;
+  border-radius: 6px;
+}
+
+.ep-boot-nav {
+  width: 420px;
+  height: 36px;
+  border-radius: 999px;
+}
+
+.ep-boot-user {
+  width: 96px;
+  height: 34px;
+  border-radius: 999px;
+}
+
+.ep-boot-main {
+  max-width: 1320px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 28px 28px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.ep-boot-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ep-boot-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ep-boot-title {
+  width: 168px;
+  height: 28px;
+  border-radius: 9px;
+}
+
+.ep-boot-subtitle {
+  width: 260px;
+  height: 14px;
+  border-radius: 6px;
+}
+
+.ep-boot-action {
+  width: 170px;
+  height: 36px;
+  border-radius: 12px;
+}
+
+.ep-boot-kpi {
+  height: 106px;
+  border-radius: 18px;
+}
+
+.ep-boot-panel {
+  height: 320px;
+  border-radius: 20px;
 }
 
 .ep-boot-spinner {
@@ -1641,6 +1744,484 @@ html, body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.ep-watcher-row-clickable {
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.ep-watcher-row-clickable:hover {
+  background: rgba(196, 181, 253, 0.045);
+}
+
+.ep-badge-svg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.ep-mod-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.ep-mod-tag.is-banned {
+  background: rgba(244, 63, 94, 0.14);
+  color: #FDA4AF;
+  border: 1px solid rgba(244, 63, 94, 0.28);
+}
+
+.ep-mod-tag.is-suspended {
+  background: rgba(245, 158, 11, 0.14);
+  color: #FCD34D;
+  border: 1px solid rgba(245, 158, 11, 0.26);
+}
+
+.ep-mod-tag.is-muted {
+  background: rgba(148, 163, 184, 0.14);
+  color: #CBD5E1;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+/* Watcher Inspector Drawer */
+.ep-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(4, 4, 8, 0.62);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  display: flex;
+  justify-content: flex-end;
+  animation: epFadeIn 0.18s ease both;
+}
+
+.ep-drawer-panel {
+  width: min(440px, 100vw);
+  height: 100dvh;
+  background: #0F0E16;
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: epDrawerIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes epFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes epDrawerIn {
+  from { transform: translateX(36px); opacity: 0.7; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.ep-drawer-head {
+  padding: 20px 22px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.ep-drawer-head-plain {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+}
+
+.ep-drawer-tabs {
+  padding: 0 22px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  flex-shrink: 0;
+}
+
+.ep-drawer-tabs .ep-segmented {
+  width: 100%;
+  display: flex;
+}
+
+.ep-drawer-tabs .ep-segmented button {
+  flex: 1;
+  justify-content: center;
+}
+
+.ep-drawer-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #A1A1AA;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ep-drawer-close:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #FFFFFF;
+}
+
+.ep-icon-btn-subtle {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #71717A;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ep-icon-btn-subtle:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #E4E4E7;
+}
+
+.ep-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 22px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ep-sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ep-sheet-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #8E8E9B;
+  padding: 0 4px;
+}
+
+.ep-sheet-group {
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ep-sheet-row {
+  padding: 11px 14px;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ep-sheet-row + .ep-sheet-row,
+.ep-sheet-divider {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.ep-sheet-row-btn {
+  width: 100%;
+  background: transparent;
+  border: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: #E4E4E7;
+  transition: background 0.14s ease;
+}
+
+.ep-sheet-row-btn:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ep-sheet-row-btn.is-selected {
+  color: #FFFFFF;
+}
+
+.ep-sheet-row-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.ep-sheet-row-desc {
+  font-size: 12px;
+  color: #7E7E8B;
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.ep-badge-row-check {
+  color: #A78BFA;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ep-badge-none-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1.5px solid #52525B;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.ep-sheet-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: #F4F4F5;
+  font-size: 13.5px;
+  line-height: 1.45;
+  padding: 12px 14px;
+  outline: none;
+  font-family: inherit;
+}
+
+.ep-sheet-input::placeholder {
+  color: #6B6B78;
+}
+
+.ep-sheet-textarea {
+  width: 100%;
+  min-height: 82px;
+  resize: none;
+  background: transparent;
+  border: none;
+  color: #F4F4F5;
+  font-size: 13.5px;
+  line-height: 1.5;
+  padding: 12px 14px;
+  outline: none;
+  font-family: inherit;
+}
+
+.ep-sheet-textarea::placeholder {
+  color: #6B6B78;
+}
+
+.ep-sheet-footer {
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.018);
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ep-sheet-footer-end {
+  justify-content: flex-end;
+}
+
+.ep-sheet-hint {
+  font-size: 12px;
+  color: #71717A;
+}
+
+.ep-sheet-seg-wrap {
+  padding: 10px 12px;
+}
+
+.ep-sheet-seg-wrap .ep-segmented {
+  width: 100%;
+  display: flex;
+}
+
+.ep-sheet-seg-wrap .ep-segmented button {
+  flex: 1;
+  justify-content: center;
+}
+
+.ep-sheet-history-row {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+
+.ep-sheet-history-row + .ep-sheet-history-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.ep-restriction-box {
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(244, 63, 94, 0.07);
+  border: 1px solid rgba(244, 63, 94, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ep-btn-inline-reset {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: #D4D4D8;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ep-btn-inline-reset:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+}
+
+.ep-btn-inline-reset.is-confirm {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.42);
+  color: #FECDD3;
+}
+
+/* Native Epilod Toggle Switch */
+.ep-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.ep-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #E4E4E7;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+}
+
+.ep-switch.is-on {
+  background: rgba(244, 63, 94, 0.85);
+  border-color: rgba(251, 113, 133, 0.65);
+}
+
+.ep-switch.is-on::after {
+  transform: translateX(16px);
+  background: #FFFFFF;
+}
+
+/* Global Broadcast Live Preview (matches Epilod Party toast) */
+.ep-broadcast-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(167, 139, 250, 0.2);
+}
+
+.ep-broadcast-preview.is-warning {
+  border-color: rgba(251, 191, 36, 0.28);
+  background: rgba(245, 158, 11, 0.055);
+}
+
+.ep-broadcast-preview-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(139, 92, 246, 0.15);
+  color: #C4B5FD;
+}
+
+.ep-broadcast-preview.is-warning .ep-broadcast-preview-icon {
+  background: rgba(245, 158, 11, 0.15);
+  color: #FCD34D;
+}
+
+.ep-broadcast-active-card {
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(52, 211, 153, 0.065);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ep-broadcast-active-card.is-warning {
+  background: rgba(245, 158, 11, 0.075);
+  border-color: rgba(245, 158, 11, 0.24);
+}
+
+.ep-live-dot-mini {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34D399;
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55);
+  animation: epPulseDot 2s infinite;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+@keyframes epPulseDot {
+  0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.5); }
+  70% { box-shadow: 0 0 0 6px rgba(52, 211, 153, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+.ep-header-count-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.2);
+  color: #FDA4AF;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .ep-search-input {
@@ -3172,6 +3753,59 @@ html, body {
     bottom: calc(84px + env(safe-area-inset-bottom));
     max-width: none;
   }
+
+  /* Drawer mobile safe-area polish */
+  .ep-boot-topbar {
+    padding: calc(10px + env(safe-area-inset-top)) 16px 0;
+    height: auto;
+    min-height: 54px;
+  }
+  .ep-boot-nav {
+    display: none;
+  }
+  .ep-boot-user {
+    width: 34px;
+    height: 34px;
+  }
+  .ep-boot-main {
+    padding: 18px 16px 96px;
+    gap: 16px;
+  }
+  .ep-boot-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .ep-boot-subtitle {
+    width: 210px;
+  }
+  .ep-boot-action {
+    width: 100%;
+    height: 38px;
+  }
+  .ep-boot-kpi {
+    height: 92px;
+  }
+  .ep-boot-panel {
+    height: 260px;
+  }
+  .ep-drawer-panel {
+    width: 100vw;
+    border-left: none;
+  }
+  .ep-drawer-head {
+    padding: calc(14px + env(safe-area-inset-top)) 16px 14px;
+  }
+  .ep-drawer-tabs {
+    padding: 0 16px 12px;
+  }
+  .ep-drawer-body {
+    padding: 16px 16px calc(28px + env(safe-area-inset-bottom));
+    gap: 18px;
+  }
+  .ep-sheet-input,
+  .ep-sheet-textarea {
+    font-size: 14px;
+  }
 }
 `;
 }
@@ -3205,6 +3839,36 @@ export function renderAdminDashboardJs() {
     watchersFilter: "all",
     watchersSort: "recent",
     showAllWatchers: false,
+    selectedWatcherId: null,
+    watcherDrawerTab: "profile",
+    watcherHistory: [],
+    watcherHistoryLoading: false,
+    watcherDraftBadge: "none",
+    watcherDraftBadgeLabel: "",
+    watcherDraftNote: "",
+    watcherDraftBanHours: 24,
+    watcherDraftBanReason: "",
+    watcherDraftBanIp: false,
+    watcherDraftKickReason: "",
+    watcherDraftNoticeMsg: "",
+    watcherDraftNoticeSeverity: "info",
+    watcherActionBusy: false,
+    watcherConfirmBan: false,
+    watcherConfirmResetName: false,
+    watcherConfirmResetAvatar: false,
+    broadcastDrawerOpen: false,
+    broadcastsData: { active: null, broadcasts: [] },
+    broadcastDraftTitle: "",
+    broadcastDraftMsg: "",
+    broadcastDraftSeverity: "info",
+    broadcastDraftHours: 24,
+    broadcastBusy: false,
+    ipBansDrawerOpen: false,
+    ipBansList: [],
+    ipBanDraftInput: "",
+    ipBanDraftReason: "",
+    ipBanDraftHours: 0,
+    ipBanBusy: false,
     backfillRunning: false,
     backfillDoneSession: false,
     diagnostics: null,
@@ -3237,9 +3901,987 @@ export function renderAdminDashboardJs() {
     return typeof window !== "undefined" && window.innerWidth <= 768;
   }
 
+  function copyText(txt, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(
+        () => showToast(okMsg || "Copied", "ok"),
+        () => showToast("Copy failed", "bad"),
+      );
+    }
+  }
+
   function syncBodyScrollLock() {
-    const locked = Boolean(state.moreSheetOpen || state.passwordModalOpen || state.addAdminModalOpen || state.resetTargetEmail || state.lightboxSrc);
+    const locked = Boolean(state.moreSheetOpen || state.passwordModalOpen || state.addAdminModalOpen || state.resetTargetEmail || state.lightboxSrc || state.selectedWatcherId || state.broadcastDrawerOpen || state.ipBansDrawerOpen);
     document.body.style.overflow = locked ? "hidden" : "";
+  }
+
+  const BADGE_META = {
+    none: { label: "None", color: "#71717A" },
+    verified: { label: "Verified", color: "#38BDF8" },
+    founder: { label: "Founder", color: "#FBBF24" },
+    vip: { label: "VIP", color: "#C084FC" },
+    early_supporter: { label: "Early Supporter", color: "#34D399" },
+    staff: { label: "Staff", color: "#A78BFA" },
+  };
+
+  function renderBadgeSvg(tier, size = 14, customLabel = "") {
+    const t = String(tier || "none").toLowerCase();
+    const label = (customLabel && String(customLabel).trim()) || BADGE_META[t]?.label || "";
+    if (t === "verified") {
+      return el("span", { className: "ep-badge-svg", title: label }, [
+        makeSvg(size, [
+          { tag: "circle", cx: "12", cy: "12", r: "9.5", fill: "rgba(56,189,248,0.18)", stroke: "#38BDF8", "stroke-width": "1.8" },
+          { d: "M8.4 12.4L10.9 14.9L15.8 9.6", stroke: "#38BDF8", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" },
+        ]),
+      ]);
+    }
+    if (t === "founder") {
+      return el("span", { className: "ep-badge-svg", title: label }, [
+        makeSvg(size, [
+          { d: "M4 17.5L5.5 7.5L9.8 11.2L12 5.5L14.2 11.2L18.5 7.5L20 17.5H4Z", fill: "rgba(251,191,36,0.22)", stroke: "#FBBF24", "stroke-width": "1.75", "stroke-linejoin": "round" },
+        ]),
+      ]);
+    }
+    if (t === "vip") {
+      return el("span", { className: "ep-badge-svg", title: label }, [
+        makeSvg(size, [
+          { d: "M12 3.5L20 10L12 20.5L4 10L12 3.5Z", fill: "rgba(192,132,252,0.22)", stroke: "#C084FC", "stroke-width": "1.75", "stroke-linejoin": "round" },
+          { d: "M4 10H20", stroke: "#C084FC", "stroke-width": "1.35", opacity: "0.7" },
+        ]),
+      ]);
+    }
+    if (t === "early_supporter") {
+      return el("span", { className: "ep-badge-svg", title: label }, [
+        makeSvg(size, [
+          { d: "M12 3.5L14.3 9.2L20.5 9.8L15.8 13.9L17.2 20L12 16.7L6.8 20L8.2 13.9L3.5 9.8L9.7 9.2L12 3.5Z", fill: "rgba(52,211,153,0.22)", stroke: "#34D399", "stroke-width": "1.65", "stroke-linejoin": "round" },
+        ]),
+      ]);
+    }
+    if (t === "staff") {
+      return el("span", { className: "ep-badge-svg", title: label }, [
+        makeSvg(size, [
+          { d: "M12 3.5L19.5 6.8V12.2C19.5 16.7 16.2 19.6 12 21C7.8 19.6 4.5 16.7 4.5 12.2V6.8L12 3.5Z", fill: "rgba(167,139,250,0.22)", stroke: "#A78BFA", "stroke-width": "1.75", "stroke-linejoin": "round" },
+          { d: "M9.3 12.3L11.2 14.2L14.9 10.2", stroke: "#DDD6FE", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" },
+        ]),
+      ]);
+    }
+    return null;
+  }
+
+  function isRealWatcherId(id) {
+    return typeof id === "string" && /^w_[0-9a-f]{24}$/i.test(id);
+  }
+
+  function findWatcherById(id) {
+    const list = state.watchersData?.watchers || [];
+    return list.find((w) => (w.watcherId || "").toLowerCase() === String(id || "").toLowerCase()) || null;
+  }
+
+  async function openWatcherDrawer(u) {
+    if (!u || !isRealWatcherId(u.watcherId)) return;
+    state.selectedWatcherId = u.watcherId;
+    state.watcherDrawerTab = "profile";
+    state.watcherDraftBadge = u.badgeTier || "none";
+    state.watcherDraftBadgeLabel = u.badgeLabel || "";
+    state.watcherDraftNote = u.adminNote || "";
+    state.watcherDraftBanHours = 24;
+    state.watcherDraftBanReason = "";
+    state.watcherDraftBanIp = false;
+    state.watcherDraftKickReason = "";
+    state.watcherDraftNoticeMsg = "";
+    state.watcherDraftNoticeSeverity = "info";
+    state.watcherConfirmBan = false;
+    state.watcherConfirmResetName = false;
+    state.watcherConfirmResetAvatar = false;
+    state.watcherHistory = [];
+    state.watcherHistoryLoading = true;
+    render();
+
+    const res = await apiFetch("/admin/api/watchers/" + encodeURIComponent(u.watcherId) + "/history", { method: "GET" });
+    if (state.selectedWatcherId === u.watcherId) {
+      state.watcherHistoryLoading = false;
+      if (res.data?.ok) {
+        state.watcherHistory = res.data.history || [];
+        if (res.data.controls) {
+          applyControlsToLocalWatcher(u.watcherId, res.data.controls);
+        }
+      }
+      render();
+    }
+  }
+
+  function closeWatcherDrawer() {
+    state.selectedWatcherId = null;
+    state.watcherConfirmBan = false;
+    state.watcherConfirmResetName = false;
+    state.watcherConfirmResetAvatar = false;
+    render();
+  }
+
+  function applyControlsToLocalWatcher(watcherId, controls) {
+    const wd = state.watchersData;
+    if (!wd || !Array.isArray(wd.watchers) || !controls) return;
+    let verifiedCount = 0;
+    let restrictedCount = 0;
+    for (const w of wd.watchers) {
+      if ((w.watcherId || "").toLowerCase() === watcherId.toLowerCase()) {
+        w.badgeTier = controls.badgeTier || "none";
+        w.badgeLabel = controls.badgeLabel || "";
+        w.moderationStatus = controls.status || "active";
+        w.banReason = controls.banReason || "";
+        w.banExpiresAtMs = controls.banExpiresAtMs || null;
+        w.voiceMuted = Boolean(controls.voiceMuted);
+        w.chatMuted = Boolean(controls.chatMuted);
+        w.adminNote = controls.adminNote || "";
+      }
+      if (w.badgeTier && w.badgeTier !== "none") verifiedCount += 1;
+      if ((w.moderationStatus && w.moderationStatus !== "active") || w.voiceMuted || w.chatMuted) restrictedCount += 1;
+    }
+    if (wd.summary) {
+      wd.summary.verifiedCount = verifiedCount;
+      wd.summary.restrictedCount = restrictedCount;
+    }
+  }
+
+  async function runWatcherAction(watcherId, payload) {
+    if (!isRealWatcherId(watcherId) || state.watcherActionBusy) return false;
+    state.watcherActionBusy = true;
+    render();
+    const res = await apiFetch("/admin/api/watchers/" + encodeURIComponent(watcherId) + "/action", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.watcherActionBusy = false;
+    if (!res.data?.ok) {
+      showToast(res.data?.error || "Action failed", "bad");
+      render();
+      return false;
+    }
+    if (res.data.controls) {
+      applyControlsToLocalWatcher(watcherId, res.data.controls);
+    }
+    if (res.data.ipBanned) {
+      const target = findWatcherById(watcherId);
+      if (target) target.ipBanned = true;
+      const ipRes = await apiFetch("/admin/api/ip-bans", { method: "GET" });
+      if (ipRes.data?.ok) {
+        state.ipBansList = ipRes.data.bans || [];
+        if (state.watchersData?.summary) state.watchersData.summary.activeIpBansCount = state.ipBansList.length;
+      }
+    }
+    if (payload.action === "reset_profile") {
+      const target = findWatcherById(watcherId);
+      if (target) {
+        if (payload.resetName) target.username = "Watcher";
+        if (payload.resetAvatar) {
+          target.avatarId = "snoo-violet";
+          target.avatarLabel = "PopBot";
+          target.isCustomAvatar = false;
+        }
+      }
+    }
+    showToast(res.data.message || "Updated", "ok");
+    const hRes = await apiFetch("/admin/api/watchers/" + encodeURIComponent(watcherId) + "/history", { method: "GET" });
+    if (state.selectedWatcherId === watcherId && hRes.data?.ok) {
+      state.watcherHistory = hRes.data.history || [];
+    }
+    render();
+    return true;
+  }
+
+  function formatModActionLabel(action) {
+    const map = {
+      "watcher.badge": "Badge Updated",
+      "watcher.kick": "Session Kicked",
+      "watcher.ban": "Account Banned",
+      "watcher.suspend": "Account Suspended",
+      "watcher.unban": "Restriction Lifted",
+      "watcher.mute": "Mute Updated",
+      "watcher.notice": "Notice Sent",
+      "watcher.reset_profile": "Profile Reset",
+      "watcher.note": "Note Updated",
+    };
+    return map[action] || action;
+  }
+
+  function renderModerationTag(u) {
+    const tags = [];
+    if (u.moderationStatus === "banned") tags.push(el("span", { className: "ep-mod-tag is-banned", text: "Banned" }));
+    else if (u.moderationStatus === "suspended") tags.push(el("span", { className: "ep-mod-tag is-suspended", text: "Suspended" }));
+    else if (u.voiceMuted || u.chatMuted) {
+      const label = u.voiceMuted && u.chatMuted ? "Muted" : u.voiceMuted ? "Voice Muted" : "Chat Muted";
+      tags.push(el("span", { className: "ep-mod-tag is-muted", text: label }));
+    }
+    if (u.ipBanned) tags.push(el("span", { className: "ep-mod-tag is-banned", text: "IP Banned" }));
+    if (tags.length === 0) return null;
+    if (tags.length === 1) return tags[0];
+    return el("span", { style: { display: "inline-flex", gap: "4px", alignItems: "center" } }, tags);
+  }
+
+  function renderWatcherDrawer() {
+    if (!state.selectedWatcherId) return null;
+    const u = findWatcherById(state.selectedWatcherId);
+    if (!u) return null;
+    const avatarsMap = state.watchersData?.avatars || {};
+    const st = formatWatcherStatus(u);
+    const isRestricted = u.moderationStatus === "banned" || u.moderationStatus === "suspended";
+    const busy = Boolean(state.watcherActionBusy);
+    const activeTab = state.watcherDrawerTab || "profile";
+
+    const closeBtn = el("button", {
+      type: "button",
+      className: "ep-drawer-close",
+      "aria-label": "Close drawer",
+      onClick: closeWatcherDrawer,
+    }, [
+      makeSvg(14, [{ d: "M6 6L18 18M18 6L6 18", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }]),
+    ]);
+
+    const copyIdBtn = el("button", {
+      type: "button",
+      className: "ep-icon-btn-subtle",
+      title: "Copy watcher ID",
+      "aria-label": "Copy watcher ID",
+      onClick: () => copyText(u.watcherId, "Watcher ID copied"),
+    }, [
+      makeSvg(14, [
+        { tag: "rect", x: "9", y: "9", width: "11", height: "11", rx: "2.5", stroke: "currentColor", "stroke-width": "1.7" },
+        { d: "M5 15H4.5A1.5 1.5 0 0 1 3 13.5V4.5A1.5 1.5 0 0 1 4.5 3H13.5A1.5 1.5 0 0 1 15 4.5V5", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" },
+      ]),
+    ]);
+
+    const header = el("div", { className: "ep-drawer-head" }, [
+      el("div", { style: { display: "flex", alignItems: "center", gap: "12px", minWidth: 0, flex: 1 } }, [
+        el("div", { className: "ep-avatar-wrap", style: { width: "46px", height: "46px" } }, [
+          el("img", {
+            className: "ep-avatar-img",
+            src: avatarDataUri(avatarsMap, u.avatarId),
+            alt: u.username,
+            width: "46",
+            height: "46",
+            style: { width: "46px", height: "46px" },
+          }),
+          el("span", { className: "ep-presence-badge is-" + u.statusKind }),
+        ]),
+        el("div", { style: { minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: "2px" } }, [
+          el("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, [
+            el("span", { style: { fontSize: "16px", fontWeight: "650", color: "#FFFFFF", letterSpacing: "-0.01em" }, text: u.username }),
+            renderBadgeSvg(u.badgeTier, 15, u.badgeLabel),
+            u.handle ? el("span", { className: "ep-watcher-handle mono", style: { fontSize: "12px" }, text: "#" + u.handle.split("#")[1] }) : null,
+            renderModerationTag(u),
+          ]),
+          el("div", { style: { fontSize: "12.5px", color: st.textColor, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }, text: st.label + (st.sub && st.sub !== "—" ? " · " + st.sub : "") }),
+        ]),
+      ]),
+      el("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 } }, [copyIdBtn, closeBtn]),
+    ]);
+
+    const tabsBar = el("div", { className: "ep-drawer-tabs" }, [
+      renderSegmented(
+        "watcher-drawer-tab",
+        [
+          { value: "profile", label: "Profile" },
+          { value: "moderation", label: "Moderation" },
+          { value: "activity", label: "Activity" },
+        ],
+        activeTab,
+        (v) => { state.watcherDrawerTab = v; render(); },
+        "ep-segmented-sm"
+      ),
+    ]);
+
+    let bodyChildren = [];
+
+    if (activeTab === "profile") {
+      const badgeRows = Object.entries(BADGE_META).map(([tier, meta]) => {
+        const selected = state.watcherDraftBadge === tier;
+        return el("button", {
+          type: "button",
+          className: "ep-sheet-row ep-sheet-row-btn" + (selected ? " is-selected" : ""),
+          onClick: () => {
+            state.watcherDraftBadge = tier;
+            render();
+          },
+        }, [
+          el("span", { className: "ep-sheet-row-left" }, [
+            tier === "none" ? el("span", { className: "ep-badge-none-dot" }) : renderBadgeSvg(tier, 16),
+            el("span", { text: meta.label }),
+          ]),
+          selected
+            ? el("span", { className: "ep-badge-row-check" }, [
+                makeSvg(15, [{ d: "M5 12.5L9.5 17L19 7.5", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round" }]),
+              ])
+            : null,
+        ]);
+      });
+
+      const badgeLabelRow = state.watcherDraftBadge !== "none"
+        ? el("div", { className: "ep-sheet-divider" }, [
+            el("input", {
+              type: "text",
+              className: "ep-sheet-input",
+              placeholder: "Custom title (optional, e.g. Beta Host)",
+              value: state.watcherDraftBadgeLabel,
+              maxLength: 32,
+              onInput: (e) => { state.watcherDraftBadgeLabel = e.target.value; },
+            }),
+          ])
+        : null;
+
+      bodyChildren = [
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Verification badge" }),
+          el("div", { className: "ep-sheet-group" }, [
+            ...badgeRows,
+            badgeLabelRow,
+            el("div", { className: "ep-sheet-footer ep-sheet-footer-end" }, [
+              el("button", {
+                type: "button",
+                className: "ep-btn-solid ep-btn-sm ep-press",
+                disabled: busy,
+                onClick: () => runWatcherAction(u.watcherId, {
+                  action: "set_badge",
+                  badgeTier: state.watcherDraftBadge,
+                  badgeLabel: state.watcherDraftBadgeLabel,
+                }),
+              }, "Save Badge"),
+            ]),
+          ]),
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Direct notice" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("textarea", {
+              className: "ep-sheet-textarea",
+              placeholder: "Write a message or warning…",
+              value: state.watcherDraftNoticeMsg,
+              maxLength: 280,
+              onInput: (e) => { state.watcherDraftNoticeMsg = e.target.value; },
+            }),
+            el("div", { className: "ep-sheet-footer" }, [
+              renderSegmented(
+                "notice-sev",
+                [{ value: "info", label: "Info" }, { value: "warning", label: "Warning" }],
+                state.watcherDraftNoticeSeverity,
+                (v) => { state.watcherDraftNoticeSeverity = v; render(); },
+                "ep-segmented-sm"
+              ),
+              el("button", {
+                type: "button",
+                className: "ep-btn-solid ep-btn-sm ep-press",
+                disabled: busy,
+                onClick: async () => {
+                  const ok = await runWatcherAction(u.watcherId, {
+                    action: "send_notice",
+                    message: state.watcherDraftNoticeMsg,
+                    severity: state.watcherDraftNoticeSeverity,
+                  });
+                  if (ok) { state.watcherDraftNoticeMsg = ""; render(); }
+                },
+              }, "Send"),
+            ]),
+          ]),
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Private note" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("textarea", {
+              className: "ep-sheet-textarea",
+              placeholder: "Internal note visible only to admins…",
+              value: state.watcherDraftNote,
+              maxLength: 400,
+              onInput: (e) => { state.watcherDraftNote = e.target.value; },
+            }),
+            el("div", { className: "ep-sheet-footer" }, [
+              el("span", { className: "ep-sheet-hint", text: "Admins only" }),
+              el("button", {
+                type: "button",
+                className: "ep-btn-glass ep-press",
+                disabled: busy,
+                style: { height: "30px", padding: "0 12px", fontSize: "12px" },
+                onClick: () => runWatcherAction(u.watcherId, { action: "set_note", adminNote: state.watcherDraftNote }),
+              }, "Save Note"),
+            ]),
+          ]),
+        ]),
+      ];
+    } else if (activeTab === "moderation") {
+      const ipBanStatusRow = u.ipBanned && u.lastIpHash
+        ? el("div", { className: "ep-sheet-row" }, [
+            el("div", { style: { minWidth: 0 } }, [
+              el("div", { style: { fontSize: "13px", fontWeight: "500", color: "#FECDD3" }, text: "Network IP banned" }),
+              el("div", { className: "ep-sheet-row-desc mono", text: "hash " + u.lastIpHash.slice(0, 10) + "…" }),
+            ]),
+            el("button", {
+              type: "button",
+              className: "ep-btn-inline-reset",
+              disabled: busy,
+              onClick: async () => {
+                state.watcherActionBusy = true;
+                render();
+                const res = await apiFetch("/admin/api/ip-bans/" + encodeURIComponent(u.lastIpHash), { method: "DELETE" });
+                state.watcherActionBusy = false;
+                if (res.data?.ok) {
+                  u.ipBanned = false;
+                  state.ipBansList = state.ipBansList.filter((b) => b.ipHash !== u.lastIpHash);
+                  if (state.watchersData?.summary) state.watchersData.summary.activeIpBansCount = state.ipBansList.length;
+                  showToast("IP ban lifted", "ok");
+                } else {
+                  showToast(res.data?.error || "Failed to lift IP ban", "bad");
+                }
+                render();
+              },
+            }, "Lift IP Ban"),
+          ])
+        : null;
+
+      const restrictionContent = isRestricted
+        ? el("div", { style: { display: "flex", flexDirection: "column", gap: "10px" } }, [
+            el("div", { className: "ep-restriction-box" }, [
+              el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+                el("span", { style: { fontWeight: "600", fontSize: "13.5px", color: "#FECDD3" }, text: u.moderationStatus === "banned" ? "Permanently banned" : "Temporarily suspended" }),
+                renderModerationTag(u),
+              ]),
+              u.banReason ? el("div", { style: { fontSize: "12.5px", color: "#E4E4E7" }, text: u.banReason }) : null,
+              u.banExpiresAtMs ? el("div", { style: { fontSize: "12px", color: "#A1A1AA" }, text: "Expires " + new Date(u.banExpiresAtMs).toLocaleString() }) : null,
+              el("button", {
+                type: "button",
+                className: "ep-btn-inline-reset",
+                disabled: busy,
+                style: { alignSelf: "flex-start", height: "32px" },
+                onClick: () => runWatcherAction(u.watcherId, { action: "unban" }),
+              }, "Lift Restriction"),
+            ]),
+            ipBanStatusRow ? el("div", { className: "ep-sheet-group" }, [ipBanStatusRow]) : null,
+          ])
+        : el("div", { className: "ep-sheet-group" }, [
+            el("div", { className: "ep-sheet-seg-wrap" }, [
+              renderSegmented(
+                "watcher-ban-dur",
+                [
+                  { value: 1, label: "1h" },
+                  { value: 24, label: "24h" },
+                  { value: 168, label: "7d" },
+                  { value: 720, label: "30d" },
+                  { value: 0, label: "Perm" },
+                ],
+                state.watcherDraftBanHours,
+                (v) => { state.watcherDraftBanHours = Number(v); state.watcherConfirmBan = false; render(); },
+                "ep-segmented-sm"
+              ),
+            ]),
+            el("div", { className: "ep-sheet-divider" }, [
+              el("input", {
+                type: "text",
+                className: "ep-sheet-input",
+                placeholder: "Reason (optional)…",
+                value: state.watcherDraftBanReason,
+                maxLength: 200,
+                onInput: (e) => { state.watcherDraftBanReason = e.target.value; },
+              }),
+            ]),
+            u.lastIpHash && !u.ipBanned
+              ? el("div", { className: "ep-sheet-row ep-sheet-divider" }, [
+                  el("div", {}, [
+                    el("div", { style: { fontSize: "13px", fontWeight: "500", color: "#F4F4F5" }, text: "Also ban network IP" }),
+                    el("div", { className: "ep-sheet-row-desc", text: "Blocks new accounts from this network" }),
+                  ]),
+                  el("button", {
+                    type: "button",
+                    className: "ep-switch" + (state.watcherDraftBanIp ? " is-on" : ""),
+                    role: "switch",
+                    "aria-checked": state.watcherDraftBanIp ? "true" : "false",
+                    "aria-label": "Also ban network IP",
+                    onClick: () => { state.watcherDraftBanIp = !state.watcherDraftBanIp; render(); },
+                  }),
+                ])
+              : null,
+            ipBanStatusRow,
+            el("div", { className: "ep-sheet-footer ep-sheet-footer-end" }, [
+              el("button", {
+                type: "button",
+                className: "ep-btn-ghost-danger ep-press" + (state.watcherConfirmBan ? " is-confirm" : ""),
+                disabled: busy,
+                style: { height: "32px", fontSize: "12.5px" },
+                onClick: async () => {
+                  if (!state.watcherConfirmBan) {
+                    state.watcherConfirmBan = true;
+                    render();
+                    return;
+                  }
+                  state.watcherConfirmBan = false;
+                  const ok = await runWatcherAction(u.watcherId, {
+                    action: "ban",
+                    durationHours: state.watcherDraftBanHours,
+                    reason: state.watcherDraftBanReason,
+                    banIp: Boolean(state.watcherDraftBanIp),
+                  });
+                  if (ok) { state.watcherDraftBanIp = false; state.watcherDraftBanReason = ""; render(); }
+                },
+              }, state.watcherConfirmBan ? "Confirm " + (state.watcherDraftBanHours === 0 ? "Ban" : "Suspension") : (state.watcherDraftBanHours === 0 ? "Ban Account" : "Suspend Account")),
+            ]),
+          ]);
+
+      bodyChildren = [
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Permissions" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("div", { className: "ep-sheet-row" }, [
+              el("div", {}, [
+                el("div", { style: { fontSize: "13.5px", fontWeight: "500", color: "#F4F4F5" }, text: "Mute voice" }),
+                el("div", { className: "ep-sheet-row-desc", text: "Blocks joining voice lounges" }),
+              ]),
+              el("button", {
+                type: "button",
+                className: "ep-switch" + (u.voiceMuted ? " is-on" : ""),
+                role: "switch",
+                "aria-checked": u.voiceMuted ? "true" : "false",
+                "aria-label": "Mute voice",
+                disabled: busy,
+                onClick: () => runWatcherAction(u.watcherId, { action: "set_mute", voiceMuted: !u.voiceMuted }),
+              }),
+            ]),
+            el("div", { className: "ep-sheet-row" }, [
+              el("div", {}, [
+                el("div", { style: { fontSize: "13.5px", fontWeight: "500", color: "#F4F4F5" }, text: "Mute party chat" }),
+                el("div", { className: "ep-sheet-row-desc", text: "Blocks messages and voice notes" }),
+              ]),
+              el("button", {
+                type: "button",
+                className: "ep-switch" + (u.chatMuted ? " is-on" : ""),
+                role: "switch",
+                "aria-checked": u.chatMuted ? "true" : "false",
+                "aria-label": "Mute party chat",
+                disabled: busy,
+                onClick: () => runWatcherAction(u.watcherId, { action: "set_mute", chatMuted: !u.chatMuted }),
+              }),
+            ]),
+            u.online
+              ? el("div", { className: "ep-sheet-row" }, [
+                  el("div", { style: { flex: 1, minWidth: 0 } }, [
+                    el("input", {
+                      type: "text",
+                      className: "ep-sheet-input",
+                      style: { padding: "2px 0" },
+                      placeholder: "Disconnect reason (optional)…",
+                      value: state.watcherDraftKickReason,
+                      maxLength: 160,
+                      onInput: (e) => { state.watcherDraftKickReason = e.target.value; },
+                    }),
+                  ]),
+                  el("button", {
+                    type: "button",
+                    className: "ep-btn-inline-reset",
+                    disabled: busy,
+                    onClick: async () => {
+                      const ok = await runWatcherAction(u.watcherId, {
+                        action: "kick",
+                        reason: state.watcherDraftKickReason,
+                      });
+                      if (ok) { state.watcherDraftKickReason = ""; render(); }
+                    },
+                  }, "Kick"),
+                ])
+              : el("div", { className: "ep-sheet-row" }, [
+                  el("div", {}, [
+                    el("div", { style: { fontSize: "13.5px", fontWeight: "500", color: "#A1A1AA" }, text: "Disconnect session" }),
+                    el("div", { className: "ep-sheet-row-desc", text: "Watcher is currently offline" }),
+                  ]),
+                  el("span", { className: "ep-sheet-hint", text: "Offline" }),
+                ]),
+          ]),
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Account restriction" }),
+          restrictionContent,
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Profile hygiene" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("div", { className: "ep-sheet-row" }, [
+              el("div", {}, [
+                el("div", { style: { fontSize: "13.5px", fontWeight: "500", color: "#F4F4F5" }, text: "Reset display name" }),
+                el("div", { className: "ep-sheet-row-desc", text: 'Reverts to "Watcher"' }),
+              ]),
+              el("button", {
+                type: "button",
+                className: "ep-btn-inline-reset" + (state.watcherConfirmResetName ? " is-confirm" : ""),
+                disabled: busy,
+                onClick: async () => {
+                  if (!state.watcherConfirmResetName) { state.watcherConfirmResetName = true; render(); return; }
+                  state.watcherConfirmResetName = false;
+                  await runWatcherAction(u.watcherId, { action: "reset_profile", resetName: true });
+                },
+              }, state.watcherConfirmResetName ? "Confirm" : "Reset"),
+            ]),
+            el("div", { className: "ep-sheet-row" }, [
+              el("div", {}, [
+                el("div", { style: { fontSize: "13.5px", fontWeight: "500", color: "#F4F4F5" }, text: "Reset avatar" }),
+                el("div", { className: "ep-sheet-row-desc", text: "Reverts to PopBot default" }),
+              ]),
+              el("button", {
+                type: "button",
+                className: "ep-btn-inline-reset" + (state.watcherConfirmResetAvatar ? " is-confirm" : ""),
+                disabled: busy,
+                onClick: async () => {
+                  if (!state.watcherConfirmResetAvatar) { state.watcherConfirmResetAvatar = true; render(); return; }
+                  state.watcherConfirmResetAvatar = false;
+                  await runWatcherAction(u.watcherId, { action: "reset_profile", resetAvatar: true });
+                },
+              }, state.watcherConfirmResetAvatar ? "Confirm" : "Reset"),
+            ]),
+          ]),
+        ]),
+      ];
+    } else {
+      bodyChildren = [
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Recent moderation history" }),
+          el("div", { className: "ep-sheet-group" },
+            state.watcherHistoryLoading
+              ? [el("div", { className: "ep-sheet-row", style: { color: "#71717A", fontSize: "13px" }, text: "Loading history…" })]
+              : state.watcherHistory.length === 0
+                ? [el("div", { className: "ep-sheet-row", style: { color: "#71717A", fontSize: "13px" }, text: "No actions recorded yet." })]
+                : state.watcherHistory.map((h) =>
+                    el("div", { className: "ep-sheet-history-row" }, [
+                      el("div", { style: { display: "flex", justifyContent: "space-between", gap: "8px" } }, [
+                        el("span", { style: { fontWeight: "600", color: "#F4F4F5" }, text: formatModActionLabel(h.action) }),
+                        el("span", { className: "num", style: { fontSize: "11.5px", color: "#71717A" }, text: fmtRelTime(h.tsMs) }),
+                      ]),
+                      h.detail ? el("div", { style: { color: "#A1A1AA" }, text: h.detail }) : null,
+                      el("div", { style: { fontSize: "11.5px", color: "#62626E" }, text: h.actorEmail }),
+                    ])
+                  )
+          ),
+        ]),
+      ];
+    }
+
+    const panel = el("div", { className: "ep-drawer-panel", onClick: (e) => e.stopPropagation() }, [
+      header,
+      tabsBar,
+      el("div", { className: "ep-drawer-body" }, bodyChildren),
+    ]);
+
+    return el("div", { className: "ep-drawer-backdrop", onClick: closeWatcherDrawer }, [panel]);
+  }
+
+  function renderBroadcastDrawer() {
+    if (!state.broadcastDrawerOpen) return null;
+    const bc = state.broadcastsData || { active: null, broadcasts: [] };
+    const active = bc.active;
+    const busy = Boolean(state.broadcastBusy);
+    const isWarn = state.broadcastDraftSeverity === "warning";
+
+    const previewCard = el("div", { className: "ep-broadcast-preview" + (isWarn ? " is-warning" : "") }, [
+      el("div", { className: "ep-broadcast-preview-icon" }, [
+        makeSvg(15, isWarn
+          ? [{ d: "M12 4L20 18.5H4L12 4Z", stroke: "currentColor", "stroke-width": "1.8", "stroke-linejoin": "round" }, { d: "M12 9.5V13M12 16H12.01", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round" }]
+          : [{ d: "M4.9 19.1A10 10 0 0 1 4.9 4.9M19.1 4.9A10 10 0 0 1 19.1 19.1M8.5 15.5A5 5 0 0 1 8.5 8.5M15.5 8.5A5 5 0 0 1 15.5 15.5", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" }, { tag: "circle", cx: "12", cy: "12", r: "1.6", fill: "currentColor" }]
+        ),
+      ]),
+      el("div", { style: { minWidth: 0, flex: 1 } }, [
+        el("div", { style: { fontSize: "13px", fontWeight: "600", color: "#FFFFFF" }, text: state.broadcastDraftTitle.trim() || "Announcement" }),
+        el("div", { style: { fontSize: "12.5px", color: "#C4C4CC", marginTop: "2px", lineHeight: "1.45" }, text: state.broadcastDraftMsg.trim() || "Message preview for watchers" }),
+      ]),
+    ]);
+
+    const activeCard = active
+      ? el("div", { className: "ep-broadcast-active-card" + (active.severity === "warning" ? " is-warning" : "") }, [
+          el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+            el("div", { style: { display: "flex", alignItems: "center", gap: "7px", fontSize: "12px", fontWeight: "600", color: active.severity === "warning" ? "#FCD34D" : "#6EE7B7" } }, [
+              el("span", { className: "ep-live-dot-mini", style: active.severity === "warning" ? { background: "#FBBF24", boxShadow: "none", animation: "none" } : {} }),
+              el("span", { text: "Live now" }),
+            ]),
+            el("span", { className: "num", style: { fontSize: "11.5px", color: "#A1A1AA" }, text: fmtNum(active.deliveredLive || 0) + " live" }),
+          ]),
+          el("div", { style: { fontSize: "13.5px", fontWeight: "600", color: "#FFFFFF" }, text: active.title }),
+          el("div", { style: { fontSize: "12.5px", color: "#D4D4D8", lineHeight: "1.45" }, text: active.message }),
+          el("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "2px" } }, [
+            el("span", { style: { fontSize: "11.5px", color: "#8A8A98" }, text: active.expiresAtMs ? "Ends " + new Date(active.expiresAtMs).toLocaleString() : "Active" }),
+            el("button", {
+              type: "button",
+              className: "ep-btn-inline-reset is-confirm",
+              disabled: busy,
+              onClick: async () => {
+                state.broadcastBusy = true;
+                render();
+                const res = await apiFetch("/admin/api/broadcasts/" + encodeURIComponent(active.id), { method: "DELETE" });
+                state.broadcastBusy = false;
+                if (res.data?.ok) {
+                  const listRes = await apiFetch("/admin/api/broadcasts", { method: "GET" });
+                  if (listRes.data?.ok) state.broadcastsData = listRes.data;
+                  showToast("Broadcast ended", "ok");
+                } else {
+                  showToast(res.data?.error || "Could not end broadcast", "bad");
+                }
+                render();
+              },
+            }, "End"),
+          ]),
+        ])
+      : null;
+
+    const historyItems = (bc.broadcasts || []).map((b) =>
+      el("div", { className: "ep-sheet-history-row" }, [
+        el("div", { style: { display: "flex", justifyContent: "space-between", gap: "8px" } }, [
+          el("span", { style: { fontWeight: "600", color: "#F4F4F5" }, text: b.title }),
+          el("span", { style: { fontSize: "11.5px", color: b.active ? "#6EE7B7" : "#71717A" }, text: b.active ? "Active" : "Ended" }),
+        ]),
+        el("div", { style: { color: "#A1A1AA" }, text: b.message }),
+        el("div", { className: "num", style: { fontSize: "11.5px", color: "#62626E" }, text: fmtNum(b.deliveredLive || 0) + " live · " + fmtRelTime(b.createdAtMs) }),
+      ])
+    );
+
+    const panel = el("div", { className: "ep-drawer-panel", onClick: (e) => e.stopPropagation() }, [
+      el("div", { className: "ep-drawer-head ep-drawer-head-plain" }, [
+        el("div", {}, [
+          el("h2", { style: { margin: 0, fontSize: "17px", fontWeight: "650", color: "#FFFFFF", letterSpacing: "-0.01em" }, text: "Global Broadcast" }),
+          el("p", { style: { margin: "3px 0 0", fontSize: "12.5px", color: "#8E8E9B" }, text: "Reaches all online and incoming watchers" }),
+        ]),
+        el("button", { type: "button", className: "ep-drawer-close", "aria-label": "Close broadcast drawer", onClick: () => { state.broadcastDrawerOpen = false; render(); } }, [
+          makeSvg(14, [{ d: "M6 6L18 18M18 6L6 18", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }]),
+        ]),
+      ]),
+      el("div", { className: "ep-drawer-body" }, [
+        activeCard,
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Announcement" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("input", {
+              type: "text",
+              className: "ep-sheet-input",
+              placeholder: "Title (e.g. New Update v0.5.1)",
+              value: state.broadcastDraftTitle,
+              maxLength: 64,
+              onInput: (e) => {
+                state.broadcastDraftTitle = e.target.value;
+                const t = previewCard.querySelector("div > div:first-child");
+                if (t) t.textContent = e.target.value.trim() || "Announcement";
+              },
+            }),
+            el("div", { className: "ep-sheet-divider" }, [
+              el("textarea", {
+                className: "ep-sheet-textarea",
+                placeholder: "Write your message…",
+                value: state.broadcastDraftMsg,
+                maxLength: 280,
+                onInput: (e) => {
+                  state.broadcastDraftMsg = e.target.value;
+                  const m = previewCard.querySelector("div > div:last-child");
+                  if (m) m.textContent = e.target.value.trim() || "Message preview for watchers";
+                },
+              }),
+            ]),
+            el("div", { className: "ep-sheet-divider ep-sheet-seg-wrap" }, [
+              renderSegmented(
+                "bc-dur",
+                [
+                  { value: 1, label: "1h" },
+                  { value: 6, label: "6h" },
+                  { value: 24, label: "24h" },
+                  { value: 72, label: "3d" },
+                  { value: 168, label: "7d" },
+                ],
+                state.broadcastDraftHours,
+                (v) => { state.broadcastDraftHours = Number(v); render(); },
+                "ep-segmented-sm"
+              ),
+            ]),
+            el("div", { className: "ep-sheet-footer" }, [
+              renderSegmented(
+                "bc-sev",
+                [{ value: "info", label: "Info" }, { value: "warning", label: "Warning" }],
+                state.broadcastDraftSeverity,
+                (v) => { state.broadcastDraftSeverity = v; render(); },
+                "ep-segmented-sm"
+              ),
+              el("button", {
+                type: "button",
+                className: "ep-btn-solid ep-btn-sm ep-press",
+                disabled: busy,
+                onClick: async () => {
+                  if (!state.broadcastDraftMsg.trim()) {
+                    showToast("Write a broadcast message first", "bad");
+                    return;
+                  }
+                  state.broadcastBusy = true;
+                  render();
+                  const res = await apiFetch("/admin/api/broadcasts", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      title: state.broadcastDraftTitle,
+                      message: state.broadcastDraftMsg,
+                      severity: state.broadcastDraftSeverity,
+                      durationHours: state.broadcastDraftHours,
+                    }),
+                  });
+                  state.broadcastBusy = false;
+                  if (res.data?.ok) {
+                    state.broadcastDraftTitle = "";
+                    state.broadcastDraftMsg = "";
+                    const listRes = await apiFetch("/admin/api/broadcasts", { method: "GET" });
+                    if (listRes.data?.ok) state.broadcastsData = listRes.data;
+                    showToast(res.data.message || "Broadcast sent", "ok");
+                  } else {
+                    showToast(res.data?.error || "Broadcast failed", "bad");
+                  }
+                  render();
+                },
+              }, busy ? "Sending…" : "Send"),
+            ]),
+          ]),
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Preview" }),
+          previewCard,
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Recent broadcasts" }),
+          el("div", { className: "ep-sheet-group" },
+            historyItems.length > 0
+              ? historyItems
+              : [el("div", { className: "ep-sheet-row", style: { color: "#71717A", fontSize: "13px" }, text: "No broadcasts sent yet." })]
+          ),
+        ]),
+      ]),
+    ]);
+    return el("div", { className: "ep-drawer-backdrop", onClick: () => { state.broadcastDrawerOpen = false; render(); } }, [panel]);
+  }
+
+  function renderIpBansDrawer() {
+    if (!state.ipBansDrawerOpen) return null;
+    const bans = state.ipBansList || [];
+    const busy = Boolean(state.ipBanBusy);
+
+    const panel = el("div", { className: "ep-drawer-panel", onClick: (e) => e.stopPropagation() }, [
+      el("div", { className: "ep-drawer-head ep-drawer-head-plain" }, [
+        el("div", {}, [
+          el("h2", { style: { margin: 0, fontSize: "17px", fontWeight: "650", color: "#FFFFFF", letterSpacing: "-0.01em" }, text: "IP & Network Bans" }),
+          el("p", { style: { margin: "3px 0 0", fontSize: "12.5px", color: "#8E8E9B" }, text: "Blocked at the edge using salted SHA-256 hashes" }),
+        ]),
+        el("button", { type: "button", className: "ep-drawer-close", "aria-label": "Close IP bans drawer", onClick: () => { state.ipBansDrawerOpen = false; render(); } }, [
+          makeSvg(14, [{ d: "M6 6L18 18M18 6L6 18", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }]),
+        ]),
+      ]),
+      el("div", { className: "ep-drawer-body" }, [
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Block network" }),
+          el("div", { className: "ep-sheet-group" }, [
+            el("input", {
+              type: "text",
+              className: "ep-sheet-input",
+              placeholder: "IP address (e.g. 203.0.113.5) or hash",
+              value: state.ipBanDraftInput,
+              onInput: (e) => { state.ipBanDraftInput = e.target.value; },
+            }),
+            el("div", { className: "ep-sheet-divider" }, [
+              el("input", {
+                type: "text",
+                className: "ep-sheet-input",
+                placeholder: "Reason (optional)…",
+                value: state.ipBanDraftReason,
+                maxLength: 200,
+                onInput: (e) => { state.ipBanDraftReason = e.target.value; },
+              }),
+            ]),
+            el("div", { className: "ep-sheet-divider ep-sheet-seg-wrap" }, [
+              renderSegmented(
+                "ip-ban-dur",
+                [
+                  { value: 24, label: "24h" },
+                  { value: 168, label: "7d" },
+                  { value: 720, label: "30d" },
+                  { value: 0, label: "Permanent" },
+                ],
+                state.ipBanDraftHours,
+                (v) => { state.ipBanDraftHours = Number(v); render(); },
+                "ep-segmented-sm"
+              ),
+            ]),
+            el("div", { className: "ep-sheet-footer ep-sheet-footer-end" }, [
+              el("button", {
+                type: "button",
+                className: "ep-btn-ghost-danger ep-press",
+                disabled: busy,
+                style: { height: "32px", fontSize: "12.5px" },
+                onClick: async () => {
+                  if (!state.ipBanDraftInput.trim()) {
+                    showToast("Enter an IP address or hash", "bad");
+                    return;
+                  }
+                  state.ipBanBusy = true;
+                  render();
+                  const res = await apiFetch("/admin/api/ip-bans", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      rawIp: state.ipBanDraftInput.trim(),
+                      reason: state.ipBanDraftReason,
+                      durationHours: state.ipBanDraftHours,
+                    }),
+                  });
+                  state.ipBanBusy = false;
+                  if (res.data?.ok) {
+                    state.ipBanDraftInput = "";
+                    state.ipBanDraftReason = "";
+                    const [ipRes, wRes] = await Promise.all([
+                      apiFetch("/admin/api/ip-bans", { method: "GET" }),
+                      apiFetch("/admin/api/watchers", { method: "GET" }),
+                    ]);
+                    if (ipRes.data?.ok) state.ipBansList = ipRes.data.bans || [];
+                    if (wRes.data?.ok) state.watchersData = wRes.data;
+                    showToast(res.data.message || "IP banned", "ok");
+                  } else {
+                    showToast(res.data?.error || "Could not add IP ban", "bad");
+                  }
+                  render();
+                },
+              }, busy ? "Banning…" : "Add IP Ban"),
+            ]),
+          ]),
+        ]),
+        el("div", { className: "ep-sheet-section" }, [
+          el("div", { className: "ep-sheet-title", text: "Active bans" + (bans.length > 0 ? " (" + fmtNum(bans.length) + ")" : "") }),
+          el("div", { className: "ep-sheet-group" },
+            bans.length === 0
+              ? [el("div", { className: "ep-sheet-row", style: { color: "#71717A", fontSize: "13px" }, text: "No active IP bans." })]
+              : bans.map((b) =>
+                  el("div", { className: "ep-sheet-row" }, [
+                    el("div", { style: { minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: "2px" } }, [
+                      el("div", { style: { display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" } }, [
+                        el("span", { className: "mono", style: { fontSize: "13px", fontWeight: "600", color: "#FFFFFF" }, text: b.ipHash.slice(0, 12) + "…" }),
+                        b.sourceUsername ? el("span", { style: { fontSize: "12px", color: "#A1A1AA" }, text: b.sourceUsername }) : null,
+                      ]),
+                      b.reason ? el("div", { style: { fontSize: "12.5px", color: "#D4D4D8" }, text: b.reason }) : null,
+                      el("div", { style: { fontSize: "11.5px", color: "#71717A" }, text: (b.expiresAtMs ? "Expires " + new Date(b.expiresAtMs).toLocaleString() : "Permanent") + (b.createdBy ? " · " + b.createdBy : "") }),
+                    ]),
+                    el("button", {
+                      type: "button",
+                      className: "ep-btn-inline-reset",
+                      disabled: busy,
+                      onClick: async () => {
+                        state.ipBanBusy = true;
+                        render();
+                        const res = await apiFetch("/admin/api/ip-bans/" + encodeURIComponent(b.ipHash), { method: "DELETE" });
+                        state.ipBanBusy = false;
+                        if (res.data?.ok) {
+                          state.ipBansList = state.ipBansList.filter((item) => item.ipHash !== b.ipHash);
+                          const wRes = await apiFetch("/admin/api/watchers", { method: "GET" });
+                          if (wRes.data?.ok) state.watchersData = wRes.data;
+                          showToast("IP ban lifted", "ok");
+                        } else {
+                          showToast(res.data?.error || "Could not lift ban", "bad");
+                        }
+                        render();
+                      },
+                    }, "Lift"),
+                  ])
+                )
+          ),
+        ]),
+      ]),
+    ]);
+    return el("div", { className: "ep-drawer-backdrop", onClick: () => { state.ipBansDrawerOpen = false; render(); } }, [panel]);
   }
 
   function makeSvg(size, paths) {
@@ -3359,11 +5001,15 @@ export function renderAdminDashboardJs() {
 
   function el(tag, attrs, ...childrenArgs) {
     const node = document.createElement(tag);
+    let pendingValue;
     if (attrs) {
       for (const [k, v] of Object.entries(attrs)) {
         if (v === undefined || v === null || v === false) continue;
         if (k === "className") node.className = v;
         else if (k === "text") node.textContent = String(v);
+        else if (k === "value" && (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.tagName === "SELECT")) {
+          pendingValue = v;
+        }
         else if (k === "style" && typeof v === "object") {
           for (const [sk, sv] of Object.entries(v)) {
             if (sv === undefined || sv === null) continue;
@@ -3383,6 +5029,9 @@ export function renderAdminDashboardJs() {
       }
     };
     for (const c of childrenArgs) appendChildItem(c);
+    if (pendingValue !== undefined) {
+      node.value = String(pendingValue);
+    }
     return node;
   }
 
@@ -3461,6 +5110,7 @@ export function renderAdminDashboardJs() {
     if (me.status === 200 && me.data?.ok) {
       state.user = me.data.user;
       if (state.user.mustChangePassword) state.passwordModalOpen = true;
+      render();
       await loadActiveData(false);
     } else {
       state.user = null;
@@ -3507,13 +5157,15 @@ export function renderAdminDashboardJs() {
         body: JSON.stringify({ mode: "live" }),
       });
     }
-    const [statsRes, diagRes, teamRes, watchersRes, bugsRes, quotaRes] = await Promise.all([
+    const [statsRes, diagRes, teamRes, watchersRes, bugsRes, quotaRes, bcRes, ipRes] = await Promise.all([
       apiFetch("/admin/api/stats?range=" + state.rangeDays + (forceGithub ? "&refreshGithub=1" : ""), { method: "GET" }),
       apiFetch("/admin/api/diagnostics", { method: "GET" }),
       apiFetch("/admin/api/users", { method: "GET" }),
       apiFetch("/admin/api/watchers", { method: "GET" }),
       apiFetch("/admin/api/bugs?status=all&limit=100", { method: "GET" }),
       apiFetch("/admin/api/quota?days=7", { method: "GET" }),
+      apiFetch("/admin/api/broadcasts", { method: "GET" }),
+      apiFetch("/admin/api/ip-bans", { method: "GET" }),
     ]);
     if (statsRes.status === 401) {
       state.user = null;
@@ -3527,6 +5179,8 @@ export function renderAdminDashboardJs() {
     if (watchersRes.data?.ok) state.watchersData = watchersRes.data;
     if (bugsRes.data?.ok) state.bugsData = bugsRes.data;
     if (quotaRes.data?.ok) state.quotaData = quotaRes.data;
+    if (bcRes.data?.ok) state.broadcastsData = bcRes.data;
+    if (ipRes.data?.ok) state.ipBansList = ipRes.data.bans || [];
     state.loading = false;
     render();
     if (state.watchersData && !state.watchersData.sync?.done && !state.backfillRunning && !state.backfillDoneSession) {
@@ -4163,7 +5817,7 @@ export function renderAdminDashboardJs() {
       metricCell("Watchers", fmtNum(s.totalWatchers || 0), fmtNum(s.registeredAccounts || 0) + " accounts", "amethyst"),
       metricCell("Online", fmtNum(s.onlineNow || 0), fmtNum(s.inPartyNow || 0) + " in party", "emerald"),
       metricCell("In Voice", fmtNum(s.inVoiceNow || 0), "Active calls", "teal"),
-      metricCell("Custom Avatars", fmtNum(s.customAvatarCount || 0), "Studio designs", "sky"),
+      metricCell("Verified", fmtNum(s.verifiedCount || 0), Number(s.restrictedCount || 0) > 0 ? fmtNum(s.restrictedCount) + " restricted" : "Badged members", "sky"),
     ]);
 
     const syncBanner = !syncInfo.done
@@ -4187,6 +5841,8 @@ export function renderAdminDashboardJs() {
       let list = (wd.watchers || []).slice();
       if (state.watchersFilter === "online") list = list.filter((u) => u.online);
       else if (state.watchersFilter === "in_party") list = list.filter((u) => u.online && u.statusKind === "in_party");
+      else if (state.watchersFilter === "verified") list = list.filter((u) => u.badgeTier && u.badgeTier !== "none");
+      else if (state.watchersFilter === "restricted") list = list.filter((u) => (u.moderationStatus && u.moderationStatus !== "active") || u.voiceMuted || u.chatMuted);
       else if (state.watchersFilter === "offline") list = list.filter((u) => !u.online);
 
       if (q) {
@@ -4212,7 +5868,11 @@ export function renderAdminDashboardJs() {
       const visible = state.showAllWatchers ? list : list.slice(0, 20);
       const tbody = el("tbody", {}, visible.map((u) => {
         const st = formatWatcherStatus(u);
-        return el("tr", {}, [
+        const manageable = isRealWatcherId(u.watcherId);
+        return el("tr", {
+          className: manageable ? "ep-watcher-row-clickable" : "",
+          onClick: manageable ? () => openWatcherDrawer(u) : undefined,
+        }, [
           el("td", {}, el("div", { className: "ep-watcher-cell" }, [
             el("div", { className: "ep-avatar-wrap" }, [
               el("img", {
@@ -4227,6 +5887,7 @@ export function renderAdminDashboardJs() {
             el("div", {}, [
               el("div", { className: "ep-watcher-name" }, [
                 el("span", { text: u.username }),
+                renderBadgeSvg(u.badgeTier, 14, u.badgeLabel),
                 u.handle
                   ? el("span", { className: "ep-watcher-handle mono", text: "#" + u.handle.split("#")[1] })
                   : (!u.isRegistered ? el("span", { className: "ep-watcher-handle", text: "Guest" }) : null),
@@ -4241,9 +5902,10 @@ export function renderAdminDashboardJs() {
             ]),
           ])),
           el("td", {}, [
-            el("div", { className: "ep-status-inline" }, [
+            el("div", { className: "ep-status-inline", style: { flexWrap: "wrap", gap: "6px" } }, [
               el("span", { className: "ep-audit-dot", style: { background: st.dotColor, marginRight: "0" } }),
               el("span", { style: { color: st.textColor }, text: st.label }),
+              renderModerationTag(u),
             ]),
             el("div", { className: "ep-watcher-sub", text: st.sub }),
           ]),
@@ -4259,6 +5921,16 @@ export function renderAdminDashboardJs() {
             el("div", { style: { fontSize: "12.5px" }, text: countryName(u.country) }),
             el("div", { className: "ep-watcher-sub num", text: u.firstSeenMs ? "Joined " + new Date(u.firstSeenMs).toISOString().slice(0, 10) : "—" }),
           ]),
+          el("td", { style: { textAlign: "right", width: "92px" } }, [
+            manageable
+              ? el("button", {
+                  type: "button",
+                  className: "ep-btn-glass ep-press",
+                  style: { height: "30px", padding: "0 12px", fontSize: "12px" },
+                  onClick: (e) => { e.stopPropagation(); openWatcherDrawer(u); },
+                }, "Manage")
+              : el("span", { style: { fontSize: "11.5px", color: "#52525B" }, text: "Guest" }),
+          ]),
         ]);
       }));
 
@@ -4269,17 +5941,22 @@ export function renderAdminDashboardJs() {
           el("th", { text: "Watch Time" }),
           el("th", { text: "Build & Friends" }),
           el("th", { text: "Region & Joined" }),
+          el("th", { style: { textAlign: "right" }, text: "" }),
         ])),
         tbody,
       ]));
 
       const mobileCards = el("div", { className: "ep-mobile-card-list ep-grouped-list" }, visible.map((u) => {
         const st = formatWatcherStatus(u);
+        const manageable = isRealWatcherId(u.watcherId);
         const subMeta = [
           u.appVersion !== "0.4.x" ? "v" + u.appVersion : "Desktop",
           countryName(u.country),
         ].filter(Boolean).join(" · ");
-        return el("div", { className: "ep-grouped-row" }, [
+        return el("div", {
+          className: "ep-grouped-row" + (manageable ? " ep-watcher-row-clickable" : ""),
+          onClick: manageable ? () => openWatcherDrawer(u) : undefined,
+        }, [
           el("div", { className: "ep-row-head" }, [
             el("div", { className: "ep-watcher-cell", style: { minWidth: 0, flex: 1 } }, [
               el("div", { className: "ep-avatar-wrap" }, [
@@ -4295,9 +5972,11 @@ export function renderAdminDashboardJs() {
               el("div", { style: { minWidth: 0 } }, [
                 el("div", { className: "ep-watcher-name" }, [
                   el("span", { text: u.username }),
+                  renderBadgeSvg(u.badgeTier, 14, u.badgeLabel),
                   u.handle
                     ? el("span", { className: "ep-watcher-handle mono", text: "#" + u.handle.split("#")[1] })
                     : (!u.isRegistered ? el("span", { className: "ep-watcher-handle", text: "Guest" }) : null),
+                  renderModerationTag(u),
                 ]),
                 el("div", { className: "ep-watcher-sub", text: subMeta }),
               ]),
@@ -4339,6 +6018,8 @@ export function renderAdminDashboardJs() {
               { value: "all", label: "All" },
               { value: "online", label: "Online" },
               { value: "in_party", label: "In Party" },
+              { value: "verified", label: "Verified" },
+              { value: "restricted", label: "Restricted" },
               { value: "offline", label: "Offline" },
             ],
             state.watchersFilter,
@@ -6025,6 +7706,34 @@ export function renderAdminDashboardJs() {
             "ep-segmented-sm"
           )
         : null,
+      state.tab === "watchers"
+        ? el("button", {
+            type: "button",
+            className: "ep-btn-glass ep-press",
+            onClick: () => { state.broadcastDrawerOpen = true; render(); },
+          }, [
+            makeSvg(13, [
+              { d: "M4.9 19.1A10 10 0 0 1 4.9 4.9M19.1 4.9A10 10 0 0 1 19.1 19.1M8.5 15.5A5 5 0 0 1 8.5 8.5M15.5 8.5A5 5 0 0 1 15.5 15.5", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" },
+              { tag: "circle", cx: "12", cy: "12", r: "1.6", fill: "currentColor" },
+            ]),
+            "Broadcast",
+            state.broadcastsData?.active ? el("span", { className: "ep-live-dot-mini" }) : null,
+          ])
+        : null,
+      state.tab === "watchers"
+        ? el("button", {
+            type: "button",
+            className: "ep-btn-glass ep-press",
+            onClick: () => { state.ipBansDrawerOpen = true; render(); },
+          }, [
+            makeSvg(13, [
+              { d: "M12 3.5L19.5 6.8V12.2C19.5 16.7 16.2 19.6 12 21C7.8 19.6 4.5 16.7 4.5 12.2V6.8L12 3.5Z", stroke: "currentColor", "stroke-width": "1.75", "stroke-linejoin": "round" },
+              { d: "M9.5 9.5L14.5 14.5M14.5 9.5L9.5 14.5", stroke: "currentColor", "stroke-width": "1.75", "stroke-linecap": "round" },
+            ]),
+            "IP Bans",
+            (state.ipBansList || []).length > 0 ? el("span", { className: "ep-header-count-chip num", text: fmtNum(state.ipBansList.length) }) : null,
+          ])
+        : null,
       el("button", {
         type: "button",
         className: "ep-btn-glass ep-press",
@@ -6063,7 +7772,11 @@ export function renderAdminDashboardJs() {
 
     shell.mainEl.replaceChildren(pageHead, bodyNode);
     const modal = renderModals();
-    shell.modalSlot.replaceChildren(...(modal ? [modal] : []));
+    const drawer = renderWatcherDrawer();
+    const bcDrawer = renderBroadcastDrawer();
+    const ipDrawer = renderIpBansDrawer();
+    const overlays = [modal, drawer, bcDrawer, ipDrawer].filter(Boolean);
+    shell.modalSlot.replaceChildren(...overlays);
   }
 
   function render() {
@@ -6095,6 +7808,14 @@ export function renderAdminDashboardJs() {
       state.tab = nextTab;
       window.scrollTo(0, 0);
       render();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (state.broadcastDrawerOpen) { state.broadcastDrawerOpen = false; render(); }
+      else if (state.ipBansDrawerOpen) { state.ipBansDrawerOpen = false; render(); }
+      else if (state.selectedWatcherId) closeWatcherDrawer();
     }
   });
 

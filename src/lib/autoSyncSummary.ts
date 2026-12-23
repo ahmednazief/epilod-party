@@ -1,4 +1,5 @@
 import type { AutoSyncResult } from "./mpv";
+import { getLocale } from "../i18n";
 
 export type AutoSyncStage =
   | "extracting_sub"
@@ -34,17 +35,18 @@ export function isAutoSyncStage(value: unknown): value is Exclude<AutoSyncStage,
 }
 
 export function formatAutoSyncStage(stage: AutoSyncStage): string {
+  const isAr = getLocale() === "ar";
   switch (stage) {
     case "extracting_sub":
-      return "Reading subtitle track…";
+      return isAr ? "جارٍ قراءة ملف الترجمة…" : "Reading subtitle track…";
     case "extracting_audio":
-      return "Extracting audio track…";
+      return isAr ? "جارٍ استخراج الصوت…" : "Extracting audio track…";
     case "aligning":
-      return "Matching speech timing…";
+      return isAr ? "جارٍ مطابقة توقيت الكلام…" : "Matching speech timing…";
     case "applying":
-      return "Applying synced timing…";
+      return isAr ? "جارٍ تطبيق التوقيت الجديد…" : "Applying synced timing…";
     default:
-      return "Syncing subtitles…";
+      return isAr ? "جارٍ مزامنة الترجمة…" : "Syncing subtitles…";
   }
 }
 

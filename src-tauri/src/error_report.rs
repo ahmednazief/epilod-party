@@ -794,7 +794,12 @@ impl ErrorReporter {
         .to_string();
 
         match post_diag_json(&endpoint, &payload).await {
-            Ok(status) if (200..300).contains(&status) || status == 400 || status == 413 => {
+            Ok(status)
+                if (200..300).contains(&status)
+                    || status == 400
+                    || status == 401
+                    || status == 403
+                    || status == 413 => {
                 // Remove accepted (or permanently invalid) batch items
                 let sent_ids: Vec<String> = batch.iter().map(|r| r.error_id.clone()).collect();
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -807,9 +812,18 @@ impl ErrorReporter {
             }
             Ok(_) | Err(_) => {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                g.consecutive_failures = g.consecutive_failures.saturating_add(1).min(4);
+                g.consecutive_failures = g.consecutive_failures.saturating_add(1).min(6);
                 let backoff_secs = 5u64 * (1u64 << (g.consecutive_failures - 1));
-                g.next_retry_at = Some(Instant::now() + Duration::from_secs(backoff_secs));
+                let jitter_ms = (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_millis() as u64)
+                    .unwrap_or(0))
+                    % 1000;
+                g.next_retry_at = Some(
+                    Instant::now()
+                        + Duration::from_secs(backoff_secs)
+                        + Duration::from_millis(jitter_ms),
+                );
                 drop(g);
                 self.persist_queue_bounded();
                 false

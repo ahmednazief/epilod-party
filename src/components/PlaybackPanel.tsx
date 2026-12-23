@@ -32,6 +32,7 @@ import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
+import { useI18n } from "../i18n";
 import { AppCheckIcon, AppLockIcon, AppRepeatIcon, AppVoiceWaveIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
@@ -50,6 +51,8 @@ const FRAME_PILLS: ReadonlyArray<{ value: AspectMode; label: string }> = [
 ];
 
 export const PlaybackPanel = memo(function PlaybackPanel() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
   const muted = usePlayerStore((s) => s.muted);
   const volume = usePlayerStore((s) => s.volume);
@@ -140,25 +143,27 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   };
 
   return (
-    <div role="menu" aria-label="Audio and playback options" className="flex flex-col gap-4">
+    <div dir={dir} role="menu" aria-label={isAr ? "خيارات الصوت والتشغيل" : "Audio and playback options"} className="flex flex-col gap-4">
       <button
         type="button"
         role="menuitemcheckbox"
         aria-checked={muted}
         onClick={() => toggleMutePlayback()}
-        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer"
+        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer"
       >
         <span className="flex items-center gap-3 min-w-0">
           <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
             <PlayerVolumeIcon muted={muted} size={14} />
           </span>
-          <span className="truncate">Mute Audio</span>
+          <span className="truncate">{isAr ? "كتم الصوت" : "Mute Audio"}</span>
         </span>
         <GlassSwitchTrack checked={muted} size="sm" />
       </button>
 
       <div className="px-3 flex items-center gap-2.5">
-        <span className="text-[11px] font-medium text-secondary shrink-0">Volume</span>
+        <span className="text-[11px] font-medium text-secondary shrink-0">
+          {isAr ? "الصوت" : "Volume"}
+        </span>
         <Scrubber
           className="flex-1"
           ariaLabel="Playback volume"
@@ -198,13 +203,13 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           role="menuitemcheckbox"
           aria-checked={dialogueBoost}
           onClick={() => toggleDialogueBoost()}
-          className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer"
         >
           <span className="flex items-center gap-3 min-w-0">
             <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
               <AppVoiceWaveIcon active={dialogueBoost} size={14} />
             </span>
-            <span className="truncate">Dialogue Boost</span>
+            <span className="truncate">{isAr ? "تعزيز الحوار" : "Dialogue Boost"}</span>
           </span>
           <GlassSwitchTrack checked={dialogueBoost} size="sm" />
         </button>
@@ -212,7 +217,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Audio Track</span>
+          <span>{isAr ? "مسار الصوت" : "Audio Track"}</span>
           {loaded && (
             <span className="num text-white/40">
               {muted ? "Muted" : audioCount}
@@ -222,7 +227,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
         {!loaded ? (
           <div className="px-3 py-1.5 text-xs text-muted">
-            Open a video to switch audio tracks
+            {isAr ? "افتح فيديو لتبديل مسار الصوت" : "Open a video to switch audio tracks"}
           </div>
         ) : (
           <div className="ep-menu-scroll max-h-40 overflow-y-auto overflow-x-hidden pr-1 space-y-1.5">
@@ -232,7 +237,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               const primaryLabel = t
                 ? t.title?.trim() ||
                   (t.lang ? `${t.lang.trim().toUpperCase()} Audio` : `Audio Track ${t.id}`)
-                : "Mute / Off";
+                : (isAr ? "مكتوم / إيقاف" : "Mute / Off");
               const metaTags: string[] = [];
               if (t?.title?.trim() && t.lang?.trim()) {
                 metaTags.push(t.lang.trim().toUpperCase());
@@ -251,7 +256,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
                     const aid = opt.value === "none" ? null : Number(opt.value);
                     selectAudioTrackOption(aid);
                   }}
-                  className={`ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs cursor-pointer ${
+                  className={`ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs cursor-pointer ${
                     active ? "text-white font-medium" : "text-primary/90 hover:text-white"
                   }`}
                 >
@@ -281,7 +286,11 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>{syncConnected ? "Party Speed" : "Playback Speed"}</span>
+          <span>
+            {syncConnected
+              ? (isAr ? "سرعة الغرفة" : "Party Speed")
+              : (isAr ? "سرعة التشغيل" : "Playback Speed")}
+          </span>
           {syncConnected && (
             <GlassHoverTip
               label={canControlPartySpeed ? "Synced Party Speed" : "Speed locked to host"}
@@ -341,7 +350,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             }}
             className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs text-primary/90 hover:text-white cursor-pointer"
           >
-            <span>Party Intermission (BRB 5m)</span>
+            <span>{isAr ? "استراحة الغرفة (5 دقائق)" : "Party Intermission (BRB 5m)"}</span>
             <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
           </button>
         )}
@@ -354,7 +363,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             detail="Only affects your audio (Ctrl+[ / Ctrl+])"
           >
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45 cursor-default">
-              Audio Delay
+              {isAr ? "تأخير الصوت" : "Audio Delay"}
             </span>
           </GlassHoverTip>
           <span
@@ -405,7 +414,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               aria-label="Reset audio delay"
               className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
             >
-              Reset
+              {isAr ? "تصفير" : "Reset"}
             </button>
           )}
         </div>
@@ -413,7 +422,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Picture Frame</span>
+          <span>{isAr ? "إطار الصورة" : "Picture Frame"}</span>
         </div>
         <SegmentedTabs
           ariaLabel="Picture frame aspect mode"
@@ -422,7 +431,13 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           value={loaded ? aspectMode : null}
           items={FRAME_PILLS.map((item) => ({
             value: item.value,
-            label: item.label,
+            label: isAr
+              ? item.value === "auto"
+                ? "تلقائي"
+                : item.value === "fill"
+                  ? "ملء"
+                  : item.label
+              : item.label,
             disabled: !loaded,
           }))}
           onChange={(val) => {
@@ -438,13 +453,13 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
         aria-checked={looping}
         disabled={!loaded}
         onClick={() => toggleLoopPlayback()}
-        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
       >
         <span className="flex items-center gap-3 min-w-0">
           <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
             {looping ? <AppCheckIcon size={14} className="text-ok" /> : <AppRepeatIcon size={14} />}
           </span>
-          <span className="truncate">Loop Current Video</span>
+          <span className="truncate">{isAr ? "تكرار الفيديو الحالي" : "Loop Current Video"}</span>
         </span>
         <GlassSwitchTrack checked={looping} size="sm" />
       </button>

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isDesktop } from "../../lib/bridge";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { useI18n } from "../../i18n";
 import {
   AppBellStatusIcon,
   AppCloseIcon,
@@ -120,7 +121,67 @@ function PermissionIcon({ kind }: { kind: WebviewPermissionKind }) {
   return <AppE2eeShieldLockIcon size={18} />;
 }
 
+const PERMISSION_COPY_AR: Record<
+  WebviewPermissionKind,
+  { title: string; description: string }
+> = {
+  microphone: {
+    title: "صلاحية المايكروفون",
+    description: "السماح لـ Epilod Party باستخدام المايك لتسجيل الرسائل الصوتية.",
+  },
+  camera: {
+    title: "صلاحية الكاميرا",
+    description: "السماح لـ Epilod Party بالوصول إلى الكاميرا.",
+  },
+  notifications: {
+    title: "الإشعارات",
+    description: "السماح لـ Epilod Party بعرض إشعارات سطح المكتب.",
+  },
+  clipboard: {
+    title: "صلاحية الحافظة",
+    description: "السماح لـ Epilod Party بقراءة المحتوى المنسوخ.",
+  },
+  geolocation: {
+    title: "صلاحية الموقع",
+    description: "السماح لـ Epilod Party بالوصول إلى موقعك.",
+  },
+  files: {
+    title: "صلاحية الملفات",
+    description: "السماح لـ Epilod Party بقراءة وكتابة الملفات المختارة.",
+  },
+  downloads: {
+    title: "التنزيلات المتعددة",
+    description: "السماح لـ Epilod Party بتنزيل عدة ملفات.",
+  },
+  fonts: {
+    title: "الخطوط المثبتة",
+    description: "السماح لـ Epilod Party باستخدام خطوط النظام المثبتة.",
+  },
+  midi: {
+    title: "أجهزة MIDI",
+    description: "السماح لـ Epilod Party بالوصول إلى أجهزة MIDI.",
+  },
+  sensors: {
+    title: "حساسات الجهاز",
+    description: "السماح لـ Epilod Party بالوصول إلى حساسات الجهاز.",
+  },
+  windowManagement: {
+    title: "إدارة النوافذ",
+    description: "السماح لـ Epilod Party بترتيب النوافذ على الشاشات.",
+  },
+  autoplay: {
+    title: "التشغيل التلقائي",
+    description: "السماح لـ Epilod Party بتشغيل الوسائط تلقائياً.",
+  },
+  other: {
+    title: "طلب صلاحية",
+    description: "السماح لـ Epilod Party باستخدام هذه الميزة.",
+  },
+};
+
 export function WebviewPermissionModal() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const [queue, setQueue] = useState<PermissionRequestItem[]>([]);
 
   const resolveRequest = useCallback(
@@ -180,7 +241,9 @@ export function WebviewPermissionModal() {
   if (!presence.mounted || !presence.value) return null;
 
   const activeItem = presence.value;
-  const copy = PERMISSION_COPY[activeItem.kind] ?? PERMISSION_COPY.other;
+  const copy = isAr
+    ? (PERMISSION_COPY_AR[activeItem.kind] ?? PERMISSION_COPY_AR.other)
+    : (PERMISSION_COPY[activeItem.kind] ?? PERMISSION_COPY.other);
 
   return (
     <div
@@ -200,6 +263,7 @@ export function WebviewPermissionModal() {
       />
       <div
         ref={dialogRef}
+        dir={dir}
         className={`ep-glass-sheet relative z-10 w-full max-w-sm rounded-[24px] p-5 shadow-2xl ${
           presence.exiting ? "anim-modal-out" : "anim-modal-in"
         }`}

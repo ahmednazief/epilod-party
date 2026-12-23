@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { type AvatarId } from "./ProfileAvatar";
 
 export interface StagePresencePopupItem {
@@ -30,11 +31,14 @@ export const StagePresencePopups = memo(function StagePresencePopups({
   onOpenChat,
   onDismiss,
 }: StagePresencePopupsProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   if (items.length === 0) return null;
 
   return (
     <div
+      dir={dir}
       style={
         chromeVisible
           ? { bottom: "var(--ep-playbar-clearance, 126px)" }
@@ -46,13 +50,13 @@ export const StagePresencePopups = memo(function StagePresencePopups({
       aria-live="polite"
     >
       {items.map((item) => {
-        const displayName = hideParticipants ? "Friend" : item.username;
+        const displayName = hideParticipants ? (isAr ? "صديق" : "Friend") : item.username;
         const isJoin = item.kind === "joined";
         const subtitle = isJoin
-          ? "joined"
+          ? (isAr ? "انضم للغرفة" : "joined")
           : item.didPause
-            ? "disconnected · Paused"
-            : "disconnected";
+            ? (isAr ? "انقطع اتصاله · تم الإيقاف" : "disconnected · Paused")
+            : (isAr ? "غادر الغرفة" : "disconnected");
 
         return (
           <button
@@ -63,7 +67,11 @@ export const StagePresencePopups = memo(function StagePresencePopups({
               onDismiss(item.id);
               onOpenChat();
             }}
-            title={isJoin ? `${displayName} joined · Open Party` : `${displayName} ${subtitle}`}
+            title={
+              isAr
+                ? `${displayName} ${subtitle}${isJoin ? " · افتح الغرفة" : ""}`
+                : isJoin ? `${displayName} joined · Open Party` : `${displayName} ${subtitle}`
+            }
             className={`pointer-events-auto ep-glass-liquid-pill h-8 px-3.5 rounded-full flex items-center gap-2 cursor-pointer ${
               item.exiting ? "ep-presence-popup-out pointer-events-none" : "ep-presence-popup-in"
             }`}

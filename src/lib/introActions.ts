@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { useAppStore, type OutroNextMode } from "../store/useAppStore";
 import {
   buildIntroSegmentKey,
@@ -78,12 +79,13 @@ export async function executeSkipIntro(
   );
 
   if (ctrlLock.lockedForLocalUser && !aligning) {
+    const isAr = getLocale() === "ar";
     player.flashFeedback(
       ctrlLock.controllers.length > 0
-        ? `Controlled by ${ctrlLock.controllers[0]}`
+        ? (isAr ? `التحكم لدى ${ctrlLock.controllers[0]}` : `Controlled by ${ctrlLock.controllers[0]}`)
         : ctrlLock.hostUsername
-          ? `Host control (${ctrlLock.hostUsername})`
-          : "Controller locked"
+          ? (isAr ? `التحكم للمضيف (${ctrlLock.hostUsername})` : `Host control (${ctrlLock.hostUsername})`)
+          : (isAr ? "التحكم مقفل" : "Controller locked")
     );
     return false;
   }
@@ -101,12 +103,13 @@ export async function executeSkipIntro(
   const seekSeq = nextClientSeekSeq();
   resetSharedRelativeSeek();
   player.setPositionSecs(target);
+  const isAr = getLocale() === "ar";
   const msg =
     segment.label === "Skip Recap & Intro"
-      ? "Skipped recap & intro"
+      ? (isAr ? "تم تخطي الملخص والمقدمة" : "Skipped recap & intro")
       : segment.kind === "recap"
-        ? "Skipped recap"
-        : "Skipped intro";
+        ? (isAr ? "تم تخطي الملخص" : "Skipped recap")
+        : (isAr ? "تم تخطي المقدمة" : "Skipped intro");
   player.flashFeedback(msg);
 
   const seekSync = deps?.seekSync ?? syncUserSeek;

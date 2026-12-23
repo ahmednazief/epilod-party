@@ -87,6 +87,7 @@ import {
   type SkipIntroMode,
 } from "../store/useAppStore";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { getLocale, useI18n, switchLocaleWithTransition, type TranslationKey } from "../i18n";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
@@ -161,19 +162,6 @@ const ADVANCED_NAV: ReadonlyArray<{ value: SettingsTab; label: string }> = [
   { value: "logs", label: "Diagnostics" },
 ];
 
-const NAV_HEADINGS: Record<SettingsTab, string> = {
-  profile: "Profile & Avatar",
-  appearance: "Appearance & Motion",
-  playback: "Playback & Subtitles",
-  party: "Watch Party & Privacy",
-  notifications: "Notifications",
-  voice: "Voice & Audio",
-  storage: "Storage & Backup",
-  updates: "App Updates",
-  server: "Connection & Shared Folders",
-  logs: "Session Diagnostics",
-};
-
 function renderCategoryIcon(tabValue: SettingsTab, active: boolean) {
   switch (tabValue) {
     case "profile":
@@ -234,7 +222,7 @@ function ComfortSwitchRow({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`ep-menu-row ep-press w-full flex items-center justify-between gap-4 text-left cursor-pointer ${
+      className={`ep-menu-row ep-press w-full flex items-center justify-between gap-4 text-start cursor-pointer ${
         flush ? "px-2 py-1.5 -mx-2 rounded-xl" : "px-3 py-2.5"
       }`}
     >
@@ -286,11 +274,13 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({
       <div className="flex items-center justify-between text-[11px] text-secondary">
         <span>
           {autoSensitivity
-            ? "Auto-adjusting to your room"
-            : `Manual threshold: ${sensitivityDb} dB`}
+            ? (getLocale() === "ar" ? "ضبط تلقائي حسب هدوء الغرفة" : "Auto-adjusting to your room")
+            : (getLocale() === "ar" ? `حساسية يدوية: ${sensitivityDb} dB` : `Manual threshold: ${sensitivityDb} dB`)}
         </span>
         <span className={voiceGateOpen ? "text-ok font-medium" : "text-muted"}>
-          {voiceGateOpen ? "Speaking" : "Quiet"}
+          {voiceGateOpen
+            ? (getLocale() === "ar" ? "يتحدث" : "Speaking")
+            : (getLocale() === "ar" ? "هادئ" : "Quiet")}
           {!autoSensitivity && ` (${Math.round(voiceLevelDb)} dB)`}
         </span>
       </div>
@@ -310,6 +300,36 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const allowNetworkShares = useAppStore((s) => s.allowNetworkShares);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const hashFilenames = useAppStore((s) => s.hashFilenames);
+  const autoMiniModeOnBlur = useAppStore((s) => s.autoMiniModeOnBlur);
+  const minimizeToTrayOnClose = useAppStore((s) => s.minimizeToTrayOnClose);
+  const discordRpcEnabled = useAppStore((s) => s.discordRpcEnabled);
+  const discordRpcPrivacy = useAppStore((s) => s.discordRpcPrivacy);
+  const discordRpcAllowJoin = useAppStore((s) => s.discordRpcAllowJoin);
+  const { locale, dir, t } = useI18n();
+  const isAr = locale === "ar";
+  const [discordRpcStatus, setDiscordRpcStatus] = useState<{
+    connected: boolean;
+    configured: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open || !discordRpcEnabled || !isDesktop()) return;
+    let cancelled = false;
+    void import("../lib/discordRpc")
+      .then(async (m) => {
+        await m.ensureDiscordRpcAppId(serverEndpoint);
+        return m.getDiscordRpcStatus();
+      })
+      .then((st) => {
+        if (!cancelled) setDiscordRpcStatus(st);
+      })
+      .catch(() => {
+        if (!cancelled) setDiscordRpcStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, discordRpcEnabled, serverEndpoint]);
   const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
   const autoFixFileMismatch = useAppStore((s) => s.autoFixFileMismatch);
   const rememberPlaybackPosition = useAppStore((s) => s.rememberPlaybackPosition);
@@ -356,6 +376,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const setStoreAllowShares = useAppStore((s) => s.setAllowNetworkShares);
   const setHideParticipants = useAppStore((s) => s.setHideParticipants);
   const setHashFilenames = useAppStore((s) => s.setHashFilenames);
+  const setAutoMiniModeOnBlur = useAppStore((s) => s.setAutoMiniModeOnBlur);
+  const setMinimizeToTrayOnClose = useAppStore((s) => s.setMinimizeToTrayOnClose);
+  const setDiscordRpcEnabled = useAppStore((s) => s.setDiscordRpcEnabled);
+  const setDiscordRpcPrivacy = useAppStore((s) => s.setDiscordRpcPrivacy);
+  const setDiscordRpcAllowJoin = useAppStore((s) => s.setDiscordRpcAllowJoin);
   const setPartyAutoOpenMedia = useAppStore((s) => s.setPartyAutoOpenMedia);
   const setAutoFixFileMismatch = useAppStore((s) => s.setAutoFixFileMismatch);
   const setRememberPlaybackPosition = useAppStore((s) => s.setRememberPlaybackPosition);
@@ -872,8 +897,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     <div
       className="fixed inset-0 z-[75] flex items-center justify-center p-4"
       role="dialog"
+      dir={dir}
       aria-modal="true"
-      aria-label="Preferences"
+      aria-label={t("settings.title")}
     >
       {/* Sibling backdrop scrim so Blink/WebView2 composites .ep-glass-sheet backdrop-filter without nesting into a parent backdrop root. */}
       <div
@@ -937,12 +963,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             )}
             <div className="relative z-10 space-y-3">
               <div className="px-3 pt-1 flex items-center justify-between">
-                <h2 className="text-sm font-semibold tracking-tight text-white">Preferences</h2>
+                <h2 className="text-sm font-semibold tracking-tight text-white">{t("settings.title")}</h2>
               </div>
 
-              <nav className="space-y-1" aria-label="Preference sections">
+              <nav className="space-y-1" aria-label={t("settings.title")}>
                 {PRIMARY_NAV.map((item) => {
                   const active = tab === item.value;
+                  const navLabel = t(`settings.tab.${item.value}` as TranslationKey);
                   return (
                     <button
                       key={item.value}
@@ -952,12 +979,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       type="button"
                       aria-current={active ? "page" : undefined}
                       onClick={() => setTab(item.value)}
-                      className={`ep-menu-row ep-press relative z-10 w-full px-3 py-2 flex items-center gap-2.5 text-left text-xs cursor-pointer ${
+                      className={`ep-menu-row ep-press relative z-10 w-full px-3 py-2 flex items-center gap-2.5 text-start text-xs cursor-pointer ${
                         active ? "text-white font-semibold" : "text-secondary hover:text-white"
                       }`}
                     >
                       {renderCategoryIcon(item.value, active)}
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">{navLabel}</span>
                     </button>
                   );
                 })}
@@ -973,7 +1000,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               >
                 <span className="inline-flex items-center gap-1.5">
                   <AppWrenchIcon size={13} active={advancedOpen} />
-                  Advanced
+                  {t("settings.advanced")}
                 </span>
                 <AppChevronIcon
                   direction="down"
@@ -987,6 +1014,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <AnimatedCollapse open={advancedOpen} durationMs={200} innerClassName="space-y-1 pt-1">
                 {ADVANCED_NAV.map((item) => {
                   const active = tab === item.value;
+                  const navLabel = t(`settings.tab.${item.value}` as TranslationKey);
                   return (
                     <button
                       key={item.value}
@@ -996,12 +1024,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       type="button"
                       aria-current={active ? "page" : undefined}
                       onClick={() => setTab(item.value)}
-                      className={`ep-menu-row ep-press relative z-10 w-full px-3 py-2 flex items-center gap-2.5 text-left text-xs cursor-pointer ${
+                      className={`ep-menu-row ep-press relative z-10 w-full px-3 py-2 flex items-center gap-2.5 text-start text-xs cursor-pointer ${
                         active ? "text-white font-semibold" : "text-muted hover:text-white"
                       }`}
                     >
                       {renderCategoryIcon(item.value, active)}
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">{navLabel}</span>
                     </button>
                   );
                 })}
@@ -1010,11 +1038,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <button
                 type="button"
                 onClick={() => useAppStore.getState().openShortcuts()}
-                className="ep-menu-row ep-press w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
+                className="ep-menu-row ep-press w-full px-3 py-1.5 flex items-center justify-between gap-2 text-start text-[11px] font-medium text-muted hover:text-secondary cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
                   <AppKeyboardIcon size={13} className="shrink-0" />
-                  <span className="truncate">Shortcuts</span>
+                  <span className="truncate">{t("settings.shortcuts")}</span>
                 </span>
                 <kbd className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] font-medium text-secondary">
                   ?
@@ -1028,12 +1056,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
         <div className="col-span-8 ep-settings-content flex flex-col min-h-0 min-w-0">
           <div className="px-6 pt-4 pb-2 flex items-center justify-between">
             <span className="text-xs font-medium text-muted">
-              {NAV_HEADINGS[tab] ?? "Preferences"}
+              {t(`settings.heading.${tab}` as TranslationKey)}
             </span>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close settings"
+              aria-label={t("settings.close")}
               className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
             >
               <AppCloseIcon size={16} />
@@ -1042,7 +1070,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
           <div
             ref={contentScrollRef}
-            className={`ep-settings-scroll flex-1 min-h-0 min-w-0 pl-6 pr-[18px] mr-1.5 mt-1 mb-4 pb-2 ${
+            className={`ep-settings-scroll flex-1 min-h-0 min-w-0 ps-6 pe-[18px] me-1.5 mt-1 mb-4 pb-2 ${
               tab === "profile" && avatarStudioOpen
                 ? "pt-0 overflow-hidden flex flex-col"
                 : "pt-2 overflow-y-auto overflow-x-hidden"
@@ -1064,10 +1092,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       />
                       <div className="flex-1 min-w-0">
                         <TextField
-                          label="Display Name"
+                          label={t("home.displayName")}
                           value={username}
                           maxLength={48}
-                          placeholder="Enter your name..."
+                          dir="auto"
+                          placeholder={t("profile.placeholder")}
                           onChange={(e) => setUsernameDraft(e.target.value)}
                           onBlur={() => commitUsername()}
                           onKeyDown={(e) => {
@@ -1078,8 +1107,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         />
                       </div>
                     </div>
-                    <p className="mt-1.5 pl-[52px] text-[10.5px] text-muted leading-snug">
-                      Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                    <p className="mt-1.5 ps-[52px] text-[10.5px] text-muted leading-snug">
+                      {t("profile.tagHelper")}
                     </p>
                   </div>
                 </AnimatedCollapse>
@@ -1098,18 +1127,40 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="px-3 py-3 space-y-2.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-xs font-medium text-white">
-                      Play Bar Layout
+                      {t("lang.label")}
+                    </div>
+                    <InfoTipDot tip={t("lang.tip")} />
+                  </div>
+                  <SegmentedTabs<"en" | "ar">
+                    ariaLabel={t("lang.label")}
+                    size="sm"
+                    fullWidth
+                    value={locale}
+                    items={[
+                      { value: "en", label: "English" },
+                      { value: "ar", label: "العربية" },
+                    ]}
+                    onChange={(next) => {
+                      switchLocaleWithTransition(next);
+                      playSoundCue("tabSlide");
+                    }}
+                  />
+                </div>
+                <div className="px-3 py-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <div className="text-xs font-medium text-white">
+                      {t("settings.playBarStyle")}
                     </div>
                     <InfoTipDot tip="Full-width bar auto-hides during playback and fullscreen" />
                   </div>
                   <SegmentedTabs
-                    ariaLabel="Full-Width Bottom Play Bar style"
+                    ariaLabel={t("settings.playBarStyle")}
                     size="sm"
                     fullWidth
                     value={fullWidthPlayBar ? "full-width" : "floating"}
                     items={[
-                      { value: "full-width", label: "Full-Width Bar" },
-                      { value: "floating", label: "Floating Capsule" },
+                      { value: "full-width", label: t("settings.playBarFullWidth") },
+                      { value: "floating", label: t("settings.playBarFloating") },
                     ]}
                     onChange={(mode) => setFullWidthPlayBar(mode === "full-width")}
                   />
@@ -1118,7 +1169,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="px-3 py-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-medium text-white">
-                      Play Bar Opacity
+                      {t("settings.playBarOpacity")}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {playBarOpacity !== DEFAULT_PLAY_BAR_OPACITY && (
@@ -1127,16 +1178,16 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           onClick={() => setPlayBarOpacity(DEFAULT_PLAY_BAR_OPACITY)}
                           className="ep-press text-[11px] font-medium text-accent-soft hover:text-white cursor-pointer"
                         >
-                          Reset
+                          {t("settings.reset")}
                         </button>
                       )}
-                      <span className="text-xs num text-secondary min-w-[34px] text-right">
+                      <span dir="ltr" className="text-xs num text-secondary min-w-[34px] text-end">
                         {playBarOpacity}%
                       </span>
                     </div>
                   </div>
                   <Scrubber
-                    ariaLabel="Play Bar Opacity"
+                    ariaLabel={t("settings.playBarOpacity")}
                     value={playBarOpacity}
                     min={0}
                     max={100}
@@ -1145,22 +1196,22 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     formatTooltip={(v) => `${Math.round(v)}%`}
                     onChange={setPlayBarOpacity}
                   />
-                  <div className="flex items-center justify-between text-[10px] text-muted select-none">
-                    <span>Translucent</span>
-                    <span>Solid</span>
+                  <div dir="ltr" className="flex items-center justify-between text-[10px] text-muted select-none">
+                    <span>{t("settings.translucent")}</span>
+                    <span>{t("settings.solid")}</span>
                   </div>
                 </div>
 
                 <ComfortSwitchRow
-                  title="Calm Motion"
-                  tip="Replaces bouncy spring animations with gentle fades"
+                  title={t("settings.calmMotion")}
+                  tip={t("settings.calmMotionTip")}
                   checked={reducedMotion}
                   onChange={setReducedMotion}
                 />
 
                 <ComfortSwitchRow
-                  title="Low Power Mode"
-                  tip="Disables live video glass effects and reduces background CPU/GPU work"
+                  title={t("settings.lowPower")}
+                  tip={t("settings.lowPowerTip")}
                   checked={lowPowerMode}
                   onChange={setLowPowerMode}
                 />
@@ -1172,63 +1223,63 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 {/* 1. Playback & Episodes */}
                 <div className="space-y-1">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
-                    Playback &amp; Episodes
+                    {isAr ? "التشغيل والحلقات" : "Playback & Episodes"}
                   </div>
                   <div className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
-                      <div className="text-[13px] font-medium text-white">Skip Intro</div>
-                      <InfoTipDot tip="Detects opening credits to show a skip pill or skip automatically" />
+                      <div className="text-[13px] font-medium text-white">{isAr ? "تخطي المقدمة" : "Skip Intro"}</div>
+                      <InfoTipDot tip={isAr ? "يتعرف على شارة البداية ويعرض زر تخطي أو يتخطاها تلقائياً" : "Detects opening credits to show a skip pill or skip automatically"} />
                     </div>
                     <SegmentedTabs<SkipIntroMode>
-                      ariaLabel="Skip Intro mode"
+                      ariaLabel={isAr ? "وضع تخطي المقدمة" : "Skip Intro mode"}
                       size="sm"
                       fullWidth
                       value={skipIntroMode}
                       onChange={setSkipIntroMode}
                       items={[
-                        { value: "off", label: "Off" },
-                        { value: "manual", label: "Manual" },
-                        { value: "auto", label: "Auto-Skip" },
+                        { value: "off", label: isAr ? "إيقاف" : "Off" },
+                        { value: "manual", label: isAr ? "يدوي" : "Manual" },
+                        { value: "auto", label: isAr ? "تخطي تلقائي" : "Auto-Skip" },
                       ]}
                     />
                   </div>
 
                   <div className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
-                      <div className="text-[13px] font-medium text-white">Next Episode on Outro</div>
-                      <InfoTipDot tip="Detects end credits to offer Next Episode or advance automatically" />
+                      <div className="text-[13px] font-medium text-white">{isAr ? "الحلقة التالية في النهاية" : "Next Episode on Outro"}</div>
+                      <InfoTipDot tip={isAr ? "يتعرف على تتر النهاية ويعرض زر الحلقة التالية أو ينتقل تلقائياً" : "Detects end credits to offer Next Episode or advance automatically"} />
                     </div>
                     <SegmentedTabs<OutroNextMode>
-                      ariaLabel="Next Episode on Outro mode"
+                      ariaLabel={isAr ? "وضع الحلقة التالية" : "Next Episode on Outro mode"}
                       size="sm"
                       fullWidth
                       value={outroNextMode}
                       onChange={setOutroNextMode}
                       items={[
-                        { value: "off", label: "Off" },
-                        { value: "manual", label: "Manual" },
-                        { value: "auto", label: "Auto-Next" },
+                        { value: "off", label: isAr ? "إيقاف" : "Off" },
+                        { value: "manual", label: isAr ? "يدوي" : "Manual" },
+                        { value: "auto", label: isAr ? "انتقال تلقائي" : "Auto-Next" },
                       ]}
                     />
                   </div>
 
                   <ComfortSwitchRow
-                    title="Remember playback position"
-                    tip="Resumes solo videos from where you left off"
+                    title={isAr ? "تذكّر موضع المشاهدة" : "Remember playback position"}
+                    tip={isAr ? "يستكمل الفيديوهات الفردية من حيث توقفت" : "Resumes solo videos from where you left off"}
                     checked={rememberPlaybackPosition}
                     onChange={setRememberPlaybackPosition}
                   />
 
                   <ComfortSwitchRow
-                    title="Track watched episodes"
-                    tip="Marks episodes watched after 90% locally"
+                    title={isAr ? "تتبع الحلقات المُشاهدة" : "Track watched episodes"}
+                    tip={isAr ? "يحدد الحلقات كمُشاهدة محلياً بعد تجاوز 90%" : "Marks episodes watched after 90% locally"}
                     checked={trackWatchedEpisodes}
                     onChange={setTrackWatchedEpisodes}
                   />
 
                   <ComfortSwitchRow
-                    title="Outro rating vote (1–10)"
-                    tip="Shows a room rating card at the end of movies and episodes"
+                    title={isAr ? "تقييم نهاية الحلقة (1–10)" : "Outro rating vote (1–10)"}
+                    tip={isAr ? "يعرض بطاقة تقييم الغرفة عند نهاية الأفلام والحلقات" : "Shows a room rating card at the end of movies and episodes"}
                     checked={outroRatingEnabled}
                     onChange={setOutroRatingEnabled}
                   />
@@ -1236,8 +1287,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <ComfortSwitchRow
-                        title="Seekbar thumbnail previews"
-                        tip="Shows video frame previews when hovering the seekbar"
+                        title={isAr ? "معاينة مصغرة على شريط التقدم" : "Seekbar thumbnail previews"}
+                        tip={isAr ? "يعرض معاينة الإطارات عند التمرير على شريط التقدم" : "Shows video frame previews when hovering the seekbar"}
                         checked={seekbarThumbnails}
                         onChange={setSeekbarThumbnails}
                       />
@@ -1255,7 +1306,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         }}
                         className="shrink-0 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-secondary hover:text-white transition-colors cursor-pointer"
                       >
-                        Clear cache
+                        {isAr ? "مسح الكاش" : "Clear cache"}
                       </button>
                     )}
                   </div>
@@ -1264,35 +1315,35 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 {/* 2. Subtitles */}
                 <div className="pt-2 space-y-1">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
-                    Subtitles
+                    {isAr ? "الترجمة" : "Subtitles"}
                   </div>
                   <div className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
                       <div className="text-[13px] font-medium text-white">
-                        Auto-Fetch Online Subtitles
+                        {isAr ? "جلب الترجمة تلقائياً" : "Auto-Fetch Online Subtitles"}
                       </div>
-                      <InfoTipDot tip="Automatically finds matching subtitles when opening a video" />
+                      <InfoTipDot tip={isAr ? "يبحث تلقائياً عن ترجمة مطابقة عند فتح أي فيديو" : "Automatically finds matching subtitles when opening a video"} />
                     </div>
                     <SegmentedTabs<AutoFetchSubtitleMode>
-                      ariaLabel="Auto-Fetch Subtitles mode"
+                      ariaLabel={isAr ? "وضع جلب الترجمة تلقائياً" : "Auto-Fetch Subtitles mode"}
                       size="sm"
                       fullWidth
                       value={autoFetchSubtitles}
                       onChange={setAutoFetchSubtitles}
                       items={[
-                        { value: "off", label: "Off" },
-                        { value: "missing", label: "Missing Subs" },
-                        { value: "language", label: "Preferred Lang" },
+                        { value: "off", label: isAr ? "إيقاف" : "Off" },
+                        { value: "missing", label: isAr ? "عند عدم وجودها" : "Missing Subs" },
+                        { value: "language", label: isAr ? "اللغة المفضلة" : "Preferred Lang" },
                       ]}
                     />
                   </div>
 
                   <div className="px-3 py-2.5 space-y-2">
                     <div className="text-[13px] font-medium text-white">
-                      Preferred Subtitle Language
+                      {isAr ? "لغة الترجمة المفضلة" : "Preferred Subtitle Language"}
                     </div>
                     <SelectMenu
-                      ariaLabel="Preferred Subtitle Language"
+                      ariaLabel={isAr ? "لغة الترجمة المفضلة" : "Preferred Subtitle Language"}
                       placement="top"
                       triggerIcon={<MenuEncodingIcon size={13} />}
                       value={preferredSubtitleLangs}
@@ -1303,11 +1354,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                   <div className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="text-[13px] font-medium text-white">Subtitle Vertical Position</div>
-                      <span className="text-xs num text-secondary">{subPos}%</span>
+                      <div className="text-[13px] font-medium text-white">
+                        {isAr ? "الارتفاع الرأسي للترجمة" : "Subtitle Vertical Position"}
+                      </div>
+                      <span dir="ltr" className="text-xs num text-secondary">{subPos}%</span>
                     </div>
                     <Scrubber
-                      ariaLabel="Subtitle Vertical Position"
+                      ariaLabel={isAr ? "الارتفاع الرأسي للترجمة" : "Subtitle Vertical Position"}
                       value={subPos}
                       min={20}
                       max={100}
@@ -1322,7 +1375,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   </div>
 
                   <ComfortSwitchRow
-                    title="Bold Subtitle Font"
+                    title={isAr ? "خط ترجمة عريض (Bold)" : "Bold Subtitle Font"}
                     checked={boldSubtitles}
                     onChange={(enabled) => {
                       setBoldSubtitles(enabled);
@@ -1338,8 +1391,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   />
 
                   <ComfortSwitchRow
-                    title="Override Styled Fansubs"
-                    tip="Applies Epilod's font, size, and color over custom anime ASS/SSA styles"
+                    title={isAr ? "توحيد تنسيق الترجمات الملوّنة" : "Override Styled Fansubs"}
+                    tip={isAr ? "يطبق خط وحجم ولون Epilod فوق تنسيقات ASS/SSA المخصصة" : "Applies Epilod's font, size, and color over custom anime ASS/SSA styles"}
                     checked={overrideAssStyle}
                     onChange={(enabled) => {
                       setOverrideAssStyle(enabled);
@@ -1355,8 +1408,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   />
 
                   <ComfortSwitchRow
-                    title="Fix Arabic punctuation"
-                    tip="Keeps punctuation and mixed numbers ordered in Arabic subtitles"
+                    title={isAr ? "ضبط علامات الترقيم العربية" : "Fix Arabic punctuation"}
+                    tip={isAr ? "يحافظ على ترتيب علامات الترقيم والأرقام المختلطة في الترجمة العربية" : "Keeps punctuation and mixed numbers ordered in Arabic subtitles"}
                     checked={fixArabicPunctuation}
                     onChange={setFixArabicPunctuation}
                   />
@@ -1366,27 +1419,27 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       type="button"
                       aria-expanded={playbackAdvancedOpen}
                       onClick={() => setPlaybackAdvancedOpen((o) => !o)}
-                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start cursor-pointer"
                     >
                       <span className="text-[12.5px] font-medium text-secondary">
-                        Advanced
+                        {isAr ? "متقدم" : "Advanced"}
                       </span>
                       <AppChevronIcon
                         direction="right"
                         size={14}
-                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                        className={`text-muted shrink-0 transition-transform duration-200 rtl:-scale-x-100 ${
                           playbackAdvancedOpen ? "rotate-90" : ""
                         }`}
                       />
                     </button>
                     <AnimatedCollapse open={playbackAdvancedOpen} innerClassName="px-3 pt-2 pb-1">
                       <TextField
-                        label="OpenSubtitles API Key (Optional)"
+                        label={isAr ? "مفتاح OpenSubtitles API (اختياري)" : "OpenSubtitles API Key (Optional)"}
                         type="password"
                         value={openSubtitlesApiKey}
                         onChange={(e) => setOpenSubtitlesApiKey(e.target.value)}
-                        placeholder="Not required — built-in search works automatically"
-                        hint="Personal opensubtitles.com REST key for extra results."
+                        placeholder={isAr ? "غير مطلوب — البحث المدمج يعمل تلقائياً" : "Not required — built-in search works automatically"}
+                        hint={isAr ? "مفتاح REST شخصي من opensubtitles.com لنتائج إضافية." : "Personal opensubtitles.com REST key for extra results."}
                       />
                     </AnimatedCollapse>
                   </div>
@@ -1395,11 +1448,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 {/* 3. Controls & History */}
                 <div className="pt-2 space-y-1">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
-                    Controls &amp; History
+                    {isAr ? "التحكم والسجل" : "Controls & History"}
                   </div>
                   <ComfortSwitchRow
-                    title="Global shortcuts (Ctrl+Alt+Space / ← / →)"
-                    tip="Play/pause and seek 10s even when Epilod Party is in the background"
+                    title={isAr ? "اختصارات عامة (Ctrl+Alt+Space / ← / →)" : "Global shortcuts (Ctrl+Alt+Space / ← / →)"}
+                    tip={isAr ? "تشغيل/إيقاف وتقديم/تأخير 10ث حتى لو التطبيق في الخلفية" : "Play/pause and seek 10s even when Epilod Party is in the background"}
                     checked={globalShortcutsEnabled}
                     onChange={(enabled) => {
                       setGlobalShortcutsEnabled(enabled);
@@ -1412,16 +1465,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   />
 
                   <ComfortSwitchRow
-                    title="On-screen video notices (OSD)"
-                    tip="Shows brief text on video when friends join, leave, or pause"
+                    title={isAr ? "تنبيهات داخل الفيديو (OSD)" : "On-screen video notices (OSD)"}
+                    tip={isAr ? "يعرض نصاً مختصراً فوق الفيديو عند دخول أو خروج أو إيقاف صديق" : "Shows brief text on video when friends join, leave, or pause"}
                     checked={osdEnabled}
                     onChange={setOsdEnabled}
                   />
 
                   <div className="px-3 py-2 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="text-[13px] font-medium text-white">Watch history</div>
-                      <InfoTipDot tip="Clears saved resume positions and watched episode marks" />
+                      <div className="text-[13px] font-medium text-white">
+                        {isAr ? "سجل المشاهدة" : "Watch history"}
+                      </div>
+                      <InfoTipDot tip={isAr ? "يمسح مواضع الاستكمال وعلامات الحلقات المُشاهدة" : "Clears saved resume positions and watched episode marks"} />
                     </div>
                     <button
                       type="button"
@@ -1437,7 +1492,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           setHistoryCleared(false);
                           historyTimerRef.current = null;
                         }, 2200);
-                        pushNote("success", "Watch history cleared.");
+                        pushNote("success", isAr ? "تم مسح سجل المشاهدة." : "Watch history cleared.");
                       }}
                       className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer transition-colors duration-200 ${
                         historyCleared
@@ -1448,10 +1503,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       {historyCleared ? (
                         <>
                           <AppCheckIcon size={13} className="anim-pop-in" />
-                          <span>Cleared</span>
+                          <span>{isAr ? "تم المسح" : "Cleared"}</span>
                         </>
                       ) : (
-                        "Clear watch history"
+                        isAr ? "مسح سجل المشاهدة" : "Clear watch history"
                       )}
                     </button>
                   </div>
@@ -1464,85 +1519,85 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="px-3 py-3 space-y-2.5">
                   <div className="space-y-0.5">
                     <div className="text-[13px] font-medium text-white">
-                      When Party Opens a Video
+                      {t("settings.whenPartyOpens")}
                     </div>
                     <div className="text-[11px] text-muted">
-                      Open matching videos on your PC automatically, or show an Open &amp; Sync button first
+                      {t("settings.whenPartyOpensDesc")}
                     </div>
                   </div>
                   <SegmentedTabs<PartyAutoOpenMode>
-                    ariaLabel="When Party Opens a Video"
+                    ariaLabel={t("settings.whenPartyOpens")}
                     size="sm"
                     fullWidth
                     value={partyAutoOpenMedia}
                     onChange={setPartyAutoOpenMedia}
                     items={[
-                      { value: "auto", label: "Open Automatically" },
-                      { value: "ask", label: "Ask First" },
+                      { value: "auto", label: t("settings.openAuto") },
+                      { value: "ask", label: t("settings.askFirst") },
                     ]}
                   />
                 </div>
 
                 <ComfortSwitchRow
-                  title="Floating Party Reactions"
-                  tip="Shows live emoji reactions over the video (keys 1–7 or E)"
+                  title={t("settings.floatingReactions")}
+                  tip={t("settings.floatingReactionsTip")}
                   checked={reactionsEnabled}
                   onChange={setReactionsEnabled}
                 />
 
                 <ComfortSwitchRow
-                  title="Ambient Chat Peeks"
-                  tip="Briefly shows incoming chat messages in the corner when chat is closed"
+                  title={t("settings.ambientChatPeeks")}
+                  tip={t("settings.ambientChatPeeksTip")}
                   checked={chatPeeksEnabled}
                   onChange={setChatPeeksEnabled}
                 />
 
                 <div className="px-3 py-3 space-y-2.5">
-                  <div className="text-[13px] font-medium text-white">Chat Button Placement</div>
+                  <div className="text-[13px] font-medium text-white">{t("settings.chatButtonPlacement")}</div>
                   <SegmentedTabs<ChatTriggerPlacement>
-                    ariaLabel="Chat Button Placement"
+                    ariaLabel={t("settings.chatButtonPlacement")}
                     size="sm"
                     fullWidth
                     value={chatTriggerPlacement}
                     onChange={setChatTriggerPlacement}
                     items={[
-                      { value: "playbar", label: "Play Bar" },
-                      { value: "edge", label: "Right Edge" },
+                      { value: "playbar", label: t("settings.playBar") },
+                      { value: "edge", label: t("settings.rightEdge") },
                     ]}
                   />
                 </div>
 
                 <div className="px-3 py-3 space-y-2.5">
                   <div className="space-y-0.5">
-                    <div className="text-[13px] font-medium text-white">Right-Edge Chat Tab</div>
+                    <div className="text-[13px] font-medium text-white">{t("settings.rightEdgeTab")}</div>
                     <div className="text-[11px] text-muted">
-                      Liquid Glass tab on the right edge to open Chat directly
+                      {t("settings.rightEdgeTabDesc")}
                     </div>
                   </div>
                   <SegmentedTabs<ChatEdgeTabMode>
-                    ariaLabel="Right-Edge Chat Tab"
+                    ariaLabel={t("settings.rightEdgeTab")}
                     size="sm"
                     fullWidth
                     value={chatEdgeTabMode}
                     onChange={setChatEdgeTabMode}
                     items={[
-                      { value: "hover", label: "On Hover" },
-                      { value: "pinned", label: "Always" },
-                      { value: "off", label: "Off" },
+                      { value: "hover", label: t("settings.onHover") },
+                      { value: "pinned", label: t("settings.always") },
+                      { value: "off", label: t("common.off") },
                     ]}
                   />
                   {chatEdgeTabMode !== "off" && (
                     <div className="pt-1 space-y-1.5">
-                      <div className="text-[11.5px] font-medium text-secondary">Edge Tab Shape</div>
+                      <div className="text-[11.5px] font-medium text-secondary">{t("settings.edgeTabShape")}</div>
                       <SegmentedTabs<ChatEdgeTabShape>
-                        ariaLabel="Edge Tab Shape"
+                        ariaLabel={t("settings.edgeTabShape")}
                         size="sm"
                         fullWidth
                         value={chatEdgeTabShape}
                         onChange={setChatEdgeTabShape}
                         items={[
-                          { value: "pill", label: "Rounded Tab" },
-                          { value: "circle", label: "Circle" },
+                          { value: "pill", label: t("settings.roundedTab") },
+                          { value: "circle", label: t("settings.circle") },
                         ]}
                       />
                     </div>
@@ -1551,21 +1606,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                 <div className="px-3 py-3 space-y-2.5">
                   <div className="space-y-0.5">
-                    <div className="text-[13px] font-medium text-white">Ephemeral Chat Photos</div>
+                    <div className="text-[13px] font-medium text-white">{t("settings.ephemeralPhotos")}</div>
                     <div className="text-[11px] text-muted">
-                      Tap to Load saves bandwidth &amp; RAM; Off disables receiving photos
+                      {t("settings.ephemeralPhotosDesc")}
                     </div>
                   </div>
                   <SegmentedTabs<ChatImageMode>
-                    ariaLabel="Ephemeral Chat Photos"
+                    ariaLabel={t("settings.ephemeralPhotos")}
                     size="sm"
                     fullWidth
                     value={chatImageMode}
                     onChange={setChatImageMode}
                     items={[
-                      { value: "auto", label: "Auto" },
-                      { value: "tap", label: "Tap to Load" },
-                      { value: "off", label: "Off" },
+                      { value: "auto", label: t("common.auto") },
+                      { value: "tap", label: t("settings.tapToLoad") },
+                      { value: "off", label: t("common.off") },
                     ]}
                   />
                 </div>
@@ -1573,35 +1628,35 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 {chatImageMode !== "off" && (
                   <div className="px-3 py-3 space-y-2.5">
                     <div className="space-y-0.5">
-                      <div className="text-[13px] font-medium text-white">Photo Retention</div>
+                      <div className="text-[13px] font-medium text-white">{t("settings.photoRetention")}</div>
                       <div className="text-[11px] text-muted">
-                        Auto-clears after 30 minutes with a countdown ring, or stays until you leave
+                        {t("settings.photoRetentionDesc")}
                       </div>
                     </div>
                     <SegmentedTabs<ChatImageRetention>
-                      ariaLabel="Photo Retention"
+                      ariaLabel={t("settings.photoRetention")}
                       size="sm"
                       fullWidth
                       value={chatImageRetention}
                       onChange={setChatImageRetention}
                       items={[
-                        { value: "30m", label: "30 Minutes" },
-                        { value: "session", label: "Entire Session" },
+                        { value: "30m", label: t("settings.thirtyMins") },
+                        { value: "session", label: t("settings.entireSession") },
                       ]}
                     />
                   </div>
                 )}
 
                 <ComfortSwitchRow
-                  title="Save Chat History"
-                  tip="Keep room messages locally on this device"
+                  title={t("settings.saveChatHistory")}
+                  tip={t("settings.saveChatHistoryTip")}
                   checked={saveChatHistory}
                   onChange={setSaveChatHistory}
                 />
 
                 <ComfortSwitchRow
-                  title="Subtle Party Sound Cues"
-                  tip="Soft chimes when friends join, leave, or ready up"
+                  title={t("settings.partySoundCues")}
+                  tip={t("settings.partySoundCuesTip")}
                   checked={soundEffectsEnabled}
                   onChange={(enabled) => {
                     setSoundEffectsEnabled(enabled);
@@ -1612,43 +1667,121 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 />
 
                 <ComfortSwitchRow
-                  title="Streamer Mode (Hide Profile Icons)"
-                  tip="Hides friend names and avatars when sharing your screen"
+                  title={t("settings.streamerMode")}
+                  tip={t("settings.streamerModeTip")}
                   checked={hideParticipants}
                   onChange={setHideParticipants}
                 />
 
                 <ComfortSwitchRow
-                  title="Private File Titles"
-                  tip="Hides your local movie filename from party servers"
+                  title={t("settings.privateFileTitles")}
+                  tip={t("settings.privateFileTitlesTip")}
                   checked={hashFilenames}
                   onChange={setHashFilenames}
                 />
 
                 <ComfortSwitchRow
-                  title="Auto-fix file differences"
-                  tip="Matches common frame-rate differences (like 23.976 vs 25 fps) with one-click Undo"
+                  title={t("settings.autoFixFps")}
+                  tip={t("settings.autoFixFpsTip")}
                   checked={autoFixFileMismatch}
                   onChange={setAutoFixFileMismatch}
                 />
 
                 <ComfortSwitchRow
-                  title="Start when all ready"
-                  tip="Starts playback 2 seconds after everyone marks Ready"
+                  title={t("settings.startWhenAllReady")}
+                  tip={t("settings.startWhenAllReadyTip")}
                   checked={startWhenAllReady}
                   onChange={setStartWhenAllReady}
                 />
 
                 <ComfortSwitchRow
-                  title="Pause when someone leaves"
-                  tip="Automatically pauses playback if a friend disconnects or leaves the party"
+                  title={t("settings.pauseOnLeave")}
+                  tip={t("settings.pauseOnLeaveTip")}
                   checked={pauseOnPeerDisconnect}
                   onChange={setPauseOnPeerDisconnect}
                 />
 
                 <ComfortSwitchRow
-                  title="Anonymous Usage Analytics"
-                  tip="Shares anonymous session counts and app version to improve Epilod Party (never collects names, files, or IPs)"
+                  title={t("settings.autoMiniMode")}
+                  tip={t("settings.autoMiniModeTip")}
+                  checked={autoMiniModeOnBlur}
+                  onChange={setAutoMiniModeOnBlur}
+                />
+
+                <ComfortSwitchRow
+                  title={t("settings.minimizeToTray")}
+                  tip={t("settings.minimizeToTrayTip")}
+                  checked={minimizeToTrayOnClose}
+                  onChange={setMinimizeToTrayOnClose}
+                />
+
+                <div className="pt-2 space-y-2.5">
+                  <ComfortSwitchRow
+                    title={t("settings.discordRpc")}
+                    tip={t("settings.discordRpcTip")}
+                    checked={discordRpcEnabled}
+                    onChange={(next) => {
+                      setDiscordRpcEnabled(next);
+                      if (next && isDesktop()) {
+                        void import("../lib/discordRpc")
+                          .then(async (m) => {
+                            await m.ensureDiscordRpcAppId(serverEndpoint);
+                            return m.getDiscordRpcStatus();
+                          })
+                          .then(setDiscordRpcStatus)
+                          .catch(() => setDiscordRpcStatus(null));
+                      }
+                    }}
+                  />
+                  <AnimatedCollapse open={discordRpcEnabled}>
+                    <div className="space-y-2.5 ps-1">
+                      {discordRpcStatus && (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.045] ring-1 ring-white/10 text-[11px]">
+                          <span
+                            aria-hidden="true"
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              !discordRpcStatus.configured
+                                ? "bg-amber-300/80"
+                                : discordRpcStatus.connected
+                                  ? "bg-emerald-400"
+                                  : "bg-white/40"
+                            }`}
+                          />
+                          <span className="text-white/75">
+                            {!discordRpcStatus.configured
+                              ? t("settings.discordNotConfigured")
+                              : discordRpcStatus.connected
+                                ? t("settings.discordConnected")
+                                : t("settings.discordNotDetected")}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-white/75">{t("settings.discordPrivacy")}</span>
+                        <SegmentedTabs<"full" | "private">
+                          size="sm"
+                          ariaLabel={t("settings.discordPrivacy")}
+                          value={discordRpcPrivacy}
+                          onChange={setDiscordRpcPrivacy}
+                          items={[
+                            { value: "full", label: t("settings.discordFull") },
+                            { value: "private", label: t("settings.discordPrivate") },
+                          ]}
+                        />
+                      </div>
+                      <ComfortSwitchRow
+                        title={t("settings.discordAllowJoin")}
+                        tip={t("settings.discordAllowJoinTip")}
+                        checked={discordRpcAllowJoin}
+                        onChange={setDiscordRpcAllowJoin}
+                      />
+                    </div>
+                  </AnimatedCollapse>
+                </div>
+
+                <ComfortSwitchRow
+                  title={t("settings.analytics")}
+                  tip={t("settings.analyticsTip")}
                   checked={telemetryEnabled}
                   onChange={(enabled) => {
                     setTelemetryEnabled(enabled);
@@ -1661,15 +1794,17 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             {tab === "notifications" && (
               <div className="anim-tab-in space-y-3">
                 <ComfortSwitchRow
-                  title="Enable Notifications"
-                  description="Master switch for all non-essential alerts, popups, and notification sounds"
+                  title={isAr ? "تفعيل الإشعارات" : "Enable Notifications"}
+                  description={isAr ? "المفتاح الرئيسي لكل التنبيهات والأصوات غير الأساسية" : "Master switch for all non-essential alerts, popups, and notification sounds"}
                   checked={notifPrefs.enabled}
                   onChange={(v) => setNotifPref("enabled", v)}
                 />
 
                 {!notifPrefs.enabled && (
                   <div className="rounded-xl bg-white/[0.04] px-3.5 py-2 text-[11.5px] text-secondary">
-                    All non-essential notifications are paused. Critical errors, direct action feedback, messages, and friend requests still arrive silently.
+                    {isAr
+                      ? "تم إيقاف كل الإشعارات غير الأساسية. الأخطاء المهمة والرسائل وطلبات الصداقة ستصلك بصمت."
+                      : "All non-essential notifications are paused. Critical errors, direct action feedback, messages, and friend requests still arrive silently."}
                   </div>
                 )}
 
@@ -1680,29 +1815,29 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 >
                   <div className="space-y-0.5">
                     <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
-                      Social &amp; Party
+                      {isAr ? "الأصدقاء والغرف" : "Social & Party"}
                     </div>
                     <ComfortSwitchRow
-                      title="Friend Requests"
-                      description="Alerts when someone sends you a friend request"
+                      title={isAr ? "طلبات الصداقة" : "Friend Requests"}
+                      description={isAr ? "تنبيه عند وصول طلب صداقة جديد" : "Alerts when someone sends you a friend request"}
                       checked={notifPrefs.friendRequests}
                       onChange={(v) => setNotifPref("friendRequests", v)}
                     />
                     <ComfortSwitchRow
-                      title="Friend Accepted & Updates"
-                      description="Alerts when a friend request is accepted"
+                      title={isAr ? "قبول الصداقة والتحديثات" : "Friend Accepted & Updates"}
+                      description={isAr ? "تنبيه عند قبول طلب صداقتك" : "Alerts when a friend request is accepted"}
                       checked={notifPrefs.friendUpdates}
                       onChange={(v) => setNotifPref("friendUpdates", v)}
                     />
                     <ComfortSwitchRow
-                      title="Direct Messages"
-                      description="Peek popups and knocks for incoming private messages"
+                      title={isAr ? "الرسائل الخاصة" : "Direct Messages"}
+                      description={isAr ? "إشعارات سريعة عند وصول رسالة خاصة" : "Peek popups and knocks for incoming private messages"}
                       checked={notifPrefs.directMessages}
                       onChange={(v) => setNotifPref("directMessages", v)}
                     />
                     <ComfortSwitchRow
-                      title="Party Invitations"
-                      description="Floating invitation cards from friends"
+                      title={isAr ? "دعوات المشاهدة" : "Party Invitations"}
+                      description={isAr ? "بطاقات دعوة عائمة من أصدقائك" : "Floating invitation cards from friends"}
                       checked={notifPrefs.partyInvitations}
                       onChange={(v) => setNotifPref("partyInvitations", v)}
                     />
@@ -1710,17 +1845,17 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                   <div className="space-y-0.5">
                     <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
-                      Watch Room &amp; Playback
+                      {isAr ? "غرفة المشاهدة والتشغيل" : "Watch Room & Playback"}
                     </div>
                     <ComfortSwitchRow
-                      title="Room Activity & Events"
-                      description="Join/leave pills, chat peeks, and ready status chimes"
+                      title={isAr ? "نشاط وأحداث الغرفة" : "Room Activity & Events"}
+                      description={isAr ? "تنبيهات الدخول والخروج وإشعارات الشات السريعة وحالة الجاهزية" : "Join/leave pills, chat peeks, and ready status chimes"}
                       checked={notifPrefs.roomEvents}
                       onChange={(v) => setNotifPref("roomEvents", v)}
                     />
                     <ComfortSwitchRow
-                      title="Playback & Episode Updates"
-                      description="Auto-next episode notices and subtitle fetch updates"
+                      title={isAr ? "تحديثات التشغيل والحلقات" : "Playback & Episode Updates"}
+                      description={isAr ? "تنبيهات الحلقة التالية وتحديثات الترجمة" : "Auto-next episode notices and subtitle fetch updates"}
                       checked={notifPrefs.playbackEvents}
                       onChange={(v) => setNotifPref("playbackEvents", v)}
                     />
@@ -1728,23 +1863,23 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                   <div className="space-y-0.5">
                     <div className="px-3 pb-0.5 text-[11px] font-medium text-muted">
-                      Delivery Channels
+                      {isAr ? "طرق الوصول" : "Delivery Channels"}
                     </div>
                     <ComfortSwitchRow
-                      title="Windows Desktop Notifications"
-                      description="Floating Windows notifications when the app is minimized or unfocused"
+                      title={isAr ? "إشعارات ويندوز" : "Windows Desktop Notifications"}
+                      description={isAr ? "إشعارات ويندوز العائمة عندما يكون التطبيق في الخلفية" : "Floating Windows notifications when the app is minimized or unfocused"}
                       checked={notifPrefs.windowsDesktop}
                       onChange={(v) => setNotifPref("windowsDesktop", v)}
                     />
                     <ComfortSwitchRow
-                      title="Notification Sounds"
-                      description="Audio chimes for messages, invites, and room alerts (independent of UI sound effects)"
+                      title={isAr ? "أصوات الإشعارات" : "Notification Sounds"}
+                      description={isAr ? "نغمات للرسائل والدعوات وأحداث الغرفة (منفصلة عن أصوات الواجهة)" : "Audio chimes for messages, invites, and room alerts (independent of UI sound effects)"}
                       checked={notifPrefs.notificationSounds}
                       onChange={(v) => setNotifPref("notificationSounds", v)}
                     />
                     <ComfortSwitchRow
-                      title="Streamer Privacy (Hide DM Previews)"
-                      description="Mask direct message text inside floating and Windows desktop notifications"
+                      title={isAr ? "وضع Streamer (إخفاء نص الرسائل)" : "Streamer Privacy (Hide DM Previews)"}
+                      description={isAr ? "إخفاء نص الرسائل الخاصة داخل الإشعارات العائمة وإشعارات ويندوز" : "Mask direct message text inside floating and Windows desktop notifications"}
                       checked={notifPrefs.hideMessagePreview}
                       onChange={(v) => setNotifPref("hideMessagePreview", v)}
                     />
@@ -1758,7 +1893,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       onClick={resetNotifPrefs}
                       className="ep-bar-pill ep-press h-7.5 px-3 rounded-full text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                     >
-                      Reset Notification Defaults
+                      {isAr ? "استعادة الإعدادات الافتراضية" : "Reset Notification Defaults"}
                     </button>
                   </div>
                 </div>
@@ -1776,7 +1911,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               return (
               <div className="anim-tab-in space-y-1">
                 <ComfortSwitchRow
-                  title="Enable Voice Chat"
+                  title={isAr ? "تفعيل الفويس شات" : "Enable Voice Chat"}
                   checked={voiceEnabled}
                   onChange={(v) => updateVoiceConfig({ voiceEnabled: v })}
                 />
@@ -1789,13 +1924,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   {voiceDevices?.permissionDenied && (
                     <div className="rounded-xl bg-bad/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                       <span className="text-bad font-medium">
-                        Microphone permission blocked by Windows Privacy Settings.
+                        {isAr ? "إذن المايك محظور من إعدادات خصوصية ويندوز." : "Microphone permission blocked by Windows Privacy Settings."}
                       </span>
                       <a
                         href="ms-settings:privacy-microphone"
                         className="ep-bar-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-white shrink-0"
                       >
-                        Open Privacy
+                        {isAr ? "فتح الخصوصية" : "Open Privacy"}
                       </a>
                     </div>
                   )}
@@ -1824,7 +1959,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               size="sm"
                               onClick={() => updateVoiceConfig({ inputDevice: firstWiredInput.id })}
                             >
-                              Switch Mic
+                              {isAr ? "تبديل المايك" : "Switch Mic"}
                             </Button>
                           )}
                         </div>
@@ -1841,7 +1976,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="pt-2 px-3 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Audio Devices
+                        {isAr ? "أجهزة الصوت" : "Audio Devices"}
                       </span>
                       <button
                         type="button"
@@ -1853,60 +1988,64 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         className="ep-press inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                       >
                         <AppResetIcon size={12} />
-                        <span>Refresh</span>
+                        <span>{isAr ? "تحديث" : "Refresh"}</span>
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1.5 min-w-0">
-                        <div className="text-xs text-secondary">Microphone</div>
-                        <SelectMenu
-                          ariaLabel="Voice Input Device"
-                          triggerIcon={<AppMicIcon size={13} />}
-                          value={voiceInputDevice}
-                          options={[
-                            {
-                              value: "default",
-                              label: voiceDevices?.defaultCommInput
-                                ? `Default (${voiceDevices.defaultCommInput})`
-                                : "Default (Communications)",
-                            },
-                            ...(voiceDevices?.inputs ?? []).map((d) => ({
-                              value: d.id,
-                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                            })),
-                          ]}
-                          onChange={(val) => updateVoiceConfig({ inputDevice: val })}
-                        />
+                        <div className="text-xs text-secondary">{isAr ? "المايكروفون" : "Microphone"}</div>
+                        <div dir="ltr">
+                          <SelectMenu
+                            ariaLabel={isAr ? "جهاز المايكروفون" : "Voice Input Device"}
+                            triggerIcon={<AppMicIcon size={13} />}
+                            value={voiceInputDevice}
+                            options={[
+                              {
+                                value: "default",
+                                label: voiceDevices?.defaultCommInput
+                                  ? `Default (${voiceDevices.defaultCommInput})`
+                                  : isAr ? "الافتراضي (Communications)" : "Default (Communications)",
+                              },
+                              ...(voiceDevices?.inputs ?? []).map((d) => ({
+                                value: d.id,
+                                label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                              })),
+                            ]}
+                            onChange={(val) => updateVoiceConfig({ inputDevice: val })}
+                          />
+                        </div>
                       </div>
                       <div className="space-y-1.5 min-w-0">
-                        <div className="text-xs text-secondary">Output</div>
-                        <SelectMenu
-                          ariaLabel="Voice Output Device"
-                          triggerIcon={<AppHeadphonesIcon size={13} />}
-                          value={voiceOutputDevice}
-                          options={[
-                            {
-                              value: "default",
-                              label: voiceDevices?.defaultCommOutput
-                                ? `Default (${voiceDevices.defaultCommOutput})`
-                                : "Default (Communications)",
-                            },
-                            ...(voiceDevices?.outputs ?? []).map((d) => ({
-                              value: d.id,
-                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                            })),
-                          ]}
-                          onChange={(val) => updateVoiceConfig({ outputDevice: val })}
-                        />
+                        <div className="text-xs text-secondary">{isAr ? "السماعات" : "Output"}</div>
+                        <div dir="ltr">
+                          <SelectMenu
+                            ariaLabel={isAr ? "جهاز الإخراج" : "Voice Output Device"}
+                            triggerIcon={<AppHeadphonesIcon size={13} />}
+                            value={voiceOutputDevice}
+                            options={[
+                              {
+                                value: "default",
+                                label: voiceDevices?.defaultCommOutput
+                                  ? `Default (${voiceDevices.defaultCommOutput})`
+                                  : isAr ? "الافتراضي (Communications)" : "Default (Communications)",
+                              },
+                              ...(voiceDevices?.outputs ?? []).map((d) => ({
+                                value: d.id,
+                                label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                              })),
+                            ]}
+                            onChange={(val) => updateVoiceConfig({ outputDevice: val })}
+                          />
+                        </div>
                       </div>
                     </div>
                     <div className="space-y-1.5 pt-0.5">
                       <div className="flex items-center justify-between text-xs">
                         <span className="inline-flex items-center gap-1.5 font-medium text-white">
                           <AppSpeakerVolumeIcon muted={voiceMasterVolume === 0} size={13} />
-                          <span>Master Voice Volume</span>
+                          <span>{isAr ? "مستوى صوت الفويس" : "Master Voice Volume"}</span>
                         </span>
-                        <span className="num font-medium text-secondary">
+                        <span dir="ltr" className="num font-medium text-secondary">
                           {Math.round(voiceMasterVolume * 100)}%
                         </span>
                       </div>
@@ -1927,7 +2066,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="pt-2 px-3 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Input Mode &amp; Mic Check
+                        {isAr ? "وضع الإدخال واختبار المايك" : "Input Mode & Mic Check"}
                       </span>
                       <Button
                         variant={voiceMicTestActive ? "primary" : "secondary"}
@@ -1940,19 +2079,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         }}
                       >
                         <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
-                        {voiceMicTestActive ? "Stop Test" : "Let's Check"}
+                        {voiceMicTestActive
+                          ? (isAr ? "إيقاف الاختبار" : "Stop Test")
+                          : (isAr ? "اختبار المايك" : "Let's Check")}
                       </Button>
                     </div>
 
                     <SegmentedTabs<VoiceInputMode>
-                      ariaLabel="Voice Input Mode"
+                      ariaLabel={isAr ? "وضع إدخال الصوت" : "Voice Input Mode"}
                       size="sm"
                       fullWidth
                       value={voiceInputMode}
                       onChange={(m) => updateVoiceConfig({ inputMode: m })}
                       items={[
-                        { value: "vad", label: "Voice Activity" },
-                        { value: "ptt", label: "Push-to-Talk" },
+                        { value: "vad", label: isAr ? "التقاط تلقائي" : "Voice Activity" },
+                        { value: "ptt", label: isAr ? "اضغط للتحدث (PTT)" : "Push-to-Talk" },
                       ]}
                     />
 
@@ -1971,14 +2112,16 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       <div className="space-y-1">
                         <ComfortSwitchRow
                           flush
-                          title="Auto-Sensitivity"
-                          tip="Automatically adapts mic threshold to your room"
+                          title={isAr ? "حساسية تلقائية" : "Auto-Sensitivity"}
+                          tip={isAr ? "يضبط حساسية المايك تلقائياً حسب ضوضاء الغرفة" : "Automatically adapts mic threshold to your room"}
                           checked={voiceAutoSensitivity}
                           onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
                         />
                         <AnimatedCollapse open={!voiceAutoSensitivity} innerClassName="pt-2 space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs text-secondary">Manual Sensitivity</span>
+                            <span className="text-xs text-secondary">
+                              {isAr ? "حساسية يدوية" : "Manual Sensitivity"}
+                            </span>
                             <Button
                               variant="ghost"
                               size="sm"
@@ -2011,7 +2154,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       </div>
                     ) : (
                       <div className="flex items-center justify-between gap-2 py-1 text-xs">
-                        <span className="text-secondary">Hold key to transmit voice</span>
+                        <span className="text-secondary">
+                          {isAr ? "اضغط مع الاستمرار للتحدث" : "Hold key to transmit voice"}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -2033,50 +2178,54 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   {/* 3. Sound Processing */}
                   <div className="pt-2 px-3 space-y-3">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                      Sound Processing
+                      {isAr ? "معالجة الصوت" : "Sound Processing"}
                     </div>
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5">
-                        <div className="text-[13px] font-medium text-white">AI Noise Cancellation</div>
-                        <InfoTipDot tip="Off preserves raw audio; Balanced removes fans; Strong filters heavy noise" />
+                        <div className="text-[13px] font-medium text-white">
+                          {isAr ? "عزل الضوضاء بالذكاء الاصطناعي" : "AI Noise Cancellation"}
+                        </div>
+                        <InfoTipDot tip={isAr ? "إيقاف يحفظ الصوت الخام؛ متوازن يزيل صوت المراوح؛ قوي يعزل الضوضاء العالية" : "Off preserves raw audio; Balanced removes fans; Strong filters heavy noise"} />
                       </div>
                       <SegmentedTabs<VoiceNoiseMode>
-                        ariaLabel="Noise Cancellation Mode"
+                        ariaLabel={isAr ? "وضع عزل الضوضاء" : "Noise Cancellation Mode"}
                         size="sm"
                         fullWidth
                         value={voiceNoiseMode}
                         onChange={(m) => updateVoiceConfig({ noiseMode: m })}
                         items={[
-                          { value: "off", label: "Off" },
-                          { value: "balanced", label: "Balanced" },
-                          { value: "strong", label: "Strong" },
+                          { value: "off", label: isAr ? "إيقاف" : "Off" },
+                          { value: "balanced", label: isAr ? "متوازن" : "Balanced" },
+                          { value: "strong", label: isAr ? "قوي" : "Strong" },
                         ]}
                       />
                     </div>
 
                     <ComfortSwitchRow
                       flush
-                      title="Isolate My Voice (Noisy Room)"
-                      tip="For shared or noisy rooms: automatically locks onto your voice and blocks people talking nearby. Keep off in quiet rooms."
+                      title={isAr ? "عزل صوتي (للغرف المزدحمة)" : "Isolate My Voice (Noisy Room)"}
+                      tip={isAr ? "يركز على صوتك ويمنع الأصوات الجانبية في الغرف المزدحمة." : "For shared or noisy rooms: automatically locks onto your voice and blocks people talking nearby. Keep off in quiet rooms."}
                       checked={voiceNoisyRoomMode}
                       onChange={(v) => updateVoiceConfig({ noisyRoomMode: v })}
                     />
 
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-1.5">
-                        <div className="text-[13px] font-medium text-white">Movie Auto-Ducking</div>
-                        <InfoTipDot tip="Gently lowers movie volume while friends speak" />
+                        <div className="text-[13px] font-medium text-white">
+                          {isAr ? "خفض صوت الفيلم تلقائياً" : "Movie Auto-Ducking"}
+                        </div>
+                        <InfoTipDot tip={isAr ? "يخفض صوت الفيلم بلطف أثناء كلام أصدقائك" : "Gently lowers movie volume while friends speak"} />
                       </div>
                       <SegmentedTabs<VoiceDuckingMode>
-                        ariaLabel="Movie Auto-Ducking"
+                        ariaLabel={isAr ? "خفض صوت الفيلم تلقائياً" : "Movie Auto-Ducking"}
                         size="sm"
                         fullWidth
                         value={voiceDuckingMode}
                         onChange={(m) => updateVoiceConfig({ duckingMode: m })}
                         items={[
-                          { value: "off", label: "Off" },
-                          { value: "subtle", label: "Subtle (-25%)" },
-                          { value: "strong", label: "Strong (-40%)" },
+                          { value: "off", label: isAr ? "إيقاف" : "Off" },
+                          { value: "subtle", label: isAr ? "خفيف (-25%)" : "Subtle (-25%)" },
+                          { value: "strong", label: isAr ? "قوي (-40%)" : "Strong (-40%)" },
                         ]}
                       />
                     </div>
@@ -2086,31 +2235,31 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="pt-2 px-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Shortcuts
+                        {isAr ? "الاختصارات" : "Shortcuts"}
                       </span>
                       <span className="text-[10.5px] text-muted">
-                        Combos, F-keys, or Mouse 4/5
+                        {isAr ? "مفاتيح مركبة أو F أو Mouse 4/5" : "Combos, F-keys, or Mouse 4/5"}
                       </span>
                     </div>
                     <div className="divide-y divide-white/[0.05]">
                       {([
                         {
                           key: "ptt" as const,
-                          label: "Push-to-Talk Key",
+                          label: isAr ? "مفتاح اضغط للتحدث (PTT)" : "Push-to-Talk Key",
                           vk: voicePttVk,
                           mod: voicePttMod,
                           clear: () => updateVoiceConfig({ pttVk: 0, pttMod: 0 }),
                         },
                         {
                           key: "mute" as const,
-                          label: "Toggle Mute",
+                          label: isAr ? "كتم / إلغاء كتم المايك" : "Toggle Mute",
                           vk: voiceMuteVk,
                           mod: voiceMuteMod,
                           clear: () => updateVoiceConfig({ muteVk: 0, muteMod: 0 }),
                         },
                         {
                           key: "deafen" as const,
-                          label: "Toggle Deafen",
+                          label: isAr ? "كتم / إلغاء كتم السماعات" : "Toggle Deafen",
                           vk: voiceDeafenVk,
                           mod: voiceDeafenMod,
                           clear: () => updateVoiceConfig({ deafenVk: 0, deafenMod: 0 }),
@@ -2168,8 +2317,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     )}
                     <ComfortSwitchRow
                       flush
-                      title="Only When Epilod Is Focused"
-                      tip="Limits push-to-talk, mute, and deafen hotkeys to when Epilod is active"
+                      title={isAr ? "فقط عندما يكون Epilod نشطاً" : "Only When Epilod Is Focused"}
+                      tip={isAr ? "يقصر اختصارات التحدث والكتم على وقت فتح التطبيق" : "Limits push-to-talk, mute, and deafen hotkeys to when Epilod is active"}
                       checked={voiceHotkeyScope === "focused"}
                       onChange={(v) => updateVoiceConfig({ hotkeyScope: v ? "focused" : "global" })}
                     />
@@ -2181,20 +2330,20 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       type="button"
                       aria-expanded={voiceAdvancedOpen}
                       onClick={() => setVoiceAdvancedOpen((o) => !o)}
-                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-medium text-white">
-                          Advanced Audio &amp; Network
+                          {isAr ? "إعدادات الصوت والشبكة المتقدمة" : "Advanced Audio & Network"}
                         </div>
                         <div className="text-[11px] text-muted">
-                          Echo protection, P2P relay &amp; Voice Health
+                          {isAr ? "حماية الصدى، P2P relay، وصحة الصوت" : "Echo protection, P2P relay & Voice Health"}
                         </div>
                       </div>
                       <AppChevronIcon
                         direction="right"
                         size={14}
-                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                        className={`text-muted shrink-0 transition-transform duration-200 rtl:-scale-x-100 ${
                           voiceAdvancedOpen ? "rotate-90" : ""
                         }`}
                       />
@@ -2203,7 +2352,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     <AnimatedCollapse open={voiceAdvancedOpen} innerClassName="px-3 pt-2 space-y-2.5">
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1.5">
-                          <div className="text-[12.5px] font-medium text-white">Voice Engine</div>
+                          <div className="text-[12.5px] font-medium text-white">
+                            {isAr ? "محرك الصوت" : "Voice Engine"}
+                          </div>
                           <InfoTipDot tip="Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior." />
                         </div>
                         <SegmentedTabs<VoiceEngineMode>
@@ -2255,18 +2406,20 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                       <div className="rounded-xl bg-white/[0.03] p-3 space-y-2 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-white text-xs">Voice Health</span>
+                          <span className="font-medium text-white text-xs">
+                            {isAr ? "حالة الصوت" : "Voice Health"}
+                          </span>
                           <Button
                             variant="ghost"
                             size="sm"
                             onClick={() => {
                               void voiceGetReport()
                                 .then((rep) => navigator.clipboard?.writeText(rep))
-                                .then(() => pushNote("success", "Copied local voice health report.", 3400, "diag-copy"))
-                                .catch(() => pushNote("error", "Could not copy voice report.", 5000, "diag-copy"));
+                                .then(() => pushNote("success", isAr ? "تم نسخ تقرير حالة الصوت." : "Copied local voice health report.", 3400, "diag-copy"))
+                                .catch(() => pushNote("error", isAr ? "تعذّر نسخ تقرير الصوت." : "Could not copy voice report.", 5000, "diag-copy"));
                             }}
                           >
-                            Copy Voice Report
+                            {isAr ? "نسخ تقرير الصوت" : "Copy Voice Report"}
                           </Button>
                         </div>
                         {voiceDiag ? (
@@ -2405,10 +2558,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="rounded-2xl bg-[#5865F2]/[0.11] p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-[#b4bdfb]">
-                      Account Recovery
+                      {isAr ? "استرداد الحساب" : "Account Recovery"}
                     </span>
                     <span className="text-[11px] text-[#b4bdfb]/75">
-                      {linkedAccount ? "Synced via Discord" : "Optional · No password"}
+                      {linkedAccount
+                        ? (isAr ? "متزامن عبر Discord" : "Synced via Discord")
+                        : (isAr ? "اختياري · بدون كلمة سر" : "Optional · No password")}
                     </span>
                   </div>
 
@@ -2433,14 +2588,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               </span>
                             </div>
                             <div className="text-[11px] text-secondary truncate">
-                              Friends, DMs, ratings &amp; progress backed up
+                              {isAr
+                                ? "الأصدقاء والرسائل والتقييمات والتقدم محفوظة"
+                                : "Friends, DMs, ratings & progress backed up"}
                             </div>
                           </>
                         ) : (
                           <>
                             <div className="text-xs font-medium text-white">Discord</div>
-                            <div className="text-[11px] text-secondary truncate">
-                              Keep friends &amp; progress across Windows reinstalls
+                            <div className="text-[11px] text-secondary">
+                              {isAr
+                                ? "احفظ أصدقاءك وتقدمك حتى لو أعدت تثبيت ويندوز"
+                                : "Keep friends & progress across Windows reinstalls"}
                             </div>
                           </>
                         )}
@@ -2464,7 +2623,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 );
                                 setLinkedAccount(next);
                                 playSoundCue("codeCopied");
-                                pushNote("success", "Cloud recovery synced.", 3200, "settings-backup");
+                                pushNote("success", isAr ? "تمت مزامنة النسخة السحابية." : "Cloud recovery synced.", 3200, "settings-backup");
                               } catch (err) {
                                 pushNote(
                                   "error",
@@ -2482,9 +2641,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 <EpilodSpinner size={12} />
                                 <span>Syncing</span>
                               </span>
-                            ) : (
-                              "Sync"
-                            )}
+                              ) : (
+                                isAr ? "مزامنة" : "Sync"
+                              )}
                           </Button>
                           <Button
                             variant="secondary"
@@ -2512,7 +2671,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               }
                             }}
                           >
-                            Unlink
+                            {isAr ? "فك الربط" : "Unlink"}
                           </Button>
                           {oauthUnlinkForceAvailable && (
                             <Button
@@ -2557,7 +2716,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   playSoundCue("codeCopied");
                                   pushNote(
                                     "success",
-                                    "Linked with Discord.",
+                                    isAr ? "تم الربط مع Discord." : "Linked with Discord.",
                                     3400,
                                     "settings-backup",
                                   );
@@ -2584,10 +2743,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             {oauthBusy === "link-discord" ? (
                               <span className="inline-flex items-center gap-1.5">
                                 <EpilodSpinner size={12} />
-                                <span>Connecting</span>
+                                <span>{isAr ? "جارٍ الربط" : "Connecting"}</span>
                               </span>
                             ) : (
-                              "Link"
+                              isAr ? "ربط" : "Link"
                             )}
                           </Button>
                           <Button
@@ -2632,10 +2791,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             {oauthBusy === "restore-discord" ? (
                               <span className="inline-flex items-center gap-1.5">
                                 <EpilodSpinner size={12} />
-                                <span>Restoring</span>
+                                <span>{isAr ? "جارٍ الاستعادة" : "Restoring"}</span>
                               </span>
                             ) : (
-                              "Restore"
+                              isAr ? "استعادة" : "Restore"
                             )}
                           </Button>
                         </>
@@ -2648,8 +2807,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       type="password"
                       value={oauthPassphrase}
                       onChange={(e) => setOauthPassphrase(e.target.value)}
-                      placeholder="Recovery passphrase (min 6 chars, encrypts cloud vault)…"
-                      aria-label="Cloud recovery passphrase"
+                      placeholder={
+                        isAr
+                          ? "عبارة الاسترداد (6 أحرف على الأقل، تشفّر النسخة السحابية)…"
+                          : "Recovery passphrase (min 6 chars, encrypts cloud vault)…"
+                      }
+                      aria-label={isAr ? "عبارة استرداد النسخة السحابية" : "Cloud recovery passphrase"}
                       className="ep-glass-input w-full h-8 px-3 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
                     />
                   </div>
@@ -2719,7 +2882,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       <div className="rounded-2xl bg-white/[0.035] p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                            Backup &amp; Restore
+                            {isAr ? "النسخ الاحتياطي والاستعادة" : "Backup & Restore"}
                           </span>
                           <button
                             type="button"
@@ -2732,7 +2895,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 );
                                 await storageCreateSnapshot("manual", payload);
                                 await refreshStorageStats();
-                                pushNote("success", "Saved local snapshot.", 3400, "settings-backup");
+                                pushNote("success", isAr ? "تم حفظ نسخة محلية." : "Saved local snapshot.", 3400, "settings-backup");
                               } catch (err) {
                                 pushNote(
                                   "error",
@@ -2746,15 +2909,19 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             }}
                             className="text-[11px] text-accent-soft hover:text-white cursor-pointer disabled:opacity-50"
                           >
-                            Snapshot now
+                            {isAr ? "نسخة الآن" : "Snapshot now"}
                           </button>
                         </div>
 
                         <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="text-xs font-medium text-white">Local Backup File</div>
+                            <div className="text-xs font-medium text-white">
+                              {isAr ? "ملف نسخة احتياطية محلي" : "Local Backup File"}
+                            </div>
                             <div className="text-[11px] text-secondary truncate">
-                              Save or restore a .epilodbackup file
+                              {isAr
+                                ? <>احفظ أو استعد ملف <span dir="ltr" className="inline-block">.epilodbackup</span></>
+                                : "Save or restore a .epilodbackup file"}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -2793,7 +2960,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                     a.remove();
                                     URL.revokeObjectURL(url);
                                   }
-                                  pushNote("success", "Backup exported cleanly.", 3400, "settings-backup");
+                                  pushNote("success", isAr ? "تم حفظ النسخة الاحتياطية بنجاح." : "Backup exported cleanly.", 3400, "settings-backup");
                                 } catch (err) {
                                   pushNote(
                                     "error",
@@ -2806,7 +2973,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                               }}
                             >
-                              Export
+                              {isAr ? "تصدير" : "Export"}
                             </Button>
 
                             <Button
@@ -2843,7 +3010,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                               }}
                             >
-                              Import
+                              {isAr ? "استيراد" : "Import"}
                             </Button>
 
                             <input
@@ -2950,8 +3117,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] text-muted">
                                 {snapshotsExpanded
-                                  ? `Automatic snapshots (${snapshots.length})`
-                                  : "Latest automatic snapshot"}
+                                  ? (isAr ? `النسخ التلقائية (${snapshots.length})` : `Automatic snapshots (${snapshots.length})`)
+                                  : (isAr ? "أحدث نسخة تلقائية" : "Latest automatic snapshot")}
                               </span>
                               {snapshots.length > 1 && (
                                 <button
@@ -2970,13 +3137,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   className="py-1 flex items-center justify-between gap-3"
                                 >
                                   <div className="min-w-0 flex items-center gap-2">
-                                    <span className="text-xs text-white/90 truncate">
+                                    <span dir="ltr" className="text-xs text-white/90 truncate [unicode-bidi:isolate]">
                                       {new Date(snap.createdAtSecs * 1000).toLocaleString()}
                                     </span>
                                     <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-secondary shrink-0">
-                                      {snap.reason}
+                                      {isAr
+                                        ? snap.reason === "weekly"
+                                          ? "أسبوعي"
+                                          : snap.reason === "manual"
+                                            ? "يدوي"
+                                            : snap.reason === "daily"
+                                              ? "يومي"
+                                              : snap.reason
+                                        : snap.reason}
                                     </span>
-                                    <span className="text-[10.5px] text-muted num shrink-0">
+                                    <span dir="ltr" className="text-[10.5px] text-muted num shrink-0 [unicode-bidi:isolate]">
                                       {formatBytesCompact(snap.sizeBytes)}
                                     </span>
                                   </div>
@@ -2999,7 +3174,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       }
                                     }}
                                   >
-                                    Restore
+                                    {isAr ? "استعادة" : "Restore"}
                                   </Button>
                                 </div>
                               ))}
@@ -3013,11 +3188,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                              Storage &amp; Cache
+                              {isAr ? "التخزين والكاش" : "Storage & Cache"}
                             </span>
                             {storageStats && (
-                              <span className="text-[11px] text-secondary num">
-                                · {formatBytesCompact(totalUsedBytes)} used
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-secondary num">
+                                <span aria-hidden="true">·</span>
+                                <span dir="ltr" className="[unicode-bidi:isolate]">{formatBytesCompact(totalUsedBytes)}</span>
+                                <span>{isAr ? "مستخدم" : "used"}</span>
                               </span>
                             )}
                           </div>
@@ -3037,7 +3214,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                                 className="text-[11px] text-secondary hover:text-white cursor-pointer"
                               >
-                                Open folder
+                                {isAr ? "فتح المجلد" : "Open folder"}
                               </button>
                             )}
                             <button
@@ -3046,7 +3223,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               disabled={storageLoading}
                               className="text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
                             >
-                              {storageLoading ? "Refreshing…" : "Refresh"}
+                              {storageLoading ? (isAr ? "جارٍ التحديث…" : "Refreshing…") : (isAr ? "تحديث" : "Refresh")}
                             </button>
                           </div>
                         </div>
@@ -3054,7 +3231,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="space-y-3">
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-white">Chat History</div>
+                              <div className="text-xs font-medium text-white">{isAr ? "سجل الشات" : "Chat History"}</div>
                               <div className="text-[11px] text-secondary">
                                 {chatHistoryRooms.length > 0 ? (
                                   <button
@@ -3063,27 +3240,32 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                     className="hover:text-white transition-colors cursor-pointer"
                                   >
                                     {chatHistoryRooms.length}{" "}
-                                    {chatHistoryRooms.length === 1 ? "room" : "rooms"} ·{" "}
-                                    {formatBytesCompact(
-                                      storageStats?.chatHistoryBytes ??
-                                        chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
-                                    )}{" "}
+                                    {isAr
+                                      ? chatHistoryRooms.length === 1 ? "غرفة" : "غرف"
+                                      : chatHistoryRooms.length === 1 ? "room" : "rooms"}{" "}
+                                    ·{" "}
+                                    <span dir="ltr" className="inline-block">
+                                      {formatBytesCompact(
+                                        storageStats?.chatHistoryBytes ??
+                                          chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
+                                      )}
+                                    </span>{" "}
                                     <span className="text-accent-soft">
-                                      {chatRoomsExpanded ? "▾ Hide" : "▸ Manage"}
+                                      {chatRoomsExpanded ? (isAr ? "▾ إخفاء" : "▾ Hide") : (isAr ? "▸ إدارة" : "▸ Manage")}
                                     </span>
                                   </button>
                                 ) : (
-                                  "No saved chats"
+                                  isAr ? "لا توجد محادثات محفوظة" : "No saved chats"
                                 )}
                               </div>
                             </div>
                             <div className="flex items-center gap-2.5 shrink-0">
                               <div className="inline-flex items-center gap-1.5 text-[11px] text-secondary select-none">
-                                <span>Save</span>
+                                <span>{isAr ? "حفظ" : "Save"}</span>
                                 <GlassSwitch
                                   checked={saveChatHistory}
                                   onChange={() => setSaveChatHistory(!saveChatHistory)}
-                                  ariaLabel="Save chat history"
+                                  ariaLabel={isAr ? "حفظ سجل الشات" : "Save chat history"}
                                 />
                               </div>
                               {chatHistoryRooms.length > 0 && (
@@ -3199,11 +3381,15 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-white">Temporary Cache</div>
+                              <div className="text-xs font-medium text-white">{isAr ? "الكاش المؤقت" : "Temporary Cache"}</div>
                               <div className="text-[11px] text-secondary">
                                 {storageStats
-                                  ? `${formatBytesCompact(totalCacheBytes)} · thumbnails, subtitles & updates`
-                                  : "Thumbnails, subtitles & update packages"}
+                                  ? (isAr
+                                    ? <><span dir="ltr" className="inline-block">{formatBytesCompact(totalCacheBytes)}</span> · صور مصغرة، ترجمات، وملفات التحديث</>
+                                    : `${formatBytesCompact(totalCacheBytes)} · thumbnails, subtitles & updates`)
+                                  : (isAr
+                                    ? "صور مصغرة، ترجمات، وملفات التحديث"
+                                    : "Thumbnails, subtitles & update packages")}
                               </div>
                             </div>
                             <Button
@@ -3219,7 +3405,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   await refreshStorageStats();
                                   pushNote(
                                     "success",
-                                    "Cleared all regenerable caches.",
+                                    isAr ? "تم مسح الكاش المؤقت." : "Cleared all regenerable caches.",
                                     3400,
                                     "settings-cache",
                                   );
@@ -3228,7 +3414,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                               }}
                             >
-                              Clear
+                              {isAr ? "مسح" : "Clear"}
                             </Button>
                           </div>
 
@@ -3239,8 +3425,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               className="text-[11px] text-secondary hover:text-white transition-colors cursor-pointer"
                             >
                               {cacheDetailsExpanded
-                                ? "▾ Hide breakdown & thumbnail limit"
-                                : "▸ Breakdown & thumbnail cache limit"}
+                                ? (isAr ? "▾ إخفاء التفاصيل وحد الصور المصغرة" : "▾ Hide breakdown & thumbnail limit")
+                                : (isAr ? "▸ التفاصيل وحد كاش الصور المصغرة" : "▸ Breakdown & thumbnail cache limit")}
                             </button>
 
                             {cacheDetailsExpanded && (
@@ -3405,7 +3591,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           size={14}
                           className={isCheckingUpdates ? "animate-spin" : ""}
                         />
-                        {isCheckingUpdates ? "Checking..." : "Check for Updates"}
+                        {isCheckingUpdates
+                          ? (isAr ? "جارٍ التحقق…" : "Checking...")
+                          : (isAr ? "التحقق من التحديثات" : "Check for Updates")}
                       </Button>
                     )}
                   </div>
@@ -3496,18 +3684,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 {/* 4. Automatic Updates */}
                 <div className="pt-2 space-y-2.5">
                   <div className="flex items-center gap-1.5">
-                    <div className="text-[13px] font-medium text-white">Automatic Updates</div>
-                    <InfoTipDot tip="Auto installs updates in the background; Notify checks and lets you download manually" />
+                    <div className="text-[13px] font-medium text-white">{isAr ? "التحديثات التلقائية" : "Automatic Updates"}</div>
+                    <InfoTipDot tip={isAr ? "التلقائي يثبت التحديثات في الخلفية؛ إشعار يبلغك وتقوم بالتنزيل يدوياً" : "Auto installs updates in the background; Notify checks and lets you download manually"} />
                   </div>
                   <SegmentedTabs<"auto" | "notify" | "manual">
-                    ariaLabel="App update behavior"
+                    ariaLabel={isAr ? "سلوك تحديث التطبيق" : "App update behavior"}
                     size="sm"
                     fullWidth
                     value={autoDownloadUpdates ? "auto" : autoCheckUpdates ? "notify" : "manual"}
                     items={[
-                      { value: "auto", label: "Auto" },
-                      { value: "notify", label: "Notify" },
-                      { value: "manual", label: "Manual" },
+                      { value: "auto", label: isAr ? "تلقائي" : "Auto" },
+                      { value: "notify", label: isAr ? "إشعار" : "Notify" },
+                      { value: "manual", label: isAr ? "يدوي" : "Manual" },
                     ]}
                     onChange={(mode) => {
                       if (mode === "auto") {
@@ -3530,37 +3718,37 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <div className="anim-tab-in space-y-4">
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-1.5">
-                    <div className="text-xs font-medium text-white">Sync Server</div>
-                    <InfoTipDot tip="Everyone uses Epilod Cloud so 6-digit room codes always match." />
+                    <div className="text-xs font-medium text-white">{isAr ? "سيرفر المزامنة" : "Sync Server"}</div>
+                    <InfoTipDot tip={isAr ? "الجميع يستخدم Epilod Cloud لضمان تطابق أكواد الغرف المكونة من 6 أرقام." : "Everyone uses Epilod Cloud so 6-digit room codes always match."} />
                   </div>
                   <div className="ep-glass-input rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-white">Epilod Cloud</span>
-                    <span className="text-[11px] text-secondary">Cloudflare Edge · TLS</span>
+                    <span dir="ltr" className="text-xs font-medium text-white">Epilod Cloud</span>
+                    <span dir="ltr" className="text-[11px] text-secondary">Cloudflare Edge · TLS</span>
                   </div>
                 </div>
 
                 <TextField
-                  label="Room Password (Optional)"
+                  label={isAr ? "كلمة سر الغرفة (اختياري)" : "Room Password (Optional)"}
                   type="password"
                   value={passwordDraft}
                   maxLength={128}
-                  placeholder="Kept in memory for this session only"
+                  placeholder={isAr ? "تُحفظ في الذاكرة لهذه الجلسة فقط" : "Kept in memory for this session only"}
                   onChange={(e) => setPasswordDraft(e.target.value)}
-                  hint="Never saved to disk."
+                  hint={isAr ? "لا تُحفظ على القرص أبداً." : "Never saved to disk."}
                 />
 
                 <div className="flex items-center justify-end pt-1">
                   <Button variant="primary" size="sm" onClick={handleSaveServer}>
                     <AppCheckIcon size={13} />
-                    Save Password
+                    {isAr ? "حفظ كلمة السر" : "Save Password"}
                   </Button>
                 </div>
 
                 <div className="pt-1">
                   <ComfortSwitchRow
                     flush
-                    title="Allow Shared LAN Folders (UNC / SMB)"
-                    description="Permit opening movies from mapped network paths on your home Wi-Fi."
+                    title={isAr ? "السماح بمجلدات الشبكة المحلية (UNC / SMB)" : "Allow Shared LAN Folders (UNC / SMB)"}
+                    description={isAr ? "السماح بفتح الأفلام من مسارات الشبكة المشتركة على شبكة الواي فاي المنزلية." : "Permit opening movies from mapped network paths on your home Wi-Fi."}
                     checked={allowNetworkShares}
                     onChange={(allow) => {
                       setStoreAllowShares(allow);
@@ -3572,9 +3760,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="pt-2 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-white">Media Library Folders</div>
+                      <div className="text-xs font-medium text-white">{isAr ? "مجلدات مكتبة الوسائط" : "Media Library Folders"}</div>
                       <div className="text-[11px] text-secondary leading-snug">
-                        Automatically searched alongside Videos &amp; Downloads when friends load a show or movie.
+                        {isAr
+                          ? "يتم البحث فيها تلقائياً مع مجلدات الفيديوهات والتنزيلات عند فتح مسلسل أو فيلم."
+                          : "Automatically searched alongside Videos & Downloads when friends load a show or movie."}
                       </div>
                     </div>
                     <Button
@@ -3585,7 +3775,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         void openDialog({
                           directory: true,
                           multiple: false,
-                          title: "Add Media Library Folder",
+                          title: isAr ? "إضافة مجلد لمكتبة الوسائط" : "Add Media Library Folder",
                         }).then((chosen) => {
                           if (typeof chosen === "string" && chosen) {
                             addCustomLibraryFolder(chosen);
@@ -3594,7 +3784,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         });
                       }}
                     >
-                      Add Folder…
+                      {isAr ? "إضافة مجلد…" : "Add Folder…"}
                     </Button>
                   </div>
 
@@ -3624,7 +3814,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                   ) : (
                     <p className="text-[11px] text-muted">
-                      No extra folders added yet (Videos, Downloads, Desktop, and saved series folders are already included).
+                      {isAr
+                        ? "لم تُضف مجلدات إضافية بعد (الفيديوهات والتنزيلات وسطح المكتب ومجلدات المسلسلات المحفوظة مشمولة تلقائياً)."
+                        : "No extra folders added yet (Videos, Downloads, Desktop, and saved series folders are already included)."}
                     </p>
                   )}
                 </div>
@@ -3634,8 +3826,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             {tab === "logs" && (
               <div className="anim-tab-in space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-[11px] text-muted truncate">
-                    {logsPath || "Session log"}
+                  <p dir={logsPath ? "ltr" : dir} className="text-[11px] text-muted truncate">
+                    {logsPath || (isAr ? "سجل الجلسة" : "Session log")}
                   </p>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <Button
@@ -3671,7 +3863,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               setReportCopied(false);
                               reportCopyTimerRef.current = null;
                             }, 2000);
-                            pushNote("success", "Diagnostic report copied (paths & passwords redacted).", 3400, "diag-copy");
+                            pushNote("success", isAr ? "تم نسخ تقرير التشخيص (بعد إخفاء المسارات وكلمات السر)." : "Diagnostic report copied (paths & passwords redacted).", 3400, "diag-copy");
                           })
                           .catch(() => pushNote("error", "Could not copy diagnostic report.", 5000, "diag-copy"));
                       }}
@@ -3682,20 +3874,20 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           <span className="text-ok">Copied</span>
                         </>
                       ) : (
-                        "Copy diagnostic report"
+                        isAr ? "نسخ تقرير التشخيص" : "Copy diagnostic report"
                       )}
                     </Button>
                     <Button variant="secondary" size="sm" onClick={() => void loadLogs()}>
                       <AppResetIcon clockwise size={14} className={logsLoading ? "animate-spin" : ""} />
-                      Refresh
+                      {isAr ? "تحديث" : "Refresh"}
                     </Button>
                   </div>
                 </div>
 
                 <div className="ep-glass-tray h-64 overflow-hidden rounded-2xl py-2 flex flex-col">
-                  <div className="ep-settings-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-1 ep-mono-log text-[11px] space-y-1">
+                  <div dir="ltr" className="ep-settings-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-1 ep-mono-log text-[11px] space-y-1">
                     {logs.length === 0 ? (
-                      <p className="text-muted p-2">No diagnostic events recorded yet.</p>
+                      <p dir={dir} className="text-muted p-2 text-start">{isAr ? "لا توجد أحداث تشخيص مسجلة بعد." : "No diagnostic events recorded yet."}</p>
                     ) : (
                       logs.map((entry, idx) => (
                         <div key={`${entry.tsMs}-${idx}`} className="flex items-start gap-2 leading-snug">
@@ -3736,6 +3928,8 @@ interface ActiveSessionInfo {
 function ActiveSessionsSection() {
   const [sessions, setSessions] = useState<ActiveSessionInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const [revoking, setRevoking] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -3779,7 +3973,9 @@ function ActiveSessionsSection() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AppLinkedDevicesIcon size={14} className="text-accent-bright shrink-0" />
-            <span className="text-xs font-medium text-white">Linked Presence Sessions</span>
+            <span className="text-xs font-medium text-white">
+              {isAr ? "الأجهزة المرتبطة" : "Linked Presence Sessions"}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -3788,7 +3984,11 @@ function ActiveSessionsSection() {
               onClick={() => void loadSessions()}
               className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
             >
-              {loading ? "Checking..." : sessions ? "Refresh" : "Check Devices"}
+              {loading
+                ? (isAr ? "جارٍ الفحص…" : "Checking...")
+                : sessions
+                  ? (isAr ? "تحديث" : "Refresh")
+                  : (isAr ? "فحص الأجهزة" : "Check Devices")}
             </button>
             {sessions && sessions.filter((s) => !s.isCurrent).length > 0 && (
               <button
@@ -3797,7 +3997,9 @@ function ActiveSessionsSection() {
                 onClick={() => void handleRevokeOthers()}
                 className="ep-press h-6.5 px-2.5 rounded-full bg-bad/15 hover:bg-bad/25 border border-bad/25 text-[11px] font-medium text-bad cursor-pointer"
               >
-                {revoking ? "Signing out..." : "Sign out others"}
+                {revoking
+                  ? (isAr ? "جارٍ الخروج…" : "Signing out...")
+                  : (isAr ? "تسجيل خروج الأجهزة الأخرى" : "Sign out others")}
               </button>
             )}
           </div>

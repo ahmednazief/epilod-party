@@ -893,4 +893,399 @@ describe("Telemetry Ingestion & Edge Cases", () => {
     expect(ahmed.online).toBe(false);
     expect(wData.avatars[ahmed.avatarId]).toContain("<svg");
   });
+
+  it("collapses named Room Guest rows into registered accounts and attributes missing watcherId room peers", async () => {
+    const nowMs = Date.now() - 60_000;
+    const mkawyWatcher = "w_049b9c6d7e8266046c77da93";
+
+    await recordPresenceLifecycle(env.ANALYTICS_DB, {
+      watcherId: mkawyWatcher,
+      event: "disconnect",
+      inRoom: false,
+      country: "EG",
+      username: "Mkawy",
+      avatarId: "c1-01m900020141040",
+      handle: "Mkawy#6342",
+      friendsCount: 1,
+      nowMs: nowMs - 3_600_000,
+    });
+
+    // Seed an existing r_... Room Guest row with watch time > 0 for Mkawy, plus generic Viewer & unmatched guest
+    await env.ANALYTICS_DB.batch([
+      env.ANALYTICS_DB.prepare(
+        `INSERT INTO installs (
+          install_id, first_seen_ms, last_seen_ms, last_heartbeat_ms,
+          app_version, os_label, country, last_activity, last_room_size,
+          used_voice, used_subtitles, total_seconds, watch_party_seconds,
+          solo_seconds, idle_seconds, session_count, is_online,
+          watcher_id, username, handle, avatar_id, availability, friends_count, in_voice_now
+        ) VALUES (?, ?, ?, ?, '0.5.0', 'Windows', 'EG', 'in_room', 2, 1, 0, 1200, 1200, 0, 0, 2, 1, '', 'Mkawy', '', 'c1-01m900020141040', 'online', 0, 1)`
+      ).bind("r_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nowMs - 7_200_000, nowMs, nowMs),
+      env.ANALYTICS_DB.prepare(
+        `INSERT INTO installs (
+          install_id, first_seen_ms, last_seen_ms, last_heartbeat_ms,
+          app_version, os_label, country, last_activity, last_room_size,
+          used_voice, used_subtitles, total_seconds, watch_party_seconds,
+          solo_seconds, idle_seconds, session_count, is_online,
+          watcher_id, username, handle, avatar_id, availability, friends_count, in_voice_now
+        ) VALUES (?, ?, ?, ?, '0.5.0', 'Windows', 'EG', 'idle', 0, 0, 0, 300, 300, 0, 0, 1, 0, '', 'Viewer', '', '', 'offline', 0, 0)`
+      ).bind("r_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", nowMs - 300_000, nowMs - 300_000, nowMs - 300_000),
+      env.ANALYTICS_DB.prepare(
+        `INSERT INTO installs (
+          install_id, first_seen_ms, last_seen_ms, last_heartbeat_ms,
+          app_version, os_label, country, last_activity, last_room_size,
+          used_voice, used_subtitles, total_seconds, watch_party_seconds,
+          solo_seconds, idle_seconds, session_count, is_online,
+          watcher_id, username, handle, avatar_id, availability, friends_count, in_voice_now
+        ) VALUES (?, ?, ?, ?, '0.5.0', 'Windows', 'EG', 'idle', 0, 0, 0, 180, 180, 0, 0, 1, 0, '', 'RandomGuest', '', '', 'offline', 0, 0)`
+      ).bind("r_cccccccccccccccccccccccccccccc", nowMs - 200_000, nowMs - 200_000, nowMs - 200_000),
+    ]);
+
+    // A new room flush for Mkawy WITHOUT watcherId should attribute to the registered account instead of creating a new r_ row
+    await recordRoomActivityBatch(env.ANALYTICS_DB, {
+      roomName: "482917",
+      voiceCount: 0,
+      activeCount: 1,
+      nowMs: nowMs + 10_000,
+      peers: [
+        {
+          peerKey: "fresh-ephemeral-client-id-123",
+          watcherId: "",
+          username: "Mkawy",
+          avatarId: "c1-01m900020141040",
+          sessionKey: "conn-mkawy-no-wt",
+          clientVersion: "0.5.0",
+          country: "EG",
+          inVoice: false,
+          hasFile: true,
+          joinedAtMs: nowMs - 50_000,
+          elapsedSec: 60,
+          ended: false,
+        },
+      ],
+    });
+
+    const mkawyRows = await env.ANALYTICS_DB.prepare(
+      "SELECT install_id, watcher_id, total_seconds FROM installs WHERE LOWER(username) = 'mkawy'"
+    ).all();
+    // Only the registered row + the pre-seeded r_aaa... row; NO new r_ row created for fresh-ephemeral-client-id-123
+    expect(mkawyRows.results.length).toBe(2);
+    const regRow = mkawyRows.results.find((r) => r.watcher_id === mkawyWatcher);
+    expect(regRow).toBeTruthy();
+    expect(Number(regRow.total_seconds)).toBe(60);
+
+    const wData = await queryAdminWatchers(env.ANALYTICS_DB, { nowMs: nowMs + 10_000 });
+    expect(wData.ok).toBe(true);
+    // Mkawy + Viewer + RandomGuest = 3 (r_aaa... collapsed into Mkawy#6342)
+    expect(wData.summary.totalWatchers).toBe(3);
+    expect(wData.summary.rawTotalCount).toBe(4);
+    expect(wData.summary.registeredAccounts).toBe(1);
+    expect(wData.summary.roomGuests).toBe(2);
+
+    const mkawy = wData.watchers.find((u) => u.handle === "Mkawy#6342");
+    expect(mkawy).toBeTruthy();
+    expect(mkawy.duplicateCount).toBe(1);
+    expect(mkawy.totalSeconds).toBe(1260);
+    expect(mkawy.watchPartyHours).toBe(0.4);
+    expect(mkawy.sessionCount).toBe(4); // 1 initial presence + 1 attributed room session + 2 guest sessions
+    expect(mkawy.online).toBe(true);
+    expect(mkawy.inVoiceNow).toBe(true);
+    expect(wData.watchers.some((u) => u.username === "Viewer")).toBe(true);
+    expect(wData.watchers.some((u) => u.username === "RandomGuest")).toBe(true);
+  });
+
+  it("supports per-watcher verification badges, bans/suspensions, mutes, notices, kicks, profile resets, private notes, and audit history", async () => {
+    await ensureOwnerSeeded(env.ANALYTICS_DB, { ADMIN_INITIAL_PASSWORD: TEST_OWNER_PW });
+    const loginRes = await SELF.fetch("https://epilod.anvum.com/admin/api/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        "CF-Connecting-IP": "198.51.100.99",
+      },
+      body: JSON.stringify({ email: OWNER_EMAIL, password: TEST_OWNER_PW }),
+    });
+    const cookie = extractCookieValue(loginRes);
+    const targetId = "w_feedface1234567890abcdef";
+    const nowMs = Date.now();
+
+    await recordPresenceLifecycle(env.ANALYTICS_DB, {
+      watcherId: targetId,
+      event: "connect",
+      inRoom: false,
+      country: "EG",
+      onlineSinceMs: nowMs,
+      username: "TestUser",
+      avatarId: "luna",
+      handle: "TestUser#9090",
+      availability: "online",
+      nowMs,
+    });
+
+    const postAction = async (body) => {
+      const res = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${targetId}/action`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://epilod.anvum.com",
+          Cookie: cookie,
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+
+    // 1. Grant badge
+    const badgeRes = await postAction({ action: "set_badge", badgeTier: "founder", badgeLabel: "Creator" });
+    expect(badgeRes.status).toBe(200);
+    expect(badgeRes.data.ok).toBe(true);
+    expect(badgeRes.data.controls.badgeTier).toBe("founder");
+    expect(badgeRes.data.controls.badgeLabel).toBe("Creator");
+
+    // 2. Mute voice & chat
+    const muteRes = await postAction({ action: "set_mute", voiceMuted: true, chatMuted: true });
+    expect(muteRes.status).toBe(200);
+    expect(muteRes.data.controls.voiceMuted).toBe(true);
+    expect(muteRes.data.controls.chatMuted).toBe(true);
+
+    // 3. Private admin note
+    const noteRes = await postAction({ action: "set_note", adminNote: "Top secret staff note" });
+    expect(noteRes.status).toBe(200);
+    expect(noteRes.data.controls.adminNote).toBe("Top secret staff note");
+
+    // 4. Send queued notice (no live WS attached to PresenceDO in test)
+    const noticeRes = await postAction({ action: "send_notice", message: "Welcome aboard!", severity: "info" });
+    expect(noticeRes.status).toBe(200);
+    expect(noticeRes.data.delivery).toBe("queued");
+
+    // 5. Kick (0 active sockets)
+    const kickRes = await postAction({ action: "kick", reason: "Maintenance" });
+    expect(kickRes.status).toBe(200);
+    expect(kickRes.data.kickedSockets).toBe(0);
+
+    // 6. Temporary suspension -> PresenceDO blocks hello with 4030
+    const banRes = await postAction({ action: "ban", durationHours: 24, reason: "Abusive chat" });
+    expect(banRes.status).toBe(200);
+    expect(banRes.data.controls.status).toBe("suspended");
+    expect(banRes.data.controls.banReason).toBe("Abusive chat");
+    expect(banRes.data.controls.banExpiresAtMs).toBeGreaterThan(nowMs);
+
+    const wRes = await SELF.fetch("https://epilod.anvum.com/admin/api/watchers", {
+      headers: { Cookie: cookie },
+    });
+    const wData = await wRes.json();
+    expect(wData.summary.verifiedCount).toBe(1);
+    expect(wData.summary.restrictedCount).toBe(1);
+    const row = wData.watchers.find((u) => u.watcherId === targetId);
+    expect(row).toBeTruthy();
+    expect(row.badgeTier).toBe("founder");
+    expect(row.moderationStatus).toBe("suspended");
+    expect(row.adminNote).toBe("Top secret staff note");
+
+    // Verify private adminNote is NOT in PresenceDO public controls
+    const pStub = env.PRESENCE.get(env.PRESENCE.idFromName(targetId));
+    const storedCtrl = await pStub.readAdminControls();
+    expect(storedCtrl.status).toBe("suspended");
+    expect(storedCtrl.badgeTier).toBe("founder");
+    expect(storedCtrl.adminNote).toBeUndefined();
+
+    // 7. Reject WebSocket hello for suspended watcher
+    const wsRes = await pStub.fetch(
+      new Request(`https://epilod.anvum.com/presence?id=${targetId}`, {
+        headers: { Upgrade: "websocket" },
+      })
+    );
+    expect(wsRes.status).toBe(101);
+    const ws = wsRes.webSocket;
+    const msgs = [];
+    let closedCode = null;
+    const closedPromise = new Promise((resolve) => {
+      ws.addEventListener("close", (ev) => {
+        closedCode = ev.code;
+        resolve();
+      });
+    });
+    ws.addEventListener("message", (ev) => {
+      try { msgs.push(JSON.parse(String(ev.data))); } catch {}
+    });
+    ws.accept();
+    ws.send(
+      JSON.stringify({
+        type: "hello",
+        watcherId: targetId,
+        secret: "a".repeat(64),
+        cap: "b".repeat(32),
+        friendTag: "112233",
+        username: "TestUser",
+      })
+    );
+    await closedPromise;
+    expect(closedCode).toBe(4030);
+    expect(msgs.some((m) => m.type === "adminRestriction" && m.status === "suspended")).toBe(true);
+
+    // 8. Unban
+    const unbanRes = await postAction({ action: "unban" });
+    expect(unbanRes.status).toBe(200);
+    expect(unbanRes.data.controls.status).toBe("active");
+
+    // 9. Reset profile
+    const resetRes = await postAction({ action: "reset_profile", resetName: true, resetAvatar: true });
+    expect(resetRes.status).toBe(200);
+    const dbRow = await env.ANALYTICS_DB
+      .prepare("SELECT username, avatar_id FROM installs WHERE watcher_id = ?")
+      .bind(targetId)
+      .first();
+    expect(dbRow.username).toBe("Watcher");
+    expect(dbRow.avatar_id).toBe("snoo-violet");
+
+    // 10. History endpoint
+    const histRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${targetId}/history`, {
+      headers: { Cookie: cookie },
+    });
+    expect(histRes.status).toBe(200);
+    const histData = await histRes.json();
+    expect(histData.ok).toBe(true);
+    expect(histData.history.length).toBe(8);
+    expect(histData.history.some((h) => h.action === "watcher.badge")).toBe(true);
+    expect(histData.history.some((h) => h.action === "watcher.suspend")).toBe(true);
+    expect(histData.history.some((h) => h.action === "watcher.unban")).toBe(true);
+    expect(histData.history.some((h) => h.action === "watcher.reset_profile")).toBe(true);
+  });
+
+  it("enforces edge IP bans on /presence and /ws and supports global broadcast lifecycle", async () => {
+    await ensureOwnerSeeded(env.ANALYTICS_DB, { ADMIN_INITIAL_PASSWORD: TEST_OWNER_PW });
+    const loginRes = await SELF.fetch("https://epilod.anvum.com/admin/api/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        "CF-Connecting-IP": "198.51.100.5",
+      },
+      body: JSON.stringify({ email: OWNER_EMAIL, password: TEST_OWNER_PW }),
+    });
+    const cookie = extractCookieValue(loginRes);
+    const badIp = "203.0.113.77";
+    const enc = new TextEncoder();
+    const digest = await crypto.subtle.digest("SHA-256", enc.encode("epilod-ip-v1:" + badIp));
+    const badIpHash = Array.from(new Uint8Array(digest).slice(0, 8))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const targetId = "w_deadbeef1234567890abcdef";
+    const nowMs = Date.now();
+
+    await recordPresenceLifecycle(env.ANALYTICS_DB, {
+      watcherId: targetId,
+      event: "connect",
+      inRoom: false,
+      country: "EG",
+      onlineSinceMs: nowMs,
+      username: "Spammer",
+      avatarId: "snoo-violet",
+      handle: "Spammer#4040",
+      availability: "online",
+      ipHash: badIpHash,
+      nowMs,
+    });
+
+    // Ban watcher AND its network IP
+    const banRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${targetId}/action`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ action: "ban", durationHours: 24, reason: "Alt account spam", banIp: true }),
+    });
+    const banData = await banRes.json();
+    expect(banRes.status).toBe(200);
+    expect(banData.ipBanned).toBe(true);
+
+    // Edge blocks /presence and /ws for banned IP
+    const presBlocked = await SELF.fetch(
+      `https://epilod.anvum.com/presence?v=1&id=w_111122223333444455556666`,
+      {
+        headers: {
+          Upgrade: "websocket",
+          "CF-Connecting-IP": badIp,
+        },
+      }
+    );
+    expect(presBlocked.status).toBe(403);
+    const presJson = await presBlocked.json();
+    expect(presJson.error).toBe("IP_BANNED");
+
+    const wsBlocked = await SELF.fetch("https://epilod.anvum.com/ws?v=1&room=123456", {
+      headers: {
+        Upgrade: "websocket",
+        "CF-Connecting-IP": badIp,
+      },
+    });
+    expect(wsBlocked.status).toBe(403);
+    const wsJson = await wsBlocked.json();
+    expect(wsJson.error).toBe("IP_BANNED");
+
+    // List IP bans shows our hash
+    const listIpRes = await SELF.fetch("https://epilod.anvum.com/admin/api/ip-bans", {
+      headers: { Cookie: cookie },
+    });
+    const listIpData = await listIpRes.json();
+    expect(listIpData.ok).toBe(true);
+    expect(listIpData.bans.some((b) => b.ipHash === badIpHash)).toBe(true);
+
+    // Lift IP ban -> /presence no longer returns 403 IP_BANNED
+    const liftRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/ip-bans/${badIpHash}`, {
+      method: "DELETE",
+      headers: {
+        Origin: "https://epilod.anvum.com",
+        Cookie: cookie,
+      },
+    });
+    expect(liftRes.status).toBe(200);
+
+    // Global Broadcast create -> list -> cancel
+    const bcCreateRes = await SELF.fetch("https://epilod.anvum.com/admin/api/broadcasts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        title: "v0.5.1 Live",
+        message: "Update now for new badges!",
+        severity: "info",
+        durationHours: 12,
+      }),
+    });
+    const bcCreate = await bcCreateRes.json();
+    expect(bcCreateRes.status).toBe(200);
+    expect(bcCreate.ok).toBe(true);
+    expect(bcCreate.broadcast.id).toMatch(/^bc_[0-9a-f]{8}$/);
+
+    const bcListRes = await SELF.fetch("https://epilod.anvum.com/admin/api/broadcasts", {
+      headers: { Cookie: cookie },
+    });
+    const bcList = await bcListRes.json();
+    expect(bcList.active?.id).toBe(bcCreate.broadcast.id);
+
+    const bcDelRes = await SELF.fetch(
+      `https://epilod.anvum.com/admin/api/broadcasts/${bcCreate.broadcast.id}`,
+      {
+        method: "DELETE",
+        headers: {
+          Origin: "https://epilod.anvum.com",
+          Cookie: cookie,
+        },
+      }
+    );
+    expect(bcDelRes.status).toBe(200);
+
+    const bcListAfter = await (
+      await SELF.fetch("https://epilod.anvum.com/admin/api/broadcasts", {
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    expect(bcListAfter.active).toBeNull();
+  });
 });

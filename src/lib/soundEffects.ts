@@ -51,7 +51,11 @@ export type SoundCue =
   | "callEnd"
   | "watchTogetherSend"
   | "duoHighFive"
-  | "errorTone";
+  | "errorTone"
+  | "roomLocked"
+  | "roomUnlocked"
+  | "subSyncPushed"
+  | "miniModeSnap";
 
 export interface PlaySoundOptions {
   /** Quiets and softens cues automatically when video is actively playing. */
@@ -1010,6 +1014,89 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
         delayMs: 55,
         durationMs: 130,
         gain: 0.036,
+      },
+    ],
+  },
+  // Tactile velvet brass latch closing (E4 -> B3)
+  roomLocked: {
+    cutoffHz: 960,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        freqHz: 329.63,
+        transientHz: 980,
+        transientGain: 0.014,
+        delayMs: 0,
+        durationMs: 70,
+        gain: 0.036,
+      },
+      {
+        startFreqHz: 261.63,
+        freqHz: 246.94,
+        detuneCents: -4,
+        delayMs: 52,
+        durationMs: 120,
+        gain: 0.04,
+      },
+    ],
+  },
+  // Soft velvet latch opening (B3 -> E4)
+  roomUnlocked: {
+    cutoffHz: 1180,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        freqHz: 246.94,
+        delayMs: 0,
+        durationMs: 68,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        harmonicFreqHz: 659.25,
+        harmonicRatio: 0.12,
+        delayMs: 48,
+        durationMs: 135,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Subtle crystal chime when subtitle timing is synced across the room
+  subSyncPushed: {
+    cutoffHz: 1520,
+    ambienceWet: 0.14,
+    notes: [
+      {
+        freqHz: 392.0,
+        pan: -0.1,
+        delayMs: 0,
+        durationMs: 85,
+        gain: 0.034,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 880.0,
+        harmonicRatio: 0.14,
+        pan: 0.12,
+        delayMs: 54,
+        durationMs: 165,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Airy soft glide for Mini Mode snap transition
+  miniModeSnap: {
+    cutoffHz: 1080,
+    ambienceWet: 0.06,
+    notes: [
+      {
+        startFreqHz: 349.23,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 90,
+        gain: 0.026,
       },
     ],
   },

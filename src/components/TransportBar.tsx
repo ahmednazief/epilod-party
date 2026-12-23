@@ -46,6 +46,7 @@ import { prefersReducedMotion } from "../lib/useAnimatedPresence";
 import { isCaptureHealthy, isLocalVoiceSpeaking, isParticipantSpeaking } from "../lib/voiceActions";
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n } from "../i18n";
 import { useChatStore } from "../store/useChatStore";
 import { getEffectiveIntroSegments, useIntroStore } from "../store/useIntroStore";
 import { useNotificationStore } from "../store/useNotificationStore";
@@ -499,6 +500,8 @@ const ResyncButton = memo(function ResyncButton({
   const flashFeedback = usePlayerStore((s) => s.flashFeedback);
   const pushNote = useNotificationStore((s) => s.push);
   const [busy, setBusy] = useState(false);
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const resyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -529,9 +532,9 @@ const ResyncButton = memo(function ResyncButton({
     try {
       await syncForceResync();
       playSoundCue("resyncSnap", { moviePlaying: loaded && !paused });
-      flashFeedback("Resynced with room");
+      flashFeedback(isAr ? "تمت إعادة المزامنة مع الغرفة" : "Resynced with room");
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not resync with room."));
+      pushNote("error", formatUserError(err, isAr ? "تعذّرت إعادة المزامنة مع الغرفة." : "Could not resync with room."));
     } finally {
       if (resyncTimerRef.current !== null) {
         window.clearTimeout(resyncTimerRef.current);
@@ -579,7 +582,7 @@ const ResyncButton = memo(function ResyncButton({
           className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
         />
       )}
-      {showLabel && <span className="whitespace-nowrap">Resync</span>}
+      {showLabel && <span className="whitespace-nowrap">{isAr ? "مزامنة" : "Resync"}</span>}
     </button>
   );
 });
@@ -617,6 +620,8 @@ export const TransportBar = memo(function TransportBar({
   expandedDrawer,
 }: TransportBarProps) {
   const paused = usePlayerStore((s) => s.paused);
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
@@ -1145,7 +1150,9 @@ export const TransportBar = memo(function TransportBar({
         />
         {barLayout.showTextLabels && (
           <span className="whitespace-nowrap">
-            {localReady && loaded ? "Ready" : "Not Ready"}
+            {localReady && loaded
+              ? (isAr ? "جاهز" : "Ready")
+              : (isAr ? "غير جاهز" : "Not Ready")}
           </span>
         )}
       </button>
@@ -1841,7 +1848,7 @@ export const TransportBar = memo(function TransportBar({
             size={isMini ? 16 : 18}
             className="shrink-0"
           />
-          {barLayout.showTextLabels && <span>CC</span>}
+          {barLayout.showTextLabels && <span>{isAr ? "ترجمة" : "CC"}</span>}
         </button>
 
         <button
@@ -1867,7 +1874,7 @@ export const TransportBar = memo(function TransportBar({
             size={isMini ? 16 : 18}
             className="shrink-0"
           />
-          {barLayout.showTextLabels && <span>Audio</span>}
+          {barLayout.showTextLabels && <span>{isAr ? "صوت" : "Audio"}</span>}
         </button>
       </div>
 

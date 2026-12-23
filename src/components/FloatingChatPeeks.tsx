@@ -176,7 +176,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 onOpenChat();
               }}
               title="Open Party Chat"
-              className="w-full text-left pl-2.5 pr-7 py-2 flex items-center gap-2.5 cursor-pointer"
+              className="w-full text-start ps-2.5 pe-7 py-2 flex items-center gap-2.5 cursor-pointer"
             >
               {!hideParticipants && (
                 <ProfileAvatar

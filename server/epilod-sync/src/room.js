@@ -14,7 +14,7 @@ const MAX_STRIKES = 10;
 const STRIKE_DECAY_MS = 60_000;
 const HOST_RECONNECT_GRACE_MS = 60_000;
 const EMPTY_CLEANUP_ALARM_MS = 65_000;
-const LIVENESS_ALARM_MS = 60_000;
+const LIVENESS_ALARM_MS = 180_000;
 const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
@@ -137,6 +137,10 @@ function defaultRoomState() {
     roomNameBy: null,
     coordEpoch: 1,
     speed: 1,
+    locked: false,
+    kickedClients: {},
+    admittedClientKeys: {},
+    lastSubDelaySync: null,
   };
 }
 
@@ -209,6 +213,7 @@ export class RoomDO extends DurableObject {
     super(ctx, env);
     this.rateState = new WeakMap();
     this.attCache = new WeakMap();
+    this.ephemeralMetrics = new WeakMap();
     this.cachedState = null;
     this.schemaReady = false;
     this.badPasswordMap = new Map();
@@ -250,21 +255,39 @@ export class RoomDO extends DurableObject {
     ws.serializeAttachment(att);
   }
 
+  getMetrics(ws) {
+    let m = this.ephemeralMetrics.get(ws);
+    if (!m) {
+      m = {};
+      this.ephemeralMetrics.set(ws, m);
+    }
+    return m;
+  }
+
+  computeNextLivenessAlarm(state, nowMs) {
+    let target = nowMs + LIVENESS_ALARM_MS;
+    if (state?.hostOnly && state?.hostDisconnectedAt) {
+      const graceTarget = state.hostDisconnectedAt + HOST_RECONNECT_GRACE_MS + 1_000;
+      if (graceTarget < target) {
+        target = Math.max(nowMs + 1_000, graceTarget);
+      }
+    }
+    return target;
+  }
+
   syncRoomAnalytics(roomName, nowMs = Date.now(), force = false, departedPeer = null) {
     if (roomName) this.knownRoomName = roomName;
     const rName = roomName || this.knownRoomName;
     if (!rName || !this.env?.ANALYTICS_DB) return;
-    if (!force && !departedPeer && nowMs - this.lastRoomAnalyticsAt < 60_000) return;
+    if (!force && !departedPeer && nowMs - this.lastRoomAnalyticsAt < 180_000) return;
     this.lastRoomAnalyticsAt = nowMs;
     const active = this.getActiveSockets();
     const peers = [];
     for (const { ws, att } of active) {
-      const prevSync = Number(att.lastAnalyticsSyncAt || att.joinedAt || nowMs);
+      const metrics = this.getMetrics(ws);
+      const prevSync = Number(metrics.lastAnalyticsSyncAt || att.lastAnalyticsSyncAt || att.joinedAt || nowMs);
       const elapsedSec = Math.max(0, Math.round((nowMs - prevSync) / 1000));
-      att.lastAnalyticsSyncAt = nowMs;
-      if (typeof ws?.serializeAttachment === "function") {
-        this.saveAttachment(ws, att);
-      }
+      metrics.lastAnalyticsSyncAt = nowMs;
       peers.push({
         peerKey: att.clientId || `${att.clientKey || "anon"}:${(att.username || "").toLowerCase()}`,
         watcherId: extractWatcherIdFromPayload(att.watcherPayload),
@@ -454,7 +477,8 @@ export class RoomDO extends DurableObject {
   buildParticipants(roomName, state, nowMs = Date.now()) {
     const pos = this.projectedPosition(state, nowMs);
     const adminSet = new Set(state.admins.map((a) => a.toLowerCase()));
-    return this.getActiveSockets().map(({ att }) => {
+    return this.getActiveSockets().map(({ ws, att }) => {
+      const metrics = this.ephemeralMetrics.get(ws);
       const lower = att.username.toLowerCase();
       const isHost = Boolean(
         state.hostOnly &&
@@ -463,16 +487,21 @@ export class RoomDO extends DurableObject {
         state.hostUsername.toLowerCase() === lower
       );
       const isAdmin = !isHost && adminSet.has(lower);
+      const rawReportedPos =
+        metrics?.reportedPosition !== undefined ? metrics.reportedPosition : att.reportedPosition;
       const reportedPosition =
-        typeof att.reportedPosition === "number" && Number.isFinite(att.reportedPosition)
-          ? att.reportedPosition
+        typeof rawReportedPos === "number" && Number.isFinite(rawReportedPos)
+          ? rawReportedPos
           : null;
+      const rawReportedLag =
+        metrics?.reportedLagSecs !== undefined ? metrics.reportedLagSecs : att.reportedLagSecs;
       const lagSecs =
-        typeof att.reportedLagSecs === "number" && Number.isFinite(att.reportedLagSecs)
-          ? att.reportedLagSecs
+        typeof rawReportedLag === "number" && Number.isFinite(rawReportedLag)
+          ? rawReportedLag
           : reportedPosition !== null
             ? Math.round((pos - reportedPosition) * 100) / 100
             : null;
+      const rawRtt = metrics?.rttMs !== undefined ? metrics.rttMs : att.rttMs;
       return {
         username: att.username,
         room: roomName,
@@ -488,8 +517,8 @@ export class RoomDO extends DurableObject {
         buffering: Boolean(att.buffering),
         lagSecs,
         rttMs:
-          typeof att.rttMs === "number" && Number.isFinite(att.rttMs) && att.rttMs >= 0
-            ? Math.round(att.rttMs)
+          typeof rawRtt === "number" && Number.isFinite(rawRtt) && rawRtt >= 0
+            ? Math.round(rawRtt)
             : null,
         inVoice: Boolean(att.inVoice),
         voiceMuted: Boolean(att.inVoice && att.voiceMuted),
@@ -533,6 +562,7 @@ export class RoomDO extends DurableObject {
       sessionElapsedMs: state.sessionStartedAt ? Math.max(0, nowMs - state.sessionStartedAt) : 0,
       coordinatorUsername: this.resolveCoordinatorUsername(state),
       coordinatorEpoch: state.coordEpoch || 1,
+      locked: Boolean(state.locked),
     };
   }
 
@@ -548,6 +578,7 @@ export class RoomDO extends DurableObject {
       state.hostTokenHash = null;
       state.hostDisconnectedAt = null;
       state.admins = [];
+      state.locked = false;
       this.saveState(state);
       log("info", "host.expired", { room: roomName });
       this.broadcastRoomControl(state, { kind: "hostAbsentUnlocked", actor: null });
@@ -943,14 +974,10 @@ export class RoomDO extends DurableObject {
     }
 
     const nowMs = Date.now();
-    if (att.joined && nowMs - (att.lastMsgAt || 0) >= 10_000) {
+    if (att.joined) {
+      const metrics = this.getMetrics(ws);
+      metrics.lastMsgAt = nowMs;
       att.lastMsgAt = nowMs;
-      if (nowMs - (att.lastPersistedAt || 0) >= 60_000) {
-        att.lastPersistedAt = nowMs;
-        this.saveAttachment(ws, att);
-      } else {
-        this.attCache.set(ws, att);
-      }
     }
 
     if (!att.joined) {
@@ -983,11 +1010,20 @@ export class RoomDO extends DurableObject {
         this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "ping")) return;
         if (typeof msg.rttMs === "number" && Number.isFinite(msg.rttMs) && msg.rttMs >= 0) {
+          const metrics = this.getMetrics(ws);
           const nextRtt = Math.min(9999, Math.round(msg.rttMs));
-          const prevRtt = typeof att.rttMs === "number" ? att.rttMs : null;
-          if (prevRtt === null || Math.abs(prevRtt - nextRtt) >= 8) {
-            att.rttMs = nextRtt;
-            this.saveAttachment(ws, att);
+          const prevRtt =
+            typeof metrics.rttMs === "number"
+              ? metrics.rttMs
+              : typeof att.rttMs === "number"
+                ? att.rttMs
+                : null;
+          metrics.rttMs = nextRtt;
+          const rttDue =
+            prevRtt === null ||
+            (Math.abs(prevRtt - nextRtt) >= 20 && nowMs - (metrics.lastRttBroadcastAt || 0) >= 15_000);
+          if (rttDue) {
+            metrics.lastRttBroadcastAt = nowMs;
             this.broadcastParticipants(att.room, state);
           }
         }
@@ -1298,38 +1334,41 @@ export class RoomDO extends DurableObject {
       case "status": {
         this.bumpUsage("room_lifecycle", 1);
         if (!this.checkRateLimit(ws, "status")) return;
+        const metrics = this.getMetrics(ws);
         const prevBuf = Boolean(att.buffering);
-        const prevPos = att.reportedPosition;
         const nextPos = isFiniteNonNeg(msg.position) ? msg.position : null;
         const nextBuf = Boolean(msg.buffering);
-        const posChanged =
-          (prevPos == null) !== (nextPos == null) ||
-          (prevPos != null && nextPos != null && Math.abs(prevPos - nextPos) >= 0.5);
         const proj = this.projectedPosition(state, nowMs);
+        const prevLagRaw =
+          metrics.reportedLagSecs !== undefined ? metrics.reportedLagSecs : att.reportedLagSecs;
         const prevLag =
-          typeof att.reportedLagSecs === "number" && Number.isFinite(att.reportedLagSecs)
-            ? att.reportedLagSecs
-            : 0;
+          typeof prevLagRaw === "number" && Number.isFinite(prevLagRaw) ? prevLagRaw : 0;
         const nextLag =
           typeof nextPos === "number" ? Math.round((proj - nextPos) * 100) / 100 : null;
         const lagDelta = Math.abs((nextLag ?? 0) - prevLag);
-        const prevRtt = typeof att.rttMs === "number" ? att.rttMs : null;
+        const prevRttRaw = metrics.rttMs !== undefined ? metrics.rttMs : att.rttMs;
+        const prevRtt = typeof prevRttRaw === "number" ? prevRttRaw : null;
         const nextRtt =
           typeof msg.rttMs === "number" && Number.isFinite(msg.rttMs) && msg.rttMs >= 0
             ? Math.min(9999, Math.round(msg.rttMs))
             : prevRtt;
         const rttChanged =
-          nextRtt !== null && (prevRtt === null || Math.abs(prevRtt - nextRtt) >= 8);
-        att.reportedPosition = nextPos;
-        att.reportedLagSecs = nextLag;
-        att.buffering = nextBuf;
-        if (rttChanged) {
-          att.rttMs = nextRtt;
+          nextRtt !== null &&
+          (prevRtt === null ||
+            (Math.abs(prevRtt - nextRtt) >= 20 && nowMs - (metrics.lastRttBroadcastAt || 0) >= 15_000));
+        metrics.reportedPosition = nextPos;
+        metrics.reportedLagSecs = nextLag;
+        if (nextRtt !== null) {
+          metrics.rttMs = nextRtt;
         }
-        if (prevBuf !== nextBuf || posChanged || lagDelta >= 0.25 || rttChanged) {
+        att.buffering = nextBuf;
+        if (prevBuf !== nextBuf) {
           this.saveAttachment(ws, att);
         }
 
+        if (rttChanged) {
+          metrics.lastRttBroadcastAt = nowMs;
+        }
         if (prevBuf !== nextBuf || lagDelta >= 1.0 || rttChanged) {
           this.broadcastParticipants(att.room, state);
         }
@@ -1457,6 +1496,7 @@ export class RoomDO extends DurableObject {
         state.hostTokenHash = null;
         state.hostDisconnectedAt = null;
         state.admins = [];
+        state.locked = false;
         state.coordEpoch = (state.coordEpoch || 1) + 1;
         this.saveState(state);
         this.broadcastRoomControl(state, { kind: "hostReleased", actor: prevHost });
@@ -1464,10 +1504,196 @@ export class RoomDO extends DurableObject {
         return;
       }
 
+      case "setRoomLock": {
+        this.bumpUsage("room_lifecycle", 1);
+        if (!this.checkRateLimit(ws, "control")) return;
+        const isHost = Boolean(
+          state.hostOnly &&
+          att.isHost &&
+          state.hostUsername &&
+          state.hostUsername.toLowerCase() === att.username.toLowerCase()
+        );
+        const isAdmin = state.admins.some((a) => a.toLowerCase() === att.username.toLowerCase());
+        if (!isHost && !isAdmin && state.hostOnly) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "NOT_HOST",
+            message: "Only the room host or an admin can lock or unlock the room.",
+          });
+          return;
+        }
+        const nextLocked = Boolean(msg.locked);
+        if (Boolean(state.locked) === nextLocked) return;
+        state.locked = nextLocked;
+        if (nextLocked) {
+          const admitted =
+            state.admittedClientKeys && typeof state.admittedClientKeys === "object"
+              ? state.admittedClientKeys
+              : {};
+          const graceUntil = Date.now() + 300_000;
+          for (const { att: activeAtt } of this.getActiveSockets()) {
+            if (activeAtt.clientKey) admitted[`c:${activeAtt.clientKey}`] = graceUntil;
+            if (activeAtt.clientId) admitted[`i:${activeAtt.clientId}`] = graceUntil;
+          }
+          state.admittedClientKeys = admitted;
+        }
+        this.saveState(state);
+        this.broadcastRoomControl(state, {
+          kind: nextLocked ? "roomLocked" : "roomUnlocked",
+          actor: att.username,
+        });
+        this.broadcastJson({
+          type: "roomLockChanged",
+          locked: nextLocked,
+          by: att.username,
+        });
+        return;
+      }
+
+      case "kickPeer": {
+        this.bumpUsage("room_lifecycle", 1);
+        if (!this.checkRateLimit(ws, "control")) return;
+        const isHost = Boolean(
+          state.hostOnly &&
+          att.isHost &&
+          state.hostUsername &&
+          state.hostUsername.toLowerCase() === att.username.toLowerCase()
+        );
+        const isAdmin = state.admins.some((a) => a.toLowerCase() === att.username.toLowerCase());
+        if (!isHost && !isAdmin) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "NOT_HOST",
+            message: "Only the room host or an admin can remove participants.",
+          });
+          return;
+        }
+        const target = clampString(msg.username, MAX_USERNAME_CHARS);
+        if (!target || target.toLowerCase() === att.username.toLowerCase()) return;
+        const targetLower = target.toLowerCase();
+        const targetIsHost =
+          Boolean(state.hostUsername) && state.hostUsername.toLowerCase() === targetLower;
+        const targetIsAdmin = state.admins.some((a) => a.toLowerCase() === targetLower);
+        if (targetIsHost || (isAdmin && !isHost && targetIsAdmin)) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "FORBIDDEN",
+            message: "You cannot remove this participant.",
+          });
+          return;
+        }
+        const targetEntry = this.getActiveSockets().find(
+          ({ att: otherAtt }) => otherAtt.username.toLowerCase() === targetLower
+        );
+        if (!targetEntry) return;
+        const expiresAt = Date.now() + 120_000;
+        const kicked = state.kickedClients && typeof state.kickedClients === "object" ? state.kickedClients : {};
+        kicked[`u:${targetLower}`] = expiresAt;
+        if (targetEntry.att.clientKey) {
+          kicked[`c:${targetEntry.att.clientKey}`] = expiresAt;
+        }
+        state.kickedClients = kicked;
+        if (state.admittedClientKeys && typeof state.admittedClientKeys === "object") {
+          if (targetEntry.att.clientKey) {
+            delete state.admittedClientKeys[`c:${targetEntry.att.clientKey}`];
+          }
+          if (targetEntry.att.clientId) {
+            delete state.admittedClientKeys[`i:${targetEntry.att.clientId}`];
+          }
+        }
+        state.admins = state.admins.filter((a) => a.toLowerCase() !== targetLower);
+        this.saveState(state);
+        try {
+          this.sendJson(targetEntry.ws, {
+            type: "error",
+            code: "KICKED",
+            message: "You were removed from this room by the host.",
+          });
+          targetEntry.ws.close(4030, "Kicked by host");
+        } catch {
+          // Ignore close errors
+        }
+        this.broadcastJson({
+          type: "peerKicked",
+          username: targetEntry.att.username,
+          by: att.username,
+        });
+        this.broadcastParticipants(att.room, state);
+        return;
+      }
+
+      case "hostMutePeer": {
+        this.bumpUsage("voice_signaling", 1);
+        if (!this.checkRateLimit(ws, "control")) return;
+        const isHost = Boolean(
+          state.hostOnly &&
+          att.isHost &&
+          state.hostUsername &&
+          state.hostUsername.toLowerCase() === att.username.toLowerCase()
+        );
+        const isAdmin = state.admins.some((a) => a.toLowerCase() === att.username.toLowerCase());
+        if (!isHost && !isAdmin) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "NOT_HOST",
+            message: "Only the room host or an admin can mute another participant's mic.",
+          });
+          return;
+        }
+        const target = clampString(msg.username, MAX_USERNAME_CHARS);
+        if (!target || target.toLowerCase() === att.username.toLowerCase()) return;
+        const targetLower = target.toLowerCase();
+        const targetIsHost =
+          Boolean(state.hostUsername) && state.hostUsername.toLowerCase() === targetLower;
+        if (targetIsHost && !isHost) return;
+        const targetEntry = this.getActiveSockets().find(
+          ({ att: otherAtt }) => otherAtt.username.toLowerCase() === targetLower
+        );
+        if (!targetEntry) return;
+        this.sendJson(targetEntry.ws, {
+          type: "hostMuted",
+          by: att.username,
+        });
+        return;
+      }
+
+      case "subDelaySync": {
+        this.bumpUsage("playback_sync", 1);
+        if (!this.checkRateLimit(ws, "status")) return;
+        const rawDelay = Number(msg.delaySecs);
+        if (!Number.isFinite(rawDelay)) return;
+        const delaySecs = Math.max(-30, Math.min(30, Math.round(rawDelay * 100) / 100));
+        const fileKey = clampString(msg.fileKey, 128) || "";
+        const subFileName = clampString(msg.subFileName, 160) || "";
+        const fromMagicSync = Boolean(msg.fromMagicSync);
+        const payload = {
+          delaySecs,
+          fileKey,
+          subFileName,
+          fromMagicSync,
+          by: att.username,
+          atMs: Date.now(),
+        };
+        state.lastSubDelaySync = payload;
+        this.saveState(state);
+        this.broadcastJson(
+          {
+            type: "subDelaySync",
+            ...payload,
+          },
+          ws
+        );
+        return;
+      }
+
       case "voiceStatus": {
         this.bumpUsage("voice_signaling", 1);
         if (!this.checkRateLimit(ws, "status")) return;
         const nextInVoice = Boolean(msg.inVoice);
+        if (nextInVoice && att.adminControls?.voiceMuted) {
+          this.sendJson(ws, { type: "adminMuted", scope: "voice" });
+          return;
+        }
         const nextMuted = nextInVoice && Boolean(msg.muted);
         const nextDeafened = nextInVoice && Boolean(msg.deafened);
         if (
@@ -1546,6 +1772,8 @@ export class RoomDO extends DurableObject {
           this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaExceeded" });
           return;
         }
+        let turnQuotaStub = null;
+        let turnMonthKey = "";
         if (this.env?.PRESENCE) {
           try {
             const now = new Date();
@@ -1562,11 +1790,18 @@ export class RoomDO extends DurableObject {
               this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaExceeded" });
               return;
             }
+            turnQuotaStub = quotaStub;
+            turnMonthKey = monthKey;
           } catch {
             this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "quotaUnavailable" });
             return;
           }
         }
+        const refundQuotaIfConsumed = () => {
+          if (turnQuotaStub && turnMonthKey && typeof turnQuotaStub.refundTurnQuota === "function") {
+            this.ctx.waitUntil(turnQuotaStub.refundTurnQuota(turnMonthKey).catch(() => {}));
+          }
+        };
         try {
           const resp = await fetch(
             `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(this.env.TURN_KEY_ID)}/credentials/generate-ice-servers`,
@@ -1581,6 +1816,7 @@ export class RoomDO extends DurableObject {
             }
           );
           if (!resp.ok) {
+            refundQuotaIfConsumed();
             let errBody = null;
             try {
               errBody = await resp.json();
@@ -1598,6 +1834,7 @@ export class RoomDO extends DurableObject {
           const data = await resp.json();
           const parsedTurn = parseTurnIceServersResponse(data);
           if (!parsedTurn) {
+            refundQuotaIfConsumed();
             this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "malformed" });
             return;
           }
@@ -1611,6 +1848,7 @@ export class RoomDO extends DurableObject {
             ttlSecs: 3600,
           });
         } catch {
+          refundQuotaIfConsumed();
           this.sendJson(ws, { type: "turnCredentials", enabled: false, reason: "timeout" });
         }
         return;
@@ -1633,6 +1871,46 @@ export class RoomDO extends DurableObject {
           this.saveAttachment(ws, att);
         } else if (isWatcher) {
           att.watcherPayload = payload.slice(0, 160);
+          const wid = extractWatcherIdFromPayload(att.watcherPayload);
+          if (wid && this.env?.ANALYTICS_DB) {
+            try {
+              const row = await this.env.ANALYTICS_DB
+                .prepare(
+                  "SELECT badge_tier, badge_label, status, ban_reason, ban_expires_at_ms, voice_muted, chat_muted FROM watcher_controls WHERE watcher_id = ?"
+                )
+                .bind(wid)
+                .first();
+              if (row) {
+                const rawStatus = String(row.status || "active").toLowerCase();
+                const expMs = row.ban_expires_at_ms ? Number(row.ban_expires_at_ms) : null;
+                const isActiveSuspension = rawStatus === "suspended" && expMs && expMs > sigNowMs;
+                const isBanned = rawStatus === "banned";
+                att.adminControls = {
+                  badgeTier: String(row.badge_tier || "none"),
+                  badgeLabel: String(row.badge_label || ""),
+                  status: isBanned ? "banned" : isActiveSuspension ? "suspended" : "active",
+                  banReason: String(row.ban_reason || ""),
+                  banExpiresAtMs: isActiveSuspension ? expMs : null,
+                  voiceMuted: Boolean(Number(row.voice_muted || 0)),
+                  chatMuted: Boolean(Number(row.chat_muted || 0)),
+                };
+                if (isBanned || isActiveSuspension) {
+                  this.sendJson(ws, {
+                    type: "adminRestriction",
+                    status: att.adminControls.status,
+                    reason: att.adminControls.banReason,
+                    expiresAtMs: att.adminControls.banExpiresAtMs,
+                  });
+                  try {
+                    ws.close(4030, isBanned ? "Account banned" : "Account suspended");
+                  } catch {}
+                  return;
+                }
+              } else {
+                att.adminControls = null;
+              }
+            } catch {}
+          }
           this.saveAttachment(ws, att);
         } else if (isVoiceState) {
           att.voiceStatePayload = payload.slice(0, 260);
@@ -1664,6 +1942,10 @@ export class RoomDO extends DurableObject {
       case "chat": {
         this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "chat")) return;
+        if (att.adminControls?.chatMuted) {
+          this.sendJson(ws, { type: "adminMuted", scope: "chat" });
+          return;
+        }
         const id = clampString(msg.id, 32);
         const text = clampString(msg.text, MAX_CHAT_CHARS, { allowNewlines: true, allowJoiners: true });
         const avatarId = clampString(msg.avatarId || "", 32);
@@ -1705,6 +1987,10 @@ export class RoomDO extends DurableObject {
       case "roomVoiceNote": {
         this.bumpUsage("chat_social", 1);
         if (!this.checkRateLimit(ws, "voiceNote")) return;
+        if (att.adminControls?.chatMuted) {
+          this.sendJson(ws, { type: "adminMuted", scope: "chat" });
+          return;
+        }
         const id = clampString(msg.id, 40);
         const dataB64 = typeof msg.dataB64 === "string" ? msg.dataB64.trim() : "";
         if (!id || !dataB64 || dataB64.length > 65_536) return;
@@ -1992,6 +2278,79 @@ export class RoomDO extends DurableObject {
       if (!state.peekProofHash && incomingPeekProofHash) {
         state.peekProofHash = incomingPeekProofHash;
       }
+      // Prune expired kicked entries and block recently kicked peers
+      if (state.kickedClients && typeof state.kickedClients === "object" && !isValidHostReconnect) {
+        let dirty = false;
+        for (const [k, exp] of Object.entries(state.kickedClients)) {
+          if (typeof exp !== "number" || exp <= nowMs) {
+            delete state.kickedClients[k];
+            dirty = true;
+          }
+        }
+        if (dirty) this.saveState(state);
+        const lowerName = String(msg.username || "").trim().toLowerCase();
+        const kickedByClient = att.clientKey && state.kickedClients[`c:${att.clientKey}`] > nowMs;
+        const kickedByName = lowerName && state.kickedClients[`u:${lowerName}`] > nowMs;
+        if (kickedByClient || kickedByName) {
+          log("info", "hello.reject", { room: att.room, code: "KICKED" });
+          this.sendJson(ws, {
+            type: "error",
+            code: "KICKED",
+            message: "You were removed from this room by the host. Please wait before rejoining.",
+          });
+          ws.close(4030, "Kicked by host");
+          return;
+        }
+      }
+      // Auto-unlock empty non-hostOnly rooms so they never stay stuck locked in grace window
+      if (state.locked && active.length === 0 && !state.hostOnly) {
+        state.locked = false;
+        state.admittedClientKeys = {};
+        this.saveState(state);
+      }
+      // Prune expired admitted entries
+      if (state.admittedClientKeys && typeof state.admittedClientKeys === "object") {
+        let admDirty = false;
+        for (const [k, exp] of Object.entries(state.admittedClientKeys)) {
+          if (typeof exp !== "number" || exp <= nowMs) {
+            delete state.admittedClientKeys[k];
+            admDirty = true;
+          }
+        }
+        if (admDirty) this.saveState(state);
+      }
+      // Block new peers when room is locked (host, admins, active peers, and recently admitted peers may reconnect)
+      if (state.locked && !isValidHostReconnect) {
+        const lowerName = String(msg.username || "").trim().toLowerCase();
+        const isReturningAdmin = lowerName && state.admins.some((a) => a.toLowerCase() === lowerName);
+        const isAlreadyInRoom = active.some(
+          ({ att: otherAtt }) =>
+            (att.clientKey && otherAtt.clientKey === att.clientKey) ||
+            (att.clientId && otherAtt.clientId === att.clientId)
+        );
+        const incomingClientIdForLock =
+          typeof msg.clientId === "string" && msg.clientId.trim().length > 0
+            ? msg.clientId.trim()
+            : null;
+        const admitted =
+          state.admittedClientKeys && typeof state.admittedClientKeys === "object"
+            ? state.admittedClientKeys
+            : {};
+        const wasAdmitted = Boolean(
+          (att.clientKey && admitted[`c:${att.clientKey}`] > nowMs) ||
+            (incomingClientIdForLock && admitted[`i:${incomingClientIdForLock}`] > nowMs)
+        );
+        if (!isReturningAdmin && !isAlreadyInRoom && !wasAdmitted) {
+          log("info", "hello.reject", { room: att.room, code: "ROOM_LOCKED" });
+          this.sendJson(ws, {
+            type: "error",
+            code: "ROOM_LOCKED",
+            message: "This room is currently locked by the host.",
+          });
+          ws.close(4031, "Room locked");
+          return;
+        }
+      }
     }
 
     const stripDedupe = (name) =>
@@ -2119,6 +2478,14 @@ export class RoomDO extends DurableObject {
       state.sessionStartedAt = nowMs;
     }
     state.emptySince = null;
+    const admittedNow =
+      state.admittedClientKeys && typeof state.admittedClientKeys === "object"
+        ? state.admittedClientKeys
+        : {};
+    const admitUntil = nowMs + 300_000;
+    if (att.clientKey) admittedNow[`c:${att.clientKey}`] = admitUntil;
+    if (incomingClientId) admittedNow[`i:${incomingClientId}`] = admitUntil;
+    state.admittedClientKeys = admittedNow;
     this.cachedState = state;
 
     att.joined = true;
@@ -2306,7 +2673,7 @@ export class RoomDO extends DurableObject {
       if (coordChanged) {
         this.broadcastRoomControl(state);
       }
-      await this.ensureAlarmAt(nowMs + LIVENESS_ALARM_MS);
+      await this.ensureAlarmAt(this.computeNextLivenessAlarm(state, nowMs));
     }
     await this.notifyWatchers();
     this.syncRoomAnalytics(roomName, nowMs, true, departedPeer);
@@ -2319,7 +2686,8 @@ export class RoomDO extends DurableObject {
     for (const { ws, att } of this.getActiveSockets()) {
       const autoTs = this.ctx.getWebSocketAutoResponseTimestamp(ws);
       const autoMs = autoTs instanceof Date ? autoTs.getTime() : 0;
-      const lastSeen = Math.max(att.joinedAt || 0, att.lastMsgAt || 0, autoMs);
+      const metrics = this.ephemeralMetrics.get(ws);
+      const lastSeen = Math.max(att.joinedAt || 0, att.lastMsgAt || 0, metrics?.lastMsgAt || 0, autoMs);
       if (nowMs - lastSeen > GHOST_IDLE_TIMEOUT_MS) {
         log("info", "socket.reaped", { room: att.room, username: att.username });
         try {
@@ -2361,6 +2729,6 @@ export class RoomDO extends DurableObject {
 
     const roomName = active[0]?.att?.room || "";
     this.expireAbsentHostIfNeeded(roomName, state, nowMs);
-    await this.ctx.storage.setAlarm(nowMs + LIVENESS_ALARM_MS);
+    await this.ctx.storage.setAlarm(this.computeNextLivenessAlarm(state, nowMs));
   }
 }

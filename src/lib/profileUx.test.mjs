@@ -112,7 +112,7 @@ test("UX-02: cleared empty display name resolves to 'Set name' and does not masq
   // Verify HomeScreen & SettingsModal wire draft onChange, commit onBlur, and non-Viewer empty label
   const homeSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/HomeScreen.tsx"), "utf8");
   assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set name"\)/);
-  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set display name"\)/);
+  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set (?:display )?name"\)/);
   assert.match(homeSrc, /setUsernameDraft\(e\.target\.value\)/);
   assert.match(homeSrc, /onBlur=\{\(\)\s*=>\s*commitUsername\(\)\}/);
 

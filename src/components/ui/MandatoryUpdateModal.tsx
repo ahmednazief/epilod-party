@@ -6,6 +6,7 @@ import {
 } from "../../lib/updater";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useUpdaterStore } from "../../store/useUpdaterStore";
+import { useI18n } from "../../i18n";
 import { AppDownloadIcon } from "./AppIcons";
 
 function isDevPreview(): boolean {
@@ -49,6 +50,8 @@ function formatSpeed(bps: number): string {
 }
 
 export function MandatoryUpdateModal() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const storeStatus = useUpdaterStore((s) => s.status);
   const progress = useUpdaterStore((s) => s.progress);
@@ -69,11 +72,15 @@ export function MandatoryUpdateModal() {
   const release = status.availableRelease;
   const effectiveSize = status.effectiveSizeBytes ?? release.sizeBytes;
   const sizeLabel = formatBytes(effectiveSize);
-  const updateKind = status.isPatchUpdate ? "Quick patch" : "Full update";
+  const updateKind = status.isPatchUpdate
+    ? (isAr ? "تحديث سريع" : "Quick patch")
+    : (isAr ? "تحديث كامل" : "Full update");
   const highlights = parseReleaseNotes(release.notes).slice(0, 3);
   const bodyCopy =
     release.mandatoryReason?.trim() ||
-    "This update brings important fixes needed to keep Epilod Party running smoothly. Install it now to jump back in.";
+    (isAr
+      ? "يتضمن هذا التحديث إصلاحات مهمة لضمان عمل Epilod Party بسلاسة. ثبّته الآن للعودة إلى المشاهدة."
+      : "This update brings important fixes needed to keep Epilod Party running smoothly. Install it now to jump back in.");
 
   const isReady = status.availability === "downloadedReady";
   const percent = Math.max(0, Math.min(100, Math.round(progress?.percent ?? 0)));
@@ -88,11 +95,11 @@ export function MandatoryUpdateModal() {
     }
   };
 
-  let buttonLabel = "Update Now";
-  if (isApplying) buttonLabel = "Installing update...";
-  else if (isDownloading) buttonLabel = "Downloading update...";
-  else if (isReady) buttonLabel = "Restart & Install";
-  else if (error) buttonLabel = "Try Again";
+  let buttonLabel = isAr ? "تحديث الآن" : "Update Now";
+  if (isApplying) buttonLabel = isAr ? "جارٍ تثبيت التحديث…" : "Installing update...";
+  else if (isDownloading) buttonLabel = isAr ? "جارٍ تنزيل التحديث…" : "Downloading update...";
+  else if (isReady) buttonLabel = isAr ? "إعادة التشغيل والتثبيت" : "Restart & Install";
+  else if (error) buttonLabel = isAr ? "إعادة المحاولة" : "Try Again";
 
   return (
     <div
@@ -108,6 +115,7 @@ export function MandatoryUpdateModal() {
 
       <div
         ref={dialogRef}
+        dir={dir}
         className="ep-glass-sheet relative z-10 w-full max-w-[420px] rounded-[24px] p-6 border border-white/[0.10] shadow-2xl space-y-5 anim-modal-in"
       >
         {/* Header */}
@@ -117,13 +125,13 @@ export function MandatoryUpdateModal() {
           </div>
           <div className="min-w-0">
             <div className="text-[11px] font-semibold tracking-wide text-violet-300/90">
-              Required Update
+              {isAr ? "تحديث إلزامي" : "Required Update"}
             </div>
             <h2
               id="ep-mandatory-update-title"
               className="text-[17px] font-semibold tracking-tight text-white truncate"
             >
-              Update to v{release.version}
+              {isAr ? `التحديث إلى v${release.version}` : `Update to v${release.version}`}
             </h2>
           </div>
         </div>
@@ -133,7 +141,7 @@ export function MandatoryUpdateModal() {
 
         {/* Version & Size Strip */}
         <div className="rounded-2xl bg-white/[0.045] px-3.5 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div dir="ltr" className="flex items-center gap-2 min-w-0">
             <span className="text-[12px] font-mono text-white/50">
               v{status.currentVersion}
             </span>
@@ -145,7 +153,7 @@ export function MandatoryUpdateModal() {
             </span>
           </div>
           <span className="text-[11.5px] text-white/55 shrink-0">
-            {sizeLabel ? `${sizeLabel} · ${updateKind}` : updateKind}
+            {sizeLabel ? <><span dir="ltr" className="inline-block">{sizeLabel}</span> · {updateKind}</> : updateKind}
           </span>
         </div>
 

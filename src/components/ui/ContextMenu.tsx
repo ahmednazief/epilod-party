@@ -2,6 +2,7 @@ import { AppCheckIcon, AppChevronIcon, AppPlusIcon } from "./AppIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 
 export interface ContextMenuItemEntry {
   type?: "item";
@@ -128,6 +129,7 @@ function findEntryById(entries: readonly ContextMenuEntry[], id: string): Contex
 }
 
 export function ContextMenu({ position, entries, compact = false, onClose }: ContextMenuProps) {
+  const { dir, isRtl } = useI18n();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuScrollRef = useRef<HTMLDivElement | null>(null);
   const subMenuRef = useRef<HTMLDivElement | null>(null);
@@ -201,7 +203,14 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
     const r = openSubmenu.rect;
 
     const fitsRight = r.right + 8 + width <= vw - pad;
-    const preferredLeft = fitsRight ? r.right + 8 : r.left - width - 8;
+    const fitsLeft = r.left - 8 - width >= pad;
+    const preferredLeft = isRtl
+      ? fitsLeft
+        ? r.left - width - 8
+        : r.right + 8
+      : fitsRight
+        ? r.right + 8
+        : r.left - width - 8;
     const left = Math.max(pad, Math.min(preferredLeft, vw - width - pad));
 
     const maxHeight = Math.max(140, Math.floor(maxBottom - minTop));
@@ -233,7 +242,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         clearSubmenuTimer();
         setOpenSubmenu(null);
         onClose();
-      } else if (e.key === "ArrowLeft" && openSubmenu) {
+      } else if (e.key === (isRtl ? "ArrowRight" : "ArrowLeft") && openSubmenu) {
         e.preventDefault();
         clearSubmenuTimer();
         setOpenSubmenu(null);
@@ -375,12 +384,12 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
             }
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowRight" && !entry.disabled) {
+            if (e.key === (isRtl ? "ArrowLeft" : "ArrowRight") && !entry.disabled) {
               e.preventDefault();
               openSubmenuFromButton(entry.id, e.currentTarget);
             }
           }}
-          className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+          className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-start text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
             subOpen
               ? "text-white font-medium"
               : entry.accent
@@ -402,7 +411,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
               </span>
             )}
             <AppChevronIcon
-              direction="right"
+              direction={isRtl ? "left" : "right"}
               size={12}
               className={subOpen ? "text-accent-soft" : "text-white/60"}
             />
@@ -426,7 +435,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           }
           entry.onSelect();
         }}
-        className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+        className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-start text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
           entry.checked
             ? "text-white font-medium"
             : entry.danger
@@ -469,6 +478,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
     <>
       <div
         ref={menuRef}
+        dir={dir}
         role="menu"
         aria-label="Context menu"
         data-glass-region="true"
@@ -496,6 +506,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       {subPresence.mounted && subPresence.value && (
         <div
           ref={subMenuRef}
+          dir={dir}
           role="menu"
           aria-label="Submenu options"
           data-glass-region="true"

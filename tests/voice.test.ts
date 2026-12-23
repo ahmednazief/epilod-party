@@ -336,7 +336,11 @@ test("Voice UX overhaul removes 4-peer Listen Only gate, unlocks in-call mic tes
   assert.equal(quickTray.includes("Push-to-Talk"), true);
   assert.equal(settingsModal.includes("Push-to-Talk"), true);
   assert.equal(settingsModal.includes("Master Voice Volume"), true);
-  assert.equal(settingsModal.includes("Advanced Audio &amp; Network"), true);
+  assert.equal(
+    settingsModal.includes("Advanced Audio &amp; Network") ||
+      settingsModal.includes("Advanced Audio & Network"),
+    true,
+  );
   assert.equal(settingsModal.includes("disabled={voiceJoined || !voiceEnabled}"), false);
   const voiceBlock = settingsModal.slice(
     settingsModal.indexOf('tab === "voice"'),

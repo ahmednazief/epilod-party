@@ -1,4 +1,5 @@
 import type { SyncStatusPayload } from "./syncplay";
+import { getLocale } from "../i18n";
 
 export const SYNCPLAY_ENDPOINT = "syncplay.pl:8999";
 export const CLOUD_ENDPOINT = "wss://epilod-sync.ahmednazief.workers.dev";
@@ -49,8 +50,11 @@ export function sanitizeSyncStatusMessage(raw: string | null | undefined): strin
     .replace(/\(\s*\)/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
+  const isAr = getLocale() === "ar";
   if (!cleaned) {
-    return "Connection interrupted — please check your network and retry.";
+    return isAr
+      ? "انقطع الاتصال — يرجى التحقق من الشبكة والمحاولة مرة أخرى."
+      : "Connection interrupted — please check your network and retry.";
   }
   const low = cleaned.toLowerCase();
   if (
@@ -60,14 +64,18 @@ export function sanitizeSyncStatusMessage(raw: string | null | undefined): strin
     low.includes("broken pipe") ||
     low.includes("forcibly closed")
   ) {
-    return "Connection interrupted — reconnecting to room.";
+    return isAr
+      ? "انقطع الاتصال — جارٍ إعادة الاتصال بالغرفة."
+      : "Connection interrupted — reconnecting to room.";
   }
   if (
     low.includes("failed to lookup address") ||
     low.includes("no such host") ||
     low.includes("dns error")
   ) {
-    return "Unable to reach server — check your internet connection.";
+    return isAr
+      ? "تعذّر الوصول إلى السيرفر — تحقق من اتصالك بالإنترنت."
+      : "Unable to reach server — check your internet connection.";
   }
   return cleaned;
 }
@@ -104,11 +112,12 @@ export function describeSyncEndpoint(
         : null,
     };
   }
+  const isAr = getLocale() === "ar";
   if (status.state === "connecting") {
     return {
       activeEndpoint,
       isBackupServer,
-      badgeText: `Connecting to ${displayLabel}…`,
+      badgeText: isAr ? `جارٍ الاتصال بـ ${displayLabel}…` : `Connecting to ${displayLabel}…`,
       detailText: null,
     };
   }
@@ -116,7 +125,9 @@ export function describeSyncEndpoint(
     return {
       activeEndpoint,
       isBackupServer,
-      badgeText: `Reconnecting (${displayLabel}) in ${status.retryInSecs}s`,
+      badgeText: isAr
+        ? `إعادة الاتصال (${displayLabel}) خلال ${status.retryInSecs}ث`
+        : `Reconnecting (${displayLabel}) in ${status.retryInSecs}s`,
       detailText: status.suggestBackup
         ? isCloud
           ? "Epilod Cloud is temporarily busy — retrying automatically."

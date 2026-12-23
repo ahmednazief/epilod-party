@@ -482,8 +482,8 @@ test("Unified Party Lounge integrates Room Code pill, Viewers strip, Timing & Sy
   );
   assert.match(chatSrc, /<PartyViewersStrip\s*\/>/);
   assert.match(chatSrc, /Copy room code/);
-  assert.match(chatSrc, /Timing &amp; Sync/);
-  assert.match(chatSrc, /Leave Watch Party/);
+  assert.match(chatSrc, /Timing &amp; Sync|Timing & Sync|room\.timingAndSync/);
+  assert.match(chatSrc, /Leave Watch Party|room\.leaveRoom/);
 
   const watchSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),

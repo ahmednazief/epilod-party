@@ -3,6 +3,7 @@ import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
 import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import {
   useRecentWatchersStore,
   type IncomingPartyInvite,
@@ -33,6 +34,8 @@ const InviteCard = memo(function InviteCard({
   onPause: (inviteId: string) => void;
   onResume: (inviteId: string) => void;
 }) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const { roomDisplay, mediaTitleClean, episodeTag, posterQuery, posterKind } =
     parseInviteMediaDisplay({
       mediaTitle: invite.mediaTitle,
@@ -79,7 +82,8 @@ const InviteCard = memo(function InviteCard({
   return (
     <div
       role="alertdialog"
-      aria-label={`Watch Party invite from ${invite.fromUsername}`}
+      dir={dir}
+      aria-label={isAr ? `دعوة مشاهدة من ${invite.fromUsername}` : `Watch Party invite from ${invite.fromUsername}`}
       data-glass-region="true"
       onMouseEnter={() => onPause(invite.inviteId)}
       onMouseLeave={() => onResume(invite.inviteId)}
@@ -128,17 +132,17 @@ const InviteCard = memo(function InviteCard({
           </div>
         )}
 
-        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-          <div className="flex items-center gap-1 text-[12.5px] leading-snug min-w-0">
+        <div className="min-w-0 flex-1 flex flex-col items-start text-start gap-0.5">
+          <div className="flex items-center gap-1 text-[12.5px] leading-snug min-w-0 max-w-full">
             <span className="inline-flex items-center gap-[3px] min-w-0">
               <span dir="auto" className="font-semibold text-white truncate">
                 {invite.fromUsername}
               </span>
               <VerifiedBadge watcherId={invite.fromWatcherId} username={invite.fromUsername} size="xs" />
             </span>
-            <span className="font-normal text-white/52 shrink-0">invited you</span>
+            <span className="font-normal text-white/52 shrink-0">{isAr ? "دعاك للمشاهدة" : "invited you"}</span>
           </div>
-          <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug">
+          <div dir="ltr" className="flex items-center gap-1 min-w-0 max-w-full text-[12px] leading-snug">
             {mediaTitleClean ? (
               <>
                 <span className="font-medium text-white/82 truncate">{mediaTitleClean}</span>
@@ -149,7 +153,7 @@ const InviteCard = memo(function InviteCard({
                 )}
               </>
             ) : (
-              <span className="text-white/58 truncate">{roomDisplay}</span>
+              <span dir="auto" className="text-white/58 truncate">{roomDisplay}</span>
             )}
           </div>
         </div>
@@ -160,12 +164,12 @@ const InviteCard = memo(function InviteCard({
             onClick={() => onAccept(invite.inviteId)}
             className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
           >
-            {inAnotherRoom ? "Switch" : "Join"}
+            {inAnotherRoom ? (isAr ? "انتقال" : "Switch") : (isAr ? "انضمام" : "Join")}
           </button>
           <button
             type="button"
-            aria-label="Dismiss invite"
-            title="Dismiss"
+            aria-label={isAr ? "تجاهل الدعوة" : "Dismiss invite"}
+            title={isAr ? "تجاهل" : "Dismiss"}
             onClick={() => onDismiss(invite.inviteId)}
             className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer"
           >

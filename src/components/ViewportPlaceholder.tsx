@@ -2,6 +2,7 @@ import { AppAlertIcon, AppFolderIcon } from "./ui/AppIcons";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { Button } from "./ui/Button";
 import { LogoMark } from "./ui/LogoMark";
+import { useI18n } from "../i18n";
 
 interface ViewportPlaceholderProps {
   loaded: boolean;
@@ -24,6 +25,8 @@ export function ViewportPlaceholder({
   onChooseFolder,
   onRetryPlayer,
 }: ViewportPlaceholderProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   if (loaded && !playerError) return null;
   if (isLoading && !playerError && !isDragActive) return null;
 
@@ -42,13 +45,16 @@ export function ViewportPlaceholder({
       </div>
       {playerError ? (
         <div
+          dir={dir}
           className={`ep-glass-sheet anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
         >
           <div className="h-11 w-11 rounded-full bg-bad/15 text-bad flex items-center justify-center">
             <AppAlertIcon variant="warn" size={20} />
           </div>
           <div className="space-y-1.5">
-            <h3 className="text-sm font-medium text-white">Playback Engine Issue</h3>
+            <h3 className="text-sm font-medium text-white">
+              {isAr ? "مشكلة في مشغل الفيديو" : "Playback Engine Issue"}
+            </h3>
             <p className="text-xs text-secondary leading-relaxed">{playerError}</p>
           </div>
           <div
@@ -65,7 +71,7 @@ export function ViewportPlaceholder({
                 className="w-full justify-center"
                 onClick={onRetryPlayer}
               >
-                Retry Player
+                {isAr ? "إعادة المحاولة" : "Retry Player"}
               </Button>
             )}
             <Button
@@ -74,12 +80,13 @@ export function ViewportPlaceholder({
               className={onRetryPlayer ? "w-full justify-center" : ""}
               onClick={onChooseFile}
             >
-              Choose Another File
+              {isAr ? "اختيار ملف آخر" : "Choose Another File"}
             </Button>
           </div>
         </div>
       ) : (
         <div
+          dir={dir}
           className={`relative z-10 max-w-md w-full rounded-[26px] p-8 text-center flex flex-col items-center gap-4 transition-[translate,scale,transform,background-color] duration-200 ${offsetClass} ${
             isDragActive ? "ep-glass-sheet scale-[1.02]" : ""
           }`}
@@ -95,21 +102,25 @@ export function ViewportPlaceholder({
           </div>
           <div className="space-y-1.5">
             <p className="text-base font-medium tracking-tight text-white">
-              {isDragActive ? "Drop video, subtitle, or season folder" : "Drop a movie or season folder"}
+              {isDragActive
+                ? (isAr ? "أفلت الفيديو أو الترجمة أو مجلد الموسم هنا" : "Drop video, subtitle, or season folder")
+                : (isAr ? "اسحب فيلماً أو مجلد موسم هنا" : "Drop a movie or season folder")}
             </p>
             <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto">
-              Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime.
+              {isAr
+                ? <>يعمل مباشرة من جهازك — اسحب مجلد موسم كامل أو ملف ترجمة (<span dir="ltr" className="inline-block">.srt / .ass / .vtt</span>) في أي وقت.</>
+                : "Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime."}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button variant="primary" size="md" onClick={onChooseFile}>
               <OpenMediaIcon bare size={16} />
-              Choose Video File
+              {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
             </Button>
             {onChooseFolder && (
               <Button variant="secondary" size="md" onClick={onChooseFolder}>
                 <AppFolderIcon size={16} />
-                Season Folder
+                {isAr ? "مجلد موسم" : "Season Folder"}
               </Button>
             )}
           </div>

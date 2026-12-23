@@ -1,5 +1,6 @@
 import { memo, useState, type CSSProperties } from "react";
 import { getOrCreateWatcherIdentity } from "../../lib/presence";
+import { useI18n } from "../../i18n";
 import { playSoundCue } from "../../lib/soundEffects";
 import {
   formatWatchTogetherDuration,
@@ -178,6 +179,8 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
   peerAvatarId: AvatarId;
   peerWatcherId?: string | null;
 }) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [replayKey, setReplayKey] = useState(0);
   const resolvedMyWatcherId = myWatcherId ?? getOrCreateWatcherIdentity().watcherId;
   const milestone = getWatchTogetherMilestone(card.totalSeconds);
@@ -192,7 +195,8 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
           setReplayKey((k) => k + 1);
           playSoundCue("duoHighFive");
         }}
-        className="ep-watch-together-card relative w-[252px] max-w-full rounded-[20px] px-3 py-2.5 text-left cursor-pointer block"
+        className="ep-watch-together-card relative w-[252px] max-w-full rounded-[20px] px-3 py-2.5 text-start cursor-pointer block"
+        dir={dir}
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="shrink-0">
@@ -230,8 +234,9 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
             </div>
 
             <div className="mt-0.5 text-[10px] text-white/45 num truncate">
-              {card.sessionsCount} {card.sessionsCount === 1 ? "night" : "nights"} ·{" "}
-              {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
+              {isAr
+                ? `${card.sessionsCount} ${card.sessionsCount === 1 ? "سهرة" : "سهرات"} · ${card.titlesCount} ${card.titlesCount === 1 ? "عمل" : "أعمال"}`
+                : `${card.sessionsCount} ${card.sessionsCount === 1 ? "night" : "nights"} · ${card.titlesCount} ${card.titlesCount === 1 ? "title" : "titles"}`}
             </div>
           </div>
         </div>

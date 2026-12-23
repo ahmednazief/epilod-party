@@ -87,10 +87,6 @@ export async function ensureBetaObservabilitySchema(db) {
   }
 }
 
-export function resetBetaSchemaCacheForTests() {
-  schemaEnsured = false;
-}
-
 function clampStr(v, maxLen) {
   if (typeof v !== "string") return "";
   return v.replace(/\0/g, "").trim().slice(0, maxLen);

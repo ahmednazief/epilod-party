@@ -42,7 +42,11 @@ async function loadRatingModules() {
         contents: `
           export * as ratings from "./src/lib/ratings.ts";
           export * as ratingWindow from "./src/lib/ratingWindow.ts";
-          export { useRatingStore } from "./src/store/useRatingStore.ts";
+          export {
+            useRatingStore,
+            extractRatingMetadata,
+            humanizeRatingMediaId,
+          } from "./src/store/useRatingStore.ts";
         `,
         resolveDir: REPO_ROOT,
         loader: "ts",
@@ -187,14 +191,14 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     6599,
   );
 
-  // Adaptive tail for episodes and movies without chapters
+  // Adaptive tail for episodes (15s..45s @ 3.5%) and movies (120s..330s @ 4.5%) without chapters
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
       chapters: [],
       durationSecs: 1320,
     }),
-    1320 - 40,
+    1320 - 45,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -202,7 +206,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 2700,
     }),
-    2700 - 40,
+    2700 - 45,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -210,7 +214,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 7200,
     }),
-    7200 - 130,
+    7200 - 324,
   );
   // Unnamed final scene chapter at 85% does NOT trigger early; falls back to adaptive tail
   assert.equal(
@@ -222,7 +226,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       ],
       durationSecs: 7200,
     }),
-    7200 - 130,
+    7200 - 324,
   );
 });
 
@@ -259,4 +263,62 @@ test("Ratings 2.1: half-point scores (6.5, 7.5), normalization, summary, and 1..
   assert.equal(summary.totalVotes, 2);
   assert.equal(summary.average, 7);
   assert.equal(rs.getState().myScoreByKey[key], 7.5);
+});
+
+test("My Ratings archive: extractRatingMetadata, humanizeRatingMediaId, update, delete & restore", async () => {
+  installMockLocalStorage();
+  const m = await loadRatingModules();
+  const {
+    extractRatingMetadata,
+    humanizeRatingMediaId,
+    useRatingStore,
+  } = m;
+
+  // Episode metadata extraction
+  const epMeta = extractRatingMetadata("Severance · S02E04", "Severance.S02E04.1080p.WEB-DL.mkv");
+  assert.equal(epMeta.mediaKind, "episode");
+  assert.equal(epMeta.seriesTitle, "Severance");
+  assert.equal(epMeta.season, 2);
+  assert.equal(epMeta.episode, 4);
+
+  // Movie metadata extraction
+  const mvMeta = extractRatingMetadata("Interstellar (2014)", "Interstellar.2014.1080p.BluRay.mkv");
+  assert.equal(mvMeta.mediaKind, "movie");
+  assert.equal(mvMeta.title, "Interstellar (2014)");
+
+  // Legacy mediaId humanization
+  const legacyEp = humanizeRatingMediaId("breaking_bad_s05e14_1a2b3c");
+  assert.equal(legacyEp.mediaKind, "episode");
+  assert.equal(legacyEp.seriesTitle, "Breaking Bad");
+  assert.equal(legacyEp.season, 5);
+  assert.equal(legacyEp.episode, 14);
+  assert.equal(legacyEp.title, "Breaking Bad · S05E14");
+
+  const legacyMovie = humanizeRatingMediaId("dune_part_two_2024_9z8y7x");
+  assert.equal(legacyMovie.mediaKind, "movie");
+  assert.equal(legacyMovie.title, "Dune Part Two 2024");
+
+  // Store CRUD: save with metadata, update, delete, restore
+  const rs = useRatingStore.getState();
+  const fileName = "Dune.Part.Two.2024.1080p.mkv";
+  const mediaId = m.ratings.buildEpisodeRatingId(fileName)!;
+  const key = m.ratings.buildRatingKey(fileName, 9960)!;
+  rs.openForKey(key, "Dune: Part Two", fileName);
+  rs.castLocalVote(key, "Ahmed", "fox", 8.5, fileName, true, "Dune: Part Two");
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.title, "Dune: Part Two");
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 8.5);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.hearted, true);
+
+  rs.updatePersonalRating(mediaId, { score: 9.5, hearted: false });
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 9.5);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.hearted, false);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.title, "Dune: Part Two");
+
+  const removed = rs.deletePersonalRating(mediaId);
+  assert.ok(removed);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId], undefined);
+
+  rs.restorePersonalRating(mediaId, removed!);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 9.5);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.title, "Dune: Part Two");
 });

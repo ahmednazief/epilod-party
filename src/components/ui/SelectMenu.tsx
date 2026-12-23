@@ -3,6 +3,7 @@ import { MenuInterfaceIcon } from "./MenuIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 
 export interface SelectMenuOption<T extends string = string> {
   value: T;
@@ -37,6 +38,7 @@ export function SelectMenu<T extends string = string>({
   placement = "bottom",
   className = "",
 }: SelectMenuProps<T>) {
+  const { dir } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -178,6 +180,7 @@ export function SelectMenu<T extends string = string>({
       <div
         ref={listRef}
         role="listbox"
+        dir={dir}
         aria-label={ariaLabel}
         data-glass-region="true"
         style={{
@@ -214,7 +217,7 @@ export function SelectMenu<T extends string = string>({
                   setOpen(false);
                   triggerRef.current?.focus();
                 }}
-                className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
+                className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-2 text-start text-xs cursor-pointer ${
                   active ? "text-white font-medium" : "text-secondary hover:text-primary"
                 }`}
               >
@@ -255,7 +258,7 @@ export function SelectMenu<T extends string = string>({
               setOpen(true);
             }
           }}
-          className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-3 text-left text-xs disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
+          className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center justify-between gap-3 text-start text-xs disabled:opacity-45 disabled:pointer-events-none cursor-pointer ${
             open ? "bg-white/[0.085] text-white" : "text-secondary hover:text-white"
           }`}
         >
@@ -294,7 +297,7 @@ export function SelectMenu<T extends string = string>({
               setOpen(true);
             }
           }}
-          className="ep-glass-select ep-press w-full h-9.5 px-3.5 flex items-center justify-between gap-2 text-left text-xs text-primary rounded-xl disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+          className="ep-glass-select ep-press w-full h-9.5 px-3.5 flex items-center justify-between gap-2 text-start text-xs text-primary rounded-xl disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
         >
           <span className="flex items-center gap-2 min-w-0">
             <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-accent-soft/85">

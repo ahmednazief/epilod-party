@@ -388,8 +388,8 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
     "utf8",
   );
-  assert.match(settingsSrc, /Floating Capsule/);
-  assert.match(settingsSrc, /Full-Width Bar/);
+  assert.match(settingsSrc, /Floating Capsule|settings\.playBarFloating/);
+  assert.match(settingsSrc, /Full-Width Bar|settings\.playBarFullWidth/);
   const appStoreSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/store/useAppStore.ts"),
     "utf8",

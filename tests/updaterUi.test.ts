@@ -177,7 +177,13 @@ test("TitleBar, SettingsModal, HomeScreen, and App expose TitleBar update pill &
   assert.equal(settingsSrc.includes('{ value: "updates", label: "Updates" }'), true);
   assert.equal(settingsSrc.includes("Restart & Update to v"), true);
   assert.equal(settingsSrc.includes("scaleX("), true);
-  assert.equal(settingsSrc.includes("App Updates"), true);
+  const enI18n = fs.readFileSync(path.join(REPO_ROOT, "src/i18n/en.ts"), "utf8");
+  assert.equal(
+    settingsSrc.includes("App Updates") ||
+      (settingsSrc.includes("settings.heading.") &&
+        enI18n.includes('"settings.heading.updates": "App Updates"')),
+    true,
+  );
   assert.equal(settingsSrc.includes("setAutoDownloadUpdates"), true);
   assert.equal(settingsSrc.includes("setAutoCheckUpdates"), true);
   assert.equal(settingsSrc.includes("startUpdateDownload"), true);

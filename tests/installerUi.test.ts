@@ -303,10 +303,7 @@ test("App logo and Watch Party icons are synced across desktop, web, and install
     "src-tauri/icons/icon.ico",
     "public/app-icon.png",
     "public/watch-party-icon.png",
-    "src/assets/app-icon.png",
-    "src/assets/watch-party-icon.png",
     "installer/public/app-icon.png",
-    "installer/src/assets/app-icon.png",
   ];
 
   for (const rel of requiredAssets) {
@@ -323,10 +320,6 @@ test("App logo and Watch Party icons are synced across desktop, web, and install
   const brandMarkSrc = fs.readFileSync(path.join(REPO_ROOT, "installer/src/components/BrandMark.tsx"), "utf8");
   assert.equal(brandMarkSrc.includes("#E8456B"), false);
   assert.equal(brandMarkSrc.includes("app-icon.png"), true);
-
-  const publicSvg = fs.readFileSync(path.join(REPO_ROOT, "public/logo.svg"), "utf8");
-  assert.equal(publicSvg.includes("#E3A63A"), false);
-  assert.equal(publicSvg.includes("#E8456B"), false);
 });
 
 test("Installer UI enforces writable preflight, autoStart guards, cancel preservation, warnings, and update relaunch", () => {

@@ -33,6 +33,7 @@ import {
 } from "../lib/ratings";
 import { playSoundCue } from "../lib/soundEffects";
 import { useRatingStore } from "../store/useRatingStore";
+import { useI18n } from "../i18n";
 import {
   formatDisplayMediaTitle,
   formatSeasonFolderTitle,
@@ -70,6 +71,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   onAddToQueue,
   onClose,
 }: EpisodesPanelProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const items = usePlaylistStore((s) => s.items);
   const currentIndex = usePlaylistStore((s) => s.currentIndex);
   const folderName = usePlaylistStore((s) => s.folderName);
@@ -226,7 +229,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
   }, [currentIndex]);
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 gap-2.5">
+    <div dir={dir} className="flex flex-col flex-1 min-h-0 gap-2.5">
       {/* Minimal Header */}
       <div className="flex items-start justify-between gap-2 shrink-0 px-0.5">
         <div className="min-w-0">
@@ -235,8 +238,10 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           </div>
           <div className="text-[11px] text-secondary num">
             {currentIndex >= 0 && items.length > 0
-              ? `Episode ${currentIndex + 1} of ${items.length}`
-              : `${items.length} ${items.length === 1 ? "Episode" : "Episodes"}`}
+              ? (isAr ? `الحلقة ${currentIndex + 1} من ${items.length}` : `Episode ${currentIndex + 1} of ${items.length}`)
+              : (isAr
+                ? `${items.length} ${items.length === 1 ? "حلقة" : "حلقات"}`
+                : `${items.length} ${items.length === 1 ? "Episode" : "Episodes"}`)}
           </div>
         </div>
 
@@ -270,7 +275,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             size={16}
             className="shrink-0"
           />
-          <span>Auto-Next</span>
+          <span>{isAr ? "التالي تلقائياً" : "Auto-Next"}</span>
         </button>
 
         {roomCode && (
@@ -289,7 +294,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               size={16}
               className="shrink-0"
             />
-            <span>Follow</span>
+            <span>{isAr ? "متابعة الغرفة" : "Follow"}</span>
           </button>
         )}
 
@@ -366,7 +371,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 }}
                 data-droplet={active && indicator.visible ? "true" : undefined}
                 title={`${item.cleanTitle}${item.subtitlePath ? " (Paired subtitle ready)" : ""}`}
-                className={`group relative z-10 w-full rounded-[14px] px-2.5 py-2 text-left flex items-center gap-3 ep-menu-row overflow-hidden ${
+                className={`group relative z-10 w-full rounded-[14px] px-2.5 py-2 text-start flex items-center gap-3 ep-menu-row overflow-hidden ${
                   active
                     ? "ep-episode-active text-white"
                     : isWatched
@@ -383,7 +388,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     onSelectEpisode(idx);
                   }}
                   aria-current={active ? "true" : undefined}
-                  className="ep-press min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer rounded-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
+                  className="ep-press min-w-0 flex-1 flex items-center gap-3 text-start cursor-pointer rounded-[10px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40"
                 >
                   {/* Crystal episode number jewel or live equalizer */}
                   <div
@@ -425,7 +430,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         {item.subtitlePath && (
                           <span className="inline-flex items-center gap-1 text-white/50 shrink-0">
                             <PlayerCaptionsIcon size={11} />
-                            <span>Sub</span>
+                            <span>{isAr ? "ترجمة" : "Sub"}</span>
                           </span>
                         )}
                         {item.subtitlePath && progressPct > 0 && (
@@ -668,7 +673,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           <div className="pt-2 space-y-1.5">
             <div className="px-1 flex items-center justify-between gap-2">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                Up Next Queue {queue.length > 0 ? `(${queue.length})` : ""}
+                {isAr ? "قائمة الانتظار" : "Up Next Queue"} {queue.length > 0 ? `(${queue.length})` : ""}
               </span>
               <div className="flex items-center gap-1">
                 {onAddToQueue && (
@@ -677,7 +682,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     onClick={onAddToQueue}
                     className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
-                    + Add
+                    {isAr ? "+ إضافة" : "+ Add"}
                   </button>
                 )}
                 {queue.length > 0 && (
@@ -704,7 +709,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         type="button"
                         onClick={() => onPlayQueueItem?.(qItem.id)}
                         title={`Play ${qItem.fileName}`}
-                        className="flex-1 min-w-0 text-left truncate text-[11.5px] font-medium text-primary/90 hover:text-white cursor-pointer"
+                        className="flex-1 min-w-0 text-start truncate text-[11.5px] font-medium text-primary/90 hover:text-white cursor-pointer"
                       >
                         {qTitle}
                       </button>

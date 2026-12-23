@@ -5,7 +5,6 @@ import { HomeScreen } from "./components/HomeScreen";
 import { FriendsHomeDock } from "./components/FriendsDrawer";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
 import { SocialToastStack } from "./components/ui/SocialToastStack";
-import { QuickSwitcherModal } from "./components/ui/QuickSwitcherModal";
 import { WebviewPermissionModal } from "./components/ui/WebviewPermissionModal";
 import { AppLiquidGlassDefs } from "./components/ui/AppIcons";
 
@@ -29,8 +28,16 @@ const WatchRoom = lazyWithRetry(loadWatchRoom);
 const SettingsModal = lazyWithRetry(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
-import { ShortcutsModal } from "./components/ShortcutsModal";
-import { isDesktop } from "./lib/bridge";
+const ShortcutsModal = lazyWithRetry(() =>
+  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
+);
+const QuickSwitcherModal = lazyWithRetry(() =>
+  import("./components/ui/QuickSwitcherModal").then((m) => ({ default: m.QuickSwitcherModal })),
+);
+const MyRatingsModal = lazyWithRetry(() =>
+  import("./components/ui/MyRatingsModal").then((m) => ({ default: m.MyRatingsModal })),
+);
+import { isDesktop, safeInvoke } from "./lib/bridge";
 import {
   bootstrapUserdataStorage,
   flushUserdataSync,
@@ -60,6 +67,7 @@ import { isTextEntryElement } from "./lib/shortcuts";
 import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { CLOUD_ENDPOINT } from "./lib/syncStatusDisplay";
 import { useAppStore } from "./store/useAppStore";
+import { syncDocumentLocale } from "./i18n";
 import { useFriendsStore } from "./store/useFriendsStore";
 import { useNotificationPrefsStore } from "./store/useNotificationPrefsStore";
 import { useNotificationStore } from "./store/useNotificationStore";
@@ -291,7 +299,40 @@ export function App() {
       useRecentRoomsStore.subscribe(() => scheduleUserdataSync()),
       useSubtitleStore.subscribe(() => scheduleUserdataSync()),
       useNotificationPrefsStore.subscribe(() => scheduleUserdataSync()),
-      useVoiceStore.subscribe(() => scheduleUserdataSync()),
+      useVoiceStore.subscribe((state, prev) => {
+        if (
+          state.voiceEnabled !== prev.voiceEnabled ||
+          state.inputDevice !== prev.inputDevice ||
+          state.outputDevice !== prev.outputDevice ||
+          state.inputMode !== prev.inputMode ||
+          state.pttVk !== prev.pttVk ||
+          state.pttMod !== prev.pttMod ||
+          state.muteVk !== prev.muteVk ||
+          state.muteMod !== prev.muteMod ||
+          state.deafenVk !== prev.deafenVk ||
+          state.deafenMod !== prev.deafenMod ||
+          state.hotkeyScope !== prev.hotkeyScope ||
+          state.sensitivityDb !== prev.sensitivityDb ||
+          state.autoSensitivity !== prev.autoSensitivity ||
+          state.noiseMode !== prev.noiseMode ||
+          state.compressionEnabled !== prev.compressionEnabled ||
+          state.duckingMode !== prev.duckingMode ||
+          state.cinemaTightGate !== prev.cinemaTightGate ||
+          state.noisyRoomMode !== prev.noisyRoomMode ||
+          state.spatialPan !== prev.spatialPan ||
+          state.echoGuardEnabled !== prev.echoGuardEnabled ||
+          state.aecEnabled !== prev.aecEnabled ||
+          state.engineMode !== prev.engineMode ||
+          state.useWindowsCommAec !== prev.useWindowsCommAec ||
+          state.allowRelayForOthers !== prev.allowRelayForOthers ||
+          state.allowRelayedVoice !== prev.allowRelayedVoice ||
+          state.dataSaverMode !== prev.dataSaverMode ||
+          state.masterVolume !== prev.masterVolume ||
+          state.peerOverrides !== prev.peerOverrides
+        ) {
+          scheduleUserdataSync();
+        }
+      }),
       usePlayerStore.subscribe((state, prev) => {
         if (
           state.volume !== prev.volume ||
@@ -586,6 +627,35 @@ export function App() {
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
   const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
+  const closeMyRatings = useAppStore((s) => s.closeMyRatings);
+  const minimizeToTrayOnClose = useAppStore((s) => s.minimizeToTrayOnClose);
+  const locale = useAppStore((s) => s.locale);
+
+  useEffect(() => {
+    syncDocumentLocale(locale);
+  }, [locale]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void safeInvoke("set_minimize_to_tray", { enabled: minimizeToTrayOnClose }).catch(() => undefined);
+  }, [minimizeToTrayOnClose]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void safeInvoke("set_media_keys_enabled", { enabled: true }).catch(() => undefined);
+    return () => {
+      void safeInvoke("set_media_keys_enabled", { enabled: false }).catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    if (!useAppStore.getState().discordRpcEnabled) return;
+    void import("./lib/discordRpc").then((m) =>
+      m.ensureDiscordRpcAppId(useAppStore.getState().serverEndpoint),
+    );
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -615,12 +685,15 @@ export function App() {
       const fStore = useFriendsStore.getState();
       if (!fStore.drawerOpen) fStore.openDrawer(null);
     };
+    const onOpenRatings = () => useAppStore.getState().openMyRatings();
     window.addEventListener("epilod:open-settings", onOpenSettings);
     window.addEventListener("epilod:open-squads", onOpenSquads);
+    window.addEventListener("epilod:open-ratings", onOpenRatings);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("epilod:open-settings", onOpenSettings);
       window.removeEventListener("epilod:open-squads", onOpenSquads);
+      window.removeEventListener("epilod:open-ratings", onOpenRatings);
     };
   }, [toggleFriendsDrawer]);
 
@@ -692,6 +765,12 @@ export function App() {
           }
           if (!hasPresenceBootstrapCredentials(identity)) return;
           if (!active) return;
+          const serializedNotif = JSON.stringify(notifPrefs);
+          if (serializedNotif !== lastNotifPrefsJsonRef.current) {
+            lastNotifPrefsJsonRef.current = serializedNotif;
+            await presenceSetNotificationPrefs(notifPrefs).catch(() => undefined);
+          }
+          if (!active) return;
           return presenceConfigure({
             endpoint: presenceEndpoint,
             watcherId: identity.watcherId,
@@ -756,7 +835,16 @@ export function App() {
           <WatchRoom />
         </Suspense>
         <SocialToastStack />
-        <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+        {quickSwitcherOpen && (
+          <Suspense fallback={null}>
+            <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+          </Suspense>
+        )}
+        {myRatingsOpen && (
+          <Suspense fallback={null}>
+            <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
+          </Suspense>
+        )}
         <WebviewPermissionModal />
         <BugReportOverlay />
         <MandatoryUpdateModal />
@@ -778,7 +866,16 @@ export function App() {
       <FriendsHomeDock />
       <NotificationStrip belowTitleBar />
       <SocialToastStack />
-      <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+      {quickSwitcherOpen && (
+        <Suspense fallback={null}>
+          <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+        </Suspense>
+      )}
+      {myRatingsOpen && (
+        <Suspense fallback={null}>
+          <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
+        </Suspense>
+      )}
       <WebviewPermissionModal />
       <BugReportOverlay />
       <OgBetaWelcomeModal />
@@ -789,7 +886,9 @@ export function App() {
         </Suspense>
       )}
       {(shortcutsOpen || shortcutsEverOpened) && (
-        <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
+        <Suspense fallback={null}>
+          <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
+        </Suspense>
       )}
     </div>
   );

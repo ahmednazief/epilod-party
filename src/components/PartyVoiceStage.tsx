@@ -16,7 +16,13 @@ import { formatRoomCodeClipboardText } from "../lib/inviteLinks";
 import { toggleReadyStatus } from "../lib/playerActions";
 import { isIdentityTransform } from "../lib/sourceAlignment";
 import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncController";
-import { syncSetRoomAdmin, type Participant } from "../lib/syncplay";
+import {
+  syncHostMutePeer,
+  syncKickPeer,
+  syncSetRoomAdmin,
+  syncSetRoomLock,
+  type Participant,
+} from "../lib/syncplay";
 import { applyTimelineTransform, setSceneAlignMode } from "../lib/timelineActions";
 import {
   prefersReducedMotion,
@@ -25,6 +31,7 @@ import {
 } from "../lib/useAnimatedPresence";
 import { isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n } from "../i18n";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
@@ -48,6 +55,7 @@ import {
   AppCloseIcon,
   AppHeadphonesIcon,
   AppInviteFriendsIcon,
+  AppLockIcon,
   AppMicIcon,
   AppSeasonFolderIcon,
   AppVoiceTuneIcon,
@@ -132,6 +140,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const status = useSyncStore((s) => s.status);
   const participants = useSyncStore((s) => s.participants);
   const localReady = useSyncStore((s) => s.localReady);
+  const { t, dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const roomControl = useSyncStore((s) => s.roomControl);
   const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
   const timelineScale = useSyncStore((s) => s.timelineScale);
@@ -655,6 +665,40 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     [busyAdminUser, pushNote],
   );
 
+  const handleToggleRoomLock = useCallback(async () => {
+    const nextLocked = !Boolean(roomControl.locked);
+    try {
+      await syncSetRoomLock(nextLocked);
+      useSyncStore.getState().setRoomControl({ ...roomControl, locked: nextLocked });
+    } catch (err) {
+      pushNote("error", formatUserError(err, "Could not update room lock."));
+    }
+  }, [roomControl, pushNote]);
+
+  const handleHostMutePeer = useCallback(
+    async (targetUsername: string) => {
+      try {
+        await syncHostMutePeer(targetUsername);
+        pushNote("info", `Muted ${targetUsername}'s mic.`);
+      } catch (err) {
+        pushNote("error", formatUserError(err, "Could not mute participant."));
+      }
+    },
+    [pushNote],
+  );
+
+  const handleKickPeer = useCallback(
+    async (targetUsername: string) => {
+      try {
+        await syncKickPeer(targetUsername);
+        pushNote("info", `Removed ${targetUsername} from the room.`);
+      } catch (err) {
+        pushNote("error", formatUserError(err, "Could not remove participant."));
+      }
+    },
+    [pushNote],
+  );
+
   const handleCopyRoomCode = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(formatRoomCodeClipboardText(roomCode, literalRoom));
@@ -795,6 +839,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             }`}
           >
             <div
+              dir={dir}
               className={`max-w-lg w-full text-center flex flex-col items-center gap-4 ${
                 idlePresence.exiting ? "ep-idle-hero-out pointer-events-none" : "ep-idle-hero-in"
               } ${
@@ -805,7 +850,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             >
               <LogoMark variant="party" size={56} className="opacity-95" />
               <p className="text-[16px] font-semibold tracking-tight text-white">
-                Drop a movie or season folder
+                {isAr ? "اسحب فيلماً أو مجلد موسم هنا" : "Drop a movie or season folder"}
               </p>
               <div className="flex items-center justify-center gap-3 pt-1">
                 <div ref={mediaMenuRef} className="relative inline-flex">
@@ -816,19 +861,19 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         setMediaMenuOpen(false);
                         onChooseFile();
                       }}
-                      className="h-full pl-4 pr-3 inline-flex items-center gap-2 text-[13px] font-medium text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
+                      className="h-full ps-4 pe-3 inline-flex items-center gap-2 text-[13px] font-medium text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
                     >
                       <OpenMediaIcon bare size={15} />
-                      <span>Choose Movie</span>
+                      <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
                     </button>
                     <span className="h-4.5 w-px bg-white/20 shrink-0" aria-hidden="true" />
                     <button
                       type="button"
                       onClick={() => setMediaMenuOpen((v) => !v)}
-                      aria-label="More media options"
+                      aria-label={isAr ? "خيارات الوسائط" : "More media options"}
                       aria-expanded={mediaMenuOpen}
                       aria-haspopup="menu"
-                      className="h-full pl-2 pr-3 inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
+                      className="h-full ps-2 pe-3 inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
                     >
                       <AppChevronIcon
                         direction="down"
@@ -843,8 +888,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   {mediaMenuPresence.mounted && (
                     <div
                       role="menu"
-                      style={{ transformOrigin: "top left" }}
-                      className={`ep-glass-submenu absolute left-0 top-full mt-2 z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-left ${
+                      style={{ transformOrigin: isAr ? "top right" : "top left" }}
+                      className={`ep-glass-submenu absolute start-0 top-full mt-2 z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
                         mediaMenuPresence.exiting
                           ? "ep-popover-bloom-out pointer-events-none"
                           : "ep-popover-bloom"
@@ -857,10 +902,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           setMediaMenuOpen(false);
                           onChooseFile();
                         }}
-                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-left"
+                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
                       >
                         <OpenMediaIcon bare size={14} className="shrink-0" />
-                        <span>Choose Movie</span>
+                        <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
                       </button>
                       <button
                         type="button"
@@ -869,10 +914,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           setMediaMenuOpen(false);
                           onChooseFolder();
                         }}
-                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-left"
+                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
                       >
                         <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
-                        <span>Choose Series Folder</span>
+                        <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
                       </button>
                     </div>
                   )}
@@ -880,7 +925,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
                 <GlassHoverTip
                   disabled={voiceEnabled}
-                  label="Voice is disabled in Settings"
+                  label={isAr ? "الفويس معطّل من الإعدادات" : "Voice is disabled in Settings"}
                   placement="top"
                 >
                   <button
@@ -895,12 +940,19 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     className="ep-glass-btn-white ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-white disabled:opacity-45 cursor-pointer"
                   >
                     <AppMicIcon size={14} />
-                    <span>{voiceJoining ? "Joining…" : "Voice"}</span>
+                    <span>
+                      {voiceJoining
+                        ? (isAr ? "جارٍ الدخول…" : "Joining…")
+                        : (isAr ? "فويس" : "Voice")}
+                    </span>
                   </button>
                 </GlassHoverTip>
 
                 {roomCode.trim() && (
-                  <GlassHoverTip label="Invite people you watched with before" placement="top">
+                  <GlassHoverTip
+                    label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite people you watched with before"}
+                    placement="top"
+                  >
                     <button
                       ref={modeAInviteBtnRef}
                       type="button"
@@ -908,14 +960,14 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         setMediaMenuOpen(false);
                         setInviteOpen((cur) => !cur);
                       }}
-                      aria-label="Invite recent watchers"
+                      aria-label={isAr ? "دعوة الأصدقاء" : "Invite recent watchers"}
                       aria-expanded={inviteOpen}
                       className={`ep-glass-btn-media ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer ${
                         inviteOpen ? "bg-white/15 text-white" : "text-primary hover:text-white"
                       }`}
                     >
                       <AppInviteFriendsIcon size={14} />
-                      <span>Invite</span>
+                      <span>{isAr ? "دعوة" : "Invite"}</span>
                     </button>
                   </GlassHoverTip>
                 )}
@@ -1093,24 +1145,24 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1">
                           {meta.isRowHost && (
                             <span
-                              title="Host"
+                              title={isAr ? "المضيف" : "Host"}
                               className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#FDE68A] ${
                                 count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
                               }`}
                             >
                               <PartyHostIcon size={11} />
-                              {count <= 10 && <span>Host</span>}
+                              {count <= 10 && <span>{isAr ? "المضيف" : "Host"}</span>}
                             </span>
                           )}
                           {!meta.isRowHost && meta.isRowAdmin && (
                             <span
-                              title="Admin"
+                              title={isAr ? "مشرف" : "Admin"}
                               className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#C4B5FD] ${
                                 count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
                               }`}
                             >
                               <PartyAdminIcon size={11} />
-                              {count <= 10 && <span>Admin</span>}
+                              {count <= 10 && <span>{isAr ? "مشرف" : "Admin"}</span>}
                             </span>
                           )}
                         </div>
@@ -1221,7 +1273,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           </span>
                           {meta.isSelf && (
                             <span className="text-[10.5px] font-medium text-secondary shrink-0">
-                              (You)
+                              {isAr ? "(أنت)" : "(You)"}
                             </span>
                           )}
                         </div>
@@ -1233,21 +1285,32 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 {/* Solo-in-room helper */}
                 {memberEntries.length <= 1 && (
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-xs text-secondary">
-                    <span>Waiting for friends to join</span>
+                    <span>{isAr ? "بانتظار انضمام الأصدقاء" : "Waiting for friends to join"}</span>
                     <button
                       type="button"
+                      dir={dir}
                       onClick={() => void handleCopyRoomCode()}
                       className="ep-glass-pill ep-press inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
                     >
                       {copiedCode ? (
                         <>
                           <AppCheckIcon size={12} className="text-ok" />
-                          <span className="text-ok">Copied {formatRoomCodeDisplay(roomCode)}</span>
+                          <span className="text-ok">
+                            {isAr ? "تم نسخ" : "Copied"}{" "}
+                            <span dir="ltr" className="num [unicode-bidi:isolate]">
+                              {formatRoomCodeDisplay(roomCode)}
+                            </span>
+                          </span>
                         </>
                       ) : (
                         <>
                           <PartyCopyIcon size={12} />
-                          <span className="num">Copy {formatRoomCodeDisplay(roomCode)}</span>
+                          <span>
+                            {isAr ? "نسخ" : "Copy"}{" "}
+                            <span dir="ltr" className="num [unicode-bidi:isolate]">
+                              {formatRoomCodeDisplay(roomCode)}
+                            </span>
+                          </span>
                         </>
                       )}
                     </button>
@@ -1258,7 +1321,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 {extraWatchers.length > 0 && (
                   <div className="flex flex-col items-center gap-3 pt-4">
                     <span className="text-[11.5px] font-medium tracking-tight text-secondary/75">
-                      Also in room
+                      {isAr ? "موجودون أيضاً في الغرفة" : "Also in room"}
                     </span>
                     <div className="flex flex-wrap items-center justify-center gap-3.5">
                       {extraWatchers.map((entry) =>
@@ -1284,10 +1347,12 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             <OpenMediaIcon bare size={34} className="text-accent-soft anim-drop-float" />
             <div className="space-y-1">
               <p className="text-base font-medium tracking-tight text-white">
-                Drop video, subtitle, or season folder
+                {isAr ? "أفلت فيديو أو ترجمة أو مجلد موسم هنا" : "Drop video, subtitle, or season folder"}
               </p>
               <p className="text-xs text-secondary">
-                Starts playback and moves voice cards neatly to the side panel.
+                {isAr
+                  ? "يبدأ التشغيل وينقل بطاقات الفويس إلى اللوحة الجانبية."
+                  : "Starts playback and moves voice cards neatly to the side panel."}
               </p>
             </div>
           </div>
@@ -1309,6 +1374,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           )}
 
           <div
+            dir={dir}
             data-glass-region="true"
             className="ep-glass-capsule pointer-events-auto rounded-full px-3 py-2 flex flex-wrap items-center justify-center gap-2 max-w-full"
           >
@@ -1324,10 +1390,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 <AppMicIcon size={14} />
                 <span>
                   {voiceJoining
-                    ? "Joining…"
+                    ? (isAr ? "جارٍ الدخول…" : "Joining…")
                     : voiceEntries.length > 0
-                      ? `Join Voice · ${voiceEntries.length} live`
-                      : "Join Voice"}
+                      ? (isAr ? `انضمام للفويس · ${voiceEntries.length}` : `Join Voice · ${voiceEntries.length} live`)
+                      : (isAr ? "انضمام للفويس" : "Join Voice")}
                 </span>
               </button>
             ) : (
@@ -1371,7 +1437,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     aria-label="Leave Voice"
                     className="ep-bar-icon-btn ep-press h-7.5 w-7.5 rounded-full flex items-center justify-center text-bad/90 hover:text-bad hover:bg-bad/15 cursor-pointer"
                   >
-                    <PartyLeaveIcon size={14} />
+                    <PartyLeaveIcon size={14} className="rtl:-scale-x-100" />
                   </button>
                 </GlassHoverTip>
               </div>
@@ -1381,16 +1447,38 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             <div className="flex items-center gap-1.5">
               <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
                 <OpenMediaIcon bare size={14} />
-                <span>Choose Movie</span>
+                <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
               </Button>
               <Button variant="secondary" size="sm" onClick={onChooseFolder} className="h-8 px-3">
                 <AppSeasonFolderIcon size={14} />
-                <span className="hidden sm:inline">Season Folder</span>
+                <span className="hidden sm:inline">{isAr ? "مجلد موسم" : "Season Folder"}</span>
               </Button>
             </div>
 
             {/* Unread Chat Toggle & Settings */}
             <div className="flex items-center gap-1.5">
+              {roomCode.trim() && (roomControl.localIsHost || roomControl.localIsAdmin || !roomControl.hostControlActive) && (
+                <GlassHoverTip
+                  label={roomControl.locked ? t("room.unlockRoom") : t("room.lockRoom")}
+                  detail={roomControl.locked ? t("room.unlockDetail") : t("room.lockDetail")}
+                  placement="top"
+                  accent={roomControl.locked ? "warn" : undefined}
+                >
+                  <button
+                    type="button"
+                    aria-label={roomControl.locked ? t("room.unlockRoom") : t("room.lockRoom")}
+                    aria-pressed={Boolean(roomControl.locked)}
+                    onClick={() => void handleToggleRoomLock()}
+                    className={`ep-bar-icon-btn ep-press h-8 w-8 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                      roomControl.locked
+                        ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-300/35"
+                        : "text-white/80 hover:text-white"
+                    }`}
+                  >
+                    <AppLockIcon size={13.5} />
+                  </button>
+                </GlassHoverTip>
+              )}
               {roomCode.trim() && (
                 <GlassHoverTip label="Invite Friends" placement="top">
                   <button
@@ -1493,6 +1581,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           voiceEnabled={voiceEnabled}
           busyAdminUser={busyAdminUser}
           onTogglePeerAdmin={(u, grant) => void handleTogglePeerAdmin(u, grant)}
+          onHostMutePeer={(u) => void handleHostMutePeer(u)}
+          onKickPeer={(u) => void handleKickPeer(u)}
           onFixFps={(scale, label) => {
             void applyTimelineTransform(
               { offsetSecs: timelineOffsetSecs, scale },

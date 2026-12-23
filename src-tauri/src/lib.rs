@@ -18,7 +18,9 @@ pub mod p2p;
 pub mod power;
 #[cfg(windows)]
 pub mod presence;
+pub mod discord_rpc;
 pub mod oauth;
+pub mod tray;
 #[cfg(windows)]
 pub mod screenshot;
 #[cfg(windows)]
@@ -231,7 +233,6 @@ mod windows_app {
         sanitize_chat_id, sanitize_shared_subtitle_ext, sanitize_shared_subtitle_name,
         MAX_SHARED_SUBTITLE_BYTES,
     };
-    use epilod_core::room_code::BACKUP_ENDPOINT;
     use epilod_core::subtitle_sync::{
         contains_arabic, decode_subtitle_bytes_with_hint, fix_rtl_subtitles, SubtitleEncodingHint,
     };
@@ -286,6 +287,10 @@ mod windows_app {
         pub network_policy: Arc<NetworkSharePolicy>,
         pub updater: Arc<crate::updater::UpdaterState>,
         pub oauth: Arc<crate::oauth::OAuthLoopbackState>,
+        pub discord_rpc: Arc<crate::discord_rpc::DiscordRpcManager>,
+        pub minimize_to_tray: Arc<AtomicBool>,
+        pub force_quit: Arc<AtomicBool>,
+        pub tray: crate::tray::TrayState,
     }
 
     fn log_backend(state: &AppState, level: LogLevel, target: &str, code: Option<&str>, msg: &str) {
@@ -1276,6 +1281,58 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn sync_set_room_lock(
+        state: State<'_, AppState>,
+        locked: bool,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 12, Duration::from_secs(5))?;
+        state.sync.set_room_lock(locked).await
+    }
+
+    #[tauri::command]
+    async fn sync_kick_peer(
+        state: State<'_, AppState>,
+        username: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 10, Duration::from_secs(10))?;
+        let trimmed = username.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return Err("Invalid participant username.".to_string());
+        }
+        state.sync.kick_peer(trimmed.to_string()).await
+    }
+
+    #[tauri::command]
+    async fn sync_host_mute_peer(
+        state: State<'_, AppState>,
+        username: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 12, Duration::from_secs(5))?;
+        let trimmed = username.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return Err("Invalid participant username.".to_string());
+        }
+        state.sync.host_mute_peer(trimmed.to_string()).await
+    }
+
+    #[tauri::command]
+    async fn sync_push_sub_delay(
+        state: State<'_, AppState>,
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_sub_delay", 6, Duration::from_secs(15))?;
+        let clean_key: String = file_key.trim().chars().take(128).collect();
+        let clean_sub: String = sub_file_name.trim().chars().take(160).collect();
+        state
+            .sync
+            .push_sub_delay(delay_secs, clean_key, clean_sub, from_magic_sync)
+            .await
+    }
+
+    #[tauri::command]
     async fn set_global_shortcuts_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
         use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
@@ -1358,62 +1415,6 @@ mod windows_app {
                 "adminUsernames": [],
             }),
         );
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[tauri::command]
-    async fn sync_switch_backup(
-        app: AppHandle,
-        state: State<'_, AppState>,
-        username: String,
-        room_code: String,
-        literal_room: Option<bool>,
-        password: Option<String>,
-        host_only: Option<bool>,
-        target_endpoint: Option<String>,
-    ) -> Result<(), String> {
-        let clean_user = sanitize_username(&username).map_err(|e| e.to_string())?;
-        let chosen_endpoint = match target_endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(raw) => {
-                epilod_core::validation::validate_endpoint(raw).map_err(|e| e.to_string())?
-            }
-            None => BACKUP_ENDPOINT.to_string(),
-        };
-        {
-            let mut rg = state
-                .rate_guard
-                .lock()
-                .map_err(|_| "Rate guard poisoned".to_string())?;
-            if !check_sync_connect_allowed(
-                &mut rg,
-                &chosen_endpoint,
-                &room_code,
-                true,
-                Instant::now(),
-            ) {
-                return Err("Too many backup switch attempts.".to_string());
-            }
-        }
-        let _ = state
-            .sync
-            .connect(
-                app,
-                Arc::clone(&state.mpv),
-                chosen_endpoint,
-                clean_user,
-                room_code,
-                literal_room.unwrap_or(false),
-                password,
-                host_only.unwrap_or(false),
-                false,
-                state.network_policy.options(),
-            )
-            .await?;
         Ok(())
     }
 
@@ -1865,6 +1866,88 @@ mod windows_app {
         })
         .await
         .map_err(|_| "Backup decryption task failed.".to_string())?
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_update(
+        state: State<'_, AppState>,
+        payload: Option<crate::discord_rpc::DiscordPresencePayload>,
+    ) -> Result<crate::discord_rpc::DiscordRpcStatus, String> {
+        let rpc = Arc::clone(&state.discord_rpc);
+        tokio::task::spawn_blocking(move || rpc.update(payload))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_clear(state: State<'_, AppState>) -> Result<(), String> {
+        let rpc = Arc::clone(&state.discord_rpc);
+        tokio::task::spawn_blocking(move || rpc.clear())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_status(
+        state: State<'_, AppState>,
+    ) -> Result<crate::discord_rpc::DiscordRpcStatus, String> {
+        Ok(state.discord_rpc.status())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_set_app_id(
+        state: State<'_, AppState>,
+        app_id: String,
+    ) -> Result<(), String> {
+        let trimmed = app_id.trim();
+        if trimmed.len() > 32 || (!trimmed.is_empty() && !trimmed.chars().all(|c| c.is_ascii_digit())) {
+            return Err("Invalid Discord Application ID.".to_string());
+        }
+        state.discord_rpc.set_app_id(trimmed.to_string());
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn set_minimize_to_tray(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        state.minimize_to_tray.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn tray_set_locale(
+        state: State<'_, AppState>,
+        labels: crate::tray::TrayLocaleLabels,
+    ) -> Result<(), String> {
+        state.tray.set_labels(&labels);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn set_media_keys_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
+        let keys = [
+            Shortcut::new(None, Code::MediaPlayPause),
+            Shortcut::new(None, Code::MediaTrackNext),
+            Shortcut::new(None, Code::MediaTrackPrevious),
+        ];
+        if enabled {
+            for sc in keys {
+                if !app.global_shortcut().is_registered(sc) {
+                    // Best-effort: never fail if another media app currently owns a key
+                    let _ = app.global_shortcut().register(sc);
+                }
+            }
+        } else {
+            for sc in keys {
+                if app.global_shortcut().is_registered(sc) {
+                    let _ = app.global_shortcut().unregister(sc);
+                }
+            }
+        }
+        Ok(())
     }
 
     #[tauri::command]
@@ -2894,13 +2977,6 @@ mod windows_app {
     }
 
     #[tauri::command]
-    async fn get_resume_thumbnail(key: String) -> Result<Option<String>, String> {
-        tokio::task::spawn_blocking(move || crate::thumbnails::read_resume_thumbnail_data_url(&key))
-            .await
-            .map_err(|e| format!("Failed reading resume thumbnail: {e}"))
-    }
-
-    #[tauri::command]
     async fn delete_resume_thumbnail(key: String) -> Result<(), String> {
         tokio::task::spawn_blocking(move || crate::thumbnails::delete_resume_thumbnail_file(&key))
             .await
@@ -3153,10 +3229,10 @@ mod windows_app {
         created_at_ms: u64,
     ) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
-            let Some(root) = crate::storage::userdata_root_dir() else {
+            let Some(root) = crate::storage::local_epilod_root_dir() else {
                 return Ok(());
             };
-            let dir = root.join("dm_media_cache");
+            let dir = root.join("cache").join("dm_media");
             crate::dm_extras::put_dm_media_cache_in(&dir, &media_id, &mime, &data_b64, created_at_ms)
         })
         .await
@@ -3168,7 +3244,7 @@ mod windows_app {
         media_id: String,
     ) -> Result<crate::dm_extras::CachedMediaResult, String> {
         tokio::task::spawn_blocking(move || {
-            let Some(root) = crate::storage::userdata_root_dir() else {
+            let Some(root) = crate::storage::local_epilod_root_dir() else {
                 return Ok(crate::dm_extras::CachedMediaResult {
                     found: false,
                     expired: true,
@@ -3176,7 +3252,7 @@ mod windows_app {
                     data_b64: String::new(),
                 });
             };
-            let dir = root.join("dm_media_cache");
+            let dir = root.join("cache").join("dm_media");
             crate::dm_extras::get_dm_media_cache_in(&dir, &media_id)
         })
         .await
@@ -3467,6 +3543,43 @@ mod windows_app {
                 crate::thumbnails::get_thumb_cache_cap_bytes(),
             );
         }
+        if let Some(local_root) = crate::storage::local_epilod_root_dir() {
+            let dm_media_dir = local_root.join("cache").join("dm_media");
+            let now_ms = now
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let _ = crate::dm_extras::prune_dm_media_cache_in(&dm_media_dir, now_ms);
+        }
+        if let Some(userdata_root) = crate::storage::userdata_root_dir() {
+            let legacy_dm_media = userdata_root.join("dm_media_cache");
+            if legacy_dm_media.is_dir() {
+                let _ = std::fs::remove_dir_all(&legacy_dm_media);
+            }
+        }
+        if let Some(roaming_app) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let cap_root = roaming_app.join("com.epilod.party").join("voice-captures");
+            if let Ok(entries) = std::fs::read_dir(&cap_root) {
+                let mut dirs: Vec<(PathBuf, SystemTime)> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        if !p.is_dir() {
+                            return None;
+                        }
+                        let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                        Some((p, mt))
+                    })
+                    .collect();
+                dirs.sort_by_key(|b| std::cmp::Reverse(b.1));
+                for (idx, (p, mt)) in dirs.into_iter().enumerate() {
+                    let too_old = now.duration_since(mt).ok().is_some_and(|age| age > seven_days);
+                    if idx >= 3 || too_old {
+                        let _ = std::fs::remove_dir_all(p);
+                    }
+                }
+            }
+        }
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             let subs_dir = local_app.join("EpilodParty").join("cache").join("subs");
             if let Ok(entries) = std::fs::read_dir(&subs_dir) {
@@ -3681,6 +3794,10 @@ mod windows_app {
             network_policy: Arc::new(NetworkSharePolicy::new(false)),
             updater: Arc::new(crate::updater::UpdaterState::new()),
             oauth: Arc::new(crate::oauth::OAuthLoopbackState::new()),
+            discord_rpc: Arc::new(crate::discord_rpc::DiscordRpcManager::new()),
+            minimize_to_tray: Arc::new(AtomicBool::new(false)),
+            force_quit: Arc::new(AtomicBool::new(false)),
+            tray: crate::tray::TrayState::default(),
         };
 
         tauri::Builder::default()
@@ -3697,13 +3814,27 @@ mod windows_app {
                         if event.state() != ShortcutState::Pressed {
                             return;
                         }
-                        let action = match shortcut.key {
-                            Code::Space => "toggle-play",
-                            Code::ArrowLeft => "seek-back",
-                            Code::ArrowRight => "seek-forward",
+                        match shortcut.key {
+                            Code::Space => {
+                                let _ = app.emit("app://global-shortcut", "toggle-play");
+                            }
+                            Code::ArrowLeft => {
+                                let _ = app.emit("app://global-shortcut", "seek-back");
+                            }
+                            Code::ArrowRight => {
+                                let _ = app.emit("app://global-shortcut", "seek-forward");
+                            }
+                            Code::MediaPlayPause => {
+                                let _ = app.emit("app://media-key", serde_json::json!({ "action": "play-pause" }));
+                            }
+                            Code::MediaTrackNext => {
+                                let _ = app.emit("app://media-key", serde_json::json!({ "action": "next" }));
+                            }
+                            Code::MediaTrackPrevious => {
+                                let _ = app.emit("app://media-key", serde_json::json!({ "action": "previous" }));
+                            }
                             _ => return,
                         };
-                        let _ = app.emit("app://global-shortcut", action);
                     })
                     .build(),
             )
@@ -3729,17 +3860,32 @@ mod windows_app {
                             let _ = window.emit("window://restored", ());
                         }
                     }
-                    tauri::WindowEvent::Focused(true) => {
-                        if let Ok(fs) = window.is_fullscreen() {
-                            if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
-                                let _ = window.emit(
-                                    "window://fullscreen",
-                                    serde_json::json!({ "fullscreen": changed }),
-                                );
+                    tauri::WindowEvent::Focused(focused) => {
+                        let _ = window.emit(
+                            "window://focus",
+                            serde_json::json!({ "focused": *focused }),
+                        );
+                        if *focused {
+                            if let Ok(fs) = window.is_fullscreen() {
+                                if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
+                                    let _ = window.emit(
+                                        "window://fullscreen",
+                                        serde_json::json!({ "fullscreen": changed }),
+                                    );
+                                }
                             }
                         }
                     }
-                    tauri::WindowEvent::CloseRequested { .. } => {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if let Some(state) = window.try_state::<AppState>() {
+                            if state.minimize_to_tray.load(Ordering::Acquire)
+                                && !state.force_quit.load(Ordering::Acquire)
+                            {
+                                api.prevent_close();
+                                let _ = window.hide();
+                                return;
+                            }
+                        }
                         let is_fs = window.is_fullscreen().unwrap_or(false);
                         if !is_fs {
                             if let (Ok(sz), Ok(maximized), Ok(minimized)) = (
@@ -3778,6 +3924,9 @@ mod windows_app {
                         }
                         watchdog_stop_for_event.store(true, Ordering::Release);
                         voice_for_destroy.shutdown();
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            state.discord_rpc.shutdown();
+                        }
                         crate::error_report::ErrorReporter::global().persist_queue_bounded();
                         let sync_shutdown = Arc::clone(&sync_for_destroy);
                         let mpv_shutdown = Arc::clone(&mpv_for_destroy);
@@ -3790,6 +3939,9 @@ mod windows_app {
                 }
             })
             .setup(move |app| {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let _ = crate::tray::setup_tray(app, &state.tray);
+                }
                 if let Some(win) = app.get_webview_window("main") {
                     let url_str = win.url().map(|u| u.to_string()).unwrap_or_default();
                     if !url_str.is_empty()
@@ -3999,9 +4151,12 @@ mod windows_app {
                 sync_reconnect,
                 sync_force_resync,
                 sync_set_room_admin,
+                sync_set_room_lock,
+                sync_kick_peer,
+                sync_host_mute_peer,
+                sync_push_sub_delay,
                 sync_disconnect,
-                sync_switch_backup,
-                sync_set_file,
+                    sync_set_file,
                 sync_set_ready,
                 sync_user_play,
                 sync_user_pause,
@@ -4029,6 +4184,13 @@ mod windows_app {
                 backup_decrypt_envelope,
                 backup_decrypt_envelope_readonly,
                 oauth_start_loopback,
+                discord_rpc_update,
+                discord_rpc_clear,
+                discord_rpc_status,
+                discord_rpc_set_app_id,
+                set_minimize_to_tray,
+                tray_set_locale,
+                set_media_keys_enabled,
                 oauth_await_loopback_callback,
                 oauth_open_url,
                 presence_sign_payload,
@@ -4068,8 +4230,7 @@ mod windows_app {
                 cancel_seekbar_thumbnails,
                 clear_thumbnail_cache,
                 capture_resume_thumbnail,
-                get_resume_thumbnail,
-                delete_resume_thumbnail,
+                    delete_resume_thumbnail,
                 storage_read_all_domains,
                 storage_write_domain,
                 storage_get_stats,

@@ -17,6 +17,7 @@ import {
 } from "../lib/errorCapture";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { useI18n } from "../i18n";
 import { AppCheckIcon, AppCloseIcon } from "./ui/AppIcons";
 import { SegmentedTabs, type SegmentedTabItem } from "./ui/SegmentedTabs";
 
@@ -91,7 +92,19 @@ async function encodeCroppedImage(
   return canvas.toDataURL("image/jpeg", 0.56);
 }
 
+const CATEGORIES_AR: Record<BetaIssueCategory, string> = {
+  visual: "الواجهة",
+  sync: "التشغيل",
+  voice: "الفويس",
+  chat: "الشات",
+  server: "السيرفر",
+  functional: "الأداء",
+  other: "أخرى",
+};
+
 export function BugReportOverlay() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const [open, setOpen] = useState(false);
   const { mounted, exiting } = useAnimatedPresence(open, 200);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -573,6 +586,7 @@ export function BugReportOverlay() {
         <div
           ref={dialogRef}
           onPointerDown={(e) => e.stopPropagation()}
+          dir={dir}
           className={`ep-glass-sheet relative z-10 w-full max-w-[448px] rounded-[24px] p-6 shadow-2xl space-y-4 ${
             exiting ? "anim-modal-out" : "anim-modal-in"
           }`}
@@ -580,13 +594,13 @@ export function BugReportOverlay() {
           {/* Header */}
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-[15.5px] font-semibold tracking-tight text-white">
-              Report an Issue
+              {isAr ? "الإبلاغ عن مشكلة" : "Report an Issue"}
             </h2>
             <button
               type="button"
               onClick={closeOverlay}
               disabled={submitting}
-              aria-label="Close"
+              aria-label={isAr ? "إغلاق" : "Close"}
               className="h-7 w-7 rounded-full inline-flex items-center justify-center text-white/45 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0 disabled:opacity-40"
             >
               <AppCloseIcon size={13} />
@@ -595,12 +609,15 @@ export function BugReportOverlay() {
 
           {/* Category (Underline — zero tray/pill strokes) */}
           <SegmentedTabs<BetaIssueCategory>
-            ariaLabel="Issue category"
+            ariaLabel={isAr ? "تصنيف المشكلة" : "Issue category"}
             variant="underline"
             fullWidth
             value={category}
             onChange={setCategory}
-            items={CATEGORIES}
+            items={CATEGORIES.map((c) => ({
+              value: c.value,
+              label: isAr ? CATEGORIES_AR[c.value] : c.label,
+            }))}
           />
 
           {/* Description (Soft recessed tonal surface) */}
@@ -615,7 +632,7 @@ export function BugReportOverlay() {
                 void handleSubmit();
               }
             }}
-            placeholder="What went wrong?"
+            placeholder={isAr ? "ما المشكلة التي واجهتك؟" : "What went wrong?"}
             maxLength={600}
             dir="auto"
             className="w-full min-h-[88px] rounded-2xl bg-white/[0.04] focus:bg-white/[0.06] px-3.5 py-3 text-[13px] leading-relaxed text-white placeholder:text-white/35 resize-none transition-colors focus:outline-none"
@@ -641,17 +658,19 @@ export function BugReportOverlay() {
                   />
                   <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150 bg-black/30">
                     <span className="rounded-full bg-black/80 px-3 py-1 text-[11.5px] font-medium text-white">
-                      {normCrop ? "Click to re-crop" : "Click to crop"}
+                      {normCrop
+                        ? (isAr ? "اضغط لإعادة القص" : "Click to re-crop")
+                        : (isAr ? "اضغط لقص الصورة" : "Click to crop")}
                     </span>
                   </span>
                 </button>
                 <div className="pt-2 px-1 flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="text-white/40 truncate">
                     {selectedElementLabel
-                      ? `Cropped · ${selectedElementLabel}`
+                      ? (isAr ? `جزء محدد · ${selectedElementLabel}` : `Cropped · ${selectedElementLabel}`)
                       : normCrop
-                        ? "Cropped area"
-                        : "Full window"}
+                        ? (isAr ? "جزء محدد" : "Cropped area")
+                        : (isAr ? "النافذة كاملة" : "Full window")}
                   </span>
                   <div className="flex items-center gap-3">
                     <button
@@ -659,7 +678,7 @@ export function BugReportOverlay() {
                       onClick={() => setCropMode(true)}
                       className="text-white/70 hover:text-white font-medium cursor-pointer transition-colors"
                     >
-                      {normCrop ? "Re-crop" : "Crop"}
+                      {normCrop ? (isAr ? "إعادة القص" : "Re-crop") : (isAr ? "قص" : "Crop")}
                     </button>
                     {normCrop && (
                       <button
@@ -667,7 +686,7 @@ export function BugReportOverlay() {
                         onClick={handleResetCrop}
                         className="text-white/50 hover:text-white font-medium cursor-pointer transition-colors"
                       >
-                        Reset
+                        {isAr ? "إعادة ضبط" : "Reset"}
                       </button>
                     )}
                     <button
@@ -675,28 +694,28 @@ export function BugReportOverlay() {
                       onClick={() => setIncludeScreenshot(false)}
                       className="text-white/45 hover:text-rose-300 font-medium cursor-pointer transition-colors"
                     >
-                      Remove
+                      {isAr ? "إزالة" : "Remove"}
                     </button>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="rounded-xl px-3.5 py-2.5 bg-white/[0.03] flex items-center justify-between text-[12px]">
-                <span className="text-white/40">Screenshot removed</span>
+                <span className="text-white/40">{isAr ? "تمت إزالة لقطة الشاشة" : "Screenshot removed"}</span>
                 <button
                   type="button"
                   onClick={() => setIncludeScreenshot(true)}
                   className="text-accent-soft hover:text-white font-medium cursor-pointer transition-colors"
                 >
-                  Attach
+                  {isAr ? "إرفاق" : "Attach"}
                 </button>
               </div>
             )
           ) : (
             <p className="text-[11.5px] text-white/40">
               {captureError
-                ? "Screenshot unavailable — logs will still be attached."
-                : "Recent logs will be attached with your report."}
+                ? (isAr ? "لقطة الشاشة غير متاحة — ستُرفق السجلات." : "Screenshot unavailable — logs will still be attached.")
+                : (isAr ? "ستُرفق أحدث السجلات مع بلاغك." : "Recent logs will be attached with your report.")}
             </p>
           )}
 
@@ -706,7 +725,7 @@ export function BugReportOverlay() {
 
           {/* Footer */}
           <div className="flex items-center justify-between gap-3 pt-1">
-            <span className="text-[11px] text-white/35">Logs attached</span>
+            <span className="text-[11px] text-white/35">{isAr ? "السجلات مرفقة" : "Logs attached"}</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -714,7 +733,7 @@ export function BugReportOverlay() {
                 disabled={submitting}
                 className="h-8.5 px-3.5 rounded-full text-[12px] font-medium text-white/55 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-45"
               >
-                Cancel
+                {isAr ? "إلغاء" : "Cancel"}
               </button>
               <button
                 type="button"
@@ -723,7 +742,13 @@ export function BugReportOverlay() {
                 className="ep-glass-primary-pill ep-press h-8.5 px-4.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-semibold text-white cursor-pointer disabled:opacity-65"
               >
                 {status?.ok ? <AppCheckIcon size={13} /> : null}
-                <span>{submitting ? "Sending…" : status?.ok ? "Sent" : "Send Report"}</span>
+                <span>
+                  {submitting
+                    ? (isAr ? "جارٍ الإرسال…" : "Sending…")
+                    : status?.ok
+                      ? (isAr ? "تم الإرسال" : "Sent")
+                      : (isAr ? "إرسال البلاغ" : "Send Report")}
+                </span>
               </button>
             </div>
           </div>

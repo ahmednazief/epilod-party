@@ -4000,6 +4000,8 @@ async fn run_p2p_actor_inner(
     let mut turn_alloc_in_flight = false;
     let mut turn_alloc_gen: u64 = 0;
     let mut turn_alloc_failed_until: Option<Instant> = None;
+    let mut turn_fail_streak: u32 = 0;
+    let mut turn_disabled_reported = false;
     let mut turn_unused_since: Option<Instant> = None;
     let mut turn_prefer_tls = false;
     const SOCKET_RECREATE_COOLDOWN: Duration = Duration::from_secs(3);
@@ -5422,10 +5424,24 @@ async fn run_p2p_actor_inner(
                     } => {
                         if !enabled || t_urls.is_empty() {
                             turn_creds = None;
-                            turn_alloc_failed_until = Some(Instant::now() + Duration::from_secs(15));
-                            voice_handle.record_sync_diag("*", "turn-disabled", "server returned TURN disabled or unavailable");
+                            let backoff_secs = 15u64
+                                .saturating_mul(1u64 << turn_fail_streak.min(4))
+                                .min(300);
+                            turn_fail_streak = turn_fail_streak.saturating_add(1).min(4);
+                            turn_alloc_failed_until =
+                                Some(Instant::now() + Duration::from_secs(backoff_secs));
+                            if !turn_disabled_reported {
+                                turn_disabled_reported = true;
+                                voice_handle.record_sync_diag(
+                                    "*",
+                                    "turn-disabled",
+                                    "server returned TURN disabled or unavailable",
+                                );
+                            }
                             continue;
                         }
+                        turn_fail_streak = 0;
+                        turn_disabled_reported = false;
                         let creds = crate::turn::TurnCredentials {
                             username: t_user,
                             credential: t_cred,

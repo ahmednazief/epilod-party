@@ -174,6 +174,7 @@ function sendAutoError(
   stackTrace = "",
   extraContext: Record<string, unknown> = {},
 ): void {
+  if (import.meta.env.DEV || !isDesktop()) return;
   const cleanTitle = title.trim().slice(0, 200);
   if (!cleanTitle) return;
   const dedupKey = `${kind}|${category}|${cleanTitle}`;

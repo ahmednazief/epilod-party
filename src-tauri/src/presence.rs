@@ -1072,7 +1072,8 @@ fn handle_incoming_presence_message(
         | "dmReaction" | "dmEdit" | "dmDelete" | "handleUpdated"
         | "friendRequestCancelled" | "outboundRequestCancelled"
         | "selfDirectMessageEcho" | "selfDmMutationEcho"
-        | "directMedia" | "selfDirectMediaEcho" => {
+        | "directMedia" | "selfDirectMediaEcho"
+        | "adminNotice" | "adminStatus" | "adminRestriction" | "adminKick" | "adminProfileReset" => {
             if msg_type == "friendPresence" {
                 if let Some(tf) = parse_trusted_friend_entry(val) {
                     let wid = tf.watcher_id.clone();
@@ -1318,6 +1319,8 @@ async fn run_presence_loop(
 ) {
     let mut current_cfg: Option<PresenceConfig> = None;
     let mut backoff_secs: u64 = 2;
+    let mut admin_restricted = false;
+    let mut auth_restricted = false;
 
     loop {
         if current_cfg.is_none() {
@@ -1377,6 +1380,10 @@ async fn run_presence_loop(
         match crate::cloud_sync::connect_ws_nodelay(&ws_url, ws_config).await {
             Err(crate::cloud_sync::CloudSessionExit::QuotaExceeded { .. }) => {
                 quota_limited = true;
+            }
+            Err(crate::cloud_sync::CloudSessionExit::FatalAuth { .. }) => {
+                auth_restricted = true;
+                backoff_secs = backoff_secs.max(300);
             }
             Err(_) => {}
             Ok(stream) => {
@@ -1601,6 +1608,12 @@ async fn run_presence_loop(
                                         if val.get("type").and_then(|v| v.as_str()) == Some("ready") {
                                             clear_legacy_secret_in_vault();
                                             backoff_secs = 2;
+                                            admin_restricted = false;
+                                            auth_restricted = false;
+                                        }
+                                        if val.get("type").and_then(|v| v.as_str()) == Some("adminRestriction") {
+                                            admin_restricted = true;
+                                            backoff_secs = 300;
                                         }
                                         if let Some(req_id) = val.get("reqId").and_then(|v| v.as_str()) {
                                             if let Some(tx_rpc) = pending_rpc.remove(req_id) {
@@ -1651,13 +1664,22 @@ async fn run_presence_loop(
         }
 
         emit_presence_status(&app, "offline");
-        let base_wait = if quota_limited {
-            backoff_secs.max(10)
+        let hard_restricted = quota_limited || admin_restricted || auth_restricted;
+        let base_wait = if hard_restricted {
+            backoff_secs.max(if quota_limited { 10 } else { 300 })
         } else {
             backoff_secs
         };
         let wait = jittered_backoff_duration(base_wait);
-        let max_backoff = if quota_limited { 120 } else { 30 };
+        let max_backoff = if auth_restricted {
+            900
+        } else if admin_restricted {
+            600
+        } else if quota_limited {
+            120
+        } else {
+            30
+        };
         backoff_secs = (backoff_secs * 2).min(max_backoff);
         let sleep = tokio::time::sleep(wait);
         tokio::pin!(sleep);
@@ -1668,8 +1690,15 @@ async fn run_presence_loop(
                     match cmd {
                         None => return,
                         Some(PresenceCmd::Configure(next)) => {
+                            let identity_changed = current_cfg
+                                .as_ref()
+                                .is_none_or(|c| c.watcher_id != next.watcher_id || c.endpoint != next.endpoint);
                             current_cfg = Some(next);
-                            if !quota_limited {
+                            if identity_changed {
+                                auth_restricted = false;
+                                admin_restricted = false;
+                            }
+                            if !quota_limited && !admin_restricted && !auth_restricted {
                                 backoff_secs = 2;
                                 break;
                             }
@@ -1685,7 +1714,7 @@ async fn run_presence_loop(
                         }
                         Some(PresenceCmd::Ephemeral { .. }) => {}
                         Some(PresenceCmd::WakeReconnect) => {
-                            if !quota_limited {
+                            if !hard_restricted {
                                 backoff_secs = 2;
                                 break;
                             }
@@ -1695,14 +1724,14 @@ async fn run_presence_loop(
                                 delivered: false,
                                 reason: Some("offline".to_string()),
                             });
-                            if !quota_limited {
+                            if !hard_restricted {
                                 backoff_secs = 2;
                                 break;
                             }
                         }
                         Some(PresenceCmd::Rpc { reply, .. }) => {
                             let _ = reply.send(Err("Presence channel is offline".to_string()));
-                            if !quota_limited {
+                            if !hard_restricted {
                                 backoff_secs = 2;
                                 break;
                             }

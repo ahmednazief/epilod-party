@@ -1,5 +1,6 @@
 import type { ActivePoll } from "../../store/usePollStore";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { AppCheckIcon, AppCloseIcon, AppCrownIcon, AppPollCountdownRing } from "./AppIcons";
 import { PlayerChatIcon } from "./PlayerIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
@@ -28,6 +29,8 @@ export function PollCardSurface({
   onOpenChat,
 }: PollCardSurfaceProps) {
   const avatarId = useAppStore((s) => s.avatarId);
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const peerAvatars = useAppStore((s) => s.peerAvatars);
 
   const expired = poll.closed || nowMs >= poll.expiresAtMs;
@@ -50,7 +53,7 @@ export function PollCardSurface({
       : "ep-liquid-card-soft mb-2.5 rounded-[18px] p-3.5 space-y-2.5";
 
   return (
-    <div data-glass-region="true" className={surfaceClass}>
+    <div dir={dir} data-glass-region="true" className={surfaceClass}>
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
           <div className="relative mt-0.5 h-7 w-7 shrink-0 flex items-center justify-center">
@@ -64,8 +67,12 @@ export function PollCardSurface({
               {poll.question}
             </div>
             <div className="mt-0.5 text-[10.5px] text-secondary/80 num">
-              {expired ? "Poll ended" : `${remSecs}s left`}
-              {totalVotes > 0 ? ` · ${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}` : ""}
+              {expired
+                ? (isAr ? "انتهى التصويت" : "Poll ended")
+                : (isAr ? `متبقٍ ${remSecs}ث` : `${remSecs}s left`)}
+              {totalVotes > 0
+                ? (isAr ? ` · ${totalVotes} ${totalVotes === 1 ? "صوت" : "أصوات"}` : ` · ${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}`)
+                : ""}
             </div>
           </div>
         </div>
@@ -75,8 +82,8 @@ export function PollCardSurface({
             <button
               type="button"
               onClick={onOpenChat}
-              aria-label="Open in Party Chat"
-              title="Open in Party Chat"
+              aria-label={isAr ? "فتح في شات الغرفة" : "Open in Party Chat"}
+              title={isAr ? "فتح في شات الغرفة" : "Open in Party Chat"}
               className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.1] cursor-pointer"
             >
               <PlayerChatIcon size={13} />
@@ -88,13 +95,13 @@ export function PollCardSurface({
               onClick={onClosePoll}
               className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
             >
-              Close
+              {isAr ? "إغلاق" : "Close"}
             </button>
           )}
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Dismiss poll"
+            aria-label={isAr ? "إخفاء التصويت" : "Dismiss poll"}
             className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.1] cursor-pointer"
           >
             <AppCloseIcon size={11} />
@@ -116,7 +123,7 @@ export function PollCardSurface({
               type="button"
               disabled={expired}
               onClick={() => onVote(idx)}
-              className={`relative w-full overflow-hidden rounded-[13px] px-3 py-2 text-left text-[12px] flex items-center justify-between gap-2.5 transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
+              className={`relative w-full overflow-hidden rounded-[13px] px-3 py-2 text-start text-[12px] flex items-center justify-between gap-2.5 transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                 isWinner
                   ? "bg-emerald-500/14 text-white font-semibold"
                   : selected
@@ -126,7 +133,7 @@ export function PollCardSurface({
             >
               <span
                 aria-hidden="true"
-                className={`absolute inset-y-0 left-0 pointer-events-none transition-[width] duration-500 ease-[var(--spring-soft)] ${
+                className={`absolute inset-y-0 start-0 pointer-events-none transition-[width] duration-500 ease-[var(--spring-soft)] ${
                   isWinner
                     ? "bg-gradient-to-r from-emerald-400/28 to-emerald-500/10"
                     : "bg-gradient-to-r from-violet-500/32 via-purple-500/20 to-fuchsia-500/12"

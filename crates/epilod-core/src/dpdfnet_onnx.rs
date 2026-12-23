@@ -36,11 +36,19 @@ pub const REQUIRED_WEIGHT_FILES: [&str; 6] = [
     "silero_vad.epcw",
 ];
 
-static DPDFNET2_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
-static DPDFNET8_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
-static SILERO_VAD_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
-static DEC_AEC_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
-static GTCRN_DEREVERB_ONNX_CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+static DPDFNET2_ONNX_CACHE: std::sync::Mutex<Option<Arc<[u8]>>> = std::sync::Mutex::new(None);
+static SILERO_VAD_ONNX_CACHE: std::sync::Mutex<Option<Arc<[u8]>>> = std::sync::Mutex::new(None);
+
+/// Releases unpacked RX/VAD ONNX protobuf buffers retained during an active voice session.
+/// Active `ort::Session` instances already own their own copy of the model weights.
+pub fn clear_transient_onnx_caches() {
+    if let Ok(mut g) = DPDFNET2_ONNX_CACHE.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = SILERO_VAD_ONNX_CACHE.lock() {
+        *g = None;
+    }
+}
 
 pub(crate) fn unpack_epcw(epcw: &[u8], label: &str) -> Result<Vec<u8>, String> {
     if epcw.len() < 16 || &epcw[0..8] != b"EPCW0001" {
@@ -156,15 +164,21 @@ pub(crate) fn load_and_unpack_epcw(file_name: &str, label: &str) -> Result<Vec<u
     ))
 }
 
-fn cached_onnx(
-    cache: &'static OnceLock<Result<Vec<u8>, String>>,
+fn cached_transient_onnx(
+    cache: &'static std::sync::Mutex<Option<Arc<[u8]>>>,
     file_name: &'static str,
     label: &'static str,
-) -> Result<&'static [u8], String> {
-    match cache.get_or_init(|| load_and_unpack_epcw(file_name, label)) {
-        Ok(vec) => Ok(vec.as_slice()),
-        Err(err) => Err(err.clone()),
+) -> Result<Arc<[u8]>, String> {
+    if let Ok(g) = cache.lock() {
+        if let Some(existing) = g.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
     }
+    let loaded: Arc<[u8]> = Arc::from(load_and_unpack_epcw(file_name, label)?);
+    if let Ok(mut g) = cache.lock() {
+        *g = Some(Arc::clone(&loaded));
+    }
+    Ok(loaded)
 }
 
 const DEC_BINS: usize = 161;
@@ -232,15 +246,17 @@ pub struct DpdfNetOnnxEngine {
 impl DpdfNetOnnxEngine {
     /// Creates a new streaming DPDFNet engine from embedded ONNX weights.
     pub fn new(variant: DpdfModelVariant, backend: OnnxBackendPreference) -> Result<Self, String> {
-        let model_bytes = match variant {
-            DpdfModelVariant::DpdfNet2 => {
-                cached_onnx(&DPDFNET2_ONNX_CACHE, "dpdfnet2_48khz_hr.epcw", "dpdfnet2_48khz_hr")?
-            }
+        let model_bytes: Arc<[u8]> = match variant {
+            DpdfModelVariant::DpdfNet2 => cached_transient_onnx(
+                &DPDFNET2_ONNX_CACHE,
+                "dpdfnet2_48khz_hr.epcw",
+                "dpdfnet2_48khz_hr",
+            )?,
             DpdfModelVariant::DpdfNet8 => {
-                cached_onnx(&DPDFNET8_ONNX_CACHE, "dpdfnet8_48khz_hr.epcw", "dpdfnet8_48khz_hr")?
+                Arc::from(load_and_unpack_epcw("dpdfnet8_48khz_hr.epcw", "dpdfnet8_48khz_hr")?)
             }
         };
-        Self::from_bytes(model_bytes, variant, backend)
+        Self::from_bytes(&model_bytes, variant, backend)
     }
 
     /// Creates a new streaming DPDFNet engine from arbitrary ONNX model bytes.
@@ -499,9 +515,13 @@ impl SileroVadOnnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let vad_bytes = cached_onnx(&SILERO_VAD_ONNX_CACHE, "silero_vad.epcw", "silero_vad")?;
+        let vad_bytes = cached_transient_onnx(
+            &SILERO_VAD_ONNX_CACHE,
+            "silero_vad.epcw",
+            "silero_vad",
+        )?;
         let session = builder
-            .commit_from_memory(vad_bytes)
+            .commit_from_memory(&vad_bytes)
             .map_err(|e| format!("Silero VAD session creation failed: {e}"))?;
 
         Ok(Self {
@@ -632,9 +652,9 @@ impl DecIcassp2022Onnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let dec_bytes = cached_onnx(&DEC_AEC_ONNX_CACHE, "dec_icassp2022.epcw", "dec_icassp2022")?;
+        let dec_bytes = load_and_unpack_epcw("dec_icassp2022.epcw", "dec_icassp2022")?;
         let session = builder
-            .commit_from_memory(dec_bytes)
+            .commit_from_memory(&dec_bytes)
             .map_err(|e| format!("DEC ICASSP2022 session creation failed: {e}"))?;
 
         let mut vorbis_win = vec![0.0f32; DPDF_N_FFT];
@@ -888,13 +908,12 @@ impl GtcrnDereverbOnnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let gtcrn_bytes = cached_onnx(
-            &GTCRN_DEREVERB_ONNX_CACHE,
+        let gtcrn_bytes = load_and_unpack_epcw(
             "gtcrn_dereverb.epcw",
             "gtcrn_dereverb",
         )?;
         let session = builder
-            .commit_from_memory(gtcrn_bytes)
+            .commit_from_memory(&gtcrn_bytes)
             .map_err(|e| format!("GTCRN dereverb session creation failed: {e}"))?;
 
         let mut sqrt_hann_512 = vec![0.0f32; GTCRN_N_FFT];

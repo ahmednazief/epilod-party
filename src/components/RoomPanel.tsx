@@ -4,6 +4,7 @@ import {
   AppCloseIcon,
   AppFolderIcon,
   AppHeadphonesIcon,
+  AppLockIcon,
   AppMemberMenuArrowIcon,
   AppMicIcon,
   AppResetIcon,
@@ -41,8 +42,10 @@ import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncCon
 import { computeParticipantDrift } from "../lib/syncHealth";
 import { triggerActiveRoomRetry } from "../lib/networkRecovery";
 import {
-  syncPrewarm,
+  syncHostMutePeer,
+  syncKickPeer,
   syncSetRoomAdmin,
+  syncSetRoomLock,
 } from "../lib/syncplay";
 import {
   DEFAULT_ENDPOINT,
@@ -69,6 +72,7 @@ import {
   useRecentRoomsStore,
 } from "../store/useRecentRoomsStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
+import { useI18n } from "../i18n";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -234,7 +238,7 @@ const SecondAnchorButton = memo(function SecondAnchorButton({
     <button
       type="button"
       onClick={() => void captureSecondDriftAnchor()}
-      className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-left cursor-pointer"
+      className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-start cursor-pointer"
     >
       Still drifting? Set 2nd anchor point here to calibrate FPS
     </button>
@@ -297,10 +301,16 @@ export const RoomPanel = memo(function RoomPanel({
   const [copiedLink, setCopiedLink] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [hostOnlyMidMovie, setHostOnlyMidMovie] = useState(false);
+  const { dir, t } = useI18n();
   const [busyAdminUser, setBusyAdminUser] = useState<string | null>(null);
+  const [confirmKickUser, setConfirmKickUser] = useState<string | null>(null);
+  const [busyLock, setBusyLock] = useState(false);
   const [verifyingJoin, setVerifyingJoin] = useState(false);
   const [timingOpen, setTimingOpen] = useState(false);
   const [openMemberUser, setOpenMemberUser] = useState<string | null>(null);
+  useEffect(() => {
+    setConfirmKickUser(null);
+  }, [openMemberUser]);
   const [memberMenuCoords, setMemberMenuCoords] = useState<{
     peerKey: string;
     left: number;
@@ -353,31 +363,6 @@ export const RoomPanel = memo(function RoomPanel({
   const syncHealth = useSyncStore((s) => s.syncHealth);
   const [healthCopied, setHealthCopied] = useState(false);
   const [draftMidMovieCode, setDraftMidMovieCode] = useState(() => generateRoomCode());
-  const prewarmedMidMovieRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (roomCode) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${draftMidMovieCode}`;
-    if (!ep || prewarmedMidMovieRef.current === key) return;
-    prewarmedMidMovieRef.current = key;
-    void syncPrewarm(ep, draftMidMovieCode);
-  }, [roomCode, serverEndpoint, draftMidMovieCode]);
-
-  useEffect(() => {
-    if (roomCode || literalRoom) return;
-    const cleaned = joinCode.replace(/\D/g, "");
-    if (cleaned.length !== 6) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${cleaned}`;
-    if (!ep || prewarmedMidMovieRef.current === key) return;
-    const timer = window.setTimeout(() => {
-      prewarmedMidMovieRef.current = key;
-      void syncPrewarm(ep, cleaned);
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [roomCode, literalRoom, joinCode, serverEndpoint]);
-
   const voiceCaptureHealthy = isCaptureHealthy(
     voiceStreamStatus,
     voiceStreamError,
@@ -886,6 +871,41 @@ export const RoomPanel = memo(function RoomPanel({
     }
   };
 
+  const handleToggleRoomLock = async () => {
+    if (busyLock) return;
+    const nextLocked = !Boolean(roomControl.locked);
+    setBusyLock(true);
+    try {
+      await syncSetRoomLock(nextLocked);
+      useSyncStore.getState().setRoomControl({ ...roomControl, locked: nextLocked });
+    } catch (err) {
+      pushNote("error", formatUserError(err, "Could not update room lock."));
+    } finally {
+      setBusyLock(false);
+    }
+  };
+
+  const handleHostMutePeer = async (peerUsername: string) => {
+    try {
+      await syncHostMutePeer(peerUsername);
+      playSoundCue("micMuted");
+      pushNote("info", `Muted ${peerUsername}'s mic.`);
+    } catch (err) {
+      pushNote("error", formatUserError(err, "Could not mute participant."));
+    }
+  };
+
+  const handleKickPeer = async (peerUsername: string) => {
+    try {
+      await syncKickPeer(peerUsername);
+      pushNote("info", `Removed ${peerUsername} from the room.`);
+    } catch (err) {
+      pushNote("error", formatUserError(err, "Could not remove participant."));
+    } finally {
+      setConfirmKickUser(null);
+    }
+  };
+
   const readyCount = participants.filter((p) => p.isReady).length;
   const allReady = participants.length > 0 && readyCount === participants.length;
   const hasConnectionIssue = status.state === "reconnecting" || status.state === "error";
@@ -1188,6 +1208,29 @@ export const RoomPanel = memo(function RoomPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {roomCode && (roomControl.localIsHost || roomControl.localIsAdmin || !roomControl.hostControlActive) && (
+            <GlassHoverTip
+              label={roomControl.locked ? t("room.unlockRoom") : t("room.lockRoom")}
+              detail={roomControl.locked ? t("room.unlockDetail") : t("room.lockDetail")}
+              accent={roomControl.locked ? "warn" : undefined}
+            >
+              <button
+                type="button"
+                disabled={busyLock}
+                aria-pressed={Boolean(roomControl.locked)}
+                aria-label={roomControl.locked ? t("room.unlockRoom") : t("room.lockRoom")}
+                onClick={() => void handleToggleRoomLock()}
+                className={`ep-bar-icon-btn h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                  roomControl.locked
+                    ? "bg-amber-400/18 text-amber-200 ring-1 ring-amber-300/35 hover:bg-amber-400/25"
+                    : "text-secondary hover:text-white"
+                }`}
+              >
+                <AppLockIcon size={12} className="shrink-0" />
+                <span className="hidden sm:inline">{roomControl.locked ? t("room.locked") : t("room.lock")}</span>
+              </button>
+            </GlassHoverTip>
+          )}
           {roomCode && (
             <GlassHoverTip
               label="Leave Watch Party Room"
@@ -1290,7 +1333,7 @@ export const RoomPanel = memo(function RoomPanel({
               role="switch"
               aria-checked={hostOnlyMidMovie}
               onClick={() => setHostOnlyMidMovie((prev) => !prev)}
-              className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl text-left cursor-pointer"
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-xl text-start cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <PartyHostIcon size={12} className="shrink-0 text-secondary" />
@@ -1384,7 +1427,7 @@ export const RoomPanel = memo(function RoomPanel({
               }
             }}
             title="Copy room code"
-            className="group/share ep-menu-row ep-press has-[button:active]:!scale-100 w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+            className="group/share ep-menu-row ep-press has-[button:active]:!scale-100 w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-start cursor-pointer"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-[11px] text-secondary">
@@ -1489,7 +1532,7 @@ export const RoomPanel = memo(function RoomPanel({
           {mismatch && (
             <div
               role="alert"
-              className="ep-glass-warning-inline rounded-[14px] px-2.5 py-2 flex items-start gap-2 text-left"
+              className="ep-glass-warning-inline rounded-[14px] px-2.5 py-2 flex items-start gap-2 text-start"
             >
               <AppAlertIcon variant="warn" size={14} className="text-warn shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1 space-y-1.5">
@@ -1914,7 +1957,7 @@ export const RoomPanel = memo(function RoomPanel({
             <button
               type="button"
               onClick={() => setHideParticipants(false)}
-              className="ep-menu-row ep-press w-full px-2 py-1.5 flex items-center justify-between gap-2 text-left text-xs text-secondary hover:text-white cursor-pointer"
+              className="ep-menu-row ep-press w-full px-2 py-1.5 flex items-center justify-between gap-2 text-start text-xs text-secondary hover:text-white cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <PlayerEyeIcon hidden size={14} />
@@ -2199,7 +2242,7 @@ export const RoomPanel = memo(function RoomPanel({
                   type="button"
                   aria-expanded={timingOpen || alignMode}
                   onClick={() => setTimingOpen((o) => !o)}
-                  className="ep-menu-row ep-press w-full px-2 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 flex items-center justify-between gap-2 text-start cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <AppSlidersIcon size={13} className="text-accent-soft shrink-0" />
@@ -2407,6 +2450,7 @@ export const RoomPanel = memo(function RoomPanel({
           return createPortal(
             <div
               ref={memberMenuBoxRef}
+              dir={dir}
               role="menu"
               aria-label={`Actions for ${menuPeer.username}`}
               style={{
@@ -2452,7 +2496,7 @@ export const RoomPanel = memo(function RoomPanel({
                         !menuMeta.peerVolOv.muted,
                       )
                     }
-                    className={`ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11.5px] font-medium cursor-pointer ${
+                    className={`ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11.5px] font-medium cursor-pointer ${
                       menuMeta.peerLocallyMuted
                         ? "text-bad"
                         : "text-secondary hover:text-white"
@@ -2512,7 +2556,7 @@ export const RoomPanel = memo(function RoomPanel({
                     void handleTogglePeerAdmin(menuPeer.username, !menuMeta.isRowAdmin);
                     setOpenMemberUser(null);
                   }}
-                  className={`ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left text-[11.5px] font-medium cursor-pointer disabled:opacity-50 ${
+                  className={`ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium cursor-pointer disabled:opacity-50 ${
                     menuMeta.isRowAdmin
                       ? "text-secondary hover:text-bad"
                       : "text-accent-soft hover:text-white"
@@ -2529,6 +2573,49 @@ export const RoomPanel = memo(function RoomPanel({
                 </button>
               )}
 
+              {(roomControl.localIsHost || roomControl.localIsAdmin) && !menuMeta.isSelf && !menuMeta.isRowHost && !(roomControl.localIsAdmin && !roomControl.localIsHost && menuMeta.isRowAdmin) && (
+                <div className="mt-1 pt-1 space-y-0.5">
+                  {menuMeta.peerInVoice && !Boolean(menuMeta.voiceEntry?.muted) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void handleHostMutePeer(menuPeer.username);
+                        setOpenMemberUser(null);
+                      }}
+                      className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                    >
+                      <AppMicIcon muted size={13} className="shrink-0" />
+                      <span>{t("room.muteMicForRoom")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      if (confirmKickUser === menuPeer.username) {
+                        void handleKickPeer(menuPeer.username);
+                        setOpenMemberUser(null);
+                      } else {
+                        setConfirmKickUser(menuPeer.username);
+                      }
+                    }}
+                    className={`ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium cursor-pointer ${
+                      confirmKickUser === menuPeer.username
+                        ? "bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/35"
+                        : "text-bad/85 hover:text-bad"
+                    }`}
+                  >
+                    <AppCloseIcon size={12} className="shrink-0" />
+                    <span>
+                      {confirmKickUser === menuPeer.username
+                        ? t("common.confirmRemove")
+                        : t("room.removeFromRoom")}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {menuMeta.canQuickFixFps && menuPeer.suggestedFpsScale && (
                 <button
                   type="button"
@@ -2541,7 +2628,7 @@ export const RoomPanel = memo(function RoomPanel({
                       `FPS matched (${menuPeer.suggestedFpsLabel ?? "calibrated"})`,
                     );
                   }}
-                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left text-[11.5px] font-medium text-white cursor-pointer"
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium text-white cursor-pointer"
                 >
                   <PartyFpsMatchIcon size={14} className="shrink-0" />
                   <span>Fix FPS</span>
@@ -2557,7 +2644,7 @@ export const RoomPanel = memo(function RoomPanel({
                     setTimingOpen(true);
                     void setSceneAlignMode(true);
                   }}
-                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left text-[11.5px] font-medium text-warn cursor-pointer"
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium text-warn cursor-pointer"
                 >
                   <PartyAlignSceneIcon size={14} className="shrink-0" />
                   <span>Align Scene</span>

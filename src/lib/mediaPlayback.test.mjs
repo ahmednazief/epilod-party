@@ -404,27 +404,49 @@ test("RatingOverlay window aligns with outro start and episode fallback window",
   });
   assert.equal(withOutro, 1199);
 
-  // 2. Fallback on 22m episode (1320s): Math.min(40, Math.round(1320 * 0.035)) = 40s tail -> 1280s
+  // 2. Fallback on 22m episode (1320s): Math.min(45, Math.round(1320 * 0.035)) = 45s tail -> 1275s
   const ep22m = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 1320,
   });
-  assert.equal(ep22m, 1280);
+  assert.equal(ep22m, 1275);
 
-  // 3. Fallback on 45m episode (2700s): 40s tail -> 2660s
+  // 3. Fallback on 45m episode (2700s): 45s tail -> 2655s
   const ep45m = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 2700,
   });
-  assert.equal(ep45m, 2660);
+  assert.equal(ep45m, 2655);
 
-  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.018) = 130s tail -> 7070s
+  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.045) = 324s tail -> 6876s
   const movie2h = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 7200,
   });
-  assert.equal(movie2h, 7070);
+  assert.equal(movie2h, 6876);
+
+  // 5. Named movie credits chapter ("End Titles" / Arabic "النهاية")
+  const namedMovie = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [
+      { title: "The End of the Beginning", time: 900 },
+      { title: "End Titles", time: 6500 },
+    ],
+    durationSecs: 7200,
+  });
+  assert.equal(namedMovie, 6499);
+
+  // 6. Unnamed final movie chapter (~8m credits before end)
+  const unnamedMovie = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [
+      { title: "Chapter 1", time: 0 },
+      { title: "", time: 6720 },
+    ],
+    durationSecs: 7200,
+  });
+  assert.equal(unnamedMovie, 6719);
 });

@@ -271,6 +271,8 @@ export function resetCachedLocalDmEcdhKeyPair(): void {
   peerEcdhMemCache.clear();
 }
 
+const MAX_PEER_ECDH_KEYS = 200;
+
 export function rememberPeerEcdhPublicKey(watcherId: string, jwk: JsonWebKey): void {
   const clean = watcherId.trim().toLowerCase();
   if (!clean || jwk.kty !== "EC" || jwk.crv !== "P-256" || !jwk.x || !jwk.y) return;
@@ -280,7 +282,14 @@ export function rememberPeerEcdhPublicKey(watcherId: string, jwk: JsonWebKey): v
     try {
       const raw = localStorage.getItem(PEER_ECDH_STORAGE_KEY);
       const map = raw ? (JSON.parse(raw) as Record<string, JsonWebKey>) : {};
+      delete map[clean];
       map[clean] = sanitized;
+      const keys = Object.keys(map);
+      if (keys.length > MAX_PEER_ECDH_KEYS) {
+        for (const oldKey of keys.slice(0, keys.length - MAX_PEER_ECDH_KEYS)) {
+          delete map[oldKey];
+        }
+      }
       localStorage.setItem(PEER_ECDH_STORAGE_KEY, JSON.stringify(map));
     } catch {
       // ignore

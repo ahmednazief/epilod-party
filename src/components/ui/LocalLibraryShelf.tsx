@@ -5,6 +5,7 @@ import type { SeriesProgressEntry } from "../../lib/seriesProgress";
 import { useRecentRoomsStore } from "../../store/useRecentRoomsStore";
 import { useResumeStore } from "../../store/useResumeStore";
 import { useSeriesProgressStore } from "../../store/useSeriesProgressStore";
+import { useI18n } from "../../i18n";
 import { AppWatchInviteTicketIcon, AppWatchlistFilmIcon } from "./AppIcons";
 
 interface LibraryCard {
@@ -29,6 +30,8 @@ export function LocalLibraryShelf({
   excludeItemId,
 }: LocalLibraryShelfProps) {
   const seriesMap = useSeriesProgressStore((s) => s.series);
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const resumeEntries = useResumeStore((s) => s.entries);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const [posterUrls, setPosterUrls] = useState<Record<string, string>>({});
@@ -97,12 +100,14 @@ export function LocalLibraryShelf({
   if (cards.length === 0) return null;
 
   return (
-    <section aria-label="Local cinema library" className="w-full max-w-[680px] mt-4">
+    <section dir={dir} aria-label={isAr ? "مكتبتك المحلية" : "Local cinema library"} className="w-full max-w-[680px] mt-4">
       <div className="mb-2 flex items-center justify-between px-1">
         <span className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-white/50">
-          Local Cinema Library
+          {isAr ? "مكتبتك المحلية" : "Local Cinema Library"}
         </span>
-        <span className="text-[10px] text-white/35 num">{cards.length} items</span>
+        <span className="text-[10px] text-white/35 num">
+          {isAr ? `${cards.length} عناصر` : `${cards.length} items`}
+        </span>
       </div>
       <div className="ep-menu-scroll flex gap-2.5 overflow-x-auto pb-1">
         {cards.map((card) => {
@@ -115,7 +120,7 @@ export function LocalLibraryShelf({
                 if (card.seriesEntry) onOpenSeries(card.seriesEntry);
                 else if (card.movieItem) onOpenMovie(card.movieItem);
               }}
-              className="ep-press group relative w-28 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] text-left transition hover:border-accent-soft/45 cursor-pointer"
+              className="ep-press group relative w-28 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] text-start transition hover:border-accent-soft/45 cursor-pointer"
             >
               <div className="relative h-36 w-full bg-gradient-to-br from-violet-950/60 via-[#151128] to-black/80 overflow-hidden">
                 {poster ? (

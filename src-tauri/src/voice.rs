@@ -1437,6 +1437,7 @@ impl VoiceController {
             && !self.shared.calibrate_requested.load(Ordering::Acquire)
         {
             self.stop_workers();
+            epilod_core::dpdfnet_onnx::clear_transient_onnx_caches();
             self.shared.set_stream_status("idle", None);
         }
     }
@@ -1465,6 +1466,7 @@ impl VoiceController {
             .store(false, Ordering::Release);
         if !self.shared.in_voice.load(Ordering::Acquire) {
             self.stop_workers();
+            epilod_core::dpdfnet_onnx::clear_transient_onnx_caches();
             self.shared.set_stream_status("idle", None);
         }
     }

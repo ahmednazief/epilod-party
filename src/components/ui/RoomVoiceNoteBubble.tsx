@@ -4,6 +4,7 @@ import {
   unregisterActiveVoiceNoteAudio,
 } from "../../lib/voiceNoteUtils";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
+import { useI18n } from "../../i18n";
 
 interface RoomVoiceNoteBubbleProps {
   durationMs: number;
@@ -18,6 +19,8 @@ export function RoomVoiceNoteBubble({
   waveform,
   isSelf,
 }: RoomVoiceNoteBubbleProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
   const [playErr, setPlayErr] = useState(false);
@@ -143,7 +146,9 @@ export function RoomVoiceNoteBubble({
         title="Click to seek"
       >
         {playErr ? (
-          <span className="text-[10.5px] text-rose-300">Playback failed</span>
+          <span className="text-[10.5px] text-rose-300">
+            {isAr ? "فشل التشغيل" : "Playback failed"}
+          </span>
         ) : (
           bars.map((v, idx) => {
             const active = idx / bars.length <= progress;

@@ -6,6 +6,7 @@ import { formatUserError } from "../../lib/errors";
 import { useAppStore } from "../../store/useAppStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
 import { useUpdaterStore } from "../../store/useUpdaterStore";
+import { useI18n } from "../../i18n";
 import { AppCloseIcon, AppDiscordBrandIcon } from "./AppIcons";
 
 const PROMPT_SEEN_STORAGE_KEY = "ep.discordLinkPromptSeen.v1";
@@ -31,6 +32,8 @@ function markPromptSeen(): void {
 }
 
 export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const currentVersion = useUpdaterStore((s) => s.status?.currentVersion ?? "");
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const pushNote = useNotificationStore((s) => s.push);
@@ -114,6 +117,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
 
   return (
     <div
+      dir={dir}
       style={{ "--peek-accent-rgb": "88, 101, 242" } as CSSProperties}
       data-glass-region="true"
       onMouseEnter={() => setHovered(true)}
@@ -130,27 +134,29 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <p className="text-[12.5px] font-semibold text-white leading-tight">
-              Keep your data safe
+              {isAr ? "احمِ بياناتك" : "Keep your data safe"}
             </p>
             <button
               type="button"
               onClick={dismiss}
-              aria-label="Dismiss Discord backup reminder"
-              className="ep-bar-icon-btn -mt-0.5 -mr-0.5 h-5 w-5 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer shrink-0"
+              aria-label={isAr ? "إغلاق تذكير نسخ Discord" : "Dismiss Discord backup reminder"}
+              className="ep-bar-icon-btn -mt-0.5 -me-0.5 h-5 w-5 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer shrink-0"
             >
               <AppCloseIcon size={12} />
             </button>
           </div>
 
           <p className="mt-1 text-[11.5px] leading-snug text-white/68">
-            Connect Discord to keep your friends, chats, and watch stats safe — you can also link anytime in Settings → Account.
+            {isAr
+              ? "اربط Discord لحفظ أصدقائك ومحادثاتك وإحصائياتك — يمكنك الربط أيضاً في أي وقت من الإعدادات."
+              : "Connect Discord to keep your friends, chats, and watch stats safe — you can also link anytime in Settings → Account."}
           </p>
 
           <input
             type="password"
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="Recovery passphrase (min 6 chars)"
+            placeholder={isAr ? "عبارة الاسترداد (6 أحرف على الأقل)" : "Recovery passphrase (min 6 chars)"}
             disabled={connecting}
             className="mt-2 w-full h-7 px-2.5 rounded-lg bg-black/30 border border-white/15 text-[11px] text-white placeholder:text-white/40 focus:outline-none focus:border-[#5865F2]/70"
           />
@@ -162,7 +168,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
               onClick={dismiss}
               className="ep-glass-pill ep-press h-7 px-2.5 rounded-full text-[11px] font-medium text-white/75 hover:text-white cursor-pointer disabled:opacity-50"
             >
-              Later
+              {isAr ? "لاحقاً" : "Later"}
             </button>
             <button
               type="button"
@@ -171,7 +177,11 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
               className="ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold bg-[#5865F2] hover:bg-[#6975f5] text-white cursor-pointer disabled:opacity-60"
             >
               <AppDiscordBrandIcon size={12} />
-              <span>{connecting ? "Connecting…" : "Connect Discord"}</span>
+              <span>
+                {connecting
+                  ? (isAr ? "جارٍ الربط…" : "Connecting…")
+                  : (isAr ? "ربط Discord" : "Connect Discord")}
+              </span>
             </button>
           </div>
         </div>

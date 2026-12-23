@@ -1,5 +1,7 @@
 import type { MpvTrack, SubtitleLangProbeTrack } from "./mpv";
 
+import { getLocale } from "../i18n";
+
 export interface TrackOption {
   value: string;
   label: string;
@@ -115,7 +117,7 @@ export function formatDelayLabel(delaySecs: number): string {
 export function buildAudioTrackOptions(tracks: readonly MpvTrack[]): TrackOption[] {
   const audioTracks = tracks.filter((t) => t.type === "audio");
   return [
-    { value: "none", label: "Off / None", track: null },
+    { value: "none", label: getLocale() === "ar" ? "إيقاف / بدون" : "Off / None", track: null },
     ...audioTracks.map((t) => ({
       value: String(t.id),
       label: formatTrackLabel(t),
@@ -127,7 +129,7 @@ export function buildAudioTrackOptions(tracks: readonly MpvTrack[]): TrackOption
 export function buildSubTrackOptions(tracks: readonly MpvTrack[]): TrackOption[] {
   const subTracks = tracks.filter((t) => t.type === "sub");
   return [
-    { value: "none", label: "Off / None", track: null },
+    { value: "none", label: getLocale() === "ar" ? "إيقاف / بدون" : "Off / None", track: null },
     ...subTracks.map((t) => ({
       value: String(t.id),
       label: formatTrackLabel(t),

@@ -244,6 +244,10 @@ export const useSquadsStore = create<{
       });
       const created = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        name?: string;
+        ownerId?: string;
+        members?: SquadMemberDto[];
+        messages?: SquadMessageDto[];
         memberToken?: string;
         inviteCode?: string;
         reason?: string;
@@ -260,8 +264,25 @@ export const useSquadsStore = create<{
       }
       const nextIds = [id, ...get().squadIds].slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
-      set({ squadIds: nextIds });
-      await get().fetchSquad(id);
+      if (Array.isArray(created.members) && Array.isArray(created.messages)) {
+        set((s) => ({
+          squadIds: nextIds,
+          squadsById: {
+            ...s.squadsById,
+            [id]: {
+              id,
+              name: created.name || name || "Watch Squad",
+              ownerId: created.ownerId,
+              inviteCode: created.inviteCode,
+              members: created.members!,
+              messages: created.messages!,
+            },
+          },
+        }));
+      } else {
+        set({ squadIds: nextIds });
+        await get().fetchSquad(id);
+      }
       return id;
     } catch {
       set({ lastError: "Network error creating Watch Squad." });
@@ -300,6 +321,10 @@ export const useSquadsStore = create<{
       });
       const joined = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        name?: string;
+        ownerId?: string;
+        members?: SquadMemberDto[];
+        messages?: SquadMessageDto[];
         memberToken?: string;
         reason?: string;
       } | null;
@@ -320,8 +345,25 @@ export const useSquadsStore = create<{
       saveSquadInvite(clean, inviteCode);
       const nextIds = Array.from(new Set([clean, ...get().squadIds])).slice(0, MAX_USER_SQUADS);
       saveSquadIds(nextIds);
-      set({ squadIds: nextIds });
-      await get().fetchSquad(clean);
+      if (Array.isArray(joined.members) && Array.isArray(joined.messages)) {
+        set((s) => ({
+          squadIds: nextIds,
+          squadsById: {
+            ...s.squadsById,
+            [clean]: {
+              id: clean,
+              name: joined.name || "Watch Squad",
+              ownerId: joined.ownerId,
+              inviteCode,
+              members: joined.members!,
+              messages: joined.messages!,
+            },
+          },
+        }));
+      } else {
+        set({ squadIds: nextIds });
+        await get().fetchSquad(clean);
+      }
       return clean;
     } catch {
       set({ lastError: "Network error joining Watch Squad." });
@@ -419,7 +461,31 @@ export const useSquadsStore = create<{
         set({ lastError: "Could not send squad message." });
         return false;
       }
-      await get().fetchSquad(squadId);
+      const sent = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        name?: string;
+        ownerId?: string;
+        members?: SquadMemberDto[];
+        messages?: SquadMessageDto[];
+      } | null;
+      if (sent?.ok && Array.isArray(sent.members) && Array.isArray(sent.messages)) {
+        const inviteCode = loadSquadInvites()[squadId];
+        set((s) => ({
+          squadsById: {
+            ...s.squadsById,
+            [squadId]: {
+              id: squadId,
+              name: sent.name || s.squadsById[squadId]?.name || "Watch Squad",
+              ownerId: sent.ownerId ?? s.squadsById[squadId]?.ownerId,
+              inviteCode: inviteCode ?? s.squadsById[squadId]?.inviteCode,
+              members: sent.members!,
+              messages: sent.messages!,
+            },
+          },
+        }));
+      } else {
+        await get().fetchSquad(squadId);
+      }
       return true;
     } catch {
       set({ lastError: "Network error sending squad message." });

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { getLocale } from "../i18n";
 import {
   mpvSeek,
   mpvSetAudioDelay,
@@ -251,7 +252,7 @@ export function usePlayerShortcuts({
         const delta = e.code === "ArrowUp" ? 5 : -5;
         const nextVol = Math.max(0, Math.min(130, player.volume + delta));
         player.setVolume(nextVol);
-        player.flashFeedback(`Vol ${nextVol}%`);
+        player.flashFeedback(getLocale() === "ar" ? `الصوت ${nextVol}%` : `Vol ${nextVol}%`);
         safeMpvCall(mpvSetVolume(nextVol), "shortcut:mpvSetVolume");
         return;
       }
@@ -278,7 +279,11 @@ export function usePlayerShortcuts({
         if (player.durationSecs > 0) {
           saveAudioDelayForFile(appState.selectedFileName, player.durationSecs, nextDelay);
         }
-        player.flashFeedback(`Audio ${formatAudioDelayMs(nextDelay)}`);
+        player.flashFeedback(
+          getLocale() === "ar"
+            ? `الصوت ${formatAudioDelayMs(nextDelay)}`
+            : `Audio ${formatAudioDelayMs(nextDelay)}`,
+        );
         safeMpvCall(mpvSetAudioDelay(nextDelay), "shortcut:mpvSetAudioDelay");
         return;
       }
@@ -295,7 +300,11 @@ export function usePlayerShortcuts({
             "info",
             `Playback speed is locked to ${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}× while synced with peers.`,
           );
-          player.flashFeedback(`Speed locked (${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}×)`);
+          player.flashFeedback(
+            getLocale() === "ar"
+              ? `السرعة مقفلة (${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}×)`
+              : `Speed locked (${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}×)`,
+          );
           return;
         }
         player.setSpeed(nextSpeed);
@@ -319,7 +328,11 @@ export function usePlayerShortcuts({
         onWakeChrome?.();
         const nextVis = !sub.visible;
         sub.setVisible(nextVis);
-        player.flashFeedback(nextVis ? "Subtitles On" : "Subtitles Off");
+        player.flashFeedback(
+          nextVis
+            ? (getLocale() === "ar" ? "تم إظهار الترجمة" : "Subtitles On")
+            : (getLocale() === "ar" ? "تم إخفاء الترجمة" : "Subtitles Off"),
+        );
         safeMpvCall(
           mpvSetSubStyle(buildSubStyleParams(sub, { visible: nextVis })),
           "shortcut:mpvSetSubStyle",
@@ -333,7 +346,7 @@ export function usePlayerShortcuts({
         onWakeChrome?.();
         const subTracks = player.tracks.filter((t) => t.type === "sub");
         if (subTracks.length === 0) {
-          player.flashFeedback("No subtitle tracks");
+          player.flashFeedback(getLocale() === "ar" ? "لا توجد مسارات ترجمة" : "No subtitle tracks");
           return;
         }
         const currentIdx = subTracks.findIndex((t) => t.selected);
@@ -376,7 +389,11 @@ export function usePlayerShortcuts({
             { delaySecs: nextDelay },
           );
         }
-        player.flashFeedback(`Sub ${formatDelaySigned(nextDelay)}`);
+        player.flashFeedback(
+          getLocale() === "ar"
+            ? `الترجمة ${formatDelaySigned(nextDelay)}`
+            : `Sub ${formatDelaySigned(nextDelay)}`,
+        );
         safeMpvCall(mpvSetSubDelay(nextDelay), "shortcut:mpvSetSubDelay");
       }
     };

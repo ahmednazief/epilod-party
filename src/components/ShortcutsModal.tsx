@@ -3,6 +3,36 @@ import { AppCloseIcon } from "./ui/AppIcons";
 import { PLAYER_SHORTCUTS, SHORTCUT_CATEGORIES } from "../lib/shortcuts";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { useI18n } from "../i18n";
+
+const CATEGORY_AR: Record<string, string> = {
+  Playback: "التشغيل",
+  Subtitles: "الترجمة",
+  "Room & Window": "الغرفة والنافذة",
+};
+
+const LABEL_AR: Record<string, string> = {
+  "Play / Pause": "تشغيل / إيقاف مؤقت",
+  "Seek ±5 seconds": "تقديم / تأخير 5 ثوانٍ",
+  "Seek ±10 seconds": "تقديم / تأخير 10 ثوانٍ",
+  "Volume ±5%": "الصوت ±5%",
+  "Mute / Unmute mic (in voice) or audio": "كتم / إلغاء كتم المايك أو الصوت",
+  "Mute / Unmute video audio": "كتم / إلغاء كتم صوت الفيديو",
+  "Skip detected intro": "تخطي المقدمة",
+  "Playback speed ±0.1× (when un-synced)": "سرعة التشغيل ±0.1×",
+  "Audio delay −50ms / +50ms": "تأخير الصوت −50ms / +50ms",
+  "Toggle subtitle visibility": "إظهار / إخفاء الترجمة",
+  "Cycle subtitle track": "تبديل مسار الترجمة",
+  "Subtitle timing −0.1s (Shift + Z for +0.1s)": "توقيت الترجمة −0.1s (Shift + Z للزيادة)",
+  "Toggle fullscreen": "ملء الشاشة",
+  "Exit fullscreen or close dialog": "الخروج من ملء الشاشة أو إغلاق النافذة",
+  "Toggle Ready state in room": "تبديل حالة الجاهزية في الغرفة",
+  "Toggle Party Lounge (in room)": "إظهار / إخفاء الشات",
+  "Toggle live reaction bar (in party)": "إظهار / إخفاء شريط التفاعلات",
+  "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)": "تفاعل سريع (❤️ 😂 😮 😱 😢 🔥 👏)",
+  "Rate 1–10 / Heart (in rating bar)": "تقييم 1–10 / إعجاب",
+  "Open keyboard shortcuts": "فتح اختصارات لوحة المفاتيح",
+};
 
 const MODIFIER_KEYS = new Set(["Shift", "Ctrl", "Control", "Alt", "Meta", "Cmd"]);
 
@@ -12,6 +42,8 @@ interface ShortcutsModalProps {
 }
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const { mounted, exiting } = useAnimatedPresence(open, 200);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   useModalFocusTrap(open && !exiting, sheetRef);
@@ -49,6 +81,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       />
       <div
         ref={sheetRef}
+        dir={dir}
         tabIndex={-1}
         className={`ep-glass-sheet ${
           exiting ? "anim-modal-out" : "anim-modal-in"
@@ -56,12 +89,12 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       >
         <div className="flex items-center justify-between px-6 py-4">
           <h2 className="text-sm font-semibold tracking-tight text-white">
-            Keyboard Shortcuts
+            {isAr ? "اختصارات لوحة المفاتيح" : "Keyboard Shortcuts"}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close shortcuts"
+            aria-label={isAr ? "إغلاق الاختصارات" : "Close shortcuts"}
             className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
           >
             <AppCloseIcon size={16} />
@@ -79,7 +112,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                 return (
                   <div key={category} className="space-y-1">
                     <h3 className="px-2 text-[11px] font-medium uppercase tracking-wider text-muted">
-                      {category}
+                      {isAr ? (CATEGORY_AR[category] ?? category) : category}
                     </h3>
                     <div className="space-y-0.5">
                       {rows.map((row) => (
@@ -87,8 +120,10 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                           key={row.label}
                           className="flex items-center justify-between gap-2.5 px-2 py-1.5 text-xs rounded-xl hover:bg-white/[0.04] transition-colors"
                         >
-                          <span className="text-secondary leading-snug">{row.label}</span>
-                          <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-secondary leading-snug">
+                            {isAr ? (LABEL_AR[row.label] ?? row.label) : row.label}
+                          </span>
+                          <div dir="ltr" className="flex items-center gap-1 shrink-0 [unicode-bidi:isolate]">
                             {row.keys.map((key, idx) => {
                               const isCombo = MODIFIER_KEYS.has(row.keys[0]);
                               return (

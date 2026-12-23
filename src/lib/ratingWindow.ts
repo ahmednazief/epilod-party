@@ -4,7 +4,7 @@ import type { DetectedIntro, MpvChapter } from "./mpv";
 export const RATING_LEAD_SECS = 1;
 
 const CREDITS_TITLE_PATTERN =
-  /\b(?:credits?|end\s*credits?|closing|outro|ending|epilogue|after\s*credits?|post[-\s]?credits?)\b/i;
+  /\b(?:credits?|end\s*credits?|end\s*titles?|closing|outro|ending|epilogue|after\s*credits?|post[-\s]?credits?|the\s+end|end|fin|finale|cast|staff)\b|النهاية|تتر/i;
 
 export interface RatingWindowInput {
   detectedOutro: DetectedIntro | null;
@@ -15,12 +15,10 @@ export interface RatingWindowInput {
 /**
  * Resolves the playback position (seconds) at which the RatingOverlay should open.
  * Priority:
- *  1. Detected outro start minus 3s.
- *  2. Explicit credits/outro chapter in the tail 25% of the video minus 3s.
- *  3. Unnamed final chapter only if it starts in the final 10% (20s..360s before end).
- *  4. Adaptive tail window (~1.8% of duration, clamped 18s..150s) minus 3s,
- *     adapting cleanly from 20m episodes (~24s) to 45m episodes (~49s) and 2h+ movies (~2m10s)
- *     without interrupting the climax minutes before credits begin.
+ *  1. Detected outro start minus lead time.
+ *  2. Explicit credits/outro chapter in the tail 25% of the video minus lead time.
+ *  3. Unnamed final chapter (movies >75m: tail 15%, 25s..720s; episodes: tail 10%, 20s..360s).
+ *  4. Adaptive tail window (episodes: 15s..45s; movies >75m: 2m..5m30s).
  */
 export function resolveRatingWindowStart({
   detectedOutro,
@@ -30,6 +28,8 @@ export function resolveRatingWindowStart({
   if (!Number.isFinite(durationSecs) || durationSecs < 60) {
     return null;
   }
+
+  const isMovie = durationSecs > 4500;
 
   if (detectedOutro && Number.isFinite(detectedOutro.startSecs) && detectedOutro.startSecs >= 0) {
     return Math.max(0, detectedOutro.startSecs - RATING_LEAD_SECS);
@@ -47,21 +47,24 @@ export function resolveRatingWindowStart({
       }
     }
     const lastCh = chapters[chapters.length - 1];
-    const maxUnnamedTail = Math.min(360, durationSecs * 0.08);
+    const minRatio = isMovie ? 0.85 : 0.9;
+    const minTailSecs = isMovie ? 25 : 20;
+    const maxUnnamedTail = isMovie
+      ? Math.min(720, durationSecs * 0.14)
+      : Math.min(360, durationSecs * 0.08);
     if (
       lastCh &&
       Number.isFinite(lastCh.time) &&
-      lastCh.time >= durationSecs * 0.9 &&
-      durationSecs - lastCh.time >= 20 &&
+      lastCh.time >= durationSecs * minRatio &&
+      durationSecs - lastCh.time >= minTailSecs &&
       durationSecs - lastCh.time <= maxUnnamedTail
     ) {
       return Math.max(0, lastCh.time - RATING_LEAD_SECS);
     }
   }
 
-  const fallbackWindowSecs =
-    durationSecs <= 4500
-      ? Math.min(40, Math.max(15, Math.round(durationSecs * 0.035)))
-      : Math.min(150, Math.max(40, Math.round(durationSecs * 0.018)));
+  const fallbackWindowSecs = isMovie
+    ? Math.min(330, Math.max(120, Math.round(durationSecs * 0.045)))
+    : Math.min(45, Math.max(15, Math.round(durationSecs * 0.035)));
   return Math.max(5, durationSecs - fallbackWindowSecs);
 }

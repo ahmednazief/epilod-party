@@ -161,6 +161,37 @@ export class SquadDO extends DurableObject {
     this.ctx.storage.sql.exec("DELETE FROM squad_messages WHERE sent_at < ?", cutoff);
   }
 
+  readSquadSnapshot() {
+    const meta = this.ctx.storage.sql.exec("SELECT name, owner_id, created_at FROM squad_meta WHERE id = 1").toArray()[0];
+    const members = this.ctx.storage.sql
+      .exec("SELECT watcher_id, username, avatar_id, joined_at FROM squad_members ORDER BY joined_at ASC")
+      .toArray()
+      .map((m) => ({
+        watcherId: String(m.watcher_id),
+        username: String(m.username),
+        avatarId: String(m.avatar_id || ""),
+        joinedAt: Number(m.joined_at || 0),
+      }));
+    const messages = this.ctx.storage.sql
+      .exec("SELECT seq, msg_id, sender_id, sender_name, text, room_code, sent_at FROM squad_messages ORDER BY seq ASC LIMIT ?", MAX_SQUAD_MESSAGES)
+      .toArray()
+      .map((r) => ({
+        seq: Number(r.seq),
+        id: String(r.msg_id),
+        senderId: String(r.sender_id),
+        senderName: String(r.sender_name),
+        text: String(r.text),
+        roomCode: String(r.room_code || ""),
+        sentAt: Number(r.sent_at || 0),
+      }));
+    return {
+      name: meta ? String(meta.name) : "Watch Squad",
+      ownerId: meta ? String(meta.owner_id) : "",
+      members,
+      messages,
+    };
+  }
+
   async fetch(request) {
     this.ensureSchema();
     const url = new URL(request.url);
@@ -188,34 +219,9 @@ export class SquadDO extends DurableObject {
       if (!authedMember) {
         return jsonResp({ ok: false, reason: "unauthorized" }, 401, corsOrigin);
       }
-      const meta = this.ctx.storage.sql.exec("SELECT name, owner_id, created_at FROM squad_meta WHERE id = 1").toArray()[0];
-      const members = this.ctx.storage.sql
-        .exec("SELECT watcher_id, username, avatar_id, joined_at FROM squad_members ORDER BY joined_at ASC")
-        .toArray()
-        .map((m) => ({
-          watcherId: String(m.watcher_id),
-          username: String(m.username),
-          avatarId: String(m.avatar_id || ""),
-          joinedAt: Number(m.joined_at || 0),
-        }));
-      const messages = this.ctx.storage.sql
-        .exec("SELECT seq, msg_id, sender_id, sender_name, text, room_code, sent_at FROM squad_messages ORDER BY seq ASC LIMIT ?", MAX_SQUAD_MESSAGES)
-        .toArray()
-        .map((r) => ({
-          seq: Number(r.seq),
-          id: String(r.msg_id),
-          senderId: String(r.sender_id),
-          senderName: String(r.sender_name),
-          text: String(r.text),
-          roomCode: String(r.room_code || ""),
-          sentAt: Number(r.sent_at || 0),
-        }));
       return jsonResp({
         ok: true,
-        name: meta ? String(meta.name) : "Watch Squad",
-        ownerId: meta ? String(meta.owner_id) : "",
-        members,
-        messages,
+        ...this.readSquadSnapshot(),
       }, 200, corsOrigin);
     }
 
@@ -288,7 +294,7 @@ export class SquadDO extends DurableObject {
           nowMs,
         );
       });
-      return jsonResp({ ok: true, name, memberToken, inviteCode }, 200, corsOrigin);
+      return jsonResp({ ok: true, ...this.readSquadSnapshot(), memberToken, inviteCode }, 200, corsOrigin);
     }
 
     if (action === "join") {
@@ -362,7 +368,7 @@ export class SquadDO extends DurableObject {
           nowMs,
         );
       }
-      return jsonResp({ ok: true, memberToken }, 200, corsOrigin);
+      return jsonResp({ ok: true, ...this.readSquadSnapshot(), memberToken }, 200, corsOrigin);
     }
 
     const token = extractSquadToken(request, body);
@@ -436,7 +442,7 @@ export class SquadDO extends DurableObject {
       if (!existingAlarm) {
         await this.ctx.storage.setAlarm(nowMs + SQUAD_MSG_TTL_MS);
       }
-      return jsonResp({ ok: true, msgId, sentAt: nowMs }, 200, corsOrigin);
+      return jsonResp({ ok: true, ...this.readSquadSnapshot(), msgId, sentAt: nowMs }, 200, corsOrigin);
     }
 
     return jsonResp({ ok: false, reason: "unknownAction" }, 400, corsOrigin);

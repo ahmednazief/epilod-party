@@ -719,6 +719,8 @@ pub struct CloudRoomControl {
     pub coordinator_username: Option<String>,
     #[serde(default)]
     pub coordinator_epoch: Option<u64>,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl From<CloudRoomControl> for RoomControlSummary {
@@ -730,6 +732,7 @@ impl From<CloudRoomControl> for RoomControlSummary {
             host_username: c.host_username,
             admin_usernames: c.admin_usernames,
             session_elapsed_ms: c.session_elapsed_ms,
+            locked: c.locked,
         }
     }
 }
@@ -845,6 +848,29 @@ pub enum CloudClientMsg {
     },
     #[serde(rename = "releaseHost")]
     ReleaseHost,
+    #[serde(rename = "setRoomLock")]
+    SetRoomLock {
+        locked: bool,
+    },
+    #[serde(rename = "kickPeer")]
+    KickPeer {
+        username: String,
+    },
+    #[serde(rename = "hostMutePeer")]
+    HostMutePeer {
+        username: String,
+    },
+    #[serde(rename = "subDelaySync")]
+    SubDelaySync {
+        #[serde(rename = "delaySecs")]
+        delay_secs: f64,
+        #[serde(rename = "fileKey")]
+        file_key: String,
+        #[serde(rename = "subFileName")]
+        sub_file_name: String,
+        #[serde(rename = "fromMagicSync")]
+        from_magic_sync: bool,
+    },
     #[serde(rename = "p2pSignal")]
     P2pSignal {
         payload: String,
@@ -987,6 +1013,34 @@ pub enum CloudServerMsg {
         #[serde(rename = "roomControl")]
         room_control: CloudRoomControl,
         notice: Option<CloudControlNotice>,
+    },
+    #[serde(rename = "roomLockChanged")]
+    RoomLockChanged {
+        locked: bool,
+        by: String,
+    },
+    #[serde(rename = "peerKicked")]
+    PeerKicked {
+        username: String,
+        by: String,
+    },
+    #[serde(rename = "hostMuted")]
+    HostMuted {
+        by: String,
+    },
+    #[serde(rename = "subDelaySync")]
+    SubDelaySync {
+        #[serde(rename = "delaySecs")]
+        delay_secs: f64,
+        #[serde(rename = "fileKey", default)]
+        file_key: String,
+        #[serde(rename = "subFileName", default)]
+        sub_file_name: String,
+        #[serde(rename = "fromMagicSync", default)]
+        from_magic_sync: bool,
+        by: String,
+        #[serde(rename = "atMs", default)]
+        at_ms: u64,
     },
     #[serde(rename = "p2pSignal")]
     P2pSignal {

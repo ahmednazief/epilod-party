@@ -1,4 +1,5 @@
 import type { Participant } from "./syncplay";
+import { getLocale } from "../i18n";
 
 export const NOT_READY_TAG_PREFIX = "not-ready:";
 export const PLAY_BLOCKED_TAG = "not-ready:play-blocked";
@@ -44,12 +45,24 @@ export function isPeerStillPresentInRoom(
 }
 
 export function formatPeerDisconnectedNotice(username: string, didPause: boolean): string {
-  const clean = username.trim() || "Someone";
+  const isAr = getLocale() === "ar";
+  const clean = username.trim() || (isAr ? "شخص ما" : "Someone");
+  if (isAr) {
+    return didPause
+      ? `انقطع اتصال ${clean} — تم إيقاف التشغيل مؤقتاً.`
+      : `انقطع اتصال ${clean}.`;
+  }
   return didPause ? `${clean} disconnected — playback paused.` : `${clean} disconnected.`;
 }
 
 export function formatPeerDisconnectedFeedback(username: string, didPause: boolean): string {
-  const clean = username.trim() || "Someone";
+  const isAr = getLocale() === "ar";
+  const clean = username.trim() || (isAr ? "شخص ما" : "Someone");
+  if (isAr) {
+    return didPause
+      ? `تم الإيقاف · انقطع اتصال ${clean}`
+      : `انقطع اتصال ${clean}`;
+  }
   return didPause ? `Paused · ${clean} disconnected` : `${clean} disconnected`;
 }
 
@@ -107,34 +120,55 @@ function dedupeUsernames(usernames: readonly string[]): string[] {
 }
 
 export function formatNotReadyNames(usernames: readonly string[]): string {
+  const isAr = getLocale() === "ar";
   const clean = dedupeUsernames(usernames);
-  if (clean.length === 0) return "Someone";
+  if (clean.length === 0) return isAr ? "شخص ما" : "Someone";
   if (clean.length === 1) return clean[0];
-  if (clean.length === 2) return `${clean[0]} and ${clean[1]}`;
-  if (clean.length === 3) return `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  if (clean.length === 2) return isAr ? `${clean[0]} و${clean[1]}` : `${clean[0]} and ${clean[1]}`;
+  if (clean.length === 3) {
+    return isAr
+      ? `${clean[0]} و${clean[1]} و${clean[2]}`
+      : `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  }
   const remaining = clean.length - 2;
-  return `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
+  return isAr
+    ? `${clean[0]} و${clean[1]} و${remaining} آخرين`
+    : `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
 }
 
 export function formatPeerNotReadyNotice(username: string): string {
-  const clean = username.trim() || "Someone";
-  return `${clean} is not ready.`;
+  const isAr = getLocale() === "ar";
+  const clean = username.trim() || (isAr ? "شخص ما" : "Someone");
+  return isAr ? `${clean} غير جاهز بعد.` : `${clean} is not ready.`;
 }
 
 export function formatPlayBlockedByNotReadyMessage(usernames: readonly string[]): string {
+  const isAr = getLocale() === "ar";
   const clean = dedupeUsernames(usernames);
+  if (isAr) {
+    const notReadyAdj = clean.length === 1 ? "غير جاهز بعد" : "غير جاهزين بعد";
+    return `لا يمكن التشغيل — ${formatNotReadyNames(clean)} ${notReadyAdj}.`;
+  }
   const verb = clean.length > 1 ? "are" : "is";
   return `Cannot play — ${formatNotReadyNames(clean)} ${verb} not ready.`;
 }
 
 export function formatPlayBlockedFeedback(usernames: readonly string[]): string {
+  const isAr = getLocale() === "ar";
   const clean = dedupeUsernames(usernames);
+  if (isAr) {
+    const notReadyAdj = clean.length === 1 ? "غير جاهز بعد" : "غير جاهزين بعد";
+    return `${formatNotReadyNames(clean)} ${notReadyAdj}`;
+  }
   const verb = clean.length > 1 ? "are" : "is";
   return `${formatNotReadyNames(clean)} ${verb} not ready`;
 }
 
 export function formatWaitingForNotReadyPill(usernames: readonly string[]): string {
-  return `Waiting · ${formatPlayBlockedFeedback(usernames)}`;
+  const isAr = getLocale() === "ar";
+  return isAr
+    ? `بانتظار · ${formatPlayBlockedFeedback(usernames)}`
+    : `Waiting · ${formatPlayBlockedFeedback(usernames)}`;
 }
 
 export interface PlayBlockState {

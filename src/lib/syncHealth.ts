@@ -1,5 +1,6 @@
 import { isIdentityTransform, localToRoomSecs, type TimelineSegment } from "./sourceAlignment";
 import type { Participant, SyncStatusPayload } from "./syncplay";
+import { getLocale } from "../i18n";
 
 export interface RoomSyncHealth {
   maxDriftSecs: number;
@@ -34,12 +35,13 @@ export function computeRoomSyncHealth(params: {
   } = params;
   const peerCount = participants.length;
 
+  const isAr = getLocale() === "ar";
   if (syncStatus.state === "error") {
     return {
       maxDriftSecs: 0,
       peerCount,
       needsResync: true,
-      statusLabel: "Reconnect",
+      statusLabel: isAr ? "إعادة الاتصال" : "Reconnect",
     };
   }
 
@@ -48,7 +50,7 @@ export function computeRoomSyncHealth(params: {
       maxDriftSecs: 0,
       peerCount,
       needsResync: true,
-      statusLabel: "Reconnecting…",
+      statusLabel: isAr ? "جارٍ إعادة الاتصال…" : "Reconnecting…",
     };
   }
 
@@ -57,7 +59,7 @@ export function computeRoomSyncHealth(params: {
       maxDriftSecs: 0,
       peerCount,
       needsResync: false,
-      statusLabel: "Connecting…",
+      statusLabel: isAr ? "جارٍ الاتصال…" : "Connecting…",
     };
   }
 
@@ -66,7 +68,7 @@ export function computeRoomSyncHealth(params: {
       maxDriftSecs: 0,
       peerCount,
       needsResync: false,
-      statusLabel: "In sync",
+      statusLabel: isAr ? "متزامن" : "In sync",
     };
   }
 
@@ -167,11 +169,14 @@ export function computeParticipantDrift(
   const absSecs = Math.abs(deltaSecs);
   const level: "ok" | "warn" | "bad" = absSecs < 0.5 ? "ok" : absSecs < 2.0 ? "warn" : "bad";
   const sign = deltaSecs >= 0 ? "+" : "-";
+  const isAr = getLocale() === "ar";
   return {
     deltaSecs,
     absSecs,
     level,
-    label: level === "ok" ? "In sync" : "Playback drift",
-    detail: `${sign}${absSecs.toFixed(1)}s vs room`,
+    label: level === "ok"
+      ? (isAr ? "متزامن" : "In sync")
+      : (isAr ? "فرق في المزامنة" : "Playback drift"),
+    detail: isAr ? `${sign}${absSecs.toFixed(1)}ث عن الغرفة` : `${sign}${absSecs.toFixed(1)}s vs room`,
   };
 }

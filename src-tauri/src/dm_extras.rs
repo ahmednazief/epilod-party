@@ -325,13 +325,10 @@ pub fn prune_dm_media_cache_in(dir: &Path, current_ms: u64) -> Result<(), String
             continue;
         }
         if age > DM_VOICE_CACHE_TTL_MS {
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(env) = serde_json::from_str::<CachedMediaEnvelope>(&raw) {
-                    if env.mime.starts_with("audio/") {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                }
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname.ends_with(".aud.json") {
+                let _ = fs::remove_file(&path);
+                continue;
             }
         }
         entries.push((path, meta.len(), modified_ms));
@@ -367,7 +364,9 @@ pub fn put_dm_media_cache_in(
         created_at_ms,
     };
     let json = serde_json::to_string(&envelope).map_err(|e| format!("Serialize error: {e}"))?;
-    let path = dir.join(format!("{clean_id}.json"));
+    let is_audio = mime.trim().to_ascii_lowercase().starts_with("audio/");
+    let ext = if is_audio { "aud.json" } else { "img.json" };
+    let path = dir.join(format!("{clean_id}.{ext}"));
     fs::write(&path, json.as_bytes()).map_err(|e| format!("Write media cache failed: {e}"))?;
     prune_dm_media_cache_in(dir, now_ms())?;
     Ok(())
@@ -375,15 +374,19 @@ pub fn put_dm_media_cache_in(
 
 pub fn get_dm_media_cache_in(dir: &Path, media_id: &str) -> Result<CachedMediaResult, String> {
     let clean_id = sanitize_media_id(media_id)?;
-    let path = dir.join(format!("{clean_id}.json"));
-    if !path.exists() {
+    let candidates = [
+        dir.join(format!("{clean_id}.img.json")),
+        dir.join(format!("{clean_id}.aud.json")),
+        dir.join(format!("{clean_id}.json")),
+    ];
+    let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
         return Ok(CachedMediaResult {
             found: false,
             expired: true,
             mime: String::new(),
             data_b64: String::new(),
         });
-    }
+    };
     let raw = fs::read_to_string(&path).map_err(|e| format!("Read media cache failed: {e}"))?;
     let env: CachedMediaEnvelope =
         serde_json::from_str(&raw).map_err(|e| format!("Corrupt media cache: {e}"))?;

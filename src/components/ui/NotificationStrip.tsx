@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppCloseIcon } from "./AppIcons";
 import { resolvePeerNameTint } from "../../lib/chat";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 import {
   useNotificationStore,
   type NotificationItem,
@@ -36,6 +37,7 @@ export function NotificationStrip({
   inline = false,
   belowTitleBar = true,
 }: NotificationStripProps = {}) {
+  const { dir } = useI18n();
   const items = useNotificationStore((s) => s.items);
   const dismiss = useNotificationStore((s) => s.dismiss);
   const pauseAutoDismiss = useNotificationStore((s) => s.pauseAutoDismiss);
@@ -135,6 +137,7 @@ export function NotificationStrip({
           <div
             key={item.id}
             role="status"
+            dir={dir}
             data-glass-region="true"
             onMouseEnter={() => pauseAutoDismiss(item.id)}
             onMouseLeave={() => resumeAutoDismiss(item.id)}

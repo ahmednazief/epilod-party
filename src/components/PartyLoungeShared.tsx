@@ -15,13 +15,14 @@ import {
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { toggleVoiceDeafen, toggleVoiceMute } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
+import { getLocale, useI18n } from "../i18n";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore, type PeerVoiceOverride } from "../store/useVoiceStore";
 import { formatClock } from "./TransportBar";
-import { AppAlertIcon, AppHeadphonesIcon, AppMicIcon, AppUserAddIcon } from "./ui/AppIcons";
+import { AppAlertIcon, AppCloseIcon, AppHeadphonesIcon, AppMicIcon, AppUserAddIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitch } from "./ui/GlassSwitch";
 import { MenuScreenIcon } from "./ui/MenuIcons";
@@ -253,7 +254,7 @@ export const SecondAnchorButton = memo(function SecondAnchorButton({
     <button
       type="button"
       onClick={() => void captureSecondDriftAnchor()}
-      className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-left cursor-pointer"
+      className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-start cursor-pointer"
     >
       Still drifting? Set 2nd anchor point here to calibrate FPS
     </button>
@@ -416,13 +417,17 @@ export interface MemberMenuCoords {
 }
 
 function formatQuietSessionDuration(joinedAtMs: number, nowMs: number): string {
-  if (!Number.isFinite(joinedAtMs) || joinedAtMs <= 0) return "Just joined";
+  const isAr = getLocale() === "ar";
+  if (!Number.isFinite(joinedAtMs) || joinedAtMs <= 0) return isAr ? "دخل للتو" : "Just joined";
   const secs = Math.max(0, Math.floor((nowMs - joinedAtMs) / 1000));
-  if (secs < 60) return "Just joined";
+  if (secs < 60) return isAr ? "دخل للتو" : "Just joined";
   const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m in room`;
+  if (mins < 60) return isAr ? `منذ ${mins} د` : `${mins}m in room`;
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
+  if (isAr) {
+    return remMins > 0 ? `منذ ${hours} س ${remMins} د` : `منذ ${hours} س`;
+  }
   return remMins > 0 ? `${hours}h ${remMins}m in room` : `${hours}h in room`;
 }
 
@@ -491,6 +496,8 @@ export function MemberActionMenuPortal({
   voiceEnabled: _voiceEnabled,
   busyAdminUser,
   onTogglePeerAdmin,
+  onHostMutePeer,
+  onKickPeer,
   onFixFps,
   onAlignScene,
   onToggleReady,
@@ -507,6 +514,8 @@ export function MemberActionMenuPortal({
   voiceEnabled: boolean;
   busyAdminUser: string | null;
   onTogglePeerAdmin: (username: string, grant: boolean) => void;
+  onHostMutePeer?: (username: string) => void;
+  onKickPeer?: (username: string) => void;
   onFixFps: (scale: number, label?: string | null) => void;
   onAlignScene: () => void;
   onToggleReady?: () => void;
@@ -532,6 +541,10 @@ export function MemberActionMenuPortal({
   const outgoingPendingIds = useFriendsStore((s) => s.outgoingPendingIds);
   const recentWatchers = useRecentWatchersStore((s) => s.watchers);
   const [friendReqSent, setFriendReqSent] = useState(false);
+  const [confirmKick, setConfirmKick] = useState(false);
+  useEffect(() => {
+    setConfirmKick(false);
+  }, [menuPeer.username]);
 
   const matchedWatcher = !menuMeta.isSelf
     ? recentWatchers.find(
@@ -613,15 +626,17 @@ export function MemberActionMenuPortal({
   );
   const accentRgb = resolveAvatarAccentRgb(resolvedAvatarId);
   const adminBusy = busyAdminUser === menuPeer.username;
+  const { t, dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const roleBadgeLabel = menuMeta.isRowHost
-    ? "Host"
+    ? (isAr ? "المضيف" : "Host")
     : menuMeta.isRowAdmin
-      ? "Admin"
+      ? (isAr ? "مشرف" : "Admin")
       : menuMeta.peerInVoice
-        ? "In Voice"
+        ? (isAr ? "في الفويس" : "In Voice")
         : menuMeta.isSelf
-          ? "You"
-          : "Viewer";
+          ? (isAr ? "أنت" : "You")
+          : (isAr ? "مشاهد" : "Viewer");
   const joinedAtMs = participantJoinedAt[menuMeta.peerKey] ?? sessionStartedAt;
   const sessionElapsed = formatQuietSessionDuration(joinedAtMs, nowMs);
   const localHasFile = localLoaded && !playerError && Boolean(selectedFileName?.trim());
@@ -640,7 +655,16 @@ export function MemberActionMenuPortal({
   const selfReadyActive = peerHasFile && menuPeer.isReady;
   const hasSelfReadyAction = Boolean(menuMeta.isSelf && onToggleReady);
   const hasQuickFpsAction = Boolean(menuMeta.canQuickFixFps && menuPeer.suggestedFpsScale);
-  const hasFooterActions = Boolean(menuMeta.canManageAdmin);
+  const roomControl = useSyncStore((s) => s.roomControl);
+  const canModeratePeer =
+    (roomControl.localIsHost || roomControl.localIsAdmin) &&
+    !menuMeta.isSelf &&
+    !menuMeta.isRowHost &&
+    !(roomControl.localIsAdmin && !roomControl.localIsHost && menuMeta.isRowAdmin);
+  const canHostMuteThisPeer =
+    canModeratePeer && Boolean(onHostMutePeer) && menuMeta.peerInVoice && !Boolean(menuMeta.voiceEntry?.muted);
+  const canKickThisPeer = canModeratePeer && Boolean(onKickPeer);
+  const hasFooterActions = Boolean(menuMeta.canManageAdmin || canHostMuteThisPeer || canKickThisPeer);
   const pingInfo = menuMeta.isSelf
     ? resolveSelfPingInfo(syncHealth)
     : resolvePeerPingInfo(menuPeer, menuMeta.voiceEntry);
@@ -661,8 +685,9 @@ export function MemberActionMenuPortal({
   return createPortal(
     <div
       ref={menuBoxRef}
+      dir={dir}
       role="dialog"
-      aria-label={`Profile for ${menuPeer.username}`}
+      aria-label={isAr ? `ملف ${menuPeer.username}` : `Profile for ${menuPeer.username}`}
       style={
         {
           "--ep-profile-accent": accentRgb,
@@ -737,13 +762,14 @@ export function MemberActionMenuPortal({
                   >
                     <PartySignalIcon tier={pingInfo.tier} size={11} />
                     <span
-                      className={
+                      dir="ltr"
+                      className={`[unicode-bidi:isolate] ${
                         pingInfo.tier === "poor"
                           ? "text-bad"
                           : pingInfo.tier === "fair"
                             ? "text-warn"
                             : "text-white/65"
-                      }
+                      }`}
                     >
                       {pingInfo.label}
                     </span>
@@ -771,10 +797,10 @@ export function MemberActionMenuPortal({
                 }
               >
                 {selfReadyActive
-                  ? "Ready"
+                  ? (isAr ? "جاهز" : "Ready")
                   : !peerHasFile
-                    ? "Not ready"
-                    : "Waiting"}
+                    ? (isAr ? "غير جاهز" : "Not ready")
+                    : (isAr ? "بانتظار التشغيل" : "Waiting")}
               </span>
             </span>
 
@@ -836,7 +862,7 @@ export function MemberActionMenuPortal({
                   className="ep-press shrink-0 h-5.5 px-2 rounded-md bg-white/[0.09] hover:bg-white/[0.16] text-[10.5px] font-medium text-white inline-flex items-center gap-1 cursor-pointer"
                 >
                   <PartyFpsMatchIcon size={11} />
-                  <span>Fix FPS</span>
+                  <span>{isAr ? "ضبط FPS" : "Fix FPS"}</span>
                 </button>
               ) : menuMeta.canQuickAlign ? (
                 <button
@@ -848,7 +874,7 @@ export function MemberActionMenuPortal({
                   className="ep-press shrink-0 h-5.5 px-2 rounded-md bg-warn/18 hover:bg-warn/28 text-[10.5px] font-medium text-warn inline-flex items-center gap-1 cursor-pointer"
                 >
                   <PartyAlignSceneIcon size={11} />
-                  <span>Align</span>
+                  <span>{isAr ? "مزامنة" : "Align"}</span>
                 </button>
               ) : null}
             </div>
@@ -863,7 +889,9 @@ export function MemberActionMenuPortal({
                 <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
                   <AppAlertIcon size={12} />
                 </span>
-                <span className="truncate">Mic input issue — check audio</span>
+                <span className="truncate">
+                  {isAr ? "مشكلة في المايك — تحقق من الصوت" : "Mic input issue — check audio"}
+                </span>
               </div>
             ) : (
               <div className="mt-1.5 rounded-[10px] bg-white/[0.045] px-2.5 py-1.5 flex items-center justify-between gap-2">
@@ -876,7 +904,11 @@ export function MemberActionMenuPortal({
                     />
                   </span>
                   <span className="truncate">
-                    {voiceDeafened ? "Deafened" : voiceMuted ? "Mic muted" : "Mic active"}
+                    {voiceDeafened
+                      ? (isAr ? "السماعات مكتومة" : "Deafened")
+                      : voiceMuted
+                        ? (isAr ? "المايك مكتوم" : "Mic muted")
+                        : (isAr ? "المايك نشط" : "Mic active")}
                   </span>
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
@@ -937,8 +969,16 @@ export function MemberActionMenuPortal({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  aria-label={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
-                  title={menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+                  aria-label={
+                    menuMeta.peerLocallyMuted
+                      ? isAr ? "إلغاء كتم الصوت" : "Unmute in Voice"
+                      : isAr ? "كتم الصوت عندي" : "Mute in Voice"
+                  }
+                  title={
+                    menuMeta.peerLocallyMuted
+                      ? isAr ? "إلغاء كتم الصوت" : "Unmute in Voice"
+                      : isAr ? "كتم الصوت عندي" : "Mute in Voice"
+                  }
                   onClick={() =>
                     setVoicePeerVolume(
                       menuPeer.username,
@@ -1019,7 +1059,7 @@ export function MemberActionMenuPortal({
                   onTogglePeerAdmin(menuPeer.username, !menuMeta.isRowAdmin);
                   onCloseMenu();
                 }}
-                className={`ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-left text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                className={`ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-start text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
                   menuMeta.isRowAdmin
                     ? "text-white/85 hover:text-bad"
                     : "text-accent-soft hover:text-white"
@@ -1030,11 +1070,52 @@ export function MemberActionMenuPortal({
                 </span>
                 <span>
                   {adminBusy
-                    ? "Updating…"
+                    ? t("common.updating")
                     : menuMeta.isRowAdmin
-                      ? "Remove Admin"
-                      : "Make Admin"}
+                      ? t("room.removeAdmin")
+                      : t("room.makeAdmin")}
                 </span>
+              </button>
+            )}
+
+            {canHostMuteThisPeer && onHostMutePeer && (
+              <button
+                type="button"
+                onClick={() => {
+                  onHostMutePeer(menuPeer.username);
+                  onCloseMenu();
+                }}
+                className="ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-start text-[12px] font-medium text-white/80 hover:text-white cursor-pointer"
+              >
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  <AppMicIcon muted size={13.5} />
+                </span>
+                <span>{t("room.muteMicForRoom")}</span>
+              </button>
+            )}
+
+            {canKickThisPeer && onKickPeer && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirmKick) {
+                    onKickPeer(menuPeer.username);
+                    setConfirmKick(false);
+                    onCloseMenu();
+                  } else {
+                    setConfirmKick(true);
+                  }
+                }}
+                className={`ep-press w-full h-[30px] px-2.5 rounded-[10px] flex items-center gap-2 text-start text-[12px] font-medium cursor-pointer ${
+                  confirmKick
+                    ? "bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/35"
+                    : "text-bad/85 hover:text-bad hover:bg-white/[0.06]"
+                }`}
+              >
+                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
+                  <AppCloseIcon size={12.5} />
+                </span>
+                <span>{confirmKick ? t("common.confirmRemove") : t("room.removeFromRoom")}</span>
               </button>
             )}
 
@@ -1045,7 +1126,7 @@ export function MemberActionMenuPortal({
                 onClick={() => {
                   setFriendReqSent(true);
                 }}
-                className="ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-left text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
+                className="ep-press w-full h-[30px] px-2.5 rounded-[10px] hover:bg-white/[0.06] flex items-center gap-2 text-start text-[12px] font-medium text-accent-bright cursor-pointer disabled:opacity-65"
               >
                 <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
                   <AppUserAddIcon size={13.5} />

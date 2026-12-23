@@ -1,5 +1,3 @@
-import appIcon from "../assets/app-icon.png";
-
 interface BrandMarkProps {
   size?: number;
   className?: string;
@@ -8,7 +6,7 @@ interface BrandMarkProps {
 export function BrandMark({ size = 64, className = "" }: BrandMarkProps) {
   return (
     <img
-      src={appIcon}
+      src="./app-icon.png"
       width={size}
       height={size}
       alt="Epilod Party"

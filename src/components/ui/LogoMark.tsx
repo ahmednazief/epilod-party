@@ -1,6 +1,3 @@
-import appIcon from "../../assets/app-icon.png";
-import watchPartyIcon from "../../assets/watch-party-icon.png";
-
 interface LogoMarkProps {
   size?: number;
   variant?: "app" | "party";
@@ -14,7 +11,7 @@ export function LogoMark({
 }: LogoMarkProps) {
   return (
     <img
-      src={variant === "party" ? watchPartyIcon : appIcon}
+      src={variant === "party" ? "/watch-party-icon.png" : "/app-icon.png"}
       width={size}
       height={size}
       alt=""

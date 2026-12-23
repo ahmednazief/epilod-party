@@ -1010,21 +1010,19 @@ pub async fn run_cloud_sync_loop(
                     );
                     let mut retry = false;
                     if health_probe_restarts < MAX_HEALTH_PROBE_RESTARTS {
-                        let probe_secs = next_health_probe_interval_secs(health_probe_restarts);
-                        let mut health_probe =
-                            tokio::time::interval(Duration::from_secs(probe_secs));
-                        health_probe
-                            .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                        health_probe.tick().await;
+                        let mut probe_secs = next_health_probe_interval_secs(health_probe_restarts);
                         loop {
+                            let sleep = tokio::time::sleep(Duration::from_secs(probe_secs));
+                            tokio::pin!(sleep);
                             tokio::select! {
-                                _ = health_probe.tick() => {
+                                _ = &mut sleep => {
                                     if fetch_cloud_health(&endpoint).await {
                                         health_probe_restarts = health_probe_restarts.saturating_add(1);
                                         policy.manual_retry();
                                         retry = true;
                                         break;
                                     }
+                                    probe_secs = probe_secs.saturating_mul(2).min(120);
                                 }
                                 cmd = rx.recv() => {
                                     match cmd {
@@ -1237,6 +1235,7 @@ async fn run_single_cloud_session(
         session_elapsed_ms: None,
         coordinator_username: None,
         coordinator_epoch: None,
+        locked: false,
     };
     let mut is_scrubbing = false;
     let mut scrubbing_started_at: Option<Instant> = None;
@@ -1886,6 +1885,16 @@ async fn run_single_cloud_session(
                                     .to_string(),
                             };
                         }
+                        if code == 4030 {
+                            break CloudSessionExit::FatalAuth {
+                                message: "You were removed from this room by the host.".to_string(),
+                            };
+                        }
+                        if code == 4031 {
+                            break CloudSessionExit::FatalAuth {
+                                message: "This room is currently locked by the host.".to_string(),
+                            };
+                        }
                         break CloudSessionExit::Error {
                             message: format!("Connection closed ({code})"),
                             was_connected,
@@ -2431,6 +2440,45 @@ async fn run_single_cloud_session(
                                     let _ = app.emit("sync://control-notice", n);
                                 }
                             }
+                            CloudServerMsg::RoomLockChanged { locked, by } => {
+                                current_control.locked = locked;
+                                let _ = app.emit(
+                                    "sync://room-lock",
+                                    serde_json::json!({ "locked": locked, "by": by }),
+                                );
+                            }
+                            CloudServerMsg::PeerKicked { username: target, by } => {
+                                let _ = app.emit(
+                                    "sync://peer-kicked",
+                                    serde_json::json!({ "username": target, "by": by }),
+                                );
+                            }
+                            CloudServerMsg::HostMuted { by } => {
+                                let _ = app.emit(
+                                    "sync://host-muted",
+                                    serde_json::json!({ "by": by }),
+                                );
+                            }
+                            CloudServerMsg::SubDelaySync {
+                                delay_secs,
+                                file_key,
+                                sub_file_name,
+                                from_magic_sync,
+                                by,
+                                at_ms,
+                            } => {
+                                let _ = app.emit(
+                                    "sync://sub-delay-sync",
+                                    serde_json::json!({
+                                        "delaySecs": delay_secs,
+                                        "fileKey": file_key,
+                                        "subFileName": sub_file_name,
+                                        "fromMagicSync": from_magic_sync,
+                                        "by": by,
+                                        "atMs": at_ms,
+                                    }),
+                                );
+                            }
                             CloudServerMsg::PeerLeft { username: departed } => {
                                 let clean = departed.trim();
                                 if !clean.is_empty()
@@ -2790,7 +2838,11 @@ async fn run_single_cloud_session(
                                 if code == "ROOM_OCCUPIED" {
                                     break CloudSessionExit::RoomOccupiedCollision;
                                 }
-                                if code == "BAD_PASSWORD" || code == "RATE_LIMITED" {
+                                if code == "BAD_PASSWORD"
+                                    || code == "RATE_LIMITED"
+                                    || code == "KICKED"
+                                    || code == "ROOM_LOCKED"
+                                {
                                     break CloudSessionExit::FatalAuth { message };
                                 }
                                 if code != "UNSUPPORTED" {
@@ -3436,6 +3488,62 @@ async fn run_single_cloud_session(
                             }
                         }
                         let _ = reply.send(());
+                    }
+                    SyncCommand::SetRoomLock { locked, reply } => {
+                        if current_control.host_control_active
+                            && !current_control.local_is_host
+                            && !current_control.local_is_admin
+                        {
+                            let _ = reply.send(Err("Only the room host or an admin can lock the room.".to_string()));
+                        } else {
+                            if let Some(frame) = send_msg(&CloudClientMsg::SetRoomLock { locked }) {
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                            }
+                            let _ = reply.send(Ok(()));
+                        }
+                    }
+                    SyncCommand::KickPeer { username: target, reply } => {
+                        if !current_control.local_is_host && !current_control.local_is_admin {
+                            let _ = reply.send(Err("Only the room host or an admin can remove participants.".to_string()));
+                        } else {
+                            if let Some(frame) = send_msg(&CloudClientMsg::KickPeer { username: target }) {
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                            }
+                            let _ = reply.send(Ok(()));
+                        }
+                    }
+                    SyncCommand::HostMutePeer { username: target, reply } => {
+                        if !current_control.local_is_host && !current_control.local_is_admin {
+                            let _ = reply.send(Err("Only the room host or an admin can mute another participant.".to_string()));
+                        } else {
+                            if let Some(frame) = send_msg(&CloudClientMsg::HostMutePeer { username: target }) {
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                            }
+                            let _ = reply.send(Ok(()));
+                        }
+                    }
+                    SyncCommand::SubDelaySync {
+                        delay_secs,
+                        file_key,
+                        sub_file_name,
+                        from_magic_sync,
+                        reply,
+                    } => {
+                        let clamped = if delay_secs.is_finite() {
+                            (delay_secs * 100.0).round() / 100.0
+                        } else {
+                            0.0
+                        }
+                        .clamp(-30.0, 30.0);
+                        if let Some(frame) = send_msg(&CloudClientMsg::SubDelaySync {
+                            delay_secs: clamped,
+                            file_key,
+                            sub_file_name,
+                            from_magic_sync,
+                        }) {
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                        }
+                        let _ = reply.send(Ok(()));
                     }
                     SyncCommand::SendReaction { emoji, avatar_id, count } => {
                         p2p.try_send(P2pControlCmd::SendReaction { emoji, avatar_id, count });

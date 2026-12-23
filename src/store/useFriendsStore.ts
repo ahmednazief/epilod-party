@@ -30,6 +30,7 @@ import {
   type PresenceConnectionState,
   type PresenceEventPayload,
   type PresenceReadyPayload,
+  type WatcherBadgeTier,
 } from "../lib/presence";
 import { dmMediaCacheGet, dmMediaCachePut } from "../lib/chatImages";
 import {
@@ -479,6 +480,8 @@ export interface FriendItem {
   mediaLabel: string;
   availability?: "online" | "dnd" | "idle" | "offline";
   customStatus?: string;
+  badgeTier?: WatcherBadgeTier;
+  badgeLabel?: string;
   lastSeenAt: number;
   unreadCount: number;
   lastMessagePreview: string;
@@ -706,14 +709,18 @@ export function formatMessagePreview(msg: {
     return msg.mediaMeta?.expired ? "Photo expired" : "Sent a photo";
   }
   if (msg.kind === "voice") {
-    return "Sent a voice note";
+    return typeof document !== "undefined" && document.documentElement?.lang === "ar"
+      ? "رسالة صوتية"
+      : "Sent a voice note";
   }
   if (msg.kind === "sticker") {
     const sticker = findDmSticker(msg.stickerId);
     return sticker ? `${sticker.emoji} ${sticker.label}` : "Sent a sticker";
   }
   if (isEncryptedDmText(msg.text)) {
-    return "Encrypted message";
+    return typeof document !== "undefined" && document.documentElement?.lang === "ar"
+      ? "رسالة مشفّرة"
+      : "Encrypted message";
   }
   return msg.text.replace(/\s+/g, " ").trim().slice(0, 96);
 }
@@ -837,6 +844,9 @@ interface FriendsStoreState {
   bookmarkedMsgIdsByPeer: Record<string, string[]>;
   removedPeerIds: Record<string, boolean>;
   consecutiveEmptyReadyCount: number;
+  selfBadge: { tier: WatcherBadgeTier; label?: string } | null;
+  selfModeration: { voiceMuted: boolean; chatMuted: boolean };
+  adminRestriction: { status: "banned" | "suspended"; reason?: string; expiresAtMs?: number | null } | null;
 
   openDrawer: (peerId?: string | null) => void;
   closeDrawer: () => void;
@@ -1012,6 +1022,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   presenceConnectionState: "connecting",
   hasSyncedReadyOnce: false,
   myHandle: readCachedMyHandle(),
+  selfBadge: null,
+  selfModeration: { voiceMuted: false, chatMuted: false },
+  adminRestriction: null,
   drawerOpen: false,
   sidebarMode: "party",
   soloLoungeOpen: false,
@@ -1406,6 +1419,8 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               online: Boolean(serverFriend.online),
               inRoom: Boolean(serverFriend.inRoom),
               mediaLabel: serverFriend.mediaLabel || "",
+              badgeTier: serverFriend.badgeTier ?? prev?.badgeTier ?? "none",
+              badgeLabel: serverFriend.badgeLabel ?? prev?.badgeLabel ?? "",
               lastSeenAt: Number(serverFriend.lastSeenAt || prev?.lastSeenAt || 0),
               unreadCount: prev?.unreadCount ?? 0,
               lastMessagePreview: prev?.lastMessagePreview ?? "",
@@ -1543,6 +1558,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           : null;
       return {
         presenceConnectionState: "connected",
+        selfBadge: payload.selfBadge ?? null,
+        selfModeration: payload.selfModeration ?? { voiceMuted: false, chatMuted: false },
+        adminRestriction: null,
         hasSyncedReadyOnce:
           Array.isArray(payload.friends) && !isSuspiciousSingleEmptyReady ? true : s.hasSyncedReadyOnce,
         consecutiveEmptyReadyCount: nextEmptyReadyCount,
@@ -1723,6 +1741,94 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       return;
     }
 
+    if (event.type === "adminNotice") {
+      const msg = (event.message || "").trim();
+      if (msg) {
+        useNotificationStore.getState().push(
+          event.severity === "warning" ? "warn" : "info",
+          event.title ? `${event.title}: ${msg}` : msg,
+          10_000,
+          "admin-notice",
+        );
+      }
+      return;
+    }
+
+    if (event.type === "adminStatus") {
+      set({
+        selfBadge:
+          event.badgeTier && event.badgeTier !== "none"
+            ? { tier: event.badgeTier, label: event.badgeLabel || "" }
+            : null,
+        selfModeration: {
+          voiceMuted: Boolean(event.voiceMuted),
+          chatMuted: Boolean(event.chatMuted),
+        },
+      });
+      return;
+    }
+
+    if (event.type === "adminRestriction") {
+      const restriction = {
+        status: event.status,
+        reason: event.reason || "",
+        expiresAtMs: event.expiresAtMs ?? null,
+      };
+      set({ adminRestriction: restriction });
+      if (useAppStore.getState().roomCode) {
+        useAppStore.getState().leaveRoom();
+      }
+      const base =
+        event.status === "banned"
+          ? "Your account has been permanently banned."
+          : event.expiresAtMs
+            ? `Your account is suspended until ${new Date(event.expiresAtMs).toLocaleString()}.`
+            : "Your account has been temporarily suspended.";
+      useNotificationStore.getState().push(
+        "error",
+        event.reason ? `${base} Reason: ${event.reason}` : base,
+        15_000,
+        "admin-restriction",
+      );
+      return;
+    }
+
+    if (event.type === "adminKick") {
+      if (useAppStore.getState().roomCode) {
+        useAppStore.getState().leaveRoom();
+      }
+      useNotificationStore.getState().push(
+        "warn",
+        event.reason
+          ? `Disconnected by an administrator: ${event.reason}`
+          : "You were disconnected by an administrator.",
+        8_000,
+        "admin-kick",
+      );
+      return;
+    }
+
+    if (event.type === "adminProfileReset") {
+      if (event.resetName) {
+        useAppStore.getState().setUsername("Watcher");
+      }
+      if (event.resetAvatar) {
+        useAppStore.getState().setAvatarId("snoo-violet");
+      }
+      const parts: string[] = [];
+      if (event.resetName) parts.push("display name");
+      if (event.resetAvatar) parts.push("avatar");
+      useNotificationStore.getState().push(
+        "warn",
+        parts.length > 0
+          ? `Your ${parts.join(" and ")} was reset by an administrator.`
+          : "Your profile was reset by an administrator.",
+        8_000,
+        "admin-profile-reset",
+      );
+      return;
+    }
+
     if (event.type === "friendPresence") {
       const wid = event.watcherId?.trim().toLowerCase();
       if (!isValidWatcherId(wid)) return;
@@ -1768,6 +1874,8 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
                 mediaLabel: event.mediaLabel || "",
                 availability: event.availability ?? (event.online ? "online" : "offline"),
                 customStatus: event.customStatus ?? (event.online ? f.customStatus : ""),
+                badgeTier: event.badgeTier ?? f.badgeTier ?? "none",
+                badgeLabel: event.badgeLabel ?? f.badgeLabel ?? "",
                 lastSeenAt: Number(event.lastSeenAt || Date.now()),
                 typingAt: event.online ? f.typingAt : null,
               }

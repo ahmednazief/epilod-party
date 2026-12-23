@@ -1711,6 +1711,24 @@ impl SystemIntegrator for WindowsIntegrator {
                     }
                 }
             }
+            for env_key in ["LOCALAPPDATA", "APPDATA"] {
+                if let Some(base) = std::env::var_os(env_key) {
+                    let tauri_dir = PathBuf::from(base).join("com.epilod.party");
+                    if tauri_dir.is_dir() {
+                        match remove_dir_all_resilient(&tauri_dir) {
+                            Ok(()) => {
+                                removed_user_data = true;
+                            }
+                            Err(err) => {
+                                warnings.push(format!(
+                                    "Could not remove WebView/app data in {}: {err}",
+                                    tauri_dir.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             report("Preserving local logs & settings", 3, 3);
         }
@@ -2360,6 +2378,7 @@ fn retire_superseded_install_dir(
         "resources/mpv",
         "resources/fonts",
         "resources/licenses",
+        "resources/weights",
         "resources",
     ] {
         let dir_sub = old_dir.join(sub);

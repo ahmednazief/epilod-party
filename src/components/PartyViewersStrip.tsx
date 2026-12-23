@@ -9,6 +9,7 @@ import { applyTimelineTransform, setSceneAlignMode } from "../lib/timelineAction
 import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { isLocalVoiceSpeaking } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n } from "../i18n";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
@@ -32,6 +33,8 @@ import { VerifiedBadge } from "./ui/VerifiedBadge";
 export const MAX_INLINE_VIEWERS = 4;
 
 export const PartyViewersStrip = memo(function PartyViewersStrip() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
@@ -242,7 +245,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
   const notReadyCount = Math.max(0, participants.length - readyCount);
 
   return (
-    <div ref={stripRef} className="px-4 shrink-0">
+    <div ref={stripRef} dir={dir} className="px-4 shrink-0">
       <AnimatedCollapse
         open={visible}
         durationMs={240}
@@ -254,13 +257,13 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
           <button
             type="button"
             onClick={() => setHideParticipants(false)}
-            className="ep-menu-row ep-press w-full px-2 py-1 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+            className="ep-menu-row ep-press w-full px-2 py-1 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] text-secondary hover:text-white cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5">
               <PlayerEyeIcon hidden size={13} />
-              <span>Profile icons hidden</span>
+              <span>{isAr ? "أيقونات الأعضاء مخفية" : "Profile icons hidden"}</span>
             </span>
-            <span className="font-medium text-accent-soft">Show</span>
+            <span className="font-medium text-accent-soft">{isAr ? "إظهار" : "Show"}</span>
           </button>
         ) : (
           <div className="space-y-1.5">
@@ -290,7 +293,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
 
                 {extraCount > 0 && (
                   <GlassHoverTip
-                    label={viewersExpanded ? "Show less" : `${watchingOnlyMembers.length} watching`}
+                    label={viewersExpanded ? (isAr ? "عرض أقل" : "Show less") : (isAr ? `${watchingOnlyMembers.length} يشاهدون` : `${watchingOnlyMembers.length} watching`)}
                   >
                     <button
                       type="button"
@@ -314,14 +317,16 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
               </div>
 
               {participants.length === 1 && !voiceJoined ? (
-                <span className="text-[11px] text-muted truncate">Waiting for friends…</span>
+                <span className="text-[11px] text-muted truncate">
+                  {isAr ? "بانتظار الأصدقاء…" : "Waiting for friends…"}
+                </span>
               ) : notReadyCount > 0 ? (
                 <span className="text-[10.5px] font-medium text-warn num shrink-0">
                   {readyCount}/{participants.length} ready
                 </span>
               ) : (
                 <span className="text-[10.5px] font-medium text-muted/80 shrink-0">
-                  Watching
+                  {isAr ? "يشاهدون" : "Watching"}
                 </span>
               )}
             </div>

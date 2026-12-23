@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { formatUserError } from "./errors";
 import { mpvSetSpeed, safeMpvCall } from "./mpv";
 import {
@@ -94,7 +95,11 @@ export async function nudgeTimelineOffset(deltaSecs: number): Promise<void> {
   };
   sync.setTimelineTransform(nextTx);
   persistCurrentAlignment(nextTx);
-  usePlayerStore.getState().flashFeedback(`Offset ${formatSignedOffset(nextTx.offsetSecs)}`);
+  usePlayerStore.getState().flashFeedback(
+    getLocale() === "ar"
+      ? `فرق التوقيت ${formatSignedOffset(nextTx.offsetSecs)}`
+      : `Offset ${formatSignedOffset(nextTx.offsetSecs)}`,
+  );
   try {
     await syncNudgeTimelineOffset(deltaSecs);
   } catch (err) {
@@ -110,7 +115,7 @@ export async function setSceneAlignMode(enabled: boolean): Promise<void> {
   try {
     await syncSetAlignMode(enabled);
     if (enabled) {
-      usePlayerStore.getState().flashFeedback("Aligning locally");
+      usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "جارٍ الضبط محلياً" : "Aligning locally");
     }
   } catch (err) {
     sync.setAlignMode(false);
@@ -194,7 +199,9 @@ export async function resetTimelineAlignment(): Promise<void> {
 }
 
 export async function runP2pAutoAlign(force = true): Promise<void> {
-  usePlayerStore.getState().flashFeedback("Matching audio via P2P…");
+  usePlayerStore.getState().flashFeedback(
+    getLocale() === "ar" ? "جارٍ مطابقة الصوت عبر P2P…" : "Matching audio via P2P…",
+  );
   try {
     await syncRunP2pAutoAlign(force);
   } catch (err) {

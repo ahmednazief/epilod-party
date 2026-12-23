@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { initWatcherIdentity } from "../../lib/presence";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { useI18n } from "../../i18n";
 import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
@@ -26,6 +27,8 @@ interface SquadWatchlistItem {
 }
 
 export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const { mounted, exiting } = useAnimatedPresence(open, 200);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useModalFocusTrap(mounted, dialogRef);
@@ -104,9 +107,18 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
     }
   }, [open, squadIds, activeSquadId, fetchSquad]);
 
+  const watchlistMountedRef = useRef(false);
   useEffect(() => {
+    if (!watchlistMountedRef.current) {
+      watchlistMountedRef.current = true;
+      return;
+    }
     try {
-      localStorage.setItem("ep.squad.watchlist.v1", JSON.stringify(localWatchlist));
+      const capped: Record<string, SquadWatchlistItem[]> = {};
+      for (const [sid, items] of Object.entries(localWatchlist)) {
+        capped[sid] = Array.isArray(items) ? items.slice(0, 100) : [];
+      }
+      localStorage.setItem("ep.squad.watchlist.v1", JSON.stringify(capped));
     } catch {
       // Ignore storage quota errors
     }
@@ -261,9 +273,10 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
       />
       <div
         ref={dialogRef}
+        dir={dir}
         role="dialog"
         aria-modal="true"
-        aria-label="Squad Lounge"
+        aria-label={isAr ? "مجموعات المشاهدة" : "Squad Lounge"}
         onClick={(e) => e.stopPropagation()}
         className={`ep-glass-sheet relative z-10 flex h-[560px] max-h-[86vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[26px] ${
           exiting ? "anim-modal-out" : "anim-modal-in"
@@ -271,15 +284,19 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
       >
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-white">Squad Lounge</h2>
+            <h2 className="text-sm font-semibold text-white">
+              {isAr ? "مجموعات المشاهدة" : "Squad Lounge"}
+            </h2>
             <p className="text-[11px] text-white/55">
-              Persistent cinema circles · max 6 friends per squad
+              {isAr
+                ? "مجموعات مشاهدة دائمة · حتى 6 أصدقاء لكل مجموعة"
+                : "Persistent cinema circles · max 6 friends per squad"}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={isAr ? "إغلاق" : "Close"}
             className="ep-press flex h-7 w-7 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <AppCloseIcon size={13} />
@@ -290,22 +307,22 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
           <div className="mx-5 mt-3 flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
             <span>{error}</span>
             <button type="button" onClick={clearError} className="text-[11px] underline cursor-pointer">
-              Dismiss
+              {isAr ? "إغلاق" : "Dismiss"}
             </button>
           </div>
         )}
 
         <div className="grid flex-1 min-h-0 grid-cols-1 sm:grid-cols-[256px_1fr]">
-          <div className="flex flex-col gap-3 border-b sm:border-b-0 sm:border-r border-white/10 p-3.5 overflow-y-auto overflow-x-hidden">
+          <div className="flex flex-col gap-3 border-b sm:border-b-0 sm:border-e border-white/10 p-3.5 overflow-y-auto overflow-x-hidden">
             <form onSubmit={handleCreate} className="space-y-1.5">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                New Squad
+                {isAr ? "مجموعة جديدة" : "New Squad"}
               </label>
               <div className="flex gap-1.5 min-w-0">
                 <input
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Friday Cinema"
+                  placeholder={isAr ? "سهرة الجمعة" : "Friday Cinema"}
                   maxLength={36}
                   dir="auto"
                   className="ep-glass-input h-8 flex-1 min-w-0 rounded-xl px-2.5 text-xs text-white placeholder:text-white/35"
@@ -315,20 +332,21 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                   disabled={loading || !newName.trim()}
                   className="ep-glass-primary-pill ep-press h-8 px-3 shrink-0 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                 >
-                  Create
+                  {isAr ? "إنشاء" : "Create"}
                 </button>
               </div>
             </form>
 
             <form onSubmit={handleJoin} className="space-y-1.5">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                Join by Code
+                {isAr ? "انضمام بكود" : "Join by Code"}
               </label>
               <div className="flex gap-1.5 min-w-0">
                 <input
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value)}
                   placeholder="squadId:inviteCode"
+                  dir="ltr"
                   maxLength={80}
                   className="ep-glass-input h-8 flex-1 min-w-0 rounded-xl px-2.5 text-xs text-white placeholder:text-white/35"
                 />
@@ -337,17 +355,19 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                   disabled={loading || !joinCode.trim()}
                   className="ep-bar-pill ep-press h-8 px-3 shrink-0 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                 >
-                  Join
+                  {isAr ? "انضمام" : "Join"}
                 </button>
               </div>
             </form>
 
             <div className="mt-1 space-y-1">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                Your Squads ({squadIds.length})
+                {isAr ? `مجموعاتك (${squadIds.length})` : `Your Squads (${squadIds.length})`}
               </div>
               {squadIds.length === 0 ? (
-                <p className="text-xs text-white/45 py-2">No squads yet. Create or join one!</p>
+                <p className="text-xs text-white/45 py-2">
+                  {isAr ? "لا توجد مجموعات بعد. أنشئ مجموعة أو انضم بكود!" : "No squads yet. Create or join one!"}
+                </p>
               ) : (
                 squadIds.map((id) => {
                   const sq = squads[id];
@@ -357,7 +377,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       key={id}
                       type="button"
                       onClick={() => setActiveSquadId(id)}
-                      className={`ep-press w-full rounded-xl px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                      className={`ep-press w-full rounded-xl px-2.5 py-2 text-start text-xs transition cursor-pointer ${
                         active
                           ? "bg-accent/25 text-white border border-accent-soft/45"
                           : "bg-white/[0.04] text-white/75 hover:bg-white/[0.08]"
@@ -367,7 +387,9 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                         {sq?.name || id}
                       </div>
                       <div className="text-[10px] text-white/45">
-                        {sq ? `${sq.members.length}/6 members` : "Loading…"}
+                        {sq
+                          ? (isAr ? `${sq.members.length}/6 أعضاء` : `${sq.members.length}/6 members`)
+                          : (isAr ? "جارٍ التحميل…" : "Loading…")}
                       </div>
                     </button>
                   );
@@ -379,7 +401,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
           <div className="flex flex-col min-h-0 p-4">
             {!activeSquad ? (
               <div className="flex flex-1 items-center justify-center text-xs text-white/45">
-                Select or create a Squad to open its lounge.
+                {isAr ? "اختر مجموعة أو أنشئ واحدة جديدة." : "Select or create a Squad to open its lounge."}
               </div>
             ) : (
               <>
@@ -397,7 +419,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                         ))}
                       </div>
                       <span className="text-[11px] text-white/55">
-                        {activeSquad.members.length}/6 members
+                        {isAr ? `${activeSquad.members.length}/6 أعضاء` : `${activeSquad.members.length}/6 members`}
                       </span>
                       {nextNightLabel && (
                         <span className="rounded-full bg-accent/20 border border-accent-soft/35 px-2 py-0.5 text-[10px] font-medium text-accent-soft">
@@ -412,7 +434,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       onClick={() => setInviteOpen((v) => !v)}
                       className="ep-glass-primary-pill ep-press rounded-full px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
                     >
-                      + Invite Friend
+                      {isAr ? "+ دعوة صديق" : "+ Invite Friend"}
                     </button>
                     <button
                       type="button"
@@ -422,34 +444,36 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                           : activeSquad.id;
                         void navigator.clipboard
                           .writeText(code)
-                          .then(() => pushNote("success", "Copied squad invite code"))
+                          .then(() => pushNote("success", isAr ? "تم نسخ كود دعوة المجموعة" : "Copied squad invite code"))
                           .catch(() => undefined);
                       }}
                       className="ep-bar-pill ep-press rounded-full px-2.5 py-1 text-[11px] font-medium text-white/85 cursor-pointer"
                     >
-                      Copy Invite
+                      {isAr ? "نسخ الكود" : "Copy Invite"}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleLeave()}
                       className="ep-press rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/25 cursor-pointer"
                     >
-                      Leave
+                      {isAr ? "مغادرة" : "Leave"}
                     </button>
                     {inviteOpen && (
-                      <div className="ep-glass-submenu absolute right-0 top-9 z-20 w-56 rounded-2xl p-2 space-y-1">
+                      <div className="ep-glass-submenu absolute end-0 top-9 z-20 w-56 rounded-2xl p-2 space-y-1">
                         <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                          Send Invite via DM
+                          {isAr ? "إرسال الدعوة في الخاص" : "Send Invite via DM"}
                         </div>
                         {friends.length === 0 ? (
-                          <div className="px-2 py-2 text-[11px] text-white/50">No friends added yet.</div>
+                          <div className="px-2 py-2 text-[11px] text-white/50">
+                            {isAr ? "لا يوجد أصدقاء مضافون بعد." : "No friends added yet."}
+                          </div>
                         ) : (
                           friends.slice(0, 8).map((f) => (
                             <button
                               key={f.watcherId}
                               type="button"
                               onClick={() => void handleInviteFriend(f.watcherId, f.username)}
-                              className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left text-xs text-white/85 hover:text-white cursor-pointer"
+                              className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-xs text-white/85 hover:text-white cursor-pointer"
                             >
                               <PresenceAvatar avatarId={resolveValidAvatarId(f.avatarId)} size={22} status={f.online ? "ready" : "none"} title={f.username} />
                               <span dir="auto" className="truncate">{f.username}</span>
@@ -463,26 +487,31 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
 
                 <div className="pt-2.5 pb-1">
                   <SegmentedTabs<SquadTab>
-                    ariaLabel="Squad view"
+                    ariaLabel={isAr ? "عرض المجموعة" : "Squad view"}
                     size="sm"
                     fullWidth
                     value={tab}
                     onChange={setTab}
                     items={[
-                      { value: "lounge", label: "Lounge Chat" },
-                      { value: "watchlist", label: `Watchlist & Next Night (${activeWatchlist.length})` },
+                      { value: "lounge", label: isAr ? "دردشة المجموعة" : "Lounge Chat" },
+                      {
+                        value: "watchlist",
+                        label: isAr
+                          ? `قائمة المشاهدة (${activeWatchlist.length})`
+                          : `Watchlist & Next Night (${activeWatchlist.length})`,
+                      },
                     ]}
                   />
                 </div>
 
                 {tab === "lounge" ? (
                   <>
-                    <div className="flex-1 min-h-0 overflow-y-auto space-y-2 py-2.5 pr-1">
+                    <div className="flex-1 min-h-0 overflow-y-auto space-y-2 py-2.5 pe-1">
                       {activeSquad.messages.filter(
                         (m) => !m.text.startsWith("🎬 Watchlist: ") && !m.text.startsWith("📅 Next Night: "),
                       ).length === 0 ? (
                         <p className="text-xs text-white/45 text-center py-8">
-                          No messages yet. Say hello to your squad!
+                          {isAr ? "لا توجد رسائل بعد. ابدأ الحديث مع مجموعتك!" : "No messages yet. Say hello to your squad!"}
                         </p>
                       ) : (
                         activeSquad.messages
@@ -498,7 +527,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                             >
                               <div className="flex items-center justify-between gap-2 text-[10px] text-white/45">
                                 <span className="font-semibold text-accent-soft">{m.senderName}</span>
-                                <span>{new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                                <span dir="ltr">{new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                               </div>
                               <p dir="auto" className="mt-1 text-white/90 break-words">
                                 {m.text}
@@ -512,7 +541,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       <input
                         value={msgText}
                         onChange={(e) => setMsgText(e.target.value)}
-                        placeholder={`Message ${activeSquad.name}…`}
+                        placeholder={isAr ? `اكتب رسالة في ${activeSquad.name}…` : `Message ${activeSquad.name}…`}
                         maxLength={400}
                         dir="auto"
                         className="ep-glass-input h-9 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
@@ -522,7 +551,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                         disabled={!msgText.trim()}
                         className="ep-glass-primary-pill ep-press h-9 px-4 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                       >
-                        Send
+                        {isAr ? "إرسال" : "Send"}
                       </button>
                     </form>
                   </>
@@ -530,13 +559,13 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                   <div className="flex-1 min-h-0 flex flex-col gap-3 py-2.5 overflow-y-auto">
                     <form onSubmit={handleSetNextNight} className="space-y-1.5">
                       <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                        Schedule Next Movie Night
+                        {isAr ? "تحديد موعد السهرة القادمة" : "Schedule Next Movie Night"}
                       </label>
                       <div className="flex gap-2">
                         <input
                           value={nextNightDraft}
                           onChange={(e) => setNextNightDraft(e.target.value)}
-                          placeholder="Friday 9:00 PM · Interstellar"
+                          placeholder={isAr ? "الجمعة 9:00 م · Interstellar" : "Friday 9:00 PM · Interstellar"}
                           maxLength={80}
                           dir="auto"
                           className="ep-glass-input h-8 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
@@ -546,20 +575,20 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                           disabled={!nextNightDraft.trim()}
                           className="ep-bar-pill ep-press h-8 px-3 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                         >
-                          Schedule
+                          {isAr ? "تحديد" : "Schedule"}
                         </button>
                       </div>
                     </form>
 
                     <form onSubmit={handleAddWatchlist} className="space-y-1.5">
                       <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                        Add to Squad Watchlist
+                        {isAr ? "إضافة إلى قائمة المشاهدة" : "Add to Squad Watchlist"}
                       </label>
                       <div className="flex gap-2">
                         <input
                           value={watchlistTitle}
                           onChange={(e) => setWatchlistTitle(e.target.value)}
-                          placeholder="Movie or series title…"
+                          placeholder={isAr ? "اسم الفيلم أو المسلسل…" : "Movie or series title…"}
                           maxLength={80}
                           dir="auto"
                           className="ep-glass-input h-8 flex-1 rounded-xl px-3 text-xs text-white placeholder:text-white/35"
@@ -569,7 +598,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                           disabled={!watchlistTitle.trim()}
                           className="ep-glass-primary-pill ep-press h-8 px-3 rounded-xl text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
                         >
-                          Add
+                          {isAr ? "إضافة" : "Add"}
                         </button>
                       </div>
                     </form>
@@ -577,7 +606,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                     <div className="space-y-1.5">
                       {activeWatchlist.length === 0 ? (
                         <p className="text-xs text-white/45 py-4 text-center">
-                          No titles on the squad watchlist yet.
+                          {isAr ? "لا توجد عناوين في قائمة المجموعة بعد." : "No titles on the squad watchlist yet."}
                         </p>
                       ) : (
                         activeWatchlist.map((item) => (
@@ -589,7 +618,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                               🎬 {item.title}
                             </span>
                             <span className="text-[10px] text-white/45 shrink-0">
-                              by {item.addedBy}
+                              {isAr ? `أضافه ${item.addedBy}` : `by ${item.addedBy}`}
                             </span>
                           </div>
                         ))

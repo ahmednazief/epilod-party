@@ -12,6 +12,7 @@ import {
   type VoiceNoiseMode,
 } from "../../lib/voice";
 import { useVoiceStore } from "../../store/useVoiceStore";
+import { useI18n } from "../../i18n";
 import {
   AppCheckIcon,
   AppChevronIcon,
@@ -51,6 +52,8 @@ export function VoiceQuickSettingsTray({
   onOpenFullSettings,
   className = "",
 }: VoiceQuickSettingsTrayProps) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const joined = useVoiceStore((s) => s.joined);
   const inputDevice = useVoiceStore((s) => s.inputDevice);
@@ -191,8 +194,8 @@ export function VoiceQuickSettingsTray({
     {
       value: "default",
       label: devices?.defaultCommInput
-        ? `Default (${devices.defaultCommInput})`
-        : "System Default",
+        ? (isAr ? `الافتراضي (${devices.defaultCommInput})` : `Default (${devices.defaultCommInput})`)
+        : (isAr ? "الافتراضي للنظام" : "System Default"),
       isBluetooth: false,
     },
     ...(devices?.inputs ?? []).map((d) => ({
@@ -206,8 +209,8 @@ export function VoiceQuickSettingsTray({
     {
       value: "default",
       label: devices?.defaultCommOutput
-        ? `Default (${devices.defaultCommOutput})`
-        : "System Default",
+        ? (isAr ? `الافتراضي (${devices.defaultCommOutput})` : `Default (${devices.defaultCommOutput})`)
+        : (isAr ? "الافتراضي للنظام" : "System Default"),
       isBluetooth: false,
     },
     ...(devices?.outputs ?? []).map((d) => ({
@@ -219,18 +222,26 @@ export function VoiceQuickSettingsTray({
 
   const activeInputLabel =
     inputDevice === "default"
-      ? "System Default"
-      : (devices?.inputs.find((d) => d.id === inputDevice)?.label ?? "Custom Mic");
+      ? (isAr ? "الافتراضي للنظام" : "System Default")
+      : (devices?.inputs.find((d) => d.id === inputDevice)?.label ?? (isAr ? "إدخال مخصص" : "Custom Mic"));
   const activeOutputLabel =
     outputDevice === "default"
-      ? "System Default"
-      : (devices?.outputs.find((d) => d.id === outputDevice)?.label ?? "Custom Output");
+      ? (isAr ? "الافتراضي للنظام" : "System Default")
+      : (devices?.outputs.find((d) => d.id === outputDevice)?.label ?? (isAr ? "إخراج مخصص" : "Custom Output"));
 
   const levelPct = Math.max(0, Math.min(100, ((localLevelDb + 75) / 75) * 100));
   const noiseSummary =
-    noiseMode === "off" ? "Raw" : noiseMode === "balanced" ? "Balanced" : "Strong NS";
+    noiseMode === "off"
+      ? (isAr ? "خام" : "Raw")
+      : noiseMode === "balanced"
+        ? (isAr ? "متوازن" : "Balanced")
+        : (isAr ? "عزل قوي" : "Strong NS");
   const duckSummary =
-    duckingMode === "off" ? "No Duck" : duckingMode === "subtle" ? "Subtle" : "Strong Duck";
+    duckingMode === "off"
+      ? (isAr ? "بدون خفض" : "No Duck")
+      : duckingMode === "subtle"
+        ? (isAr ? "خفيف" : "Subtle")
+        : (isAr ? "قوي" : "Strong Duck");
 
   if (view === "input" || view === "output") {
     const isInput = view === "input";
@@ -238,15 +249,19 @@ export function VoiceQuickSettingsTray({
     const selected = isInput ? inputDevice : outputDevice;
 
     return (
-      <div key={view} className={`${viewAnimClass} w-full space-y-1.5 ${className}`}>
+      <div key={view} dir={dir} className={`${viewAnimClass} w-full space-y-1.5 ${className}`}>
         <div className="flex items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={() => navigateTo("main", "pop")}
             className="ep-menu-row ep-press px-2 py-1 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
           >
-            <AppChevronIcon direction="left" size={12} />
-            <span>{isInput ? "Microphone" : "Speaker / Headphones"}</span>
+            <AppChevronIcon direction={isAr ? "right" : "left"} size={12} />
+            <span>
+              {isInput
+                ? (isAr ? "المايكروفون" : "Microphone")
+                : (isAr ? "السماعات" : "Speaker / Headphones")}
+            </span>
           </button>
           <GlassHoverTip label="Refresh devices" detail="Rescan mics & headphones">
             <button
@@ -271,7 +286,7 @@ export function VoiceQuickSettingsTray({
                   updateConfig(isInput ? { inputDevice: opt.value } : { outputDevice: opt.value });
                   navigateTo("main", "pop");
                 }}
-                className={`ep-menu-row ep-press w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] cursor-pointer ${
+                className={`ep-menu-row ep-press w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] cursor-pointer ${
                   active ? "bg-white/[0.08] text-white font-medium" : "text-secondary hover:text-white"
                 }`}
               >
@@ -290,15 +305,15 @@ export function VoiceQuickSettingsTray({
 
   if (view === "filters") {
     return (
-      <div key="filters" className={`${viewAnimClass} w-full space-y-2.5 ${className}`}>
+      <div key="filters" dir={dir} className={`${viewAnimClass} w-full space-y-2.5 ${className}`}>
         <div className="flex items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={() => navigateTo("main", "pop")}
             className="ep-menu-row ep-press px-2 py-1 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
           >
-            <AppChevronIcon direction="left" size={12} />
-            <span>Mic &amp; Filters</span>
+            <AppChevronIcon direction={isAr ? "right" : "left"} size={12} />
+            <span>{isAr ? "المايك والعزل" : "Mic & Filters"}</span>
           </button>
           <GlassHoverTip
             label={micTestActive ? "Stop local test" : "Test microphone"}
@@ -329,7 +344,9 @@ export function VoiceQuickSettingsTray({
 
         <div className="px-1 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[10.5px]">
-            <span className="text-secondary font-medium">Mic Sensitivity</span>
+            <span className="text-secondary font-medium">
+              {isAr ? "حساسية المايك" : "Mic Sensitivity"}
+            </span>
             <span className="num text-muted">{sensitivityDb} dB</span>
           </div>
           <div className="h-[3px] rounded-full bg-white/10 overflow-hidden mb-1">
@@ -354,7 +371,7 @@ export function VoiceQuickSettingsTray({
 
         <div className="px-1 space-y-1">
           <span className="block text-[10.5px] font-medium text-secondary">
-            Noise Cancellation
+            {isAr ? "عزل الضوضاء" : "Noise Cancellation"}
           </span>
           <SegmentedTabs<VoiceNoiseMode>
             ariaLabel="Quick noise cancellation"
@@ -363,16 +380,16 @@ export function VoiceQuickSettingsTray({
             value={noiseMode}
             onChange={(m) => updateConfig({ noiseMode: m })}
             items={[
-              { value: "off", label: "Off" },
-              { value: "balanced", label: "Balanced" },
-              { value: "strong", label: "Strong" },
+              { value: "off", label: isAr ? "إيقاف" : "Off" },
+              { value: "balanced", label: isAr ? "متوازن" : "Balanced" },
+              { value: "strong", label: isAr ? "قوي" : "Strong" },
             ]}
           />
         </div>
 
         <div className="px-1 space-y-1">
           <span className="block text-[10.5px] font-medium text-secondary">
-            Movie Auto-Ducking
+            {isAr ? "خفض صوت الفيلم تلقائياً" : "Movie Auto-Ducking"}
           </span>
           <SegmentedTabs<VoiceDuckingMode>
             ariaLabel="Quick movie auto-ducking"
@@ -381,9 +398,9 @@ export function VoiceQuickSettingsTray({
             value={duckingMode}
             onChange={(m) => updateConfig({ duckingMode: m })}
             items={[
-              { value: "off", label: "Off" },
-              { value: "subtle", label: "Subtle", title: "Subtle (-25%)" },
-              { value: "strong", label: "Strong", title: "Strong (-40%)" },
+              { value: "off", label: isAr ? "إيقاف" : "Off" },
+              { value: "subtle", label: isAr ? "خفيف" : "Subtle", title: isAr ? "خفيف (-25%)" : "Subtle (-25%)" },
+              { value: "strong", label: isAr ? "قوي" : "Strong", title: isAr ? "قوي (-40%)" : "Strong (-40%)" },
             ]}
           />
         </div>
@@ -393,9 +410,9 @@ export function VoiceQuickSettingsTray({
           role="switch"
           aria-checked={spatialPan}
           onClick={() => updateConfig({ spatialPan: !spatialPan })}
-          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] text-secondary hover:text-white cursor-pointer"
         >
-          <span className="truncate">Spatial Audio Panning</span>
+          <span className="truncate">{isAr ? "صوت محيطي" : "Spatial Audio Panning"}</span>
           <GlassSwitchTrack checked={spatialPan} size="sm" />
         </button>
       </div>
@@ -403,11 +420,11 @@ export function VoiceQuickSettingsTray({
   }
 
   return (
-    <div key="main" className={`${viewAnimClass} w-full space-y-2 ${className}`}>
+    <div key="main" dir={dir} className={`${viewAnimClass} w-full space-y-2 ${className}`}>
       <div className="flex items-center justify-between gap-2 px-1">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 whitespace-nowrap">
           <AppSlidersIcon size={12} active />
-          <span>Voice Audio</span>
+          <span>{isAr ? "إعدادات الفويس" : "Voice Audio"}</span>
         </span>
         <GlassHoverTip label="All Voice &amp; Audio Settings" detail="Hotkeys, calibration &amp; Voice Health">
           <button
@@ -416,8 +433,8 @@ export function VoiceQuickSettingsTray({
             onClick={onOpenFullSettings}
             className="ep-menu-row ep-press px-2 py-0.5 rounded-full inline-flex items-center gap-0.5 text-[10px] font-medium text-accent-soft hover:text-white whitespace-nowrap cursor-pointer shrink-0"
           >
-            <span>All Settings</span>
-            <AppChevronIcon direction="right" size={10} />
+            <span>{isAr ? "كل الإعدادات" : "All Settings"}</span>
+            <AppChevronIcon direction={isAr ? "left" : "right"} size={10} />
           </button>
         </GlassHoverTip>
       </div>
@@ -426,55 +443,55 @@ export function VoiceQuickSettingsTray({
         <button
           type="button"
           onClick={() => navigateTo("input", "push")}
-          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] text-secondary hover:text-white cursor-pointer"
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppMicIcon size={12} />
-            <span>Input</span>
+            <span>{isAr ? "الإدخال" : "Input"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{shortenDeviceName(activeInputLabel)}</span>
-            <AppChevronIcon direction="right" size={11} className="text-muted shrink-0" />
+            <AppChevronIcon direction={isAr ? "left" : "right"} size={11} className="text-muted shrink-0" />
           </span>
         </button>
 
         <button
           type="button"
           onClick={() => navigateTo("output", "push")}
-          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] text-secondary hover:text-white cursor-pointer"
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppHeadphonesIcon size={12} />
-            <span>Output</span>
+            <span>{isAr ? "الإخراج" : "Output"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{shortenDeviceName(activeOutputLabel)}</span>
-            <AppChevronIcon direction="right" size={11} className="text-muted shrink-0" />
+            <AppChevronIcon direction={isAr ? "left" : "right"} size={11} className="text-muted shrink-0" />
           </span>
         </button>
 
         <button
           type="button"
           onClick={() => navigateTo("filters", "push")}
-          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[11px] text-secondary hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[11px] text-secondary hover:text-white cursor-pointer"
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppVoiceWaveIcon active={micTestActive} size={12} />
-            <span>Mic &amp; Filters</span>
+            <span>{isAr ? "المايك والعزل" : "Mic & Filters"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{noiseSummary} · {duckSummary}</span>
-            <AppChevronIcon direction="right" size={11} className="text-muted shrink-0" />
+            <AppChevronIcon direction={isAr ? "left" : "right"} size={11} className="text-muted shrink-0" />
           </span>
         </button>
       </div>
 
       <div className="space-y-1 px-1">
         <div className="flex items-center justify-between gap-2 text-[10.5px]">
-          <span className="text-secondary font-medium">Mode</span>
+          <span className="text-secondary font-medium">{isAr ? "وضع الإدخال" : "Mode"}</span>
           {inputMode === "ptt" && (
             <span className="text-[10px] font-medium text-accent-soft num">
-              Hold {formatVoiceHotkey(pttVk, pttMod)}
+              {isAr ? "اضغط باستمرار" : "Hold"} {formatVoiceHotkey(pttVk, pttMod)}
             </span>
           )}
         </div>
@@ -485,8 +502,8 @@ export function VoiceQuickSettingsTray({
           value={inputMode}
           onChange={(m) => updateConfig({ inputMode: m })}
           items={[
-            { value: "vad", label: "Voice Activity" },
-            { value: "ptt", label: "Push-to-Talk" },
+            { value: "vad", label: isAr ? "تلقائي" : "Voice Activity" },
+            { value: "ptt", label: isAr ? "اضغط للتحدث" : "Push-to-Talk" },
           ]}
         />
       </div>
@@ -495,7 +512,7 @@ export function VoiceQuickSettingsTray({
         <div className="flex items-center justify-between gap-2 text-[10.5px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
             <AppSpeakerVolumeIcon muted={masterVolume === 0} size={12} />
-            <span>Voice Chat Volume</span>
+            <span>{isAr ? "مستوى صوت الفويس" : "Voice Chat Volume"}</span>
           </span>
           <span className="num font-medium text-white/90">{Math.round(masterVolume * 100)}%</span>
         </div>

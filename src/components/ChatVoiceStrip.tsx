@@ -25,6 +25,8 @@ import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useI18n } from "../i18n";
+import { LtrToken } from "./ui/LtrToken";
 import {
   buildMemberMeta,
   computeMemberCardCoords,
@@ -60,6 +62,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   expanded,
   onExpandedChange,
 }: ChatVoiceStripProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
@@ -499,7 +503,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           onClick={() => void handleToggleVoice(false)}
           className="ep-press h-6.5 w-6.5 rounded-full flex items-center justify-center text-bad/90 hover:text-bad hover:bg-bad/16 cursor-pointer disabled:opacity-60"
         >
-          <PartyLeaveIcon size={13} />
+          <PartyLeaveIcon size={13} className="rtl:-scale-x-100" />
         </button>
       </GlassHoverTip>
     </div>
@@ -523,14 +527,14 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           <div key={stripMode} className="ep-voice-strip-swap flex items-center justify-between gap-2 min-h-[28px] pl-1">
             <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
               <AppVoiceIcon size={13} className="opacity-70 shrink-0" />
-              <span>Voice chat disabled</span>
+              <span>{isAr ? "الفويس معطّل" : "Voice chat disabled"}</span>
             </span>
             <button
               type="button"
               onClick={() => openSettings("voice")}
               className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
             >
-              Enable
+              {isAr ? "تفعيل" : "Enable"}
             </button>
           </div>
         ) : !voiceJoined ? (
@@ -594,21 +598,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         );
                       })}
                       {voiceMembers.length > 3 && (
-                        <span className="text-[11px] font-medium text-secondary num pl-0.5">
+                        <LtrToken className="text-[11px] font-medium text-secondary num ps-0.5">
                           +{voiceMembers.length - 3}
-                        </span>
+                        </LtrToken>
                       )}
                     </div>
                     <span className="text-[11.5px] font-medium text-white/90 truncate">
                       {voiceMembers.length === 1
-                        ? `${voiceMembers[0].participant.username} in Voice`
-                        : `${voiceMembers.length} in Voice`}
+                        ? (isAr ? `${voiceMembers[0].participant.username} في الفويس` : `${voiceMembers[0].participant.username} in Voice`)
+                        : (isAr ? `${voiceMembers.length} في الفويس` : `${voiceMembers.length} in Voice`)}
                     </span>
                   </>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 pl-0.5 text-[11.5px] font-medium text-secondary">
+                  <span className="inline-flex items-center gap-1.5 ps-0.5 text-[11.5px] font-medium text-secondary">
                     <AppVoiceIcon active size={13} className="text-accent-soft shrink-0" />
-                    <span>Voice</span>
+                    <span>{isAr ? "الفويس" : "Voice"}</span>
                   </span>
                 )}
               </div>
@@ -620,14 +624,14 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     onClick={() => void handleToggleVoice(false)}
                     className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 bg-accent/18 hover:bg-accent/28 text-[11px] font-medium text-white/95 hover:text-white cursor-pointer disabled:opacity-60"
                   >
-                    <span>{voiceJoining ? "Joining…" : "Join"}</span>
+                    <span>{voiceJoining ? (isAr ? "جارٍ الدخول…" : "Joining…") : (isAr ? "انضمام" : "Join")}</span>
                   </button>
-                <GlassHoverTip label="Listen Only">
+                <GlassHoverTip label={isAr ? "استماع فقط" : "Listen Only"}>
                   <button
                     type="button"
                     disabled={voiceJoining}
                     onClick={() => void handleToggleVoice(true)}
-                    aria-label="Listen Only"
+                    aria-label={isAr ? "استماع فقط" : "Listen Only"}
                     className="ep-bar-pill ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer disabled:opacity-60 shrink-0"
                   >
                     <AppHeadphonesIcon size={13} />
@@ -642,7 +646,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 className="ep-glass-warning-inline rounded-[12px] px-2.5 py-2 space-y-1.5 text-[10.5px]"
               >
                 <p className="text-secondary leading-snug">
-                  Bluetooth mic active — hands-free mode reduces movie audio quality.
+                  {isAr
+                    ? "مايك Bluetooth نشط — وضع المكالمات يقلل جودة صوت الفيلم."
+                    : "Bluetooth mic active — hands-free mode reduces movie audio quality."}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -650,21 +656,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     onClick={() => void handleToggleVoice(false, true)}
                     className="ep-warning-action ep-press h-6 px-2.5 rounded-full text-[10px] font-semibold text-white cursor-pointer"
                   >
-                    Join Anyway
+                    {isAr ? "دخول على أي حال" : "Join Anyway"}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleToggleVoice(true, true)}
                     className="ep-bar-pill ep-press h-6 px-2.5 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
-                    Listen Only
+                    {isAr ? "استماع فقط" : "Listen Only"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setBtPreJoinConfirm(false)}
                     className="h-6 px-1.5 text-[10px] text-muted hover:text-white cursor-pointer"
                   >
-                    Cancel
+                    {isAr ? "إلغاء" : "Cancel"}
                   </button>
                 </div>
               </div>
@@ -684,7 +690,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 aria-expanded={expanded}
                 onClick={() => onExpandedChange(!expanded)}
                 title="Expand Voice Lounge & per-peer volume"
-                className={`ep-press flex-1 min-w-0 min-h-[30px] py-0.5 rounded-full inline-flex items-center gap-1.5 hover:bg-white/[0.06] text-left cursor-pointer focus:outline-none overflow-visible ${
+                className={`ep-press flex-1 min-w-0 min-h-[30px] py-0.5 rounded-full inline-flex items-center gap-1.5 hover:bg-white/[0.06] text-start cursor-pointer focus:outline-none overflow-visible ${
                   !hideParticipants && renderedVoiceMembers.length > 0
                     ? "pl-1 pr-1"
                     : "pl-2 pr-1"
@@ -769,7 +775,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       }`}
                     />
                     <span
-                      className={`text-[11.5px] font-medium whitespace-nowrap num ${
+                      dir="ltr"
+                      className={`text-[11.5px] font-medium whitespace-nowrap num [unicode-bidi:isolate] ${
                         hasVoiceWarning || !voiceCaptureHealthy
                           ? "text-warn"
                           : voiceDeafened
@@ -780,16 +787,16 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                   }`}
                 >
                   {voiceJoining
-                    ? "Connecting…"
+                    ? (isAr ? "جارٍ الاتصال…" : "Connecting…")
                     : !voiceCaptureHealthy
-                      ? "Issue"
+                      ? (isAr ? "مشكلة" : "Issue")
                       : voiceDeafened
-                        ? "Deaf"
+                        ? (isAr ? "سماعات مكتومة" : "Deaf")
                         : voiceInputMode === "ptt"
                           ? formatVoiceHotkey(voicePttVk, voicePttMod)
                           : !hideParticipants && activeVoiceMemberCount > 2
                             ? `+${activeVoiceMemberCount - 2}`
-                            : "Live"}
+                            : (isAr ? "مباشر" : "Live")}
                 </span>
               </span>
             </div>

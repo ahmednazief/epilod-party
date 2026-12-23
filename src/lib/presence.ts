@@ -62,6 +62,14 @@ export interface PeerWatcherCardEvent {
   pubkeyVerified?: boolean;
 }
 
+export type WatcherBadgeTier =
+  | "none"
+  | "verified"
+  | "founder"
+  | "vip"
+  | "early_supporter"
+  | "staff";
+
 export interface FriendPresenceRecord {
   watcherId: string;
   username: string;
@@ -73,6 +81,8 @@ export interface FriendPresenceRecord {
   mediaLabel: string;
   availability?: "online" | "dnd" | "idle" | "offline";
   customStatus?: string;
+  badgeTier?: WatcherBadgeTier;
+  badgeLabel?: string;
   lastSeenAt: number;
   isCloseFriend?: boolean;
   peerMarkedCloseFriend?: boolean;
@@ -157,6 +167,8 @@ export interface PresenceReadyPayload {
   serverTimeMs: number;
   myHandle?: string;
   selfDmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
+  selfBadge?: { tier: WatcherBadgeTier; label?: string } | null;
+  selfModeration?: { voiceMuted: boolean; chatMuted: boolean };
   friends: FriendPresenceRecord[];
   requests: FriendRequestRecord[];
   outboundRequests?: OutboundFriendRequestRecord[];
@@ -248,6 +260,37 @@ export type PresenceEventPayload =
       meta?: DirectMediaMeta;
       delivery?: "delivered" | "queued";
       sentAt: number;
+    }
+  | {
+      type: "adminNotice";
+      title?: string;
+      message: string;
+      severity?: "info" | "warning";
+      sentAt?: number;
+    }
+  | {
+      type: "adminStatus";
+      badgeTier: WatcherBadgeTier;
+      badgeLabel?: string;
+      voiceMuted: boolean;
+      chatMuted: boolean;
+    }
+  | {
+      type: "adminRestriction";
+      status: "banned" | "suspended";
+      reason?: string;
+      expiresAtMs?: number | null;
+    }
+  | {
+      type: "adminKick";
+      reason?: string;
+    }
+  | {
+      type: "adminProfileReset";
+      resetName?: boolean;
+      resetAvatar?: boolean;
+      username?: string;
+      avatarId?: string;
     };
 
 const IDENTITY_STORAGE_KEY = "ep.watcherIdentity.v1";

@@ -118,6 +118,25 @@ pub enum SyncCommand {
     ReleaseHostControlOnLeave {
         reply: oneshot::Sender<()>,
     },
+    SetRoomLock {
+        locked: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    KickPeer {
+        username: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    HostMutePeer {
+        username: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SubDelaySync {
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     SendReaction {
         emoji: String,
         avatar_id: String,
@@ -402,6 +421,7 @@ impl SyncController {
                 host_username: host_only.then(|| username.clone()),
                 admin_usernames: Vec::new(),
                 session_elapsed_ms: None,
+                locked: false,
             },
         );
         let _ = app.emit(
@@ -738,6 +758,119 @@ impl SyncController {
             .await
             .map_err(|_| "Timed out updating room admin.".to_string())?
             .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn set_room_lock(&self, locked: bool) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::SetRoomLock {
+                locked,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out updating room lock.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn kick_peer(&self, username: String) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::KickPeer {
+                username,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out removing participant.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn host_mute_peer(&self, username: String) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::HostMutePeer {
+                username,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out muting participant.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn push_sub_delay(
+        &self,
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+    ) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::SubDelaySync {
+                delay_secs,
+                file_key,
+                sub_file_name,
+                from_magic_sync,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out syncing subtitle delay.".to_string())?
+            .map_err(|_| "Subtitle sync channel closed.".to_string())?
     }
 
     async fn disconnect_internal(&self) {
@@ -3465,6 +3598,12 @@ where
                         }
                         let _ = reply.send(());
                         break Ok(LoopExit::Clean);
+                    }
+                    SyncCommand::SetRoomLock { reply, .. }
+                    | SyncCommand::KickPeer { reply, .. }
+                    | SyncCommand::HostMutePeer { reply, .. }
+                    | SyncCommand::SubDelaySync { reply, .. } => {
+                        let _ = reply.send(Err("This feature requires Epilod Cloud rooms.".to_string()));
                     }
                     SyncCommand::SendReaction {
                         emoji,

@@ -7,7 +7,9 @@ import {
 } from "./mpv";
 import { buildMediaFileKey } from "./resume";
 import { savePerFileSubtitlePref } from "./subtitlePrefs";
-import { applySharedSubtitle } from "./syncplay";
+import { applySharedSubtitle, syncPushSubDelay } from "./syncplay";
+import { playSoundCue } from "./soundEffects";
+import { t as tr } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -70,6 +72,67 @@ export async function applySharedRoomSubtitle(id: string): Promise<boolean> {
     return true;
   } catch (err) {
     pushNote("error", formatUserError(err, "Failed applying shared subtitle."));
+    return false;
+  }
+}
+
+export function formatSubDelayTag(delaySecs: number): string {
+  const rounded = Math.round(delaySecs * 100) / 100;
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(Math.abs(rounded % 1) < 0.05 ? 1 : 2)}s`;
+}
+
+export async function pushSubtitleDelayToRoom(
+  delaySecs: number,
+  fromMagicSync = false,
+): Promise<boolean> {
+  const pushNote = useNotificationStore.getState().push;
+  const appNow = useAppStore.getState();
+  if (!appNow.roomCode) {
+    pushNote("info", tr("sub.joinRoomFirst"));
+    return false;
+  }
+  const durNow = usePlayerStore.getState().durationSecs;
+  const fileKey = buildMediaFileKey(appNow.selectedFileName, durNow) ?? "";
+  const rawSubPath = useSubtitleStore.getState().originalFilePath || useSubtitleStore.getState().loadedFilePath || "";
+  const subFileName = rawSubPath.split(/[/\\]/).pop() || "";
+  try {
+    await syncPushSubDelay({
+      delaySecs,
+      fileKey,
+      subFileName,
+      fromMagicSync,
+    });
+    const p = usePlayerStore.getState();
+    playSoundCue("subSyncPushed", { moviePlaying: p.loaded && !p.paused });
+    pushNote("success", tr("sub.sharedTimingToast", { delay: formatSubDelayTag(delaySecs) }));
+    return true;
+  } catch (err) {
+    pushNote("error", formatUserError(err, "Could not share subtitle timing."));
+    return false;
+  }
+}
+
+export async function applyRoomSubtitleDelay(delaySecs: number): Promise<boolean> {
+  const pushNote = useNotificationStore.getState().push;
+  const playerNow = usePlayerStore.getState();
+  if (!playerNow.loaded) {
+    pushNote("info", tr("sub.openVideoFirst"));
+    return false;
+  }
+  const clean = Math.max(-30, Math.min(30, Math.round(delaySecs * 100) / 100));
+  try {
+    await mpvSetSubDelay(clean);
+    useSubtitleStore.getState().setDelaySecs(clean);
+    const appNow = useAppStore.getState();
+    savePerFileSubtitlePref(buildMediaFileKey(appNow.selectedFileName, playerNow.durationSecs), {
+      delaySecs: clean,
+    });
+    playSoundCue("resyncSnap", { moviePlaying: playerNow.loaded && !playerNow.paused });
+    pushNote("success", tr("sub.appliedTimingToast", { delay: formatSubDelayTag(clean) }));
+    return true;
+  } catch (err) {
+    pushNote("error", formatUserError(err, "Failed applying subtitle timing."));
     return false;
   }
 }

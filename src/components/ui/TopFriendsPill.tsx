@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useFriendsStore } from "../../store/useFriendsStore";
+import { useI18n } from "../../i18n";
 import { AppFriendsHubIcon } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
 
@@ -18,6 +19,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   glassControls = false,
   onBeforeToggle,
 }: TopFriendsPillProps) {
+  const { dir, t } = useI18n();
   const friends = useFriendsStore((s) => s.friends);
   const incomingRequestsCount = useFriendsStore((s) => s.incomingRequests.length);
   const presenceState = useFriendsStore((s) => s.presenceConnectionState);
@@ -126,8 +128,9 @@ export const TopFriendsPill = memo(function TopFriendsPill({
           onBeforeToggle?.();
           toggleDrawer();
         }}
-        aria-label="Friends & Direct Messages"
-        title={isOffline ? "Friends (Offline — reconnecting)" : "Friends (Alt+F)"}
+        dir={dir}
+        aria-label={t("friends.tooltip")}
+        title={isOffline ? t("friends.offlineTip") : `${t("friends.title")} (Alt+F)`}
         className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
           hasUnread
             ? "px-2.5 gap-1.5 text-white"
@@ -191,7 +194,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
           </span>
         ) : showHomeTextIdle ? (
           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium leading-none">
-            <span>Friends</span>
+            <span>{t("friends.title")}</span>
             {isOffline && (
               <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
             )}
@@ -250,7 +253,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                     onBeforeToggle?.();
                     openDrawer(f.watcherId);
                   }}
-                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-left cursor-pointer"
+                  className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start cursor-pointer"
                 >
                   <span className="relative shrink-0">
                     <ProfileAvatar avatarId={av} size={24} />

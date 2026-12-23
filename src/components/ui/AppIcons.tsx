@@ -7,6 +7,19 @@ interface AppIconProps {
 }
 
 /**
+ * Custom crystal meridian Globe glyph for language switching.
+ */
+export function AppGlobeIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.65" />
+      <ellipse cx="12" cy="12" rx="3.7" ry="8.5" stroke="currentColor" strokeWidth="1.65" />
+      <path d="M3.8 12H20.2" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
  * Custom beveled crystal Close cross.
  */
 export function AppCloseIcon({ size = 14, className = "" }: AppIconProps) {
@@ -121,36 +134,6 @@ export function AppPlusIcon({ size = 14, className = "" }: AppIconProps) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <path d="M5.5 12H18.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
       <path d="M12 5.5V18.5" stroke="#C4B5FD" strokeWidth="1.9" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/**
- * Custom dual-tone crystal Room History emblem (open arc with amethyst hands).
- */
-export function AppRoomHistoryIcon({ size = 14, className = "" }: AppIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path
-        d="M4.4 11.4A7.7 7.7 0 1 1 6.7 17.5"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-      />
-      <path
-        d="M3.4 7.8V11.6H7.2"
-        stroke="#C4B5FD"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M12.2 8.2V12.2L15 13.8"
-        stroke="#DDD6FE"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   );
 }
@@ -2181,31 +2164,6 @@ export function AppCopiedBadgeIcon({ size = 14, className = "" }: AppIconProps) 
 }
 
 /**
- * Custom dual-person crystal Watch Party badge glyph for Continue Watching.
- */
-export function ContinuePartyBadgeIcon({ size = 12, className = "" }: AppIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <circle cx="9.2" cy="8.2" r="3.1" fill="currentColor" />
-      <path
-        d="M3.6 18.6C3.9 15.1 6.2 13.4 9.2 13.4C12.2 13.4 14.5 15.1 14.8 18.6"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-      <circle cx="16.4" cy="9.2" r="2.5" fill="#DDD6FE" fillOpacity="0.9" />
-      <path
-        d="M15.2 14.2C17.8 14.5 19.8 16.0 20.3 18.6"
-        stroke="#DDD6FE"
-        strokeOpacity="0.85"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-/**
  * Custom single-viewer crystal Solo badge glyph for Continue Watching.
  */
 export function ContinueSoloBadgeIcon({ size = 12, className = "" }: AppIconProps) {
@@ -2258,40 +2216,6 @@ export function ContinuePosterPlaceholderIcon({ size = 18, className = "" }: App
         fill={`url(#${starId})`}
       />
       <path d="M8.2 18.2H15.8" stroke="#DDD6FE" strokeOpacity="0.6" strokeWidth="1.35" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/**
- * Custom overlapping room cards glyph for the Continue Watching Rooms header button.
- */
-export function ContinueRoomsPillIcon({ size = 12, className = "" }: AppIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <rect
-        x="3.5"
-        y="6.2"
-        width="12.5"
-        height="13.5"
-        rx="3.2"
-        fill="currentColor"
-        fillOpacity="0.16"
-        stroke="currentColor"
-        strokeWidth="1.7"
-      />
-      <path
-        d="M8.2 6.2V5.4C8.2 3.96 9.36 2.8 10.8 2.8H17.6C19.04 2.8 20.2 3.96 20.2 5.4V14.2C20.2 15.64 19.04 16.8 17.6 16.8H16"
-        stroke="#C4B5FD"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
-      <circle cx="9.75" cy="11.6" r="1.45" fill="#DDD6FE" />
-      <path
-        d="M7.1 16.1C7.5 14.5 8.45 13.8 9.75 13.8C11.05 13.8 12 14.5 12.4 16.1"
-        stroke="currentColor"
-        strokeWidth="1.45"
-        strokeLinecap="round"
-      />
     </svg>
   );
 }
@@ -2384,47 +2308,6 @@ export function AppPaperPlaneInviteIcon({ size = 13, className = "" }: AppIconPr
 }
 
 /**
- * Custom Liquid-Glass ringing bell with chime arcs for incoming Watch Party invites.
- */
-export function AppPartyBellInviteIcon({ size = 16, className = "" }: AppIconProps) {
-  const uid = useId().replace(/:/g, "");
-  const bellId = `ep-bell-body-${uid}`;
-
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={bellId} x1="6" y1="4" x2="18" y2="19" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F5F3FF" />
-          <stop offset="55%" stopColor="#C4B5FD" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M7.6 10.2C7.6 7.45 9.55 5.4 12 5.4C14.45 5.4 16.4 7.45 16.4 10.2V13.6L18 16.2H6L7.6 13.6V10.2Z"
-        fill={`url(#${bellId})`}
-        fillOpacity="0.24"
-        stroke={`url(#${bellId})`}
-        strokeWidth="1.65"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M10.1 17.4C10.45 18.45 11.15 19.1 12 19.1C12.85 19.1 13.55 18.45 13.9 17.4"
-        stroke="#DDD6FE"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-      <path
-        d="M4.2 8.2C3.65 9.35 3.65 10.75 4.2 11.9M19.8 8.2C20.35 9.35 20.35 10.75 19.8 11.9"
-        stroke="#A78BFA"
-        strokeOpacity="0.88"
-        strokeWidth="1.45"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-/**
  * Custom dual-silhouette Smoked-Amethyst Friends Hub icon for TitleBar & Drawer.
  */
 export function AppFriendsHubIcon({ size = 15, active = false, className = "" }: AppIconProps) {
@@ -2502,36 +2385,6 @@ export function AppUserRemoveIcon({ size = 14, className = "" }: AppIconProps) {
         strokeWidth="1.95"
         strokeLinecap="round"
       />
-    </svg>
-  );
-}
-
-/**
- * Custom rounded Liquid-Glass Direct Message chat bubble glyph.
- */
-export function AppChatBubbleDmIcon({ size = 14, active = false, className = "" }: AppIconProps) {
-  const uid = useId().replace(/:/g, "");
-  const gradId = `ep-dm-bub-${uid}`;
-
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F5F3FF" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M5 6.2C5 4.76 6.16 3.6 7.6 3.6H16.4C17.84 3.6 19 4.76 19 6.2V13.8C19 15.24 17.84 16.4 16.4 16.4H10.1L6.2 19.6V16.4H7.6C6.16 16.4 5 15.24 5 13.8V6.2Z"
-        fill={active ? `url(#${gradId})` : "currentColor"}
-        fillOpacity={active ? "0.28" : "0.14"}
-        stroke={active ? `url(#${gradId})` : "currentColor"}
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <circle cx="9.2" cy="10" r="1.05" fill="#DDD6FE" />
-      <circle cx="12" cy="10" r="1.05" fill="#DDD6FE" />
-      <circle cx="14.8" cy="10" r="1.05" fill="#DDD6FE" />
     </svg>
   );
 }
@@ -3185,46 +3038,6 @@ export function AppSpinnerGlyph({ size = 13, className = "" }: AppIconProps) {
 
 
 /**
- * Custom deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps).
- */
-export function AppDeterministicQrMatrix({ seed }: { seed: string }) {
-  const size = 15;
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const cells: boolean[] = [];
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inTopLeft = r < 4 && c < 4;
-      const inTopRight = r < 4 && c >= size - 4;
-      const inBottomLeft = r >= size - 4 && c < 4;
-      if (inTopLeft || inTopRight || inBottomLeft) {
-        const lr = r < 4 ? r : r - (size - 4);
-        const lc = c < 4 ? c : c - (size - 4);
-        cells.push(lr === 0 || lr === 3 || lc === 0 || lc === 3 || (lr === 1 && lc === 1) || (lr === 2 && lc === 2));
-      } else {
-        hash ^= (r * 31 + c * 17) & 0xff;
-        hash = Math.imul(hash, 16777619);
-        cells.push(((hash >>> 16) & 1) === 1);
-      }
-    }
-  }
-  return (
-    <svg viewBox={`0 0 ${size} ${size}`} className="w-28 h-28 rounded-xl bg-white p-2 shadow-inner" aria-hidden="true">
-      {cells.map((on, idx) => {
-        if (!on) return null;
-        const x = idx % size;
-        const y = Math.floor(idx / size);
-        return <rect key={idx} x={x} y={y} width="0.92" height="0.92" rx="0.18" fill="#0d0818" />;
-      })}
-    </svg>
-  );
-}
-
-
-/**
  * Custom verification seal (used by VerifiedBadge).
  * "official": 10-petal scalloped rosette in violet/indigo.
  * "og_beta": rounded-hexagon crest in warm champagne-gold/amber.
@@ -3332,34 +3145,6 @@ export function AppDuoSparkIcon({ size = 22, className = "" }: AppIconProps) {
   );
 }
 
-
-/**
- * Custom sculpted link chain icon for YouTube & web video links.
- */
-export function AppLinkIcon({ size = 14, className = "" }: AppIconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path
-        d="M10.2 13.8L13.8 10.2"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      <path
-        d="M14.5 14.2L16.3 12.4C17.9 10.8 17.9 8.2 16.3 6.6C14.7 5 12.1 5 10.5 6.6L8.7 8.4"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      <path
-        d="M9.5 9.8L7.7 11.6C6.1 13.2 6.1 15.8 7.7 17.4C9.3 19 11.9 19 13.5 17.4L15.3 15.6"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
 
 /**
  * Custom sculpted crown icon for winning poll options.
@@ -3480,6 +3265,84 @@ export function AppBugReportIcon({ size = 14, active = false, className = "" }: 
         stroke="#DDD6FE"
         strokeWidth="1.65"
       />
+    </svg>
+  );
+}
+
+/**
+ * Custom heart icon for ratings archive.
+ */
+export function AppHeartIcon({
+  filled = false,
+  size = 13,
+  className = "",
+}: {
+  filled?: boolean;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 20.4c-.3 0-.6-.1-.8-.3-3.9-3.3-7.7-6.6-7.7-10.5 0-2.7 2-4.7 4.6-4.7 1.5 0 2.9.7 3.9 1.9 1-1.2 2.4-1.9 3.9-1.9 2.6 0 4.6 2 4.6 4.7 0 3.9-3.8 7.2-7.7 10.5-.2.2-.5.3-.8.3Z" />
+    </svg>
+  );
+}
+
+/**
+ * Custom dynamic badge glyph (verified / founder / vip / early_supporter / staff).
+ */
+export function AppDynamicBadgeIcon({
+  tier,
+  size = 15,
+}: {
+  tier: "verified" | "founder" | "vip" | "early_supporter" | "staff";
+  size?: number;
+}) {
+  if (tier === "verified") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="rgba(56,189,248,0.2)" stroke="#38BDF8" strokeWidth="1.9" />
+        <path d="M8.4 12.4L10.9 14.9L15.8 9.6" stroke="#38BDF8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (tier === "founder") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M4 17.5L5.5 7.5L9.8 11.2L12 5.5L14.2 11.2L18.5 7.5L20 17.5H4Z" fill="rgba(251,191,36,0.26)" stroke="#FBBF24" strokeWidth="1.8" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (tier === "vip") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 3.5L20 10L12 20.5L4 10L12 3.5Z" fill="rgba(192,132,252,0.25)" stroke="#C084FC" strokeWidth="1.8" strokeLinejoin="round" />
+        <path d="M4 10H20" stroke="#C084FC" strokeWidth="1.35" opacity="0.7" />
+      </svg>
+    );
+  }
+  if (tier === "early_supporter") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 3.5L14.3 9.2L20.5 9.8L15.8 13.9L17.2 20L12 16.7L6.8 20L8.2 13.9L3.5 9.8L9.7 9.2L12 3.5Z" fill="rgba(52,211,153,0.25)" stroke="#34D399" strokeWidth="1.75" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 3.5L19.5 6.8V12.2C19.5 16.7 16.2 19.6 12 21C7.8 19.6 4.5 16.7 4.5 12.2V6.8L12 3.5Z" fill="rgba(167,139,250,0.25)" stroke="#A78BFA" strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="M9.3 12.3L11.2 14.2L14.9 10.2" stroke="#DDD6FE" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

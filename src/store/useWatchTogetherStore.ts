@@ -19,12 +19,51 @@ function readInitialWatchTogether(): Record<string, WatchTogetherRecord> {
   }
 }
 
+const WATCH_TOGETHER_PERSIST_INTERVAL_MS = 30_000;
+let lastPersistAtMs = 0;
+let pendingPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPersistData: Record<string, WatchTogetherRecord> | null = null;
+let unloadHookAttached = false;
+
 function writeWatchTogetherStorage(byWatcherId: Record<string, WatchTogetherRecord>): void {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(WATCH_TOGETHER_STORAGE_KEY, JSON.stringify(byWatcherId));
+    lastPersistAtMs = Date.now();
   } catch {
     // ignore storage quota errors
+  }
+}
+
+function flushPendingWatchTogether(): void {
+  if (pendingPersistTimer !== null) {
+    clearTimeout(pendingPersistTimer);
+    pendingPersistTimer = null;
+  }
+  if (pendingPersistData !== null) {
+    const snap = pendingPersistData;
+    pendingPersistData = null;
+    writeWatchTogetherStorage(snap);
+  }
+}
+
+function scheduleWatchTogetherPersist(byWatcherId: Record<string, WatchTogetherRecord>): void {
+  if (typeof window !== "undefined" && !unloadHookAttached) {
+    unloadHookAttached = true;
+    window.addEventListener("pagehide", flushPendingWatchTogether);
+    window.addEventListener("beforeunload", flushPendingWatchTogether);
+  }
+  pendingPersistData = byWatcherId;
+  const elapsed = Date.now() - lastPersistAtMs;
+  if (lastPersistAtMs === 0 || elapsed >= WATCH_TOGETHER_PERSIST_INTERVAL_MS) {
+    flushPendingWatchTogether();
+    return;
+  }
+  if (pendingPersistTimer === null) {
+    pendingPersistTimer = setTimeout(
+      flushPendingWatchTogether,
+      WATCH_TOGETHER_PERSIST_INTERVAL_MS - elapsed,
+    );
   }
 }
 
@@ -67,7 +106,7 @@ export const useWatchTogetherStore = create<WatchTogetherState>((set, get) => ({
       friendIds,
     });
     if (next === prev) return;
-    writeWatchTogetherStorage(next);
+    scheduleWatchTogetherPersist(next);
     set({ byWatcherId: next });
   },
 
@@ -75,7 +114,7 @@ export const useWatchTogetherStore = create<WatchTogetherState>((set, get) => ({
     const prev = get().byWatcherId;
     const next = reconcileWatchTogetherStats(prev, peerWatcherId, card);
     if (next === prev) return;
-    writeWatchTogetherStorage(next);
+    scheduleWatchTogetherPersist(next);
     set({ byWatcherId: next });
   },
 

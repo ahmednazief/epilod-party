@@ -166,6 +166,11 @@ interface AppState {
   fixArabicPunctuation: boolean;
   alwaysOnTop: boolean;
   miniMode: boolean;
+  autoMiniModeOnBlur: boolean;
+  minimizeToTrayOnClose: boolean;
+  discordRpcEnabled: boolean;
+  discordRpcPrivacy: "full" | "private";
+  discordRpcAllowJoin: boolean;
   globalShortcutsEnabled: boolean;
   osdEnabled: boolean;
   startWhenAllReady: boolean;
@@ -199,9 +204,12 @@ interface AppState {
   seekbarThumbnails: boolean;
   thumbCacheCapMb: number;
   outroRatingEnabled: boolean;
+  locale: AppLocale;
+  arabicHintSeen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   shortcutsOpen: boolean;
+  myRatingsOpen: boolean;
   selectedFilePath: string | null;
   selectedFileName: string | null;
   pendingDeepLinkPasswordRoomId: string | null;
@@ -214,6 +222,8 @@ interface AppState {
   setPeerWatcherId: (username: string, watcherId: string) => void;
   clearPeerAvatars: () => void;
   setRoomCode: (code: string) => void;
+  setLocale: (locale: AppLocale) => void;
+  markArabicHintSeen: () => void;
   setHostOnlyRoom: (hostOnly: boolean) => void;
   setCreatingRoom: (creating: boolean) => void;
   applyRerolledRoomCode: (code: string) => void;
@@ -234,6 +244,11 @@ interface AppState {
   setFixArabicPunctuation: (enabled: boolean) => void;
   setAlwaysOnTop: (enabled: boolean) => void;
   setMiniMode: (enabled: boolean) => void;
+  setAutoMiniModeOnBlur: (enabled: boolean) => void;
+  setMinimizeToTrayOnClose: (enabled: boolean) => void;
+  setDiscordRpcEnabled: (enabled: boolean) => void;
+  setDiscordRpcPrivacy: (mode: "full" | "private") => void;
+  setDiscordRpcAllowJoin: (enabled: boolean) => void;
   setGlobalShortcutsEnabled: (enabled: boolean) => void;
   setOsdEnabled: (enabled: boolean) => void;
   setStartWhenAllReady: (enabled: boolean) => void;
@@ -275,6 +290,8 @@ interface AppState {
   closeSettings: () => void;
   openShortcuts: () => void;
   closeShortcuts: () => void;
+  openMyRatings: () => void;
+  closeMyRatings: () => void;
   enterRoom: (
     code: string,
     literalRoom?: boolean,
@@ -299,7 +316,39 @@ function readInitialUsername(): string {
   return "Viewer";
 }
 
+export type AppLocale = "en" | "ar";
+
+function readInitialLocale(): AppLocale {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem("ep.locale");
+      if (saved === "ar" || saved === "en") return saved;
+    }
+  } catch {
+    // Ignore storage read restrictions
+  }
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
+      if (navigator.language.toLowerCase().startsWith("ar")) {
+        return "ar";
+      }
+    }
+  } catch {
+    // Ignore navigator errors
+  }
+  return "en";
+}
+
+function applyLocaleDocumentAttributes(locale: AppLocale): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = locale;
+    document.documentElement.dataset.locale = locale;
+  }
+}
+
 const initialUsername = readInitialUsername();
+const initialLocale = readInitialLocale();
+applyLocaleDocumentAttributes(initialLocale);
 const rawAvatarId = readStorage("ep.avatarId", DEFAULT_AVATAR_ID);
 const initialAvatarId: AvatarId = isValidAvatarId(rawAvatarId) ? rawAvatarId : DEFAULT_AVATAR_ID;
 const initialServer = DEFAULT_ENDPOINT;
@@ -312,6 +361,12 @@ const initialRememberPlaybackPosition = readStorage("ep.rememberPlaybackPosition
 const initialTrackWatchedEpisodes = readStorage("ep.trackWatchedEpisodes", "true") !== "false";
 const initialFixArabicPunctuation = readStorage("ep.fixArabicPunctuation", "true") !== "false";
 const initialAlwaysOnTop = readStorage("ep.alwaysOnTop", "false") === "true";
+const initialAutoMiniModeOnBlur = readStorage("ep.autoMiniModeOnBlur", "false") === "true";
+const initialMinimizeToTrayOnClose = readStorage("ep.minimizeToTrayOnClose", "false") === "true";
+const initialDiscordRpcEnabled = readStorage("ep.discordRpcEnabled", "true") !== "false";
+const initialDiscordRpcPrivacy: "full" | "private" =
+  readStorage("ep.discordRpcPrivacy", "full") === "private" ? "private" : "full";
+const initialDiscordRpcAllowJoin = readStorage("ep.discordRpcAllowJoin", "true") !== "false";
 const initialGlobalShortcutsEnabled = readStorage("ep.globalShortcutsEnabled", "false") === "true";
 const initialOsdEnabled = readStorage("ep.osdEnabled", "true") !== "false";
 const initialStartWhenAllReady = readStorage("ep.startWhenAllReady", "false") === "true";
@@ -476,6 +531,11 @@ export const useAppStore = create<AppState>((set) => ({
   fixArabicPunctuation: initialFixArabicPunctuation,
   alwaysOnTop: initialAlwaysOnTop,
   miniMode: false,
+  autoMiniModeOnBlur: initialAutoMiniModeOnBlur,
+  minimizeToTrayOnClose: initialMinimizeToTrayOnClose,
+  discordRpcEnabled: initialDiscordRpcEnabled,
+  discordRpcPrivacy: initialDiscordRpcPrivacy,
+  discordRpcAllowJoin: initialDiscordRpcAllowJoin,
   globalShortcutsEnabled: initialGlobalShortcutsEnabled,
   osdEnabled: initialOsdEnabled,
   startWhenAllReady: initialStartWhenAllReady,
@@ -509,9 +569,12 @@ export const useAppStore = create<AppState>((set) => ({
   seekbarThumbnails: initialSeekbarThumbnails,
   thumbCacheCapMb: initialThumbCacheCapMb,
   outroRatingEnabled: initialOutroRatingEnabled,
+  locale: initialLocale,
+  arabicHintSeen: readStorage("ep.arabicHintSeen.v1", "false") === "true",
   settingsOpen: false,
   settingsTab: "server",
   shortcutsOpen: false,
+  myRatingsOpen: false,
   selectedFilePath: null,
   selectedFileName: null,
   pendingDeepLinkPasswordRoomId: null,
@@ -522,6 +585,18 @@ export const useAppStore = create<AppState>((set) => ({
     const clean = sanitizeUsername(name);
     writeStorage("ep.username", clean);
     set({ username: clean });
+  },
+
+  setLocale: (locale) => {
+    const next: AppLocale = locale === "ar" ? "ar" : "en";
+    writeStorage("ep.locale", next);
+    applyLocaleDocumentAttributes(next);
+    set({ locale: next });
+  },
+
+  markArabicHintSeen: () => {
+    writeStorage("ep.arabicHintSeen.v1", "true");
+    set({ arabicHintSeen: true });
   },
 
   setUsernameDraft: (name) => {
@@ -676,6 +751,26 @@ export const useAppStore = create<AppState>((set) => ({
   },
 
   setMiniMode: (miniMode) => set({ miniMode }),
+  setAutoMiniModeOnBlur: (autoMiniModeOnBlur) => {
+    writeStorage("ep.autoMiniModeOnBlur", autoMiniModeOnBlur ? "true" : "false");
+    set({ autoMiniModeOnBlur });
+  },
+  setMinimizeToTrayOnClose: (minimizeToTrayOnClose) => {
+    writeStorage("ep.minimizeToTrayOnClose", minimizeToTrayOnClose ? "true" : "false");
+    set({ minimizeToTrayOnClose });
+  },
+  setDiscordRpcEnabled: (discordRpcEnabled) => {
+    writeStorage("ep.discordRpcEnabled", discordRpcEnabled ? "true" : "false");
+    set({ discordRpcEnabled });
+  },
+  setDiscordRpcPrivacy: (discordRpcPrivacy) => {
+    writeStorage("ep.discordRpcPrivacy", discordRpcPrivacy);
+    set({ discordRpcPrivacy });
+  },
+  setDiscordRpcAllowJoin: (discordRpcAllowJoin) => {
+    writeStorage("ep.discordRpcAllowJoin", discordRpcAllowJoin ? "true" : "false");
+    set({ discordRpcAllowJoin });
+  },
 
   setGlobalShortcutsEnabled: (globalShortcutsEnabled) => {
     writeStorage("ep.globalShortcutsEnabled", globalShortcutsEnabled ? "true" : "false");
@@ -914,6 +1009,7 @@ export const useAppStore = create<AppState>((set) => ({
     set({
       settingsOpen: true,
       shortcutsOpen: false,
+      myRatingsOpen: false,
       settingsTab:
         tab === "prefs"
           ? "profile"
@@ -923,8 +1019,10 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   setSettingsTab: (tab) => set({ settingsTab: tab === "prefs" ? "profile" : tab }),
   closeSettings: () => set({ settingsOpen: false }),
-  openShortcuts: () => set({ shortcutsOpen: true, settingsOpen: false }),
+  openShortcuts: () => set({ shortcutsOpen: true, settingsOpen: false, myRatingsOpen: false }),
   closeShortcuts: () => set({ shortcutsOpen: false }),
+  openMyRatings: () => set({ myRatingsOpen: true, settingsOpen: false, shortcutsOpen: false }),
+  closeMyRatings: () => set({ myRatingsOpen: false }),
 
   enterRoom: (code, literalRoom, hostOnlyRoom, creatingRoom) =>
     set((s) => {
@@ -943,6 +1041,7 @@ export const useAppStore = create<AppState>((set) => ({
         peerWatcherIds: {},
         settingsOpen: false,
         shortcutsOpen: false,
+        myRatingsOpen: false,
       };
     }),
 
@@ -1016,6 +1115,7 @@ export const useAppStore = create<AppState>((set) => ({
       selectedFileName: null,
       settingsOpen: false,
       shortcutsOpen: false,
+      myRatingsOpen: false,
     });
   },
 

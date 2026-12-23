@@ -78,6 +78,7 @@ import {
 } from "../lib/voiceNoteUtils";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n } from "../i18n";
 import {
   canEditChatMessage,
   MAX_CHAT_SIDEBAR_WIDTH,
@@ -188,24 +189,24 @@ function getBubbleRadiusClass(
   if (isSelf) {
     switch (pos) {
       case "solo":
-        return "rounded-[18px] rounded-br-[6px]";
+        return "rounded-[18px] rounded-ee-[6px]";
       case "first":
-        return "rounded-[18px] rounded-br-[6px]";
+        return "rounded-[18px] rounded-ee-[6px]";
       case "middle":
-        return "rounded-[18px] rounded-r-[7px]";
+        return "rounded-[18px] rounded-e-[7px]";
       case "last":
-        return "rounded-[18px] rounded-tr-[6px]";
+        return "rounded-[18px] rounded-se-[6px]";
     }
   }
   switch (pos) {
     case "solo":
-      return "rounded-[18px] rounded-bl-[6px]";
+      return "rounded-[18px] rounded-es-[6px]";
     case "first":
-      return "rounded-[18px] rounded-bl-[6px]";
+      return "rounded-[18px] rounded-es-[6px]";
     case "middle":
-      return "rounded-[18px] rounded-l-[7px]";
+      return "rounded-[18px] rounded-s-[7px]";
     case "last":
-      return "rounded-[18px] rounded-tl-[6px]";
+      return "rounded-[18px] rounded-ss-[6px]";
   }
 }
 
@@ -283,6 +284,8 @@ export const ChatSidebar = memo(function ChatSidebar({
   onResizingChange,
   onDockTransitionEnd,
 }: ChatSidebarProps) {
+  const { dir, t, locale } = useI18n();
+  const isAr = locale === "ar";
   const sidebarMode = useFriendsStore((s) => s.sidebarMode);
   const setSidebarMode = useFriendsStore((s) => s.setSidebarMode);
   const friendsList = useFriendsStore((s) => s.friends);
@@ -1801,7 +1804,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 e.stopPropagation();
                 setRevealedSpoilers((prev) => ({ ...prev, [sKey]: !prev[sKey] }));
               }}
-              title={revealed ? "Hide spoiler" : "Spoiler · Click to reveal"}
+              title={revealed ? t("chat.hideSpoiler") : t("chat.revealSpoiler")}
               className={`inline rounded px-1 py-0.5 mx-0.5 align-baseline cursor-pointer transition-[filter,background-color] duration-150 ${
                 revealed
                   ? "bg-white/[0.10] text-inherit"
@@ -1817,16 +1820,16 @@ export const ChatSidebar = memo(function ChatSidebar({
             <button
               key={i}
               type="button"
-              title="Click to copy link"
+              title={isAr ? "اضغط لنسخ الرابط" : "Click to copy link"}
               onClick={() => {
                 void navigator.clipboard
                   ?.writeText(tok.href)
                   .then(() => {
-                    usePlayerStore.getState().flashFeedback("Link copied");
+                    usePlayerStore.getState().flashFeedback(isAr ? "تم نسخ الرابط" : "Link copied");
                   })
                   .catch(() => undefined);
               }}
-              className="underline decoration-white/40 hover:decoration-white text-accent-soft hover:text-white break-all cursor-pointer text-left"
+              className="underline decoration-white/40 hover:decoration-white text-accent-soft hover:text-white break-all cursor-pointer text-start"
             >
               {tok.label}
             </button>
@@ -1843,6 +1846,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     <aside
       aria-label="Party Lounge"
       data-docked-sidebar={docked ? "true" : undefined}
+      dir={dir}
       data-sidebar-surface="true"
       onContextMenu={(e) => {
         if (isTextEntryElement(e.target)) return;
@@ -1928,7 +1932,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       dir="auto"
                       value={roomNameDraft}
                       maxLength={40}
-                      placeholder="Name this room…"
+                      placeholder={isAr ? "سمّ الغرفة…" : "Name this room…"}
                       aria-label="Room name"
                       onChange={(e) => setRoomNameDraft(e.target.value)}
                       onBlur={commitRoomName}
@@ -1946,7 +1950,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <button
                       type="button"
                       aria-label="Cancel rename"
-                      title="Cancel (Esc)"
+                      title={isAr ? "إلغاء (Esc)" : "Cancel (Esc)"}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={cancelEditingRoomName}
                       className="h-6 w-6 rounded-md inline-flex items-center justify-center text-white/50 hover:text-white hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer shrink-0"
@@ -1956,7 +1960,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <button
                       type="button"
                       aria-label="Save room name"
-                      title="Save (Enter)"
+                      title={isAr ? "حفظ (Enter)" : "Save (Enter)"}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={commitRoomName}
                       className="h-6 w-6 rounded-md inline-flex items-center justify-center bg-accent/20 text-accent-soft hover:bg-accent/35 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
@@ -1971,9 +1975,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                         key={roomNickname || "party"}
                         type="button"
                         onClick={startEditingRoomName}
-                        title="Click to rename room"
+                        title={isAr ? "اضغط لتغيير اسم الغرفة" : "Click to rename room"}
                         aria-label="Rename room"
-                        className={`group/rname anim-inline-label-in -ml-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-left ${
+                        className={`group/rname anim-inline-label-in -ml-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-start ${
                           roomNickname ? "min-w-0 max-w-full" : "shrink-0"
                         }`}
                       >
@@ -2132,7 +2136,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                 ) : (
                   <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
                 )}
-                <span>{syncStatus.state === "error" ? "Retry" : "Sync…"}</span>
+                <span>
+                  {syncStatus.state === "error"
+                    ? (isAr ? "إعادة" : "Retry")
+                    : (isAr ? "مزامنة…" : "Sync…")}
+                </span>
               </button>
             </GlassHoverTip>
           ) : voiceEnabled && voiceJoined && voiceExpanded ? (
@@ -2236,7 +2244,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
           {optionsPresence.mounted && (
             <div
-              className={`ep-glass-submenu ep-menu-scroll origin-top-right absolute right-0 top-9 z-30 w-[272px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
+              className={`ep-glass-submenu ep-menu-scroll origin-top-end absolute end-0 top-9 z-30 w-[272px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
                 optionsPresence.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
@@ -2246,7 +2254,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               <div className="space-y-0.5">
                 {roomCode && (
                   <div className="px-2 pt-0.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
-                    Room
+                    {isAr ? "الغرفة" : "Room"}
                   </div>
                 )}
                 {roomCode && (
@@ -2260,7 +2268,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <PlayerEditIcon size={14} className="shrink-0 text-secondary" />
-                      <span>{roomNickname ? "Rename room" : "Name this room"}</span>
+                      <span>
+                        {roomNickname
+                          ? (isAr ? "تغيير اسم الغرفة" : "Rename room")
+                          : (isAr ? "تسمية الغرفة" : "Name this room")}
+                      </span>
                     </span>
                   </button>
                 )}
@@ -2277,7 +2289,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                         pinned={isCurrentRoomPinned}
                         className={isCurrentRoomPinned ? "shrink-0 text-accent-soft" : "shrink-0 text-secondary"}
                       />
-                      <span>{isCurrentRoomPinned ? "Unpin room" : "Pin room"}</span>
+                      <span>
+                        {isCurrentRoomPinned
+                          ? (isAr ? "إلغاء تثبيت الغرفة" : "Unpin room")
+                          : (isAr ? "تثبيت الغرفة" : "Pin room")}
+                      </span>
                     </span>
                   </button>
                 )}
@@ -2290,7 +2306,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <PartyLinkIcon copied={roomLinkCopied} size={14} className="shrink-0 text-accent-soft" />
-                      <span>{roomLinkCopied ? "Invite link copied!" : "Copy invite link"}</span>
+                      <span>
+                        {roomLinkCopied
+                          ? (isAr ? "تم نسخ رابط الدعوة!" : "Invite link copied!")
+                          : (isAr ? "نسخ رابط الدعوة" : "Copy invite link")}
+                      </span>
                     </span>
                   </button>
                 )}
@@ -2306,7 +2326,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <PlayerPauseIcon size={14} className="shrink-0 text-secondary" />
-                      <span>Pause on disconnect</span>
+                      <span>{isAr ? "إيقاف عند انقطاع صديق" : "Pause on disconnect"}</span>
                     </span>
                     <GlassSwitchTrack checked={pauseOnPeerDisconnect} size="sm" />
                   </button>
@@ -2350,7 +2370,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <PlayerPauseIcon size={14} className="shrink-0 text-secondary" />
-                      <span>Intermission (BRB 5m)</span>
+                      <span>{isAr ? "استراحة (5 دقائق)" : "Intermission (BRB 5m)"}</span>
                     </span>
                     <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
                   </button>
@@ -2389,11 +2409,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                       type="button"
                       aria-expanded={timingMenuOpen || alignMode}
                       onClick={() => setTimingMenuOpen((v) => !v)}
-                      className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-start text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <AppSlidersIcon size={14} className="shrink-0 text-secondary" />
-                        <span>Timing &amp; Sync</span>
+                        <span>{isAr ? "التوقيت والمزامنة" : "Timing & Sync"}</span>
                       </span>
                       <span className="inline-flex items-center gap-1 shrink-0">
                         <span className={`text-[10.5px] num ${hasTimelineAlignment ? "text-ok" : "text-muted"}`}>
@@ -2481,7 +2501,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                           <SecondAnchorButton anchorRoomSecs={alignAnchor1.roomSecs} />
                         )}
 
-                        <div className="ep-glass-tray p-0.5 rounded-lg grid grid-cols-6 gap-0.5 text-[10px]">
+                        <div dir="ltr" className="ep-glass-tray p-0.5 rounded-lg grid grid-cols-6 gap-0.5 text-[10px]">
                           {[-5, -0.5, -0.1, 0.1, 0.5, 5].map((delta) => (
                             <button
                               key={delta}
@@ -2531,7 +2551,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               {/* Section 2: Lounge & Chat */}
               <div className="space-y-2.5">
                 <div className="px-2 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
-                  Lounge
+                  {isAr ? "الشات" : "Lounge"}
                 </div>
 
                 <button
@@ -2543,7 +2563,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <MenuCornerPeekIcon size={14} className="shrink-0 text-secondary" />
-                    <span>Corner peeks</span>
+                    <span>{isAr ? "إشعارات الشات السريعة" : "Corner peeks"}</span>
                   </span>
                   <GlassSwitchTrack checked={chatPeeksEnabled} size="sm" />
                 </button>
@@ -2551,17 +2571,17 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <div className="px-2 space-y-1.5">
                   <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
                     <MenuChatTriggerIcon size={13.5} className="shrink-0 text-secondary" />
-                    <span>Lounge button</span>
+                    <span>{isAr ? "زر الشات" : "Lounge button"}</span>
                   </div>
                   <SegmentedTabs<"playbar" | "edge">
-                    ariaLabel="Lounge button placement"
+                    ariaLabel={isAr ? "مكان زر الشات" : "Lounge button placement"}
                     size="sm"
                     fullWidth
                     value={chatTriggerPlacement}
                     onChange={setChatTriggerPlacement}
                     items={[
-                      { value: "playbar", label: "Play Bar" },
-                      { value: "edge", label: "Right Edge" },
+                      { value: "playbar", label: isAr ? "شريط التشغيل" : "Play Bar" },
+                      { value: "edge", label: isAr ? "الحافة اليمنى" : "Right Edge" },
                     ]}
                   />
                 </div>
@@ -2569,18 +2589,18 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <div className="px-2 space-y-1.5">
                   <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
                     <MenuChatPhotosIcon size={13.5} className="shrink-0 text-secondary" />
-                    <span>Chat photos</span>
+                    <span>{isAr ? "صور الشات" : "Chat photos"}</span>
                   </div>
                   <SegmentedTabs<"auto" | "tap" | "off">
-                    ariaLabel="Chat photos mode"
+                    ariaLabel={isAr ? "وضع صور الشات" : "Chat photos mode"}
                     size="sm"
                     fullWidth
                     value={chatImageMode}
                     onChange={setChatImageMode}
                     items={[
-                      { value: "auto", label: "Auto" },
-                      { value: "tap", label: "Tap" },
-                      { value: "off", label: "Off" },
+                      { value: "auto", label: isAr ? "تلقائي" : "Auto" },
+                      { value: "tap", label: isAr ? "بالضغط" : "Tap" },
+                      { value: "off", label: isAr ? "إيقاف" : "Off" },
                     ]}
                   />
                 </div>
@@ -2589,17 +2609,17 @@ export const ChatSidebar = memo(function ChatSidebar({
                   <div className="px-2 space-y-1.5">
                     <div className="flex items-center gap-2 text-[11.5px] font-medium text-white/85 leading-none">
                       <MenuPhotoRetentionIcon size={13.5} className="shrink-0 text-secondary" />
-                      <span>Keep photos</span>
+                      <span>{isAr ? "الاحتفاظ بالصور" : "Keep photos"}</span>
                     </div>
                     <SegmentedTabs<"30m" | "session">
-                      ariaLabel="Chat photo retention"
+                      ariaLabel={isAr ? "مدة الاحتفاظ بصور الشات" : "Chat photo retention"}
                       size="sm"
                       fullWidth
                       value={chatImageRetention}
                       onChange={setChatImageRetention}
                       items={[
-                        { value: "30m", label: "30m" },
-                        { value: "session", label: "Session" },
+                        { value: "30m", label: isAr ? "30 د" : "30m" },
+                        { value: "session", label: isAr ? "الجلسة" : "Session" },
                       ]}
                     />
                   </div>
@@ -2616,12 +2636,12 @@ export const ChatSidebar = memo(function ChatSidebar({
                     setOptionsOpen(false);
                     onClose();
                   }}
-                  aria-label="Hide Party Lounge"
+                  aria-label={isAr ? "إخفاء الشات" : "Hide Party Lounge"}
                   className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <PlayerCollapseRightIcon size={14} className="shrink-0 text-secondary" />
-                    <span>Hide lounge</span>
+                    <span>{isAr ? "إخفاء الشات" : "Hide lounge"}</span>
                   </span>
                   <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] font-medium text-secondary/80 leading-none">
                     C
@@ -2644,7 +2664,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <PartyLeaveIcon size={14} className="shrink-0" />
-                        <span>Leave Watch Party</span>
+                        <span>{isAr ? "مغادرة الغرفة" : "Leave Watch Party"}</span>
                       </span>
                     </button>
 
@@ -2694,10 +2714,13 @@ export const ChatSidebar = memo(function ChatSidebar({
             <span
               aria-hidden="true"
               style={{
-                transform: sidebarMode === "friends" ? "translateX(100%)" : "translateX(0%)",
+                transform:
+                  sidebarMode === "friends"
+                    ? "translateX(calc(var(--dir-sign, 1) * 100%))"
+                    : "translateX(0%)",
                 transition: "transform 280ms var(--spring-fluid)",
               }}
-              className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-white/[0.11] shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.16),0_2px_8px_rgba(0,0,0,0.35)]"
+              className="pointer-events-none absolute inset-y-0.5 start-0.5 w-[calc(50%-2px)] rounded-full bg-white/[0.11] shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.16),0_2px_8px_rgba(0,0,0,0.35)]"
             />
             <button
               type="button"
@@ -2707,7 +2730,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               }`}
             >
               <WatchPartyIcon bare size={12} />
-              <span>Party</span>
+              <span>{t("chat.party")}</span>
             </button>
             <button
               type="button"
@@ -2717,7 +2740,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               }`}
             >
               <AppFriendsHubIcon size={12} active={friendsBadgeCount > 0} />
-              <span>Friends</span>
+              <span>{t("chat.friends")}</span>
               {friendsBadgeCount > 0 && sidebarMode !== "friends" && (
                 <span className="min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-bold text-white inline-flex items-center justify-center num leading-none">
                   {friendsBadgeCount > 9 ? "9+" : friendsBadgeCount}
@@ -2750,11 +2773,23 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <PlayerChatIcon active size={18} />
               </div>
               <p className="text-[13px] font-medium text-white/90">
-                Say hello to the party
+                {isAr ? "ابدأ الدردشة مع الغرفة" : "Say hello to the party"}
               </p>
               <p className="text-[11.5px] text-muted mt-1 max-w-[240px] leading-relaxed">
-                Drop a message or tag a scene timestamp like{" "}
-                <span className="text-secondary num">14:32</span> for everyone to jump to.
+                {isAr ? (
+                  <>
+                    أرسل رسالة أو اكتب توقيت مشهد مثل{" "}
+                    <span dir="ltr" className="text-secondary num [unicode-bidi:isolate]">
+                      14:32
+                    </span>{" "}
+                    لينتقل إليه الجميع.
+                  </>
+                ) : (
+                  <>
+                    Drop a message or tag a scene timestamp like{" "}
+                    <span className="text-secondary num">14:32</span> for everyone to jump to.
+                  </>
+                )}
               </p>
               {syncStatus.state === "connected" && (
                 <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4">
@@ -2860,7 +2895,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <div className="my-3 flex items-center gap-2.5 select-none">
                         <div className="h-px flex-1 bg-white/[0.08]" />
                         <span className="text-[10px] font-medium uppercase tracking-wider text-muted/75">
-                          New session
+                          {isAr ? "جلسة جديدة" : "New session"}
                         </span>
                         <div className="h-px flex-1 bg-white/[0.08]" />
                       </div>
@@ -2927,7 +2962,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <button
                         type="button"
                         onClick={() => jumpToMessage(quotedMsg.id)}
-                        className={`mb-1 flex items-center gap-1.5 max-w-[85%] text-left cursor-pointer opacity-75 hover:opacity-100 transition-opacity ${
+                        className={`mb-1 flex items-center gap-1.5 max-w-[85%] text-start cursor-pointer opacity-75 hover:opacity-100 transition-opacity ${
                           msg.isSelf
                             ? "pr-2 border-r-2 border-accent-soft/55"
                             : "pl-2 border-l-2 border-accent-soft/55"
@@ -3314,10 +3349,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </span>
                 <span className="text-[11px] text-secondary max-w-[180px] truncate">
                   {hideParticipants
-                    ? "Someone is typing"
+                    ? (isAr ? "شخص ما يكتب…" : "Someone is typing")
                     : activeTypingNames.length === 1
-                      ? `${activeTypingNames[0]} is typing`
-                      : `${activeTypingNames.length} friends typing`}
+                      ? (isAr ? `${activeTypingNames[0]} يكتب…` : `${activeTypingNames[0]} is typing`)
+                      : (isAr ? `${activeTypingNames.length} أصدقاء يكتبون…` : `${activeTypingNames.length} friends typing`)}
                 </span>
               </div>
             </div>
@@ -3332,7 +3367,9 @@ export const ChatSidebar = memo(function ChatSidebar({
               onClick={() => scrollToBottom("smooth")}
               className="pointer-events-auto ep-glass-pill ep-press anim-pop-in px-3 py-1 rounded-full text-[11px] font-medium text-white cursor-pointer"
             >
-              {unseenBelow === 1 ? "New message ↓" : `${unseenBelow} new messages ↓`}
+              {unseenBelow === 1
+                ? (isAr ? "رسالة جديدة ↓" : "New message ↓")
+                : (isAr ? `${unseenBelow} رسائل جديدة ↓` : `${unseenBelow} new messages ↓`)}
             </button>
           </div>
         )}
@@ -3443,7 +3480,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               value={pollQuestion}
               maxLength={80}
               onChange={(e) => setPollQuestion(e.target.value)}
-              placeholder="Ask a question…"
+              placeholder={isAr ? "اكتب سؤال التصويت…" : "Ask a question…"}
               className="ep-glass-input w-full h-8 px-2.5 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
             />
             <div className="space-y-1.5">
@@ -3457,7 +3494,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     onChange={(e) =>
                       setPollOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
                     }
-                    placeholder={`Option ${idx + 1}`}
+                    placeholder={isAr ? `خيار ${idx + 1}` : `Option ${idx + 1}`}
                     className="ep-glass-input flex-1 h-7 px-2.5 rounded-lg text-[11.5px] text-white placeholder:text-muted focus:outline-none"
                   />
                   {pollOptions.length > 2 && (
@@ -3567,7 +3604,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                     {pendingImagePresence.value.width}×{pendingImagePresence.value.height} · {formatBytesCompact(pendingImagePresence.value.byteLen)}
                   </div>
                   <div className="text-muted text-[10px]">
-                    {chatImageRetention === "30m" ? "Auto-deletes in 30m" : "Stays for this session"}
+                    {chatImageRetention === "30m"
+                      ? (isAr ? "تُحذف تلقائياً بعد 30 د" : "Auto-deletes in 30m")
+                      : (isAr ? "تبقى طوال الجلسة" : "Stays for this session")}
                   </div>
                 </div>
               </div>
@@ -3636,18 +3675,18 @@ export const ChatSidebar = memo(function ChatSidebar({
             <textarea
               ref={textareaRef}
               rows={1}
-              dir="auto"
+              dir={draft ? "auto" : dir}
               value={draft}
               disabled={syncStatus.state !== "connected"}
               maxLength={MAX_CHAT_MESSAGE_CHARS + 40}
               placeholder={
                 vnRecording
-                  ? `Recording… ${Math.ceil(vnElapsedMs / 1000)}s / 20s`
+                  ? (isAr ? `جارٍ التسجيل… ${Math.ceil(vnElapsedMs / 1000)}ث / 20ث` : `Recording… ${Math.ceil(vnElapsedMs / 1000)}s / 20s`)
                   : syncStatus.state !== "connected"
-                    ? "Connecting…"
+                    ? (isAr ? "جارٍ الاتصال…" : "Connecting…")
                     : pendingImage
-                      ? "Add a caption…"
-                      : "Message party…"
+                      ? (isAr ? "أضف تعليقاً…" : "Add a caption…")
+                      : (isAr ? "اكتب رسالة للغرفة…" : "Message party…")
               }
               onChange={(e) => {
                 const val = e.target.value;
@@ -3657,7 +3696,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               onPaste={handleComposerPaste}
               onBlur={() => notifyPartyChatTyping(false)}
               onKeyDown={handleComposerKeyDown}
-              className={`flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text disabled:opacity-50 ${
+              className={`flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-start text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text disabled:opacity-50 ${
                 !draft ? "whitespace-nowrap overflow-hidden text-ellipsis" : ""
               }`}
             />
@@ -3679,7 +3718,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 onClick={() => setAttachMenuOpen((v) => !v)}
                 aria-label="More message actions"
                 aria-expanded={attachMenuOpen}
-                title="Attach photo, snap frame, or tag time"
+                title={isAr ? "إرفاق صورة أو لقطة أو توقيت" : "Attach photo, snap frame, or tag time"}
                 className={`h-8 w-8 rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
                   attachMenuOpen || pendingImage
                     ? "text-accent-soft bg-white/[0.09]"
@@ -3711,7 +3750,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         setAttachMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-start text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
                     >
                       <PlayerImageIcon size={15} active={Boolean(pendingImage)} />
                       <span>Send Photo…</span>
@@ -3726,7 +3765,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         setAttachMenuOpen(false);
                         void handleSnapVideoFrame();
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-start text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
                     >
                       <PlayerCameraSnapIcon size={15} />
                       <span>Snap Current Frame</span>
@@ -3741,7 +3780,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       const pos = usePlayerStore.getState().positionSecs;
                       insertAtCursor(`${formatMediaTimestamp(pos)} `);
                     }}
-                    className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
+                    className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-start text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
                   >
                     <PlayerClockIcon size={15} />
                     <span>Insert Scene Time</span>
@@ -3764,7 +3803,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
                         useNotificationStore.getState().push("success", `Marked ★ ${formatMediaTimestamp(pos)} for the party`);
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-start text-[12px] text-secondary hover:text-white cursor-pointer"
                     >
                       <PlayerHighlightIcon size={15} />
                       <span>Mark Scene Highlight</span>
@@ -3779,7 +3818,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         setAttachMenuOpen(false);
                         setPollDraftOpen((v) => !v);
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-start text-[12px] text-secondary hover:text-white disabled:opacity-40 cursor-pointer"
                     >
                       <AppPlusIcon size={14} />
                       <span>Create Quick Poll…</span>
@@ -3790,11 +3829,11 @@ export const ChatSidebar = memo(function ChatSidebar({
             </div>
 
             {!editingMsgId && syncStatus.state === "connected" && vnRecording && (
-              <GlassHoverTip label="Cancel voice note">
+              <GlassHoverTip label={isAr ? "إلغاء التسجيل" : "Cancel voice note"}>
                 <button
                   type="button"
                   onClick={() => stopVoiceNoteRecording(false)}
-                  aria-label="Cancel voice note"
+                  aria-label={isAr ? "إلغاء التسجيل" : "Cancel voice note"}
                   className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 text-muted hover:text-white hover:bg-white/[0.08] cursor-pointer transition-colors"
                 >
                   <AppCloseIcon size={12} />
@@ -3804,7 +3843,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           </div>
 
           {!editingMsgId && syncStatus.state === "connected" && !canSend && !vnRecording ? (
-            <GlassHoverTip label="Voice note (up to 20s)">
+            <GlassHoverTip label={isAr ? "رسالة صوتية (حتى 20ث)" : "Voice note (up to 20s)"}>
               <button
                 type="button"
                 onClick={() => void startVoiceNoteRecording()}
@@ -3830,13 +3869,13 @@ export const ChatSidebar = memo(function ChatSidebar({
               </button>
             </GlassHoverTip>
           ) : (
-            <GlassHoverTip label={editTarget ? "Save" : "Send"} disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}>
+            <GlassHoverTip label={editTarget ? (isAr ? "حفظ" : "Save") : (isAr ? "إرسال" : "Send")} disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}>
               <button
                 type="button"
                 disabled={!canSend || trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS}
                 onClick={() => handleSend()}
                 data-ready={canSend && trimmedDraftLen <= MAX_CHAT_MESSAGE_CHARS ? "true" : "false"}
-                aria-label={editTarget ? "Save edit" : "Send message"}
+                aria-label={editTarget ? (isAr ? "حفظ التعديل" : "Save edit") : (isAr ? "إرسال رسالة" : "Send message")}
                 className={`ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 ${
                   sendRecoil ? "ep-chat-send-recoil" : ""
                 } ${
@@ -3846,7 +3885,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 }`}
               >
                 <span key="composer-send" className="anim-inline-label-in inline-flex items-center justify-center">
-                  <PlayerSendIcon size={18} />
+                  <PlayerSendIcon size={18} className="rtl:-scale-x-100" />
                 </span>
               </button>
             </GlassHoverTip>
@@ -4070,7 +4109,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     dir="auto"
                     value={reactionQuery}
                     onChange={(e) => setReactionQuery(e.target.value)}
-                    placeholder="Search or paste emoji…"
+                    placeholder={isAr ? "ابحث عن إيموجي أو الصق…" : "Search or paste emoji…"}
                     className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
                   />
                   {reactionQuery && (

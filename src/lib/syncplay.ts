@@ -60,6 +60,7 @@ export interface RoomControlState {
   hostUsername: string | null;
   adminUsernames: string[];
   sessionElapsedMs?: number;
+  locked?: boolean;
 }
 
 export type ControlNoticeKind =
@@ -265,26 +266,73 @@ export async function syncSetRoomAdmin(username: string, grant: boolean): Promis
   await safeInvoke("sync_set_room_admin", { username, grant });
 }
 
-export async function syncDisconnect(): Promise<void> {
-  await safeInvoke("sync_disconnect");
+export async function syncSetRoomLock(locked: boolean): Promise<void> {
+  await safeInvoke("sync_set_room_lock", { locked });
 }
 
-export async function syncSwitchBackup(params: {
-  username: string;
-  roomCode: string;
-  literalRoom?: boolean;
-  password?: string | null;
-  hostOnly?: boolean;
-  targetEndpoint?: string | null;
+export async function syncKickPeer(username: string): Promise<void> {
+  await safeInvoke("sync_kick_peer", { username });
+}
+
+export async function syncHostMutePeer(username: string): Promise<void> {
+  await safeInvoke("sync_host_mute_peer", { username });
+}
+
+export async function syncPushSubDelay(params: {
+  delaySecs: number;
+  fileKey: string;
+  subFileName: string;
+  fromMagicSync?: boolean;
 }): Promise<void> {
-  await safeInvoke("sync_switch_backup", {
-    username: params.username,
-    roomCode: params.roomCode,
-    literalRoom: params.literalRoom ?? false,
-    password: params.password ?? null,
-    hostOnly: params.hostOnly ?? false,
-    targetEndpoint: params.targetEndpoint ?? null,
+  await safeInvoke("sync_push_sub_delay", {
+    delaySecs: params.delaySecs,
+    fileKey: params.fileKey,
+    subFileName: params.subFileName,
+    fromMagicSync: Boolean(params.fromMagicSync),
   });
+}
+
+export interface RoomLockPayload {
+  locked: boolean;
+  by: string;
+}
+
+export interface PeerKickedPayload {
+  username: string;
+  by: string;
+}
+
+export interface HostMutedPayload {
+  by: string;
+}
+
+export interface SubDelaySyncPayload {
+  delaySecs: number;
+  fileKey: string;
+  subFileName: string;
+  fromMagicSync: boolean;
+  by: string;
+  atMs: number;
+}
+
+export function onSyncRoomLock(cb: (payload: RoomLockPayload) => void): Promise<UnlistenFn> {
+  return listen<RoomLockPayload>("sync://room-lock", (e) => cb(e.payload));
+}
+
+export function onSyncPeerKicked(cb: (payload: PeerKickedPayload) => void): Promise<UnlistenFn> {
+  return listen<PeerKickedPayload>("sync://peer-kicked", (e) => cb(e.payload));
+}
+
+export function onSyncHostMuted(cb: (payload: HostMutedPayload) => void): Promise<UnlistenFn> {
+  return listen<HostMutedPayload>("sync://host-muted", (e) => cb(e.payload));
+}
+
+export function onSyncSubDelaySync(cb: (payload: SubDelaySyncPayload) => void): Promise<UnlistenFn> {
+  return listen<SubDelaySyncPayload>("sync://sub-delay-sync", (e) => cb(e.payload));
+}
+
+export async function syncDisconnect(): Promise<void> {
+  await safeInvoke("sync_disconnect");
 }
 
 export async function syncSetFile(params: {

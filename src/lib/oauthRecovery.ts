@@ -189,6 +189,21 @@ async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Respon
   }
 }
 
+const OAUTH_CONFIG_CACHE_TTL_MS = 5 * 60_000;
+const oauthConfigCache = new Map<
+  string,
+  {
+    fetchedAt: number;
+    cfg: {
+      ok?: boolean;
+      googleEnabled?: boolean;
+      discordEnabled?: boolean;
+      googleClientId?: string;
+      discordClientId?: string;
+    };
+  }
+>();
+
 export async function runOAuthAccountAction(params: {
   provider: OAuthProvider;
   mode: "link" | "restore" | "switch";
@@ -211,26 +226,39 @@ export async function runOAuthAccountAction(params: {
   }
 
   const base = resolveOAuthHttpBase(params.serverEndpoint);
-  const cfgRes = await fetchWithTimeout(`${base}/oauth/config`).catch(() => null);
-  if (!cfgRes) {
-    return {
-      ok: false,
-      error: "Could not reach the sync server. Check your connection and try again.",
-    };
-  }
-  const cfg = (await cfgRes.json().catch(() => null)) as {
+  const cached = oauthConfigCache.get(base);
+  let cfg: {
     ok?: boolean;
     googleEnabled?: boolean;
     discordEnabled?: boolean;
     googleClientId?: string;
     discordClientId?: string;
-  } | null;
+  } | null = null;
+  if (cached && Date.now() - cached.fetchedAt < OAUTH_CONFIG_CACHE_TTL_MS) {
+    cfg = cached.cfg;
+  } else {
+    const cfgRes = await fetchWithTimeout(`${base}/oauth/config`).catch(() => null);
+    if (!cfgRes) {
+      return {
+        ok: false,
+        error: "Could not reach the sync server. Check your connection and try again.",
+      };
+    }
+    cfg = (await cfgRes.json().catch(() => null)) as {
+      ok?: boolean;
+      googleEnabled?: boolean;
+      discordEnabled?: boolean;
+      googleClientId?: string;
+      discordClientId?: string;
+    } | null;
 
-  if (!cfgRes.ok || !cfg?.ok) {
-    return {
-      ok: false,
-      error: `Sync server could not start sign-in (HTTP ${cfgRes.status}).`,
-    };
+    if (!cfgRes.ok || !cfg?.ok) {
+      return {
+        ok: false,
+        error: `Sync server could not start sign-in (HTTP ${cfgRes.status}).`,
+      };
+    }
+    oauthConfigCache.set(base, { fetchedAt: Date.now(), cfg });
   }
 
   const clientId =

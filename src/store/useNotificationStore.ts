@@ -49,7 +49,11 @@ function sanitizeNotificationMessage(raw: string): string {
     .replace(/^(?:Error|Invoke error|Uncaught Error|IPC error):\s*/i, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!cleaned) return "Something went wrong.";
+  if (!cleaned) {
+    return typeof document !== "undefined" && document.documentElement?.lang === "ar"
+      ? "حدث خطأ غير متوقع."
+      : "Something went wrong.";
+  }
   return cleaned.length > 140 ? `${cleaned.slice(0, 137)}…` : cleaned;
 }
 

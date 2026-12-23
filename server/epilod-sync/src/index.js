@@ -13,6 +13,19 @@ import {
   recordTelemetryEvent,
   syncRegisteredWatchersBatch,
 } from "./telemetry.js";
+import {
+  applyWatcherAction,
+  cancelGlobalBroadcast,
+  createGlobalBroadcast,
+  createIpBan,
+  deleteIpBan,
+  getWatcherAuditHistory,
+  getWatcherControls,
+  isIpHashBanned,
+  listBroadcasts,
+  listIpBans,
+  normalizeWatcherId,
+} from "./watcherModeration.js";
 import { renderEpilodAvatarSvg } from "./adminAvatar.tsx";
 import {
   authenticateAdminSession,
@@ -64,7 +77,7 @@ function trackWorkerHttp(env, ctx, pathname) {
   const now = Date.now();
   if (
     env?.ANALYTICS_DB &&
-    (workerHttpPending + adminHttpPending >= 10 || now - workerHttpLastFlushMs >= 30_000)
+    (workerHttpPending + adminHttpPending >= 50 || now - workerHttpLastFlushMs >= 120_000)
   ) {
     const counts = {};
     if (workerHttpPending > 0) counts.worker_http = workerHttpPending;
@@ -387,13 +400,18 @@ export default {
           url.pathname === "/admin/api/password" ||
           url.pathname === "/admin/api/users" ||
           url.pathname === "/admin/api/users/reset-password" ||
-          url.pathname === "/admin/api/watchers/sync")) ||
+          url.pathname === "/admin/api/watchers/sync" ||
+          url.pathname === "/admin/api/broadcasts" ||
+          url.pathname === "/admin/api/ip-bans" ||
+          (url.pathname.startsWith("/admin/api/watchers/") && url.pathname.endsWith("/action")))) ||
       (request.method === "PATCH" && url.pathname.startsWith("/admin/api/bugs/")) ||
       (request.method === "DELETE" &&
         (url.pathname === "/diag/admin/incident" ||
           url.pathname === "/diag/admin/prune" ||
           url.pathname === "/admin/api/users" ||
-          url.pathname.startsWith("/admin/api/bugs/")));
+          url.pathname.startsWith("/admin/api/bugs/") ||
+          url.pathname.startsWith("/admin/api/broadcasts/") ||
+          url.pathname.startsWith("/admin/api/ip-bans/")));
     if (request.method !== "GET" && !isAllowedWrite) {
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
@@ -555,11 +573,20 @@ export default {
       if (await isRateLimited(request, env, "ws")) {
         return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" });
       }
+      const clientIpHash = await hashClientIp(request.headers.get("CF-Connecting-IP") || "unknown");
+      const ipBan = await isIpHashBanned(env.ANALYTICS_DB, clientIpHash);
+      if (ipBan.banned) {
+        return jsonResponse(
+          { ok: false, error: "IP_BANNED", reason: ipBan.reason || "", expiresAtMs: ipBan.expiresAtMs || null },
+          403
+        );
+      }
       try {
         const stub = getPresenceStub(env, id, request);
         const countryCode = String(request?.cf?.country || "XX").slice(0, 2).toUpperCase();
         const headers = new Headers(request.headers);
         headers.set("X-Epilod-Country", countryCode);
+        headers.set("X-Epilod-Client", clientIpHash);
         return await stub.fetch(new Request(request.url, { headers, method: request.method }));
       } catch (err) {
         if (isQuotaExceededError(err)) {
@@ -593,6 +620,13 @@ export default {
       }
 
       const clientIpHash = await hashClientIp(request.headers.get("CF-Connecting-IP") || "unknown");
+      const ipBan = await isIpHashBanned(env.ANALYTICS_DB, clientIpHash);
+      if (ipBan.banned) {
+        return jsonResponse(
+          { ok: false, error: "IP_BANNED", reason: ipBan.reason || "", expiresAtMs: ipBan.expiresAtMs || null },
+          403
+        );
+      }
       const headers = new Headers(request.headers);
       headers.set("X-Epilod-Client", clientIpHash);
       headers.set("X-Epilod-Country", String(request?.cf?.country || "XX").slice(0, 2).toUpperCase());
@@ -622,7 +656,7 @@ export default {
         discordEnabled: Boolean(discordClientId),
         googleClientId,
         discordClientId,
-      }, 200, {}, corsOrigin);
+      }, 200, { "Cache-Control": "public, max-age=300" }, corsOrigin);
     }
 
     if (url.pathname === "/oauth/exchange" && request.method === "POST") {
@@ -1215,6 +1249,109 @@ export default {
         const reset = Boolean(syncBody?.reset);
         const out = await syncRegisteredWatchersBatch(env.ANALYTICS_DB, env, { mode, reset });
         return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (
+        url.pathname.startsWith("/admin/api/watchers/") &&
+        url.pathname.endsWith("/history") &&
+        request.method === "GET"
+      ) {
+        const rawId = url.pathname.slice("/admin/api/watchers/".length, -"/history".length);
+        const watcherId = normalizeWatcherId(rawId);
+        if (!watcherId) {
+          return jsonResponse({ ok: false, error: "Invalid watcher ID" }, 400);
+        }
+        const [controls, history] = await Promise.all([
+          getWatcherControls(env.ANALYTICS_DB, watcherId),
+          getWatcherAuditHistory(env.ANALYTICS_DB, watcherId, 20),
+        ]);
+        return sendAdmin({ status: 200, body: { ok: true, controls, history } }, auth.refreshedCookie);
+      }
+      if (
+        url.pathname.startsWith("/admin/api/watchers/") &&
+        url.pathname.endsWith("/action") &&
+        request.method === "POST"
+      ) {
+        const rawId = url.pathname.slice("/admin/api/watchers/".length, -"/action".length);
+        const watcherId = normalizeWatcherId(rawId);
+        if (!watcherId) {
+          return jsonResponse({ ok: false, error: "Invalid watcher ID" }, 400);
+        }
+        let body = {};
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+        }
+        const res = await applyWatcherAction(env.ANALYTICS_DB, env, {
+          watcherId,
+          actorEmail: auth.user.email,
+          ipHash,
+          action: body?.action || "",
+          payload: body,
+        });
+        return sendAdmin(res, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/broadcasts" && request.method === "GET") {
+        const out = await listBroadcasts(env.ANALYTICS_DB, 15);
+        return sendAdmin({ status: 200, body: { ok: true, ...out } }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/broadcasts" && request.method === "POST") {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+        }
+        const res = await createGlobalBroadcast(env.ANALYTICS_DB, env, {
+          title: body?.title || "",
+          message: body?.message || "",
+          severity: body?.severity || "info",
+          durationHours: body?.durationHours ?? 24,
+          actorEmail: auth.user.email,
+          ipHash,
+        });
+        return sendAdmin(res, auth.refreshedCookie);
+      }
+      if (url.pathname.startsWith("/admin/api/broadcasts/") && request.method === "DELETE") {
+        const id = url.pathname.slice("/admin/api/broadcasts/".length).trim();
+        const res = await cancelGlobalBroadcast(env.ANALYTICS_DB, {
+          id,
+          actorEmail: auth.user.email,
+          ipHash,
+        });
+        return sendAdmin(res, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/ip-bans" && request.method === "GET") {
+        const bans = await listIpBans(env.ANALYTICS_DB);
+        return sendAdmin({ status: 200, body: { ok: true, bans } }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/ip-bans" && request.method === "POST") {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+        }
+        const res = await createIpBan(env.ANALYTICS_DB, env, {
+          ipHash: body?.ipHash || "",
+          rawIp: body?.rawIp || "",
+          reason: body?.reason || "",
+          durationHours: body?.durationHours ?? 0,
+          sourceWatcherId: body?.sourceWatcherId || "",
+          sourceUsername: body?.sourceUsername || "",
+          actorEmail: auth.user.email,
+          actorIpHash: ipHash,
+        });
+        return sendAdmin(res, auth.refreshedCookie);
+      }
+      if (url.pathname.startsWith("/admin/api/ip-bans/") && request.method === "DELETE") {
+        const targetIpHash = url.pathname.slice("/admin/api/ip-bans/".length).trim();
+        const res = await deleteIpBan(env.ANALYTICS_DB, {
+          ipHash: targetIpHash,
+          actorEmail: auth.user.email,
+          actorIpHash: ipHash,
+        });
+        return sendAdmin(res, auth.refreshedCookie);
       }
       if (url.pathname === "/admin/api/avatar" && request.method === "GET") {
         const avId = url.searchParams.get("id") || "";

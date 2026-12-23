@@ -169,7 +169,9 @@ test("useAppStore soundEffectsEnabled defaults true and SettingsModal exposes Su
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
     "utf8",
   );
-  assert.equal(settingsSrc.includes("Subtle Party Sound Cues"), true);
+  const enSrc = fs.readFileSync(path.join(REPO_ROOT, "src/i18n/en.ts"), "utf8");
+  assert.equal(settingsSrc.includes('t("settings.partySoundCues")'), true);
+  assert.equal(enSrc.includes("Subtle Party Sound Cues"), true);
 });
 
 test("playReactionSoundCue synthesizes throttled subtle liquid pops, ducks during playback, and respects soundEffectsEnabled", async () => {

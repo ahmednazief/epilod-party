@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useAppStore } from "../../store/useAppStore";
+import { switchLocaleWithTransition, useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { usePlaylistStore } from "../../store/usePlaylistStore";
 import { useRecentRoomsStore, type RecentRoomEntry } from "../../store/useRecentRoomsStore";
@@ -61,6 +62,7 @@ export function QuickSwitcherModal({
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useModalFocusTrap(open && !exiting, dialogRef);
 
+  const { dir, locale, t } = useI18n();
   const friends = useFriendsStore((s) => s.friends);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
@@ -137,16 +139,30 @@ export function QuickSwitcherModal({
     const quickActions: SpotlightItem[] = [
       {
         kind: "action",
+        id: "act-lang",
+        title: t("quick.switchLanguage"),
+        subtitle: t("quick.switchLanguageSub"),
+        run: () => switchLocaleWithTransition(locale === "ar" ? "en" : "ar"),
+      },
+      {
+        kind: "action",
         id: "act-prefs",
-        title: "Open Preferences",
-        subtitle: "Settings, Audio & Updates",
+        title: t("quick.openPrefs"),
+        subtitle: t("quick.openPrefsSub"),
         run: () => window.dispatchEvent(new CustomEvent("epilod:open-settings")),
       },
       {
         kind: "action",
+        id: "act-ratings",
+        title: t("quick.openRatings"),
+        subtitle: t("quick.openRatingsSub"),
+        run: () => window.dispatchEvent(new CustomEvent("epilod:open-ratings")),
+      },
+      {
+        kind: "action",
         id: "act-squads",
-        title: "Open Squad Lounge",
-        subtitle: "Circles, lounge chat & watchlist",
+        title: t("quick.openSquads"),
+        subtitle: t("quick.openSquadsSub"),
         run: () => {
           window.dispatchEvent(new CustomEvent("epilod:open-squads"));
           window.setTimeout(() => {
@@ -242,9 +258,10 @@ export function QuickSwitcherModal({
       />
       <div
         ref={dialogRef}
+        dir={dir}
         role="dialog"
         aria-modal="true"
-        aria-label="Spotlight command switcher"
+        aria-label={locale === "ar" ? "البحث السريع" : "Spotlight command switcher"}
         onPointerDown={(e) => e.stopPropagation()}
         className={`ep-glass-sheet relative z-10 w-full max-w-[460px] rounded-[24px] p-3.5 shadow-2xl border border-white/[0.15] ${
           exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
@@ -263,9 +280,9 @@ export function QuickSwitcherModal({
                 activateItem(results[selectedIdx]);
               }
             }}
-            placeholder="Search friends, rooms, library, or actions…"
-            dir="auto"
-            className="flex-1 bg-transparent text-xs text-white placeholder:text-muted focus:outline-none"
+            placeholder={t("quick.placeholder")}
+            dir={query ? "auto" : dir}
+            className="flex-1 bg-transparent text-xs text-white text-start placeholder:text-muted focus:outline-none"
           />
           <kbd className="text-[10px] text-muted border border-white/10 rounded px-1.5 py-0.5 shrink-0">
             Ctrl+K
@@ -275,7 +292,7 @@ export function QuickSwitcherModal({
         <div className="mt-2.5 max-h-[min(18rem,55vh)] overflow-y-auto space-y-1">
           {results.length === 0 ? (
             <div className="py-7 text-center text-xs text-muted">
-              No matching friends, rooms, or actions
+              {locale === "ar" ? "لا توجد نتائج مطابقة" : "No matching friends, rooms, or actions"}
             </div>
           ) : (
             results.map((item, idx) => {
@@ -289,7 +306,7 @@ export function QuickSwitcherModal({
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={() => activateItem(item)}
-                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start transition-colors cursor-pointer ${
                     active ? "bg-accent/25 text-white" : "hover:bg-white/[0.06] text-secondary"
                   }`}
                 >
@@ -325,7 +342,7 @@ export function QuickSwitcherModal({
                           />
                         )}
                       </div>
-                      <div dir="auto" className="text-[10.5px] text-muted truncate">
+                      <div dir="auto" className="text-[10.5px] text-muted truncate rtl:text-right">
                         {item.subtitle}
                       </div>
                     </div>
@@ -336,7 +353,15 @@ export function QuickSwitcherModal({
                     </span>
                   ) : (
                     <span className="text-[10px] uppercase tracking-wider text-white/35 shrink-0">
-                      {item.kind}
+                      {locale === "ar"
+                        ? item.kind === "friend"
+                          ? "صديق"
+                          : item.kind === "room"
+                            ? "غرفة"
+                            : item.kind === "media"
+                              ? "فيديو"
+                              : "إجراء"
+                        : item.kind}
                     </span>
                   )}
                 </button>

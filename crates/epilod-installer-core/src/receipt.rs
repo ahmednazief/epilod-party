@@ -45,16 +45,6 @@ pub struct InstallReceipt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum FileCheckState {
-    MatchesTarget,
-    IntactInstalled,
-    OutdatedNeedsUpdate,
-    Corrupted,
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum InstallDisposition {
     FreshInstall,
     UpToDateVerified,

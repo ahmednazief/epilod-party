@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { formatInviteLink } from "../../lib/inviteLinks";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useRecentWatchersStore } from "../../store/useRecentWatchersStore";
 import { useSyncStore } from "../../store/useSyncStore";
@@ -41,14 +42,15 @@ interface PopoverCoords {
   transformOrigin: string;
 }
 
-function formatLastSeen(ts: number): string {
-  if (!ts) return "Previously watched";
-  const mins = Math.max(1, Math.floor((Date.now() - ts) / 60_000));
-  if (mins < 60) return `${mins}m ago`;
+function formatLastSeen(ts: number, isAr: boolean): string {
+  if (!ts) return isAr ? "شاهدتما سابقاً" : "Previously watched";
+  const mins = Math.floor((Date.now() - ts) / 60_000);
+  if (mins < 1) return isAr ? "الآن" : "Just now";
+  if (mins < 60) return isAr ? `منذ ${mins} د` : `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
+  if (hrs < 24) return isAr ? `منذ ${hrs} س` : `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
+  return isAr ? `منذ ${days} ي` : `${days}d ago`;
 }
 
 export const InviteFriendsPopover = memo(function InviteFriendsPopover({
@@ -58,6 +60,8 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
   onClose,
 }: InviteFriendsPopoverProps) {
   const roomCode = useAppStore((s) => s.roomCode);
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const literalRoom = useAppStore((s) => s.literalRoom);
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const participants = useSyncStore((s) => s.participants);
@@ -261,6 +265,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
   return createPortal(
     <div
       ref={boxRef}
+      dir={dir}
       role="dialog"
       aria-label="Invite recent watchers"
       data-glass-region="true"
@@ -278,11 +283,13 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         <div className="flex items-center gap-1.5 min-w-0">
           <AppInviteFriendsIcon size={14} active className="text-accent-soft shrink-0" />
           <span className="text-[12.5px] font-semibold text-white truncate">
-            Invite to Party
+            {isAr ? "دعوة للغرفة" : "Invite to Party"}
           </span>
         </div>
         {peeking && (
-          <span className="text-[10px] text-muted shrink-0">Checking…</span>
+          <span className="text-[10px] text-muted shrink-0">
+            {isAr ? "جارٍ الفحص…" : "Checking…"}
+          </span>
         )}
       </div>
 
@@ -299,7 +306,9 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
               className={`${linkCopied ? "text-ok" : "text-accent-soft"} shrink-0`}
             />
             <span className={`truncate ${linkCopied ? "text-ok" : ""}`}>
-              {linkCopied ? "Link Copied" : "Copy Invite Link"}
+              {linkCopied
+                ? (isAr ? "تم نسخ الرابط" : "Link Copied")
+                : (isAr ? "نسخ رابط الدعوة" : "Copy Invite Link")}
             </span>
           </span>
         </button>
@@ -307,7 +316,9 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
 
       {sortedWatchers.length === 0 ? (
         <div className="rounded-xl bg-white/[0.03] px-3 py-4 text-center space-y-1">
-          <p className="text-[12px] font-medium text-white/85">No recent watchers yet</p>
+          <p className="text-[12px] font-medium text-white/85">
+            {isAr ? "لا يوجد أصدقاء مؤخراً" : "No recent watchers yet"}
+          </p>
           <p className="text-[11px] text-muted leading-snug">
             Anyone who watches with you in a party appears here automatically for one-click invites.
           </p>
@@ -326,7 +337,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                 ? watcher.inRoom
                   ? "Online · In a room"
                   : "Online now"
-                : formatLastSeen(watcher.lastSeenAt);
+                : formatLastSeen(watcher.lastSeenAt, isAr);
 
             return (
               <div
@@ -405,7 +416,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                       ) : (
                         <>
                           <AppPaperPlaneInviteIcon size={11} />
-                          <span>Invite</span>
+                          <span>{isAr ? "دعوة" : "Invite"}</span>
                         </>
                       )}
                     </button>
@@ -465,7 +476,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
           onClick={() => setInvitesMuted(!invitesMuted)}
           className="w-full py-1 rounded-lg flex items-center justify-between gap-2 text-[11px] text-secondary hover:text-white cursor-pointer"
         >
-          <span>Receive room invites</span>
+          <span>{isAr ? "استقبال دعوات الغرف" : "Receive room invites"}</span>
           <GlassSwitchTrack checked={!invitesMuted} size="sm" />
         </button>
       </div>

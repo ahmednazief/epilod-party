@@ -18,6 +18,7 @@ import {
 } from "../lib/reactions";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n } from "../i18n";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import {
   AppCheckIcon,
@@ -100,6 +101,8 @@ function EmojiHoldButton({
 }
 
 export const ReactionPopover = memo(function ReactionPopover() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const recentEmojis = useAppStore((s) => s.recentEmojis);
   const reactionPresets = useAppStore((s) => s.reactionPresets);
   const setReactionPresetAt = useAppStore((s) => s.setReactionPresetAt);
@@ -404,18 +407,19 @@ export const ReactionPopover = memo(function ReactionPopover() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
                   customizing
-                    ? `Pick or paste emoji for slot ${selectedSlot + 1}…`
-                    : "Search emoji or paste (Win+.)"
+                    ? (isAr ? `اختر أو الصق إيموجي للخانة ${selectedSlot + 1}…` : `Pick or paste emoji for slot ${selectedSlot + 1}…`)
+                    : (isAr ? "ابحث عن إيموجي أو الصق (Win+.)" : "Search emoji or paste (Win+.)")
                 }
-                aria-label="Search emojis"
-                className="ep-glass-input w-full h-8.5 pl-8.5 pr-8 text-xs text-primary placeholder:text-white/45 rounded-full focus:outline-none"
+                aria-label={isAr ? "ابحث عن إيموجي" : "Search emojis"}
+                dir={dir}
+                className="ep-glass-input w-full h-8.5 ps-8.5 pe-8 text-xs text-primary placeholder:text-white/45 rounded-full focus:outline-none"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  aria-label="Clear search"
-                  className="ep-bar-icon-btn absolute right-1.5 h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+                  aria-label={isAr ? "مسح البحث" : "Clear search"}
+                  className="ep-bar-icon-btn absolute end-1.5 h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
                 >
                   <AppCloseIcon size={12} />
                 </button>
@@ -426,7 +430,11 @@ export const ReactionPopover = memo(function ReactionPopover() {
               type="button"
               onClick={() => setCustomizing((v) => !v)}
               aria-pressed={customizing}
-              title={customizing ? "Done editing quick bar" : "Change & reorder the 7 quick emojis"}
+              title={
+                customizing
+                  ? (isAr ? "إنهاء تعديل الشريط السريع" : "Done editing quick bar")
+                  : (isAr ? "تغيير وترتيب التفاعلات السريعة السبعة" : "Change & reorder the 7 quick emojis")
+              }
               className={`ep-press h-8.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
                 customizing
                   ? "ep-glass-primary-pill text-white"
@@ -434,7 +442,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
               }`}
             >
               {customizing ? <AppCheckIcon size={12} /> : <AppEditIcon size={12} />}
-              <span>{customizing ? "Done" : "Edit 1–7"}</span>
+              <span>{customizing ? (isAr ? "تم" : "Done") : (isAr ? "تعديل 1–7" : "Edit 1–7")}</span>
             </button>
           </div>
 
@@ -442,7 +450,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
             <div className="ep-glass-tray rounded-2xl p-2 space-y-2">
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-white/65">
-                  Drag or ← → to reorder · Tap slot to replace
+                  {isAr ? "اسحب لإعادة الترتيب · اضغط للاستبدال" : "Drag or ← → to reorder · Tap slot to replace"}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -474,7 +482,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     className="ep-press h-6 px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 inline-flex items-center gap-1 text-[10px] font-medium text-secondary hover:text-white cursor-pointer disabled:cursor-default"
                   >
                     <AppResetIcon size={10} />
-                    <span>Reset</span>
+                    <span>{isAr ? "إعادة ضبط" : "Reset"}</span>
                   </button>
                 </div>
               </div>
@@ -614,7 +622,9 @@ export const ReactionPopover = memo(function ReactionPopover() {
               </div>
             ) : (
               <div className="py-5 text-center text-xs text-white/55">
-                No matching emojis — paste any emoji directly above (Win + .)
+                {isAr
+                  ? <>لا توجد نتائج — الصق أي إيموجي مباشرة (<span dir="ltr" className="inline-block">Win + .</span>)</>
+                  : "No matching emojis — paste any emoji directly above (Win + .)"}
               </div>
             )}
           </div>

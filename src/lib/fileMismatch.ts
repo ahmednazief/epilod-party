@@ -1,4 +1,5 @@
 import { getFileDisplayName } from "./fileDrop";
+import { getLocale } from "../i18n";
 import type { LocalMatchCandidate } from "./localLibrary";
 import {
   formatDisplayMediaTitle,
@@ -331,15 +332,22 @@ export function analyzePartyFileMismatch(
   let message: string;
   let deltaBadge: string | null = null;
 
+  const isAr = getLocale() === "ar";
   if (isDifferentMedia) {
     kind = "differentFile";
-    title = "Different video open";
+    title = isAr ? "ملف فيديو مختلف" : "Different video open";
     if (mismatched.length === 1) {
       message = primaryInfo.isPrivate
-        ? `You have “${localInfo.label}” open on your PC, which doesn't match ${primary.username}'s video.`
-        : `You have “${localInfo.label}” open on your PC, while ${primary.username} opened “${primaryInfo.label}”.`;
+        ? (isAr
+          ? `لديك «${localInfo.label}» مفتوح على جهازك، وهو لا يطابق فيديو ${primary.username}.`
+          : `You have “${localInfo.label}” open on your PC, which doesn't match ${primary.username}'s video.`)
+        : (isAr
+          ? `لديك «${localInfo.label}» مفتوح على جهازك، بينما فتح ${primary.username} «${primaryInfo.label}».`
+          : `You have “${localInfo.label}” open on your PC, while ${primary.username} opened “${primaryInfo.label}”.`);
     } else {
-      message = `${formatNameList(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
+      message = isAr
+        ? `${formatNameList(mismatchedNames)} فتحوا فيديو مختلفاً عن «${localInfo.label}».`
+        : `${formatNameList(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
     }
   } else {
     const rawDelta = primary.durationDeltaSecs;
@@ -352,17 +360,25 @@ export function analyzePartyFileMismatch(
 
     if (primary.sourceRelation === "fpsMismatch") {
       kind = "fpsMismatch";
-      title = "Different frame rate or speed";
+      title = isAr ? "معدل إطارات (FPS) أو سرعة مختلفة" : "Different frame rate or speed";
       const fpsHint = primary.suggestedFpsLabel ? ` (${primary.suggestedFpsLabel})` : "";
       message = deltaText
-        ? `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy${fpsHint} — playback may drift.`
-        : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primary.username}'s copy.`;
+        ? (isAr
+          ? `نسختك «${localInfo.label}» تختلف بمقدار ${deltaText} عن نسخة ${primary.username}${fpsHint} — قد يختلف التوقيت تدريجياً أثناء المشاهدة.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy${fpsHint} — playback may drift.`)
+        : (isAr
+          ? `نسختك «${localInfo.label}» بمعدل إطارات مختلف${fpsHint} عن نسخة ${primary.username}.`
+          : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primary.username}'s copy.`);
     } else {
       kind = "durationMismatch";
-      title = "Different cut or video length";
+      title = isAr ? "نسخة مختلفة أو فرق في مدة الفيديو" : "Different cut or video length";
       message = deltaText
-        ? `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy — scenes may not line up.`
-        : `Your “${localInfo.label}” has a different length than ${primary.username}'s copy.`;
+        ? (isAr
+          ? `نسختك «${localInfo.label}» تختلف بمقدار ${deltaText} عن نسخة ${primary.username} — قد لا تتطابق المشاهد.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy — scenes may not line up.`)
+        : (isAr
+          ? `نسختك «${localInfo.label}» مدتها مختلفة عن نسخة ${primary.username}.`
+          : `Your “${localInfo.label}” has a different length than ${primary.username}'s copy.`);
     }
   }
 
@@ -424,63 +440,68 @@ export function formatParticipantMatchBadge(
     scaleCalibrated?: boolean;
   },
 ): ParticipantMatchBadge {
+  const isAr = getLocale() === "ar";
   const peerHasFile = Boolean(participant.fileName?.trim());
   const aligned = Boolean(options.aligned);
   const scaleCalibrated = Boolean(options.scaleCalibrated);
 
   if (options.isSelf) {
     if (!options.localHasFile) {
-      return { text: "No video open", className: "text-muted", isMismatch: false };
+      return { text: isAr ? "لا يوجد فيديو مفتوح" : "No video open", className: "text-muted", isMismatch: false };
     }
-    return { text: "Video loaded", className: "text-secondary", isMismatch: false };
+    return { text: isAr ? "الفيديو مفتوح" : "Video loaded", className: "text-secondary", isMismatch: false };
   }
 
   if (!peerHasFile) {
-    return { text: "Picking a video…", className: "text-muted", isMismatch: false };
+    return { text: isAr ? "يختار فيديو…" : "Picking a video…", className: "text-muted", isMismatch: false };
   }
 
   if (!options.localHasFile) {
-    return { text: "Not open on your PC", className: "text-warn", isMismatch: true };
+    return { text: isAr ? "غير مفتوح على جهازك" : "Not open on your PC", className: "text-warn", isMismatch: true };
   }
 
   switch (participant.fileMatch) {
     case "matched":
-      return { text: "Same video", className: "text-secondary", isMismatch: false };
+      return { text: isAr ? "نفس الفيديو" : "Same video", className: "text-secondary", isMismatch: false };
     case "sameLengthDifferentEncode":
       if (aligned) {
-        return { text: "Aligned", className: "text-ok", isMismatch: false };
+        return { text: isAr ? "متزامن" : "Aligned", className: "text-ok", isMismatch: false };
       }
-      return { text: "Different format", className: "text-secondary", isMismatch: false };
+      return { text: isAr ? "صيغة مختلفة" : "Different format", className: "text-secondary", isMismatch: false };
     case "durationMismatch":
       if (participant.sourceRelation === "fpsMismatch") {
         if (scaleCalibrated) {
-          return { text: "FPS matched", className: "text-ok", isMismatch: false };
+          return { text: isAr ? "تمت مطابقة FPS" : "FPS matched", className: "text-ok", isMismatch: false };
         }
         return {
-          text: participant.suggestedFpsLabel || "FPS differs",
+          text: participant.suggestedFpsLabel || (isAr ? "فرق في الإطارات (FPS)" : "FPS differs"),
           className: "text-warn",
           isMismatch: true,
         };
       }
       if (participant.sourceRelation === "differentCut") {
         if (aligned) {
-          return { text: "Aligned", className: "text-ok", isMismatch: false };
+          return { text: isAr ? "متزامن" : "Aligned", className: "text-ok", isMismatch: false };
         }
         const delta = participant.durationDeltaSecs;
         const deltaStr =
           typeof delta === "number" && Number.isFinite(delta)
             ? ` (${formatSignedOffset(delta)})`
             : "";
-        return { text: `Source differs${deltaStr}`, className: "text-warn", isMismatch: true };
+        return {
+          text: isAr ? `نسخة مختلفة${deltaStr}` : `Source differs${deltaStr}`,
+          className: "text-warn",
+          isMismatch: true,
+        };
       }
       if (participant.sourceRelation === "differentMedia") {
-        return { text: "Different video", className: "text-bad", isMismatch: true };
+        return { text: isAr ? "فيديو مختلف" : "Different video", className: "text-bad", isMismatch: true };
       }
-      return { text: "Length differs", className: "text-bad", isMismatch: true };
+      return { text: isAr ? "فرق في المدة" : "Length differs", className: "text-bad", isMismatch: true };
     case "differentFile":
-      return { text: "Different video", className: "text-warn", isMismatch: true };
+      return { text: isAr ? "فيديو مختلف" : "Different video", className: "text-warn", isMismatch: true };
     default:
-      return { text: "Checking video…", className: "text-muted", isMismatch: false };
+      return { text: isAr ? "جارٍ فحص الفيديو…" : "Checking video…", className: "text-muted", isMismatch: false };
   }
 }
 

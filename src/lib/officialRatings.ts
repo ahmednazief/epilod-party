@@ -1,5 +1,6 @@
 import { loadJson, saveJson, trimLruMap } from "./persist";
 import { formatDisplayMediaTitle, formatSeasonFolderTitle } from "./playlist";
+import { searchTvMazeShows } from "./mediaPoster";
 
 export interface ShowOfficialRatings {
   showKey: string;
@@ -18,15 +19,29 @@ const MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_SHOWS = 80;
 
 const inFlightRequests = new Map<string, Promise<ShowOfficialRatings | null>>();
+let memoryRatingsCache: Record<string, ShowOfficialRatings> | null = null;
+let legacyKeyCleaned = false;
 
 function loadCache(): Record<string, ShowOfficialRatings> {
+  if (!legacyKeyCleaned && typeof localStorage !== "undefined") {
+    legacyKeyCleaned = true;
+    try {
+      localStorage.removeItem("epilod.v1.officialRatings");
+    } catch {}
+  }
+  if (memoryRatingsCache !== null) return memoryRatingsCache;
   const raw = loadJson<unknown>(CACHE_KEY, {});
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  return raw as Record<string, ShowOfficialRatings>;
+  memoryRatingsCache =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, ShowOfficialRatings>)
+      : {};
+  return memoryRatingsCache;
 }
 
 function saveCache(map: Record<string, ShowOfficialRatings>): void {
-  saveJson(CACHE_KEY, trimLruMap(map, CACHE_MAX_SHOWS));
+  const trimmed = trimLruMap(map, CACHE_MAX_SHOWS);
+  memoryRatingsCache = trimmed;
+  saveJson(CACHE_KEY, trimmed);
 }
 
 export function normalizeShowQuery(raw: string): string {
@@ -122,11 +137,7 @@ async function fetchWithTimeout(url: string, signal?: AbortSignal, timeoutMs = R
 }
 
 async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise<ShowOfficialRatings | null> {
-  const searchUrl = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(showTitle)}`;
-  const searchRes = await fetchWithTimeout(searchUrl, signal);
-  if (!searchRes.ok) throw new Error(`HTTP ${searchRes.status}`);
-
-  const hits = (await searchRes.json()) as TvMazeSearchHit[];
+  const hits = (await searchTvMazeShows(showTitle, signal)) as TvMazeSearchHit[];
   if (!Array.isArray(hits) || hits.length === 0) return null;
 
   const targetNorm = normalizeTitleForMatch(showTitle);

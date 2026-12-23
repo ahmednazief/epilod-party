@@ -13,6 +13,7 @@ import {
 } from "../store/useIntroStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
+import { useI18n } from "../i18n";
 import { PlayerSkipIntroIcon } from "./ui/PlayerIcons";
 
 const AUTO_SKIP_DELAY_MS = 1600;
@@ -31,6 +32,8 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
   popoverOpen,
   lockedForLocalUser,
 }: SkipIntroOverlayProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
   const paused = usePlayerStore((s) => s.paused);
   const posHalfSec = usePlayerStore((s) => Math.floor(s.positionSecs * 2) / 2);
@@ -186,10 +189,11 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
       <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
         <button
           type="button"
+          dir={dir}
           data-glass-region="true"
           onClick={handleManualSkip}
           title={titleText}
-          aria-label={`${segment.label} (shortcut I)`}
+          aria-label={isAr ? `تخطي المقدمة (اختصار I)` : `${segment.label} (shortcut I)`}
           className={`ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none ${
             presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
           }`}
@@ -202,8 +206,8 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
             />
           )}
           <span className="relative z-[1] flex items-center gap-2">
-            <PlayerSkipIntroIcon size={15} />
-            <span>{pillLabel}</span>
+            <PlayerSkipIntroIcon size={15} className="rtl:-scale-x-100" />
+            <span>{isAr && pillLabel === "Opening Theme" ? "تخطي المقدمة" : pillLabel}</span>
           </span>
         </button>
       </div>

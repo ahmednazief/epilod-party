@@ -1,8 +1,9 @@
 import { useId } from "react";
-import { getOrCreateWatcherIdentity } from "../../lib/presence";
+import { getOrCreateWatcherIdentity, type WatcherBadgeTier } from "../../lib/presence";
 import { getUserVerificationTier } from "../../lib/verifiedUsers";
 import { useAppStore } from "../../store/useAppStore";
-import { AppVerifiedSealIcon } from "./AppIcons";
+import { useFriendsStore } from "../../store/useFriendsStore";
+import { AppDynamicBadgeIcon, AppVerifiedSealIcon } from "./AppIcons";
 import { GlassHoverTip } from "./GlassHoverTip";
 
 export type VerifiedBadgeSize = "xs" | "sm" | "md";
@@ -21,10 +22,22 @@ interface VerifiedBadgeProps {
   className?: string;
 }
 
+const DYNAMIC_BADGE_LABELS: Record<Exclude<WatcherBadgeTier, "none">, string> = {
+  verified: "Verified",
+  founder: "Founder",
+  vip: "VIP",
+  early_supporter: "Early Supporter",
+  staff: "Staff",
+};
+
+function DynamicBadgeSvg({ tier, size }: { tier: Exclude<WatcherBadgeTier, "none">; size: number }) {
+  return <AppDynamicBadgeIcon tier={tier} size={size} />;
+}
+
 /**
  * Epilod-harmonized verification seal.
- * Official accounts render a violet scalloped rosette; OG Beta Testers render
- * a warm champagne-gold rounded-hexagon crest with a tailored tooltip.
+ * Resolves live admin-assigned badges first (via PresenceDO), then falls back to the
+ * immutable registry of official & OG Beta Tester accounts.
  */
 export function VerifiedBadge({
   username,
@@ -37,6 +50,53 @@ export function VerifiedBadge({
   const peerWatcherIds = useAppStore((s) => s.peerWatcherIds);
   const localUsername = useAppStore((s) => s.username);
   const localWatcherId = getOrCreateWatcherIdentity().watcherId;
+  const selfBadge = useFriendsStore((s) => s.selfBadge);
+  const friends = useFriendsStore((s) => s.friends);
+
+  const cleanWid = watcherId?.trim().toLowerCase() ?? "";
+  const cleanUser = username?.trim().toLowerCase() ?? "";
+  const resolvedWid =
+    cleanWid ||
+    (cleanUser && localUsername && cleanUser === localUsername.trim().toLowerCase()
+      ? localWatcherId.toLowerCase()
+      : cleanUser
+        ? (peerWatcherIds?.[cleanUser] ?? "").trim().toLowerCase()
+        : "");
+
+  let dynamicTier: Exclude<WatcherBadgeTier, "none"> | null = null;
+  let dynamicLabel = "";
+  if (resolvedWid && resolvedWid === localWatcherId.toLowerCase() && selfBadge?.tier && selfBadge.tier !== "none") {
+    dynamicTier = selfBadge.tier;
+    dynamicLabel = selfBadge.label?.trim() || DYNAMIC_BADGE_LABELS[selfBadge.tier];
+  } else if (resolvedWid) {
+    const matchedFriend = friends.find((f) => f.watcherId === resolvedWid);
+    if (matchedFriend?.badgeTier && matchedFriend.badgeTier !== "none") {
+      dynamicTier = matchedFriend.badgeTier;
+      dynamicLabel = matchedFriend.badgeLabel?.trim() || DYNAMIC_BADGE_LABELS[matchedFriend.badgeTier];
+    }
+  }
+
+  const px = SIZE_PX[size];
+
+  if (dynamicTier) {
+    const dynamicEl = (
+      <span
+        className={`group/verified relative inline-flex shrink-0 items-center justify-center align-middle select-none ${className}`}
+        aria-label={dynamicLabel}
+        tabIndex={-1}
+      >
+        <span className="inline-flex transition-transform duration-150 group-hover/verified:scale-110">
+          <DynamicBadgeSvg tier={dynamicTier} size={px} />
+        </span>
+      </span>
+    );
+    if (disableTooltip) return dynamicEl;
+    return (
+      <GlassHoverTip label={dynamicLabel} placement="top" delayMs={80}>
+        {dynamicEl}
+      </GlassHoverTip>
+    );
+  }
 
   const tier = getUserVerificationTier({
     watcherId,
@@ -48,7 +108,6 @@ export function VerifiedBadge({
 
   if (!tier) return null;
 
-  const px = SIZE_PX[size];
   const label = tier === "og_beta" ? "Verified OG Beta Tester" : "Verified";
   const glowClass =
     tier === "og_beta"

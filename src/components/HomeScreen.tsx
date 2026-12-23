@@ -4,6 +4,7 @@ import { readClipboardText } from "../lib/bridge";
 import { LocalLibraryShelf } from "./ui/LocalLibraryShelf";
 import {
   AppArrowIcon,
+  AppCelebrationStarIcon,
   AppChevronIcon,
   AppCloseIcon,
   AppCopiedBadgeIcon,
@@ -15,6 +16,7 @@ import {
   AppMagicWandIcon,
   AppMoreHorizontalIcon,
   AppSparkleIcon,
+  AppGlobeIcon,
   ContinuePosterPlaceholderIcon,
   ContinueSoloBadgeIcon,
   RoomCodeCopyIcon,
@@ -74,7 +76,6 @@ import {
   DEFAULT_ENDPOINT,
   formatServerDisplayName,
 } from "../lib/syncStatusDisplay";
-import { syncPrewarm } from "../lib/syncplay";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import {
   resolveDisplayNameLabel,
@@ -82,6 +83,7 @@ import {
   sanitizeUsername,
 } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
+import { useI18n, switchLocaleWithTransition } from "../i18n";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { TopFriendsPill } from "./ui/TopFriendsPill";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -93,6 +95,7 @@ import {
   useRecentRoomsStore,
   type RecentRoomEntry,
 } from "../store/useRecentRoomsStore";
+import { useRatingStore } from "../store/useRatingStore";
 import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
@@ -841,6 +844,10 @@ export function HomeScreen() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
   const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
+  const ratedCount = useRatingStore((s) => Object.keys(s.personalByMediaId).length);
+  const { locale, dir, t } = useI18n();
+  const arabicHintSeen = useAppStore((s) => s.arabicHintSeen);
+  const markArabicHintSeen = useAppStore((s) => s.markArabicHintSeen);
   const friendsList = useFriendsStore((s) => s.friends);
   const friendNameSet = useMemo(() => {
     const set = new Set<string>();
@@ -1149,8 +1156,6 @@ export function HomeScreen() {
     bottom: false,
   });
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
-  const prewarmedEndpointRef = useRef<string | null>(null);
-  const prewarmedJoinRef = useRef<string | null>(null);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const recentRoomsStorageError = useRecentRoomsStore((s) => s.storageError);
   const togglePinRecentRoom = useRecentRoomsStore((s) => s.togglePin);
@@ -1236,29 +1241,6 @@ export function HomeScreen() {
   const profilePopover = useAnimatedPresence(editingName, 170);
   const dragBanner = useAnimatedPresence(isDragActive, 170);
 
-  useEffect(() => {
-    if (lobbyView !== "party" || !isDesktop()) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${draftRoomCode}`;
-    if (!ep || prewarmedEndpointRef.current === key) return;
-    prewarmedEndpointRef.current = key;
-    void syncPrewarm(ep, draftRoomCode);
-  }, [lobbyView, serverEndpoint, draftRoomCode]);
-
-  useEffect(() => {
-    if (lobbyView !== "party" || !isDesktop() || standardRoomName) return;
-    const code = joinInput.trim();
-    if (!/^\d{6}$/.test(code)) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${code}`;
-    if (!ep || prewarmedJoinRef.current === key) return;
-    const timer = window.setTimeout(() => {
-      prewarmedJoinRef.current = key;
-      void syncPrewarm(ep, code);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [lobbyView, standardRoomName, joinInput, serverEndpoint]);
-
   const probeRoomListOccupancy = async (
     targetRooms: readonly RecentRoomEntry[],
     force = false,
@@ -1281,8 +1263,8 @@ export function HomeScreen() {
       );
       const anyOk = results.some((item) => item.ok);
       if (anyOk) {
-        probeBackoffMsRef.current = 60_000;
-        nextAllowedProbeAtRef.current = now + 60_000;
+        probeBackoffMsRef.current = 120_000;
+        nextAllowedProbeAtRef.current = now + 120_000;
       } else {
         probeBackoffMsRef.current = Math.min(300_000, probeBackoffMsRef.current * 2);
         nextAllowedProbeAtRef.current = now + probeBackoffMsRef.current;
@@ -1316,11 +1298,11 @@ export function HomeScreen() {
   useEffect(() => {
     if (!isDesktop() || !probeTargetKey) return;
     const pollId = window.setInterval(() => {
-      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (document.hidden || document.visibilityState !== "visible" || !document.hasFocus()) return;
       if (probeTargetRoomsRef.current.length === 0) return;
       if (Date.now() < nextAllowedProbeAtRef.current) return;
       void refreshAllOccupancy(false);
-    }, 15_000);
+    }, 30_000);
     const onWake = () => {
       if (
         document.visibilityState === "visible" &&
@@ -2587,7 +2569,7 @@ export function HomeScreen() {
             setContextMenu(null);
             setRoomContextMenu({ x: e.clientX, y: e.clientY, room });
           }}
-          className="ep-pinned-spotlight group relative overflow-hidden rounded-[12px] p-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+          className="ep-pinned-spotlight group relative overflow-hidden rounded-[12px] p-3 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
         >
           {activePosterUrl && (
             <div
@@ -2657,7 +2639,7 @@ export function HomeScreen() {
                     aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
                     title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
                     onClick={() => void handleCopyRoomInvite(room)}
-                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors duration-150 ${
+                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
                       isCopied
                         ? "text-emerald-300 bg-emerald-400/12"
                         : "text-white/48 hover:text-white hover:bg-white/[0.08]"
@@ -2887,7 +2869,7 @@ export function HomeScreen() {
           isCard
             ? "ep-recent-room-card ep-recent-card-in rounded-[18px] p-3 min-h-[72px] gap-3.5"
             : "ep-room-row rounded-[12px] px-3 py-2 min-h-[61px] gap-3"
-        } group relative overflow-hidden flex items-center text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
+        } group relative overflow-hidden flex items-center text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
           isEditing ? "cursor-default" : "cursor-pointer"
         }`}
       >
@@ -3144,16 +3126,42 @@ export function HomeScreen() {
               />
               <button
                 type="button"
+                onClick={(e) => {
+                  if (!arabicHintSeen) markArabicHintSeen();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const next = locale === "ar" ? "en" : "ar";
+                  switchLocaleWithTransition(next, {
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2,
+                  });
+                  playSoundCue("tabSlide");
+                }}
+                aria-label={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
+                title={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
+                className="ep-glass-pill ep-press relative w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-white cursor-pointer"
+              >
+                <AppGlobeIcon size={14} className="shrink-0" />
+                {locale === "en" && !arabicHintSeen && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-accent-bright pointer-events-none"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                dir={dir}
                 onClick={() => {
                   setEditingName(false);
                   setAvatarStudioOpen(false);
+                  markArabicHintSeen();
                   openSettings("prefs");
                 }}
-                aria-label="Preferences"
+                aria-label={t("home.preferences")}
                 className="ep-glass-pill ep-press h-7 inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
                 <PlayerSettingsIcon size={14} />
-                <span className="hidden min-[900px]:inline">Preferences</span>
+                <span className="hidden min-[900px]:inline">{t("home.preferences")}</span>
               </button>
             </>
           }
@@ -3162,7 +3170,8 @@ export function HomeScreen() {
         {profilePopover.mounted && (
           <div
             role="dialog"
-            aria-label="Edit profile and avatar"
+            dir={dir}
+            aria-label={t("home.editProfileTip")}
             className={`ep-glass-sheet ${
               profilePopover.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
             } absolute left-4 top-12 z-50 ${
@@ -3191,10 +3200,10 @@ export function HomeScreen() {
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">
-                        Edit Profile
+                        {t("profile.editTitle")}
                       </div>
                       <div className="text-[11px] text-secondary truncate">
-                        Customize how friends see you
+                        {t("profile.editSubtitle")}
                       </div>
                     </div>
                   </div>
@@ -3207,13 +3216,13 @@ export function HomeScreen() {
                     }}
                     className="ep-glass-pill-active ep-press shrink-0 h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
                   >
-                    Done
+                    {t("common.done")}
                   </button>
                 </div>
 
                 <label className="block space-y-1.5">
                   <span className="text-[11px] font-medium text-secondary">
-                    Display Name
+                    {t("home.displayName")}
                   </span>
                   <input
                     id="profile-display-name"
@@ -3224,8 +3233,8 @@ export function HomeScreen() {
                     spellCheck={false}
                     maxLength={24}
                     dir="auto"
-                    placeholder="Enter your name..."
-                    aria-label="Your display name"
+                    placeholder={t("profile.placeholder")}
+                    aria-label={t("home.displayName")}
                     onChange={(e) => {
                       setUsernameDraft(e.target.value);
                       if (error) setError(null);
@@ -3242,7 +3251,7 @@ export function HomeScreen() {
                     className="ep-glass-input w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
                   />
                   <span className="block text-[10.5px] text-muted px-0.5 leading-snug truncate">
-                    Updates your shareable Name#1234 tag.
+                    {t("profile.tagHelper")}
                   </span>
                 </label>
               </AnimatedCollapse>
@@ -3253,13 +3262,38 @@ export function HomeScreen() {
                 compact
                 onStudioModeChange={setAvatarStudioOpen}
               />
+
+              {!avatarStudioOpen && (
+                <div className="mt-3 pt-3 border-t border-white/8">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingName(false);
+                      setAvatarStudioOpen(false);
+                      window.dispatchEvent(new CustomEvent("epilod:open-ratings"));
+                    }}
+                    className="ep-press w-full h-9 px-3 rounded-xl bg-white/[0.045] hover:bg-white/[0.09] ring-1 ring-white/10 flex items-center justify-between gap-2 text-xs font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <AppCelebrationStarIcon size={13} className="text-amber-300 shrink-0" />
+                      <span>{t("home.myRatings")}</span>
+                    </span>
+                    <span className="text-[11px] text-white/50 tabular-nums">
+                      {ratedCount > 0 ? `${ratedCount} ${t("ratings.rated")}` : t("home.noRatingsYet")}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
 
       {/* Main Centered Lobby */}
-      <main className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4">
+      <main
+        dir={dir}
+        className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4"
+      >
         {lobbyView === "entry" ? (
           <div key="entry" className="my-auto py-3 w-full max-w-[392px] anim-fade-slide-up flex flex-col items-center gap-5">
             <div className="flex flex-col items-center text-center gap-2.5">
@@ -3269,7 +3303,7 @@ export function HomeScreen() {
                   Epilod Party
                 </h1>
                 <p className="text-xs text-secondary">
-                  Watch a movie solo or in sync with friends
+                  {t("home.subtitle")}
                 </p>
               </div>
             </div>
@@ -3289,7 +3323,7 @@ export function HomeScreen() {
                   className="ep-glass-btn-party ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-white cursor-pointer"
                 >
                   <WatchPartyIcon size={24} className="shrink-0" />
-                  <span>Watch Party</span>
+                  <span>{t("home.watchParty")}</span>
                 </button>
 
                 <button
@@ -3299,7 +3333,7 @@ export function HomeScreen() {
                   className="ep-glass-btn-media ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-primary hover:text-white cursor-pointer disabled:opacity-60"
                 >
                   <OpenMediaIcon size={24} className="shrink-0" />
-                  <span>{openingMedia ? "Opening..." : "Open Media"}</span>
+                  <span>{openingMedia ? t("home.opening") : t("home.openMedia")}</span>
                 </button>
               </div>
 
@@ -3420,7 +3454,7 @@ export function HomeScreen() {
                                   void handleContinueMovie(item, { solo: true });
                                 }
                               }}
-                              className="flex-1 flex items-center gap-3 min-w-0 overflow-hidden text-left cursor-pointer"
+                              className="flex-1 flex items-center gap-3 min-w-0 overflow-hidden text-start cursor-pointer"
                             >
                               {posterUrl ? (
                                 <img
@@ -3587,13 +3621,13 @@ export function HomeScreen() {
                 }}
                 className="ep-glass-pill ep-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
-                <AppArrowIcon direction="left" size={14} />
-                <span>Back</span>
+                <AppArrowIcon direction="left" size={14} className="rtl:-scale-x-100" />
+                <span>{t("common.back")}</span>
               </button>
 
               <div className="inline-flex items-center gap-2 text-xs text-secondary">
                 <WatchPartyIcon size={18} className="shrink-0" />
-                <span className="font-medium text-white">Watch Party</span>
+                <span className="font-medium text-white">{t("home.watchParty")}</span>
               </div>
             </div>
 
@@ -3604,13 +3638,13 @@ export function HomeScreen() {
                 onClick={handleCreateRoom}
                 className="ep-glass-primary-pill ep-press w-full h-11 rounded-full text-[13px] font-medium text-white inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Create Room</span>
-                <AppArrowIcon direction="right" size={14} />
+                <span>{t("home.createRoom")}</span>
+                <AppArrowIcon direction="right" size={14} className="rtl:-scale-x-100" />
               </button>
 
               {/* Join Friend's Room */}
               <section
-                aria-label={standardRoomName ? "Join Syncplay room" : "Join with code"}
+                aria-label={standardRoomName ? t("home.joinRoom") : t("lobby.joinWithCode")}
                 className="space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -3620,10 +3654,10 @@ export function HomeScreen() {
                     }`}
                   >
                     {verifyingJoin
-                      ? "Joining…"
+                      ? t("lobby.joining")
                       : standardRoomName
-                        ? "Join Syncplay room"
-                        : "Join with code"}
+                        ? t("home.joinRoom")
+                        : t("lobby.joinWithCode")}
                   </span>
                   {!standardRoomName && (
                     <button
@@ -3632,7 +3666,7 @@ export function HomeScreen() {
                       className="ep-press inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
                     >
                       <PartyPasteIcon size={12} />
-                      <span>Paste</span>
+                      <span>{t("lobby.paste")}</span>
                     </button>
                   )}
                 </div>
@@ -3702,12 +3736,12 @@ export function HomeScreen() {
                 >
                   <span className="inline-flex items-center gap-2">
                     <AppKeyIcon size={12} />
-                    <span>Room options</span>
+                    <span>{t("lobby.roomOptions")}</span>
                   </span>
                   <span className="inline-flex items-center gap-2">
                     {!showOptions && (hostOnlyCreate || serverPassword) && (
                       <span className="text-[11px] text-accent-soft font-medium">
-                        {[hostOnlyCreate && "Host-only", serverPassword && "Password"]
+                        {[hostOnlyCreate && t("lobby.hostOnlyBadge"), serverPassword && t("lobby.passwordBadge")]
                           .filter(Boolean)
                           .join(" · ")}
                       </span>
@@ -3715,7 +3749,7 @@ export function HomeScreen() {
                     <AppChevronIcon
                       direction="right"
                       size={12}
-                      className={`transition-transform duration-200 ease-out ${
+                      className={`transition-transform duration-200 ease-out rtl:-scale-x-100 ${
                         showOptions ? "rotate-90 text-secondary" : ""
                       }`}
                     />
@@ -3733,11 +3767,11 @@ export function HomeScreen() {
                     role="switch"
                     aria-checked={hostOnlyCreate}
                     onClick={() => setHostOnlyCreate((prev) => !prev)}
-                    className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-left text-xs text-secondary hover:text-white cursor-pointer"
+                    className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-start text-xs text-secondary hover:text-white cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <PartyHostIcon size={13} className="shrink-0" />
-                      <span>Only host can control</span>
+                      <span>{t("home.hostOnlyToggle")}</span>
                     </span>
                     <GlassSwitchTrack checked={hostOnlyCreate} size="sm" />
                   </button>
@@ -3751,8 +3785,8 @@ export function HomeScreen() {
                         autoComplete="new-password"
                         value={serverPassword}
                         maxLength={128}
-                        placeholder="Room password (optional)"
-                        aria-label="Room password"
+                        placeholder={t("lobby.passwordPlaceholder")}
+                        aria-label={t("home.roomPassword")}
                         onChange={(e) => {
                           setServerPassword(e.target.value);
                           if (copiedGeneratedPassword) {
@@ -3764,16 +3798,16 @@ export function HomeScreen() {
                           }
                           if (error) setError(null);
                         }}
-                        className={`ep-glass-input w-full h-9 pl-3 ${
-                          copiedGeneratedPassword ? "pr-28" : "pr-16"
+                        className={`ep-glass-input w-full h-9 ps-3 ${
+                          copiedGeneratedPassword ? "pe-28" : "pe-16"
                         } rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none`}
                       />
-                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                      <div className="absolute end-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                         <button
                           type="button"
                           onClick={() => setShowRoomPassword((v) => !v)}
-                          aria-label={showRoomPassword ? "Hide password" : "Show password"}
-                          title={showRoomPassword ? "Hide password" : "Show password"}
+                          aria-label={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
+                          title={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
                           className="ep-press h-6.5 w-6.5 rounded-lg inline-flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer"
                         >
                           <PlayerEyeIcon hidden={!showRoomPassword} size={14} />
@@ -3781,8 +3815,8 @@ export function HomeScreen() {
                         <button
                           type="button"
                           onClick={() => void handleGenerateRoomPassword()}
-                          aria-label="Generate secure password and copy"
-                          title="Generate secure password & copy"
+                          aria-label={t("lobby.generatePassword")}
+                          title={t("lobby.generatePassword")}
                           className={`ep-press h-6.5 rounded-lg inline-flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer ${
                             copiedGeneratedPassword
                               ? "px-2 text-ok bg-ok/15"
@@ -3816,7 +3850,7 @@ export function HomeScreen() {
                       role="switch"
                       aria-checked={rememberRoomPassword}
                       onClick={() => setRememberRoomPassword((v) => !v)}
-                      className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-left text-xs text-secondary hover:text-white cursor-pointer"
+                      className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-start text-xs text-secondary hover:text-white cursor-pointer"
                     >
                       <span>Remember password</span>
                       <GlassSwitchTrack checked={rememberRoomPassword} size="sm" />

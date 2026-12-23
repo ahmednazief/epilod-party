@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from "react";
 import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
 import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import type { DmPartyInviteTicket } from "../../store/useFriendsStore";
 import { AppCheckIcon, AppWatchInviteTicketIcon } from "./AppIcons";
 
@@ -22,6 +23,8 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
   onJoin,
 }: DmPartyInviteCardProps) {
   const screen = useAppStore((s) => s.screen);
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const roomCode = useAppStore((s) => s.roomCode);
   const inAnotherRoom = screen === "room" && Boolean(roomCode) && !joined;
 
@@ -61,7 +64,7 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
   const activePoster = posterUrl && !posterFailed ? posterUrl : null;
 
   return (
-    <div className="group ep-dm-party-ticket relative overflow-hidden rounded-[18px] p-3 min-w-[248px] max-w-[292px]">
+    <div dir={dir} className="group ep-dm-party-ticket relative overflow-hidden rounded-[18px] p-3 min-w-[248px] max-w-[292px]">
       {activePoster && (
         <div
           className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
@@ -107,7 +110,7 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
                 )}
               </>
             ) : (
-              <span className="text-white/52 truncate">Watch Party</span>
+              <span className="text-white/52 truncate">{isAr ? "جلسة مشاهدة" : "Watch Party"}</span>
             )}
           </div>
         </div>
@@ -116,7 +119,7 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
           {joined ? (
             <span className="h-7 px-3 rounded-full bg-ok/14 text-ok text-[11px] font-medium inline-flex items-center gap-1">
               <AppCheckIcon size={10.5} />
-              <span>Joined</span>
+              <span>{isAr ? "منضم" : "Joined"}</span>
             </span>
           ) : (
             <button
@@ -124,7 +127,7 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
               onClick={onJoin}
               className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
             >
-              {inAnotherRoom ? "Switch" : "Join"}
+              {inAnotherRoom ? (isAr ? "تبديل" : "Switch") : (isAr ? "انضمام" : "Join")}
             </button>
           )}
         </div>

@@ -10,6 +10,7 @@ import {
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
+import { useI18n } from "../i18n";
 import { AppCloseIcon } from "./ui/AppIcons";
 import { PlayerSkipEpisodeIcon } from "./ui/PlayerIcons";
 
@@ -34,6 +35,8 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   lockedForLocalUser,
   onNextEpisode,
 }: NextEpisodeOverlayProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
   const paused = usePlayerStore((s) => s.paused);
   const durationSecs = usePlayerStore((s) => s.durationSecs);
@@ -223,6 +226,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     >
       <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
         <div
+          dir={dir}
           className={`inline-flex items-center gap-1.5 ${
             presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
           }`}
@@ -232,7 +236,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
             data-glass-region="true"
             onClick={handleGoNext}
             title={titleText}
-            aria-label={`Next Episode: ${current.nextLabel}`}
+            aria-label={isAr ? `الحلقة التالية: ${current.nextLabel}` : `Next Episode: ${current.nextLabel}`}
             className="ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none"
           >
             {shouldAutoAdvance && (
@@ -243,15 +247,15 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
               />
             )}
             <span className="relative z-[1] flex items-center gap-2">
-              <PlayerSkipEpisodeIcon direction="next" size={15} />
-              <span>Next Episode</span>
+              <PlayerSkipEpisodeIcon direction="next" size={15} className="rtl:-scale-x-100" />
+              <span>{isAr ? "الحلقة التالية" : "Next Episode"}</span>
               {current.nextBadge && (
-                <span className="text-[11px] font-medium text-white/75 num">
+                <span dir="ltr" className="text-[11px] font-medium text-white/75 num">
                   {current.nextBadge}
                 </span>
               )}
               {shouldAutoAdvance && (
-                <span className="text-[11px] font-medium text-accent-soft num">
+                <span dir="ltr" className="text-[11px] font-medium text-accent-soft num">
                   {remainingSecs}s
                 </span>
               )}
@@ -262,8 +266,8 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
             type="button"
             data-glass-region="true"
             onClick={handleDismiss}
-            aria-label="Stay on current episode"
-            title="Dismiss Next Episode prompt"
+            aria-label={isAr ? "البقاء في الحلقة الحالية" : "Stay on current episode"}
+            title={isAr ? "إغلاق تنبيه الحلقة التالية" : "Dismiss Next Episode prompt"}
             className="ep-glass-liquid-pill h-9.5 w-9.5 rounded-full inline-flex items-center justify-center text-white/75 hover:text-white cursor-pointer select-none shrink-0"
           >
             <AppCloseIcon size={13} />

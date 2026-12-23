@@ -42,6 +42,12 @@ try {
         "src-tauri\resources\fonts\NotoSansArabic-Bold.ttf",
         "src-tauri\resources\licenses\GPL-3.0.txt",
         "src-tauri\resources\licenses\SOURCE_OFFER.txt",
+        "crates\epilod-core\weights\campplus_sv_16k.epcw",
+        "crates\epilod-core\weights\dec_icassp2022.epcw",
+        "crates\epilod-core\weights\dpdfnet2_48khz_hr.epcw",
+        "crates\epilod-core\weights\dpdfnet8_48khz_hr.epcw",
+        "crates\epilod-core\weights\gtcrn_dereverb.epcw",
+        "crates\epilod-core\weights\silero_vad.epcw",
         "THIRD_PARTY_NOTICES.md"
     )
     $MissingResources = $RequiredResources | Where-Object { -not (Test-Path (Join-Path $RepoRoot $_)) }
@@ -201,5 +207,14 @@ try {
     Write-Host "==> Generated release update manifest: $ManifestOut"
 }
 finally {
+    $StagingCleanup = Join-Path $RepoRoot "target\installer-staging"
+    if (Test-Path $StagingCleanup) {
+        Remove-Item -Recurse -Force $StagingCleanup -ErrorAction SilentlyContinue
+    }
+    $PayloadDirCleanup = Join-Path $RepoRoot "src-installer\resources\payload"
+    if (Test-Path $PayloadDirCleanup) {
+        Get-ChildItem -Path $PayloadDirCleanup -Filter "*.epkg" -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

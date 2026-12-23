@@ -70,7 +70,7 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
   };
 
   return (
-    <div className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/14 bg-gradient-to-r from-white/[0.07] to-white/[0.03] text-left">
+    <div className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/14 bg-gradient-to-r from-white/[0.07] to-white/[0.03] text-start">
       <div className="flex-1 min-w-0 p-3">
         <div className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-accent-soft">
           Admit One · {new Date(ticket.watchedAtMs).toLocaleDateString()}

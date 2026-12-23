@@ -1,4 +1,5 @@
 import { playSoundCue } from "./soundEffects";
+import { getLocale } from "../i18n";
 import {
   persistChatDelete,
   persistChatEdit,
@@ -538,13 +539,14 @@ export function isSameCalendarDay(aMs: number, bMs: number): boolean {
 export function formatChatDayLabel(timestampMs: number, nowMs = Date.now()): string {
   const d = new Date(timestampMs);
   if (Number.isNaN(d.getTime())) return "";
-  if (isSameCalendarDay(timestampMs, nowMs)) return "Today";
+  const isAr = getLocale() === "ar";
+  if (isSameCalendarDay(timestampMs, nowMs)) return isAr ? "اليوم" : "Today";
   const yesterday = new Date(nowMs);
   yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameCalendarDay(timestampMs, yesterday.getTime())) return "Yesterday";
+  if (isSameCalendarDay(timestampMs, yesterday.getTime())) return isAr ? "أمس" : "Yesterday";
   const now = new Date(nowMs);
   const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString([], {
+  return d.toLocaleDateString(isAr ? "ar" : [], {
     weekday: "short",
     month: "short",
     day: "numeric",

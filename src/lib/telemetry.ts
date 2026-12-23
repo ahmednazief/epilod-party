@@ -5,13 +5,14 @@ import { useAppStore } from "../store/useAppStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useFriendsStore } from "../store/useFriendsStore";
 
 const INSTALL_ID_KEY = "epilod.telemetry.installId.v1";
 const TELEMETRY_ENABLED_KEY = "epilod.telemetry.enabled.v1";
 const WATCHER_IDENTITY_KEY = "ep.watcherIdentity.v1";
-const HEARTBEAT_INTERVAL_MS = 5 * 60_000;
+const HEARTBEAT_INTERVAL_MS = 15 * 60_000;
 const INITIAL_DELAY_MS = 5_000;
-const FALLBACK_VERSION = "0.4.9";
+const FALLBACK_VERSION = "0.5.0";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
@@ -153,7 +154,7 @@ function buildSnapshot() {
 }
 
 export function startTelemetry(): () => void {
-  if (import.meta.env.DEV) {
+  if (import.meta.env.DEV || !isDesktop()) {
     return () => {};
   }
 
@@ -217,6 +218,7 @@ export function startTelemetry(): () => void {
   }, INITIAL_DELAY_MS);
 
   intervalTimer = window.setInterval(() => {
+    if (useFriendsStore.getState().presenceConnectionState === "connected") return;
     void sendEvent("/telemetry/heartbeat", false);
   }, HEARTBEAT_INTERVAL_MS);
 
