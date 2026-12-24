@@ -107,7 +107,11 @@ export function formatReadableMediaName(rawName: string | null | undefined): Rea
   }
   const baseName = getFileDisplayName(clean);
   if (isHashedFileName(baseName)) {
-    return { label: "Private video", isPrivate: true, badge: null };
+    return {
+      label: getLocale() === "ar" ? "فيديو خاص" : "Private video",
+      isPrivate: true,
+      badge: null,
+    };
   }
   const code = parseEpisodeCode(baseName);
   const badge = code ? formatEpisodeBadge(code) : null;
@@ -128,21 +132,29 @@ export function formatReadableMediaName(rawName: string | null | undefined): Rea
 }
 
 export function formatDurationDelta(deltaSecs: number): string {
+  const isAr = getLocale() === "ar";
   const abs = Math.max(1, Math.round(Math.abs(deltaSecs)));
   if (abs < 60) {
-    return `${abs}s`;
+    return isAr ? `${abs} ث` : `${abs}s`;
   }
   if (abs < 3600) {
     const mins = Math.floor(abs / 60);
     const secs = abs % 60;
+    if (isAr) {
+      return secs > 0 ? `${mins} د ${secs} ث` : `${mins} د`;
+    }
     return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
   }
   const hours = Math.floor(abs / 3600);
   const mins = Math.floor((abs % 3600) / 60);
+  if (isAr) {
+    return mins > 0 ? `${hours} س ${mins} د` : `${hours} س`;
+  }
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
 function formatNameList(usernames: readonly string[]): string {
+  const isAr = getLocale() === "ar";
   const clean: string[] = [];
   const seen = new Set<string>();
   for (const raw of usernames) {
@@ -153,12 +165,18 @@ function formatNameList(usernames: readonly string[]): string {
     seen.add(key);
     clean.push(trimmed);
   }
-  if (clean.length === 0) return "A friend";
+  if (clean.length === 0) return isAr ? "صديق" : "A friend";
   if (clean.length === 1) return clean[0];
-  if (clean.length === 2) return `${clean[0]} and ${clean[1]}`;
-  if (clean.length === 3) return `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  if (clean.length === 2) return isAr ? `${clean[0]} و${clean[1]}` : `${clean[0]} and ${clean[1]}`;
+  if (clean.length === 3) {
+    return isAr
+      ? `${clean[0]} و${clean[1]} و${clean[2]}`
+      : `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  }
   const remaining = clean.length - 2;
-  return `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
+  return isAr
+    ? `${clean[0]} و${clean[1]} و${remaining === 1 ? "آخر" : remaining === 2 ? "آخران" : `${remaining} آخرين`}`
+    : `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
 }
 
 function findPlaylistMatch(
@@ -254,6 +272,7 @@ export function analyzePartyFileMismatch(
     return null;
   }
 
+  const isAr = getLocale() === "ar";
   if (!localHasFile) {
     const primary =
       remotePeersWithFile.find((p) => p.isHost) ??
@@ -274,12 +293,20 @@ export function analyzePartyFileMismatch(
     let message: string;
     if (remotePeersWithFile.length === 1) {
       message = primaryInfo.isPrivate
-        ? `${primary.username} has a video open that isn't open on your PC.`
-        : `${primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`;
+        ? (isAr
+          ? `لدى ${primary.username} فيديو مفتوح ليس مفتوحاً على جهازك.`
+          : `${primary.username} has a video open that isn't open on your PC.`)
+        : (isAr
+          ? `فتح ${primary.username} «${primaryInfo.label}»، وهو غير مفتوح على جهازك.`
+          : `${primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`);
     } else if (allShareSameTitle) {
-      message = `${namesLabel} have “${primaryInfo.label}” open, which isn't open on your PC.`;
+      message = isAr
+        ? `لدى ${namesLabel} «${primaryInfo.label}» مفتوح، وهو غير مفتوح على جهازك.`
+        : `${namesLabel} have “${primaryInfo.label}” open, which isn't open on your PC.`;
     } else {
-      message = `${namesLabel} have videos open that aren't open on your PC.`;
+      message = isAr
+        ? `لدى ${namesLabel} فيديوهات مفتوحة ليست مفتوحة على جهازك.`
+        : `${namesLabel} have videos open that aren't open on your PC.`;
     }
 
     const peerSig = remotePeersWithFile
@@ -290,7 +317,7 @@ export function analyzePartyFileMismatch(
     return {
       kind: "notOpenOnPc",
       signature: `notOpen|${peerSig}`,
-      title: "Video not open on your PC",
+      title: isAr ? "الفيديو غير مفتوح على جهازك" : "Video not open on your PC",
       message,
       deltaBadge: null,
       localChip: null,
@@ -332,7 +359,6 @@ export function analyzePartyFileMismatch(
   let message: string;
   let deltaBadge: string | null = null;
 
-  const isAr = getLocale() === "ar";
   if (isDifferentMedia) {
     kind = "differentFile";
     title = isAr ? "ملف فيديو مختلف" : "Different video open";
@@ -406,10 +432,10 @@ export function analyzePartyFileMismatch(
     deltaBadge,
     localChip: localInfo.label || localBase,
     localChipTitle: localBase,
-    peerChip: primaryInfo.isPrivate ? "Private video" : primaryInfo.label,
+    peerChip: primaryInfo.isPrivate ? (isAr ? "فيديو خاص" : "Private video") : primaryInfo.label,
     peerChipOwner: primary.username,
     peerChipTitle: primaryInfo.isPrivate
-      ? "Title hidden by privacy setting"
+      ? (isAr ? "العنوان مخفي حسب إعدادات الخصوصية" : "Title hidden by privacy setting")
       : primary.fileName
         ? getFileDisplayName(primary.fileName)
         : null,
@@ -694,7 +720,10 @@ export function resolveAutoOpenPartyMedia(
     remotePeersMatchingTarget.find((p) => p.isAdmin) ??
     remotePeersMatchingTarget.find((p) => p.isController) ??
     remotePeersMatchingTarget[0];
-  const leaderUsername = leaderPeer?.username ?? input.mismatch.peerChipOwner ?? "party";
+  const leaderUsername =
+    leaderPeer?.username ??
+    input.mismatch.peerChipOwner ??
+    (getLocale() === "ar" ? "الغرفة" : "party");
 
   if (input.mismatch.matchedPlaylistItem) {
     if (input.loadInFlight) {

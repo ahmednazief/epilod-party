@@ -9,7 +9,7 @@ import { buildMediaFileKey } from "./resume";
 import { savePerFileSubtitlePref } from "./subtitlePrefs";
 import { applySharedSubtitle, syncPushSubDelay } from "./syncplay";
 import { playSoundCue } from "./soundEffects";
-import { t as tr } from "../i18n";
+import { getLocale, t as tr } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -22,8 +22,14 @@ import { buildSubStyleParams, useSubtitleStore } from "../store/useSubtitleStore
 export async function applySharedRoomSubtitle(id: string): Promise<boolean> {
   const pushNote = useNotificationStore.getState().push;
   const playerNow = usePlayerStore.getState();
+  const isAr = getLocale() === "ar";
   if (!playerNow.loaded) {
-    pushNote("info", "Open a video before applying a shared subtitle.");
+    pushNote(
+      "info",
+      isAr
+        ? "افتح فيديو قبل تطبيق ترجمة مشتركة."
+        : "Open a video before applying a shared subtitle.",
+    );
     return false;
   }
 
@@ -67,11 +73,23 @@ export async function applySharedRoomSubtitle(id: string): Promise<boolean> {
       trackLang: item.lang ?? null,
     });
 
-    const langTag = item.lang?.trim() ? `${item.lang.trim().toUpperCase()} ` : "";
-    pushNote("success", `${langTag}subtitle applied`.trim());
+    const langClean = item.lang?.trim().toUpperCase();
+    const langTag = langClean ? `${langClean} ` : "";
+    pushNote(
+      "success",
+      isAr
+        ? `تم تطبيق الترجمة${langClean ? ` (${langClean})` : ""}`
+        : `${langTag}subtitle applied`.trim(),
+    );
     return true;
   } catch (err) {
-    pushNote("error", formatUserError(err, "Failed applying shared subtitle."));
+    pushNote(
+      "error",
+      formatUserError(
+        err,
+        isAr ? "تعذر تطبيق الترجمة المشتركة." : "Failed applying shared subtitle.",
+      ),
+    );
     return false;
   }
 }
@@ -108,7 +126,15 @@ export async function pushSubtitleDelayToRoom(
     pushNote("success", tr("sub.sharedTimingToast", { delay: formatSubDelayTag(delaySecs) }));
     return true;
   } catch (err) {
-    pushNote("error", formatUserError(err, "Could not share subtitle timing."));
+    pushNote(
+      "error",
+      formatUserError(
+        err,
+        getLocale() === "ar"
+          ? "تعذر مشاركة توقيت الترجمة."
+          : "Could not share subtitle timing.",
+      ),
+    );
     return false;
   }
 }
@@ -132,7 +158,15 @@ export async function applyRoomSubtitleDelay(delaySecs: number): Promise<boolean
     pushNote("success", tr("sub.appliedTimingToast", { delay: formatSubDelayTag(clean) }));
     return true;
   } catch (err) {
-    pushNote("error", formatUserError(err, "Failed applying subtitle timing."));
+    pushNote(
+      "error",
+      formatUserError(
+        err,
+        getLocale() === "ar"
+          ? "تعذر تطبيق توقيت الترجمة."
+          : "Failed applying subtitle timing.",
+      ),
+    );
     return false;
   }
 }

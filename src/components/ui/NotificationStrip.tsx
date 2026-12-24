@@ -37,7 +37,8 @@ export function NotificationStrip({
   inline = false,
   belowTitleBar = true,
 }: NotificationStripProps = {}) {
-  const { dir } = useI18n();
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const items = useNotificationStore((s) => s.items);
   const dismiss = useNotificationStore((s) => s.dismiss);
   const pauseAutoDismiss = useNotificationStore((s) => s.pauseAutoDismiss);
@@ -183,8 +184,8 @@ export function NotificationStrip({
             <button
               type="button"
               onClick={() => dismiss(item.id)}
-              aria-label="Dismiss notification"
-              className="ep-bar-icon-btn ep-press h-5 w-5 -mr-1 rounded-full inline-flex items-center justify-center text-muted opacity-60 hover:opacity-100 hover:text-primary shrink-0 cursor-pointer transition-opacity"
+              aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
+              className="ep-bar-icon-btn ep-press h-5 w-5 -me-1 rounded-full inline-flex items-center justify-center text-muted opacity-60 hover:opacity-100 hover:text-primary shrink-0 cursor-pointer transition-opacity"
             >
               <AppCloseIcon size={11} />
             </button>

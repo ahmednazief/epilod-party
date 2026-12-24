@@ -195,7 +195,7 @@ export function VoiceQuickSettingsTray({
       value: "default",
       label: devices?.defaultCommInput
         ? (isAr ? `الافتراضي (${devices.defaultCommInput})` : `Default (${devices.defaultCommInput})`)
-        : (isAr ? "الافتراضي للنظام" : "System Default"),
+        : (isAr ? "افتراضي النظام" : "System Default"),
       isBluetooth: false,
     },
     ...(devices?.inputs ?? []).map((d) => ({
@@ -210,7 +210,7 @@ export function VoiceQuickSettingsTray({
       value: "default",
       label: devices?.defaultCommOutput
         ? (isAr ? `الافتراضي (${devices.defaultCommOutput})` : `Default (${devices.defaultCommOutput})`)
-        : (isAr ? "الافتراضي للنظام" : "System Default"),
+        : (isAr ? "افتراضي النظام" : "System Default"),
       isBluetooth: false,
     },
     ...(devices?.outputs ?? []).map((d) => ({
@@ -222,17 +222,17 @@ export function VoiceQuickSettingsTray({
 
   const activeInputLabel =
     inputDevice === "default"
-      ? (isAr ? "الافتراضي للنظام" : "System Default")
-      : (devices?.inputs.find((d) => d.id === inputDevice)?.label ?? (isAr ? "إدخال مخصص" : "Custom Mic"));
+      ? (isAr ? "افتراضي النظام" : "System Default")
+      : (devices?.inputs.find((d) => d.id === inputDevice)?.label ?? (isAr ? "ميكروفون مخصص" : "Custom Mic"));
   const activeOutputLabel =
     outputDevice === "default"
-      ? (isAr ? "الافتراضي للنظام" : "System Default")
+      ? (isAr ? "افتراضي النظام" : "System Default")
       : (devices?.outputs.find((d) => d.id === outputDevice)?.label ?? (isAr ? "إخراج مخصص" : "Custom Output"));
 
   const levelPct = Math.max(0, Math.min(100, ((localLevelDb + 75) / 75) * 100));
   const noiseSummary =
     noiseMode === "off"
-      ? (isAr ? "خام" : "Raw")
+      ? (isAr ? "بدون عزل" : "Raw")
       : noiseMode === "balanced"
         ? (isAr ? "متوازن" : "Balanced")
         : (isAr ? "عزل قوي" : "Strong NS");
@@ -259,14 +259,17 @@ export function VoiceQuickSettingsTray({
             <AppChevronIcon direction={isAr ? "right" : "left"} size={12} />
             <span>
               {isInput
-                ? (isAr ? "المايكروفون" : "Microphone")
+                ? (isAr ? "الميكروفون" : "Microphone")
                 : (isAr ? "السماعات" : "Speaker / Headphones")}
             </span>
           </button>
-          <GlassHoverTip label="Refresh devices" detail="Rescan mics & headphones">
+          <GlassHoverTip
+            label={isAr ? "تحديث الأجهزة" : "Refresh devices"}
+            detail={isAr ? "إعادة فحص الميكروفون والسماعات" : "Rescan mics & headphones"}
+          >
             <button
               type="button"
-              aria-label="Refresh audio devices"
+              aria-label={isAr ? "تحديث أجهزة الصوت" : "Refresh audio devices"}
               onClick={handleRefreshDevices}
               className="ep-bar-icon-btn ep-press h-6 w-6 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0"
             >
@@ -292,7 +295,7 @@ export function VoiceQuickSettingsTray({
               >
                 <span className="truncate min-w-0">
                   {opt.label}
-                  {opt.isBluetooth ? " · BT" : ""}
+                  {opt.isBluetooth ? (isAr ? " · بلوتوث" : " · BT") : ""}
                 </span>
                 {active && <AppCheckIcon size={13} className="text-accent-soft shrink-0" />}
               </button>
@@ -313,12 +316,18 @@ export function VoiceQuickSettingsTray({
             className="ep-menu-row ep-press px-2 py-1 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
           >
             <AppChevronIcon direction={isAr ? "right" : "left"} size={12} />
-            <span>{isAr ? "المايك والعزل" : "Mic & Filters"}</span>
+            <span>{isAr ? "الميكروفون والعزل" : "Mic & Filters"}</span>
           </button>
           <GlassHoverTip
-            label={micTestActive ? "Stop local test" : "Test microphone"}
+            label={
+              micTestActive
+                ? (isAr ? "إيقاف الاختبار" : "Stop local test")
+                : (isAr ? "اختبار الميكروفون" : "Test microphone")
+            }
             detail={
-              joined ? "Pauses outgoing voice while testing" : "Hear yourself to check levels"
+              joined
+                ? (isAr ? "يوقف الإرسال أثناء الاختبار" : "Pauses outgoing voice while testing")
+                : (isAr ? "اسمع صوتك للتأكد من المستوى" : "Hear yourself to check levels")
             }
             accent={micTestActive ? "warn" : "default"}
           >
@@ -337,7 +346,11 @@ export function VoiceQuickSettingsTray({
                 speaking={micTestActive || (joined && localGateOpen)}
                 size={11}
               />
-              <span>{micTestActive ? "Stop" : "Test Mic"}</span>
+              <span>
+                {micTestActive
+                  ? (isAr ? "إيقاف" : "Stop")
+                  : (isAr ? "اختبار" : "Test Mic")}
+              </span>
             </button>
           </GlassHoverTip>
         </div>
@@ -345,9 +358,9 @@ export function VoiceQuickSettingsTray({
         <div className="px-1 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[10.5px]">
             <span className="text-secondary font-medium">
-              {isAr ? "حساسية المايك" : "Mic Sensitivity"}
+              {isAr ? "حساسية الميكروفون" : "Mic Sensitivity"}
             </span>
-            <span className="num text-muted">{sensitivityDb} dB</span>
+            <span dir="ltr" className="num text-muted">{sensitivityDb} dB</span>
           </div>
           <div className="h-[3px] rounded-full bg-white/10 overflow-hidden mb-1">
             <div
@@ -358,7 +371,7 @@ export function VoiceQuickSettingsTray({
             />
           </div>
           <Scrubber
-            ariaLabel="Quick mic sensitivity"
+            ariaLabel={isAr ? "حساسية الميكروفون" : "Quick mic sensitivity"}
             min={-75}
             max={0}
             step={1}
@@ -374,7 +387,7 @@ export function VoiceQuickSettingsTray({
             {isAr ? "عزل الضوضاء" : "Noise Cancellation"}
           </span>
           <SegmentedTabs<VoiceNoiseMode>
-            ariaLabel="Quick noise cancellation"
+            ariaLabel={isAr ? "عزل الضوضاء" : "Quick noise cancellation"}
             size="sm"
             fullWidth
             value={noiseMode}
@@ -392,7 +405,7 @@ export function VoiceQuickSettingsTray({
             {isAr ? "خفض صوت الفيلم تلقائياً" : "Movie Auto-Ducking"}
           </span>
           <SegmentedTabs<VoiceDuckingMode>
-            ariaLabel="Quick movie auto-ducking"
+            ariaLabel={isAr ? "خفض صوت الفيلم تلقائياً" : "Quick movie auto-ducking"}
             size="sm"
             fullWidth
             value={duckingMode}
@@ -424,12 +437,15 @@ export function VoiceQuickSettingsTray({
       <div className="flex items-center justify-between gap-2 px-1">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 whitespace-nowrap">
           <AppSlidersIcon size={12} active />
-          <span>{isAr ? "إعدادات الفويس" : "Voice Audio"}</span>
+          <span>{isAr ? "إعدادات الصوت" : "Voice Audio"}</span>
         </span>
-        <GlassHoverTip label="All Voice &amp; Audio Settings" detail="Hotkeys, calibration &amp; Voice Health">
+        <GlassHoverTip
+          label={isAr ? "كل إعدادات الصوت" : "All Voice & Audio Settings"}
+          detail={isAr ? "الاختصارات والضبط التلقائي وجودة الصوت" : "Hotkeys, calibration & Voice Health"}
+        >
           <button
             type="button"
-            aria-label="All Voice & Audio Settings"
+            aria-label={isAr ? "كل إعدادات الصوت" : "All Voice & Audio Settings"}
             onClick={onOpenFullSettings}
             className="ep-menu-row ep-press px-2 py-0.5 rounded-full inline-flex items-center gap-0.5 text-[10px] font-medium text-accent-soft hover:text-white whitespace-nowrap cursor-pointer shrink-0"
           >
@@ -447,7 +463,7 @@ export function VoiceQuickSettingsTray({
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppMicIcon size={12} />
-            <span>{isAr ? "الإدخال" : "Input"}</span>
+            <span>{isAr ? "الميكروفون" : "Input"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{shortenDeviceName(activeInputLabel)}</span>
@@ -462,7 +478,7 @@ export function VoiceQuickSettingsTray({
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppHeadphonesIcon size={12} />
-            <span>{isAr ? "الإخراج" : "Output"}</span>
+            <span>{isAr ? "السماعة" : "Output"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{shortenDeviceName(activeOutputLabel)}</span>
@@ -477,7 +493,7 @@ export function VoiceQuickSettingsTray({
         >
           <span className="inline-flex items-center gap-2 shrink-0">
             <AppVoiceWaveIcon active={micTestActive} size={12} />
-            <span>{isAr ? "المايك والعزل" : "Mic & Filters"}</span>
+            <span>{isAr ? "الميكروفون والعزل" : "Mic & Filters"}</span>
           </span>
           <span className="inline-flex items-center gap-1 min-w-0 text-[10.5px] text-white/75">
             <span className="truncate">{noiseSummary} · {duckSummary}</span>
@@ -488,7 +504,7 @@ export function VoiceQuickSettingsTray({
 
       <div className="space-y-1 px-1">
         <div className="flex items-center justify-between gap-2 text-[10.5px]">
-          <span className="text-secondary font-medium">{isAr ? "وضع الإدخال" : "Mode"}</span>
+          <span className="text-secondary font-medium">{isAr ? "وضع التحدث" : "Mode"}</span>
           {inputMode === "ptt" && (
             <span className="text-[10px] font-medium text-accent-soft num">
               {isAr ? "اضغط باستمرار" : "Hold"} {formatVoiceHotkey(pttVk, pttMod)}
@@ -496,7 +512,7 @@ export function VoiceQuickSettingsTray({
           )}
         </div>
         <SegmentedTabs<VoiceInputMode>
-          ariaLabel="Quick voice input mode"
+          ariaLabel={isAr ? "وضع التحدث" : "Quick voice input mode"}
           size="sm"
           fullWidth
           value={inputMode}
@@ -512,12 +528,12 @@ export function VoiceQuickSettingsTray({
         <div className="flex items-center justify-between gap-2 text-[10.5px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
             <AppSpeakerVolumeIcon muted={masterVolume === 0} size={12} />
-            <span>{isAr ? "مستوى صوت الفويس" : "Voice Chat Volume"}</span>
+            <span>{isAr ? "مستوى المحادثة الصوتية" : "Voice Chat Volume"}</span>
           </span>
           <span className="num font-medium text-white/90">{Math.round(masterVolume * 100)}%</span>
         </div>
         <Scrubber
-          ariaLabel="Master voice chat volume"
+          ariaLabel={isAr ? "مستوى المحادثة الصوتية" : "Master voice chat volume"}
           min={0}
           max={200}
           step={5}

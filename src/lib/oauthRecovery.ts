@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 import { applyBackupEnvelope, buildBackupEnvelopeJson, parseAndValidateBackup } from "./dataBackup";
 import { resetCachedLocalDmEcdhKeyPair } from "./dmCrypto";
@@ -215,13 +216,22 @@ export async function runOAuthAccountAction(params: {
   | { ok: false; conflict?: boolean; displayHint?: string; error: string }
 > {
   if (!isDesktop()) {
-    return { ok: false, error: "Account linking requires the Windows desktop app." };
+    return {
+      ok: false,
+      error:
+        getLocale() === "ar"
+          ? "ربط الحساب يتطلب تطبيق سطح المكتب على Windows."
+          : "Account linking requires the Windows desktop app.",
+    };
   }
   const cleanPass = params.passphrase.trim();
   if (cleanPass.length < 6) {
     return {
       ok: false,
-      error: "Enter a recovery passphrase (at least 6 characters) to protect your cloud identity.",
+      error:
+        getLocale() === "ar"
+          ? "أدخل كلمة سر استعادة (6 أحرف على الأقل) لحماية نسختك السحابية."
+          : "Enter a recovery passphrase (at least 6 characters) to protect your cloud identity.",
     };
   }
 
@@ -241,7 +251,10 @@ export async function runOAuthAccountAction(params: {
     if (!cfgRes) {
       return {
         ok: false,
-        error: "Could not reach the sync server. Check your connection and try again.",
+        error:
+          getLocale() === "ar"
+            ? "تعذّر الوصول إلى خادم المزامنة. تحقّق من اتصالك وحاول مجدداً."
+            : "Could not reach the sync server. Check your connection and try again.",
       };
     }
     cfg = (await cfgRes.json().catch(() => null)) as {
@@ -255,7 +268,10 @@ export async function runOAuthAccountAction(params: {
     if (!cfgRes.ok || !cfg?.ok) {
       return {
         ok: false,
-        error: `Sync server could not start sign-in (HTTP ${cfgRes.status}).`,
+        error:
+          getLocale() === "ar"
+            ? `تعذّر بدء تسجيل الدخول من خادم المزامنة (HTTP ${cfgRes.status}).`
+            : `Sync server could not start sign-in (HTTP ${cfgRes.status}).`,
       };
     }
     oauthConfigCache.set(base, { fetchedAt: Date.now(), cfg });
@@ -264,11 +280,13 @@ export async function runOAuthAccountAction(params: {
   const clientId =
     params.provider === "google" ? cfg.googleClientId?.trim() : cfg.discordClientId?.trim();
   if (!clientId) {
+    const providerName = params.provider === "google" ? "Google" : "Discord";
     return {
       ok: false,
-      error: `${
-        params.provider === "google" ? "Google" : "Discord"
-      } sign-in is not configured on the server yet.`,
+      error:
+        getLocale() === "ar"
+          ? `تسجيل الدخول عبر ${providerName} غير مهيّأ على الخادم بعد.`
+          : `${providerName} sign-in is not configured on the server yet.`,
     };
   }
 
@@ -293,10 +311,19 @@ export async function runOAuthAccountAction(params: {
   );
 
   if (cb.error) {
-    return { ok: false, error: "Sign-in was cancelled." };
+    return {
+      ok: false,
+      error: getLocale() === "ar" ? "تم إلغاء تسجيل الدخول." : "Sign-in was cancelled.",
+    };
   }
   if (!cb.code || cb.state !== pkce.state) {
-    return { ok: false, error: "Sign-in verification failed (state mismatch)." };
+    return {
+      ok: false,
+      error:
+        getLocale() === "ar"
+          ? "فشل التحقق من تسجيل الدخول (عدم تطابق الحالة)."
+          : "Sign-in verification failed (state mismatch).",
+    };
   }
 
   let vaultPayload: unknown = null;
@@ -366,7 +393,11 @@ export async function runOAuthAccountAction(params: {
       ok: false,
       conflict: Boolean(exJson?.conflict),
       displayHint: exJson?.displayHint,
-      error: exJson?.error || "Could not complete account sign-in.",
+      error:
+        exJson?.error ||
+        (getLocale() === "ar"
+          ? "تعذّر إكمال تسجيل الدخول إلى الحساب."
+          : "Could not complete account sign-in."),
     };
   }
 
@@ -375,7 +406,10 @@ export async function runOAuthAccountAction(params: {
     if (typeof encryptedVaultJson !== "string" || !encryptedVaultJson.trim()) {
       return {
         ok: false,
-        error: "Cloud recovery vault uses an older unsupported format.",
+        error:
+          getLocale() === "ar"
+            ? "النسخة السحابية المحفوظة تستخدم تنسيقاً قديماً غير مدعوم."
+            : "Cloud recovery vault uses an older unsupported format.",
       };
     }
 
@@ -491,15 +525,23 @@ export async function syncLinkedAccountBackup(
 ): Promise<LinkedAccountInfo> {
   const linked = readLinkedAccount();
   if (!linked) {
-    throw new Error("No linked account.");
+    throw new Error(getLocale() === "ar" ? "لا يوجد حساب مرتبط." : "No linked account.");
   }
   const cleanPass = passphrase.trim();
   if (cleanPass.length < 6) {
-    throw new Error("Enter your recovery passphrase (at least 6 characters) to encrypt the sync.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "أدخل كلمة سر الاستعادة (6 أحرف على الأقل) لتشفير المزامنة."
+        : "Enter your recovery passphrase (at least 6 characters) to encrypt the sync.",
+    );
   }
   const syncToken = await resolveLinkedSyncToken(linked);
   if (!syncToken) {
-    throw new Error("Missing local OAuth sync token; please re-link your account.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "رمز مزامنة الحساب المحلي مفقود؛ يُرجى إعادة ربط حسابك."
+        : "Missing local OAuth sync token; please re-link your account.",
+    );
   }
   const base = resolveOAuthHttpBase(serverEndpoint);
   const exported = await safeInvoke<{ watcherId: string; encryptedVaultJson: string }>(
@@ -529,7 +571,12 @@ export async function syncLinkedAccountBackup(
   });
   const json = (await res.json().catch(() => null)) as { ok?: boolean; updatedAt?: number; error?: string } | null;
   if (!res.ok || !json?.ok) {
-    throw new Error(json?.error || "Could not sync cloud backup.");
+    throw new Error(
+      json?.error ||
+        (getLocale() === "ar"
+          ? "تعذّرت مزامنة النسخة الاحتياطية السحابية."
+          : "Could not sync cloud backup."),
+    );
   }
   const updated = await persistLinkedAccountSecurely({
     ...linked,
@@ -565,7 +612,12 @@ export async function unlinkLinkedAccount(
   });
   if (!res.ok && res.status !== 404) {
     const json = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(json?.error || `Could not unlink account on server (HTTP ${res.status}).`);
+    throw new Error(
+      json?.error ||
+        (getLocale() === "ar"
+          ? `تعذّر فصل الحساب على الخادم (HTTP ${res.status}).`
+          : `Could not unlink account on server (HTTP ${res.status}).`),
+    );
   }
   await persistLinkedAccountSecurely(null);
 }

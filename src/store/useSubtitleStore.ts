@@ -68,49 +68,52 @@ export const SUBTITLE_FONTS = [
 ] as const;
 
 export const SUBTITLE_COLORS = [
-  { label: "White", hex: "#FFFFFF" },
-  { label: "Warm Gold", hex: "#FDE047" },
-  { label: "Cyan", hex: "#67E8F9" },
-  { label: "Mint", hex: "#86EFAC" },
+  { label: "White", labelAr: "أبيض", hex: "#FFFFFF" },
+  { label: "Warm Gold", labelAr: "ذهبي دافئ", hex: "#FDE047" },
+  { label: "Cyan", labelAr: "سماوي", hex: "#67E8F9" },
+  { label: "Mint", labelAr: "أخضر هادئ", hex: "#86EFAC" },
 ] as const;
 
 export const SUBTITLE_ENCODING_OPTIONS: ReadonlyArray<{
   value: SubtitleEncodingHint;
   label: string;
+  labelAr: string;
 }> = [
-  { value: "auto", label: "Auto-detect" },
-  { value: "utf8", label: "UTF-8" },
-  { value: "windows1256", label: "Arabic (Windows-1256)" },
-  { value: "windows1252", label: "Western (Windows-1252)" },
-  { value: "windows1251", label: "Cyrillic (Windows-1251)" },
+  { value: "auto", label: "Auto-detect", labelAr: "كشف تلقائي" },
+  { value: "utf8", label: "UTF-8", labelAr: "UTF-8" },
+  { value: "windows1256", label: "Arabic (Windows-1256)", labelAr: "عربي (Windows-1256)" },
+  { value: "windows1252", label: "Western (Windows-1252)", labelAr: "غربي (Windows-1252)" },
+  { value: "windows1251", label: "Cyrillic (Windows-1251)", labelAr: "سيريلي (Windows-1251)" },
 ];
 
 export const PREFERRED_SUBTITLE_LANG_OPTIONS: ReadonlyArray<{
   value: string;
   label: string;
+  labelAr: string;
 }> = [
-  { value: "eng", label: "English" },
-  { value: "ara", label: "Arabic" },
-  { value: "ara,eng", label: "Arabic, fallback English" },
-  { value: "eng,ara", label: "English, fallback Arabic" },
-  { value: "fre", label: "French" },
-  { value: "spa", label: "Spanish" },
-  { value: "ger", label: "German" },
-  { value: "tur", label: "Turkish" },
-  { value: "pob", label: "Portuguese (Brazil)" },
-  { value: "por", label: "Portuguese" },
-  { value: "ita", label: "Italian" },
-  { value: "rus", label: "Russian" },
-  { value: "jpn", label: "Japanese" },
-  { value: "kor", label: "Korean" },
-  { value: "per", label: "Persian" },
+  { value: "eng", label: "English", labelAr: "الإنجليزية" },
+  { value: "ara", label: "Arabic", labelAr: "العربية" },
+  { value: "ara,eng", label: "Arabic, fallback English", labelAr: "العربية، ثم الإنجليزية" },
+  { value: "eng,ara", label: "English, fallback Arabic", labelAr: "الإنجليزية، ثم العربية" },
+  { value: "fre", label: "French", labelAr: "الفرنسية" },
+  { value: "spa", label: "Spanish", labelAr: "الإسبانية" },
+  { value: "ger", label: "German", labelAr: "الألمانية" },
+  { value: "tur", label: "Turkish", labelAr: "التركية" },
+  { value: "pob", label: "Portuguese (Brazil)", labelAr: "البرتغالية (البرازيل)" },
+  { value: "por", label: "Portuguese", labelAr: "البرتغالية" },
+  { value: "ita", label: "Italian", labelAr: "الإيطالية" },
+  { value: "rus", label: "Russian", labelAr: "الروسية" },
+  { value: "jpn", label: "Japanese", labelAr: "اليابانية" },
+  { value: "kor", label: "Korean", labelAr: "الكورية" },
+  { value: "per", label: "Persian", labelAr: "الفارسية" },
 ];
 
 export const SUBTITLE_SEARCH_LANGUAGES: ReadonlyArray<{
   value: string;
   label: string;
+  labelAr: string;
 }> = [
-  { value: "all", label: "All Languages" },
+  { value: "all", label: "All Languages", labelAr: "كل اللغات" },
   ...PREFERRED_SUBTITLE_LANG_OPTIONS,
 ];
 

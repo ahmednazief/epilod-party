@@ -9,11 +9,13 @@ export interface ShowOfficialRatings {
   showRating: number | null;
   /** Keyed by canonical badge like "S02E04" */
   episodes: Record<string, number>;
+  /** Keyed by canonical badge like "S02E04" */
+  episodeTitles?: Record<string, string>;
   updatedAt: number;
   isMiss?: boolean;
 }
 
-const CACHE_KEY = "officialRatingsV2";
+const CACHE_KEY = "officialRatingsV4";
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_SHOWS = 80;
@@ -98,6 +100,7 @@ export function seedOfficialRatingsCache(entry: ShowOfficialRatings): void {
 interface TvMazeEpisodeDto {
   season?: number;
   number?: number;
+  name?: string;
   rating?: { average?: number | null };
 }
 
@@ -162,11 +165,15 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
     if (!Array.isArray(epList)) continue;
 
     const episodes: Record<string, number> = {};
+    const episodeTitles: Record<string, string> = {};
     for (const ep of epList) {
       const badge = buildEpisodeBadgeKey(ep.season, ep.number);
       const avg = ep.rating?.average;
       if (badge && typeof avg === "number" && Number.isFinite(avg) && avg > 0) {
         episodes[badge] = Math.round(avg * 10) / 10;
+      }
+      if (badge && typeof ep.name === "string" && ep.name.trim()) {
+        episodeTitles[badge] = ep.name.trim();
       }
     }
 
@@ -175,13 +182,14 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
         ? Math.round(show.rating.average * 10) / 10
         : null;
 
-    if (Object.keys(episodes).length > 0) {
+    if (Object.keys(episodes).length > 0 || Object.keys(episodeTitles).length > 0) {
       return {
         showKey: showTitle.trim().toLowerCase(),
         showTitle: show.name?.trim() || showTitle,
         source: "tvmaze",
         showRating: showAvg,
         episodes,
+        episodeTitles,
         updatedAt: Date.now(),
       };
     }
@@ -195,18 +203,49 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
   const res = await fetchWithTimeout(url, signal);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as {
-    metas?: Array<{ name?: string; imdbRating?: string | number }>;
+    metas?: Array<{ id?: string; imdb_id?: string; name?: string; imdbRating?: string | number }>;
   };
   const first = data.metas?.[0];
   if (!first) return null;
   const parsed = Number(first.imdbRating);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  const showRating = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 10) / 10 : null;
+
+  const episodeTitles: Record<string, string> = {};
+  const metaId = first.imdb_id || first.id;
+  if (metaId) {
+    try {
+      const metaUrl = `https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(metaId)}.json`;
+      const metaRes = await fetchWithTimeout(metaUrl, signal);
+      if (metaRes.ok) {
+        const metaData = (await metaRes.json()) as {
+          meta?: {
+            videos?: Array<{ season?: number; episode?: number; name?: string; title?: string }>;
+          };
+        };
+        const videos = metaData.meta?.videos;
+        if (Array.isArray(videos)) {
+          for (const v of videos) {
+            const badge = buildEpisodeBadgeKey(v.season, v.episode);
+            const rawName = (v.name || v.title || "").trim();
+            if (badge && rawName) {
+              episodeTitles[badge] = rawName;
+            }
+          }
+        }
+      }
+    } catch {
+      // keep show rating if meta endpoint fails
+    }
+  }
+
+  if (showRating === null && Object.keys(episodeTitles).length === 0) return null;
   return {
     showKey: showTitle.trim().toLowerCase(),
     showTitle: first.name?.trim() || showTitle,
     source: "cinemeta",
-    showRating: Math.round(parsed * 10) / 10,
+    showRating,
     episodes: {},
+    episodeTitles,
     updatedAt: Date.now(),
   };
 }
@@ -243,10 +282,17 @@ export async function fetchShowOfficialRatings(
         })
         .catch(() => null);
       if (tvmaze) {
+        let finalEntry = tvmaze;
+        if (!finalEntry.episodeTitles || Object.keys(finalEntry.episodeTitles).length === 0) {
+          const cinemeta = await fetchFromCinemeta(cleanTitle).catch(() => null);
+          if (cinemeta?.episodeTitles && Object.keys(cinemeta.episodeTitles).length > 0) {
+            finalEntry = { ...finalEntry, episodeTitles: cinemeta.episodeTitles };
+          }
+        }
         const cache = loadCache();
-        cache[key] = tvmaze;
+        cache[key] = finalEntry;
         saveCache(cache);
-        return tvmaze;
+        return finalEntry;
       }
       const cinemeta = await fetchFromCinemeta(cleanTitle)
         .then((res) => {

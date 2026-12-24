@@ -1,3 +1,4 @@
+import { getLocale } from "./localeSafe.ts";
 import type { VoicePeerRosterDto } from "./voice";
 
 export interface VoiceConnectivityState {
@@ -39,7 +40,10 @@ export function mergeParticipantVoiceEntry(
     jitterMs: 0,
     bitrateKbps: 0,
     qualityBars: 0,
-    healthReason: "Connecting voice audio path…",
+    healthReason:
+      getLocale() === "ar"
+        ? "جارٍ توصيل المسار الصوتي…"
+        : "Connecting voice audio path…",
     healthFix: null,
   };
 }

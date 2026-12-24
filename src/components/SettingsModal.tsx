@@ -92,6 +92,8 @@ import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 import { formatUserError } from "../lib/errors";
+import { buildRatingsExportJson } from "../lib/ratingsExport";
+import { useRatingStore } from "../store/useRatingStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useRecentRoomsStore } from "../store/useRecentRoomsStore";
 import { useResumeStore } from "../store/useResumeStore";
@@ -523,6 +525,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
   const [snapshotsExpanded, setSnapshotsExpanded] = useState(false);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageBusyAction, setStorageBusyAction] = useState<string | null>(null);
+  const ratedCount = useRatingStore((s) => Object.keys(s.personalByMediaId).length);
   const [restoreMode, setRestoreMode] = useState<"merge" | "replace">("merge");
   const [pendingRestore, setPendingRestore] = useState<{
     summary: BackupPreviewSummary;
@@ -693,7 +696,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
           updateVoiceConfig({ sensitivityDb: Math.round(cal.recommendedDb), autoSensitivity: false });
           pushNote(
             "success",
-            `Mic calibrated: threshold set to ${Math.round(cal.recommendedDb)} dB.`,
+            getLocale() === "ar"
+              ? `تم ضبط حساسية الميكروفون تلقائياً على ${Math.round(cal.recommendedDb)} dB.`
+              : `Mic calibrated: threshold set to ${Math.round(cal.recommendedDb)} dB.`,
           );
         }
       }).then((fn) => {
@@ -787,7 +792,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     const applyBind = (vk: number, mod: number) => {
       const check = validateVoiceHotkey(vk, mod, voiceHotkeyScope);
       if (!check.valid) {
-        setHotkeyMessage({ kind: "error", text: check.reason ?? "Invalid hotkey." });
+        setHotkeyMessage({
+          kind: "error",
+          text:
+            check.reason ??
+            (getLocale() === "ar" ? "اختصار غير صالح." : "Invalid hotkey."),
+        });
         return;
       }
       setHotkeyMessage(
@@ -880,7 +890,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     setServerEndpoint(CLOUD_ENDPOINT);
     setServerPassword(passwordDraft);
     onApplyServerConfig?.(CLOUD_ENDPOINT, passwordDraft);
-    pushNote("success", "Room password updated.");
+    pushNote("success", isAr ? "تم تحديث كلمة سر الغرفة." : "Room password updated.");
     onClose();
   };
 
@@ -1151,7 +1161,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     <div className="text-xs font-medium text-white">
                       {t("settings.playBarStyle")}
                     </div>
-                    <InfoTipDot tip="Full-width bar auto-hides during playback and fullscreen" />
+                    <InfoTipDot
+                      tip={
+                        isAr
+                          ? "يُخفي الشريط كامل العرض تلقائياً أثناء التشغيل وملء الشاشة"
+                          : "Full-width bar auto-hides during playback and fullscreen"
+                      }
+                    />
                   </div>
                   <SegmentedTabs
                     ariaLabel={t("settings.playBarStyle")}
@@ -1287,8 +1303,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <ComfortSwitchRow
-                        title={isAr ? "معاينة مصغرة على شريط التقدم" : "Seekbar thumbnail previews"}
-                        tip={isAr ? "يعرض معاينة الإطارات عند التمرير على شريط التقدم" : "Shows video frame previews when hovering the seekbar"}
+                        title={isAr ? "معاينة مصغرة على شريط التقديم" : "Seekbar thumbnail previews"}
+                        tip={isAr ? "يعرض معاينة الإطارات عند مرور الماوس على شريط التقديم" : "Shows video frame previews when hovering the seekbar"}
                         checked={seekbarThumbnails}
                         onChange={setSeekbarThumbnails}
                       />
@@ -1301,12 +1317,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             const mb = (bytes / (1024 * 1024)).toFixed(1);
                             useNotificationStore
                               .getState()
-                              .push("info", bytes > 0 ? `Cleared ${mb} MB of thumbnail cache.` : "Thumbnail cache is already empty.");
+                              .push(
+                                "info",
+                                isAr
+                                  ? bytes > 0
+                                    ? `تم مسح ${mb} MB من الصور المصغرة المؤقتة.`
+                                    : "الملفات المؤقتة للصور فارغة بالفعل."
+                                  : bytes > 0
+                                    ? `Cleared ${mb} MB of thumbnail cache.`
+                                    : "Thumbnail cache is already empty.",
+                              );
                           });
                         }}
-                        className="shrink-0 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-secondary hover:text-white transition-colors cursor-pointer"
+                        className="shrink-0 whitespace-nowrap text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-secondary hover:text-white transition-colors cursor-pointer"
                       >
-                        {isAr ? "مسح الكاش" : "Clear cache"}
+                        {isAr ? "مسح المؤقتة" : "Clear cache"}
                       </button>
                     )}
                   </div>
@@ -1347,7 +1372,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       placement="top"
                       triggerIcon={<MenuEncodingIcon size={13} />}
                       value={preferredSubtitleLangs}
-                      options={PREFERRED_SUBTITLE_LANG_OPTIONS}
+                      options={PREFERRED_SUBTITLE_LANG_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: isAr ? opt.labelAr : opt.label,
+                      }))}
                       onChange={setPreferredSubtitleLangs}
                     />
                   </div>
@@ -1425,10 +1453,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         {isAr ? "متقدم" : "Advanced"}
                       </span>
                       <AppChevronIcon
-                        direction="right"
+                        direction={isAr ? "left" : "right"}
                         size={14}
-                        className={`text-muted shrink-0 transition-transform duration-200 rtl:-scale-x-100 ${
-                          playbackAdvancedOpen ? "rotate-90" : ""
+                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                          playbackAdvancedOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""
                         }`}
                       />
                     </button>
@@ -1849,7 +1877,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                     <ComfortSwitchRow
                       title={isAr ? "نشاط وأحداث الغرفة" : "Room Activity & Events"}
-                      description={isAr ? "تنبيهات الدخول والخروج وإشعارات الشات السريعة وحالة الجاهزية" : "Join/leave pills, chat peeks, and ready status chimes"}
+                      description={isAr ? "تنبيهات الدخول والخروج وإشعارات الدردشة السريعة وحالة الجاهزية" : "Join/leave pills, chat peeks, and ready status chimes"}
                       checked={notifPrefs.roomEvents}
                       onChange={(v) => setNotifPref("roomEvents", v)}
                     />
@@ -1878,7 +1906,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       onChange={(v) => setNotifPref("notificationSounds", v)}
                     />
                     <ComfortSwitchRow
-                      title={isAr ? "وضع Streamer (إخفاء نص الرسائل)" : "Streamer Privacy (Hide DM Previews)"}
+                      title={isAr ? "وضع البث (إخفاء نص الرسائل)" : "Streamer Privacy (Hide DM Previews)"}
                       description={isAr ? "إخفاء نص الرسائل الخاصة داخل الإشعارات العائمة وإشعارات ويندوز" : "Mask direct message text inside floating and Windows desktop notifications"}
                       checked={notifPrefs.hideMessagePreview}
                       onChange={(v) => setNotifPref("hideMessagePreview", v)}
@@ -1903,15 +1931,19 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
             {tab === "voice" && (() => {
               const firstWiredInput = (voiceDevices?.inputs ?? []).find((d) => !d.isBluetooth);
               const bluetoothNoticeText = voiceBtHfpDropped
-                ? "Your headset switched to call quality (HFP), which lowers movie audio."
+                ? isAr
+                  ? "تحوّلت سماعتك إلى وضع المكالمات (HFP)، مما يقلّل جودة صوت الفيديو."
+                  : "Your headset switched to call quality (HFP), which lowers movie audio."
                 : voiceDevices?.activeInputIsBluetooth
-                  ? "Bluetooth mics switch headsets into low-quality call mode on Windows and degrade movie sound."
+                  ? isAr
+                    ? "ميكروفونات البلوتوث تحوّل السماعات لوضع المكالمات المنخفض على ويندوز وتؤثر على جودة صوت الفيديو."
+                    : "Bluetooth mics switch headsets into low-quality call mode on Windows and degrade movie sound."
                   : voiceDevices?.bluetoothSplitNotice ?? null;
 
               return (
               <div className="anim-tab-in space-y-1">
                 <ComfortSwitchRow
-                  title={isAr ? "تفعيل الفويس شات" : "Enable Voice Chat"}
+                  title={isAr ? "تفعيل المحادثة الصوتية" : "Enable Voice Chat"}
                   checked={voiceEnabled}
                   onChange={(v) => updateVoiceConfig({ voiceEnabled: v })}
                 />
@@ -1924,7 +1956,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   {voiceDevices?.permissionDenied && (
                     <div className="rounded-xl bg-bad/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                       <span className="text-bad font-medium">
-                        {isAr ? "إذن المايك محظور من إعدادات خصوصية ويندوز." : "Microphone permission blocked by Windows Privacy Settings."}
+                        {isAr ? "إذن الميكروفون محظور من إعدادات خصوصية ويندوز." : "Microphone permission blocked by Windows Privacy Settings."}
                       </span>
                       <a
                         href="ms-settings:privacy-microphone"
@@ -1942,12 +1974,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     <div className="rounded-xl bg-white/[0.04] px-3 py-2.5 space-y-1.5 text-xs">
                       {voiceStreamStatus === "micBusy" && (
                         <div className="text-bad font-medium">
-                          {voiceStreamError ?? "Mic in use by another app."}
+                          {voiceStreamError ?? (isAr ? "الميكروفون مستخدم من تطبيق آخر." : "Mic in use by another app.")}
                         </div>
                       )}
                       {voiceStreamStatus === "reconnecting" && (
                         <div className="text-warn font-medium">
-                          {voiceStreamError ?? "Mic lost, reconnecting…"}
+                          {voiceStreamError ?? (isAr ? "انقطع الميكروفون، جارٍ إعادة الاتصال…" : "Mic lost, reconnecting…")}
                         </div>
                       )}
                       {bluetoothNoticeText && (
@@ -1959,14 +1991,16 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               size="sm"
                               onClick={() => updateVoiceConfig({ inputDevice: firstWiredInput.id })}
                             >
-                              {isAr ? "تبديل المايك" : "Switch Mic"}
+                              {isAr ? "تغيير الميكروفون" : "Switch Mic"}
                             </Button>
                           )}
                         </div>
                       )}
                       {voiceSpeakerLeak && (
                         <div className="text-warn">
-                          It looks like you&apos;re on speakers. Use headphones or switch to push-to-talk.
+                          {isAr
+                            ? "يبدو أنك تستخدم مكبرات الصوت. استخدم سماعات أو بدّل إلى اضغط للتحدث."
+                            : "It looks like you're on speakers. Use headphones or switch to push-to-talk."}
                         </div>
                       )}
                     </div>
@@ -1993,18 +2027,22 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1.5 min-w-0">
-                        <div className="text-xs text-secondary">{isAr ? "المايكروفون" : "Microphone"}</div>
+                        <div className="text-xs text-secondary">{isAr ? "الميكروفون" : "Microphone"}</div>
                         <div dir="ltr">
                           <SelectMenu
-                            ariaLabel={isAr ? "جهاز المايكروفون" : "Voice Input Device"}
+                            ariaLabel={isAr ? "جهاز الميكروفون" : "Voice Input Device"}
                             triggerIcon={<AppMicIcon size={13} />}
                             value={voiceInputDevice}
                             options={[
                               {
                                 value: "default",
                                 label: voiceDevices?.defaultCommInput
-                                  ? `Default (${voiceDevices.defaultCommInput})`
-                                  : isAr ? "الافتراضي (Communications)" : "Default (Communications)",
+                                  ? isAr
+                                    ? `الافتراضي (${voiceDevices.defaultCommInput})`
+                                    : `Default (${voiceDevices.defaultCommInput})`
+                                  : isAr
+                                    ? "الافتراضي (الاتصالات)"
+                                    : "Default (Communications)",
                               },
                               ...(voiceDevices?.inputs ?? []).map((d) => ({
                                 value: d.id,
@@ -2019,15 +2057,19 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="text-xs text-secondary">{isAr ? "السماعات" : "Output"}</div>
                         <div dir="ltr">
                           <SelectMenu
-                            ariaLabel={isAr ? "جهاز الإخراج" : "Voice Output Device"}
+                            ariaLabel={isAr ? "السماعة / جهاز الصوت" : "Voice Output Device"}
                             triggerIcon={<AppHeadphonesIcon size={13} />}
                             value={voiceOutputDevice}
                             options={[
                               {
                                 value: "default",
                                 label: voiceDevices?.defaultCommOutput
-                                  ? `Default (${voiceDevices.defaultCommOutput})`
-                                  : isAr ? "الافتراضي (Communications)" : "Default (Communications)",
+                                  ? isAr
+                                    ? `الافتراضي (${voiceDevices.defaultCommOutput})`
+                                    : `Default (${voiceDevices.defaultCommOutput})`
+                                  : isAr
+                                    ? "الافتراضي (الاتصالات)"
+                                    : "Default (Communications)",
                               },
                               ...(voiceDevices?.outputs ?? []).map((d) => ({
                                 value: d.id,
@@ -2043,14 +2085,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       <div className="flex items-center justify-between text-xs">
                         <span className="inline-flex items-center gap-1.5 font-medium text-white">
                           <AppSpeakerVolumeIcon muted={voiceMasterVolume === 0} size={13} />
-                          <span>{isAr ? "مستوى صوت الفويس" : "Master Voice Volume"}</span>
+                          <span>{isAr ? "مستوى المحادثة الصوتية" : "Master Voice Volume"}</span>
                         </span>
                         <span dir="ltr" className="num font-medium text-secondary">
                           {Math.round(voiceMasterVolume * 100)}%
                         </span>
                       </div>
                       <Scrubber
-                        ariaLabel="Master Voice Volume"
+                        ariaLabel={isAr ? "مستوى المحادثة الصوتية" : "Master Voice Volume"}
                         min={0}
                         max={200}
                         step={5}
@@ -2066,7 +2108,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="pt-2 px-3 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        {isAr ? "وضع الإدخال واختبار المايك" : "Input Mode & Mic Check"}
+                        {isAr ? "وضع التحدث واختبار الميكروفون" : "Input Mode & Mic Check"}
                       </span>
                       <Button
                         variant={voiceMicTestActive ? "primary" : "secondary"}
@@ -2081,7 +2123,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <AppVoiceWaveIcon active={voiceMicTestActive} size={13} />
                         {voiceMicTestActive
                           ? (isAr ? "إيقاف الاختبار" : "Stop Test")
-                          : (isAr ? "اختبار المايك" : "Let's Check")}
+                          : (isAr ? "اختبار الميكروفون" : "Let's Check")}
                       </Button>
                     </div>
 
@@ -2099,7 +2141,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                     {voiceJoined && voiceMicTestActive && (
                       <div className="text-[11px] text-warn leading-snug">
-                        Local mic test active — friends won&apos;t hear you until you stop testing.
+                        {isAr
+                          ? "اختبار الميكروفون المحلي نشط — لن يسمعك أصدقاؤك حتى توقف الاختبار."
+                          : "Local mic test active — friends won't hear you until you stop testing."}
                       </div>
                     )}
 
@@ -2113,7 +2157,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <ComfortSwitchRow
                           flush
                           title={isAr ? "حساسية تلقائية" : "Auto-Sensitivity"}
-                          tip={isAr ? "يضبط حساسية المايك تلقائياً حسب ضوضاء الغرفة" : "Automatically adapts mic threshold to your room"}
+                          tip={isAr ? "يضبط حساسية الميكروفون تلقائياً حسب ضوضاء الغرفة" : "Automatically adapts mic threshold to your room"}
                           checked={voiceAutoSensitivity}
                           onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
                         />
@@ -2133,13 +2177,19 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             >
                               {voiceCalibration && voiceCalibration.phase !== "done" && voiceCalibration.phase !== "error"
                                 ? voiceCalibration.phase === "quiet"
-                                  ? "Stay quiet…"
-                                  : "Speak now…"
-                                : "Calibrate (3s)"}
+                                  ? isAr
+                                    ? "التزم الهدوء…"
+                                    : "Stay quiet…"
+                                  : isAr
+                                    ? "تحدّث الآن…"
+                                    : "Speak now…"
+                                : isAr
+                                  ? "ضبط تلقائي (3 ث)"
+                                  : "Calibrate (3s)"}
                             </Button>
                           </div>
                           <Scrubber
-                            ariaLabel="Voice Input Sensitivity"
+                            ariaLabel={isAr ? "حساسية إدخال الصوت" : "Voice Input Sensitivity"}
                             min={-75}
                             max={0}
                             step={1}
@@ -2168,7 +2218,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           }`}
                         >
                           {capturingBind === "ptt"
-                            ? "Press key…"
+                            ? isAr
+                              ? "اضغط مفتاحاً…"
+                              : "Press key…"
                             : formatVoiceHotkey(voicePttVk, voicePttMod)}
                         </button>
                       </div>
@@ -2185,7 +2237,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="text-[13px] font-medium text-white">
                           {isAr ? "عزل الضوضاء بالذكاء الاصطناعي" : "AI Noise Cancellation"}
                         </div>
-                        <InfoTipDot tip={isAr ? "إيقاف يحفظ الصوت الخام؛ متوازن يزيل صوت المراوح؛ قوي يعزل الضوضاء العالية" : "Off preserves raw audio; Balanced removes fans; Strong filters heavy noise"} />
+                        <InfoTipDot tip={isAr ? "إيقاف يبقي الصوت طبيعياً بدون عزل؛ متوازن يزيل صوت المراوح؛ قوي يعزل الضوضاء العالية" : "Off preserves raw audio; Balanced removes fans; Strong filters heavy noise"} />
                       </div>
                       <SegmentedTabs<VoiceNoiseMode>
                         ariaLabel={isAr ? "وضع عزل الضوضاء" : "Noise Cancellation Mode"}
@@ -2224,8 +2276,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         onChange={(m) => updateVoiceConfig({ duckingMode: m })}
                         items={[
                           { value: "off", label: isAr ? "إيقاف" : "Off" },
-                          { value: "subtle", label: isAr ? "خفيف (-25%)" : "Subtle (-25%)" },
-                          { value: "strong", label: isAr ? "قوي (-40%)" : "Strong (-40%)" },
+                          { value: "subtle", label: isAr ? "خفيف (\u2066-25%\u2069)" : "Subtle (-25%)" },
+                          { value: "strong", label: isAr ? "قوي (\u2066-40%\u2069)" : "Strong (-40%)" },
                         ]}
                       />
                     </div>
@@ -2252,7 +2304,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         },
                         {
                           key: "mute" as const,
-                          label: isAr ? "كتم / إلغاء كتم المايك" : "Toggle Mute",
+                          label: isAr ? "كتم / إلغاء كتم الميكروفون" : "Toggle Mute",
                           vk: voiceMuteVk,
                           mod: voiceMuteMod,
                           clear: () => updateVoiceConfig({ muteVk: 0, muteMod: 0 }),
@@ -2285,13 +2337,17 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   activeCap ? "ring-1 ring-accent-soft" : ""
                                 }`}
                               >
-                                {activeCap ? "Press key…" : formatVoiceHotkey(slot.vk, slot.mod)}
+                                {activeCap
+                                  ? isAr
+                                    ? "اضغط مفتاحاً…"
+                                    : "Press key…"
+                                  : formatVoiceHotkey(slot.vk, slot.mod)}
                               </button>
                               {slot.vk > 0 && !activeCap && (
                                 <button
                                   type="button"
-                                  aria-label={`Clear ${slot.label}`}
-                                  title="Unbind hotkey"
+                                  aria-label={isAr ? `مسح ${slot.label}` : `Clear ${slot.label}`}
+                                  title={isAr ? "إلغاء ربط الاختصار" : "Unbind hotkey"}
                                   onClick={() => {
                                     setHotkeyMessage(null);
                                     slot.clear();
@@ -2337,14 +2393,14 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           {isAr ? "إعدادات الصوت والشبكة المتقدمة" : "Advanced Audio & Network"}
                         </div>
                         <div className="text-[11px] text-muted">
-                          {isAr ? "حماية الصدى، P2P relay، وصحة الصوت" : "Echo protection, P2P relay & Voice Health"}
+                          {isAr ? "حماية الصدى، التمرير المباشر (P2P)، وحالة الصوت" : "Echo protection, P2P relay & Voice Health"}
                         </div>
                       </div>
                       <AppChevronIcon
-                        direction="right"
+                        direction={isAr ? "left" : "right"}
                         size={14}
-                        className={`text-muted shrink-0 transition-transform duration-200 rtl:-scale-x-100 ${
-                          voiceAdvancedOpen ? "rotate-90" : ""
+                        className={`text-muted shrink-0 transition-transform duration-200 ${
+                          voiceAdvancedOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""
                         }`}
                       />
                     </button>
@@ -2355,41 +2411,59 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           <div className="text-[12.5px] font-medium text-white">
                             {isAr ? "محرك الصوت" : "Voice Engine"}
                           </div>
-                          <InfoTipDot tip="Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior." />
+                          <InfoTipDot
+                            tip={
+                              isAr
+                                ? "يستخدم Epilod Aura تقنية عزل الضوضاء وإزالة الصدى الحديثة. الوضع الكلاسيكي يعيد نظام الصوت السابق."
+                                : "Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior."
+                            }
+                          />
                         </div>
                         <SegmentedTabs<VoiceEngineMode>
-                          ariaLabel="Voice Engine"
+                          ariaLabel={isAr ? "محرك الصوت" : "Voice Engine"}
                           size="sm"
                           fullWidth
                           value={voiceEngineMode}
                           onChange={(m) => updateVoiceConfig({ engineMode: m })}
                           items={[
-                            { value: "aura", label: "Epilod Aura (Recommended)" },
-                            { value: "classic", label: "Classic" },
+                            { value: "aura", label: isAr ? "Epilod Aura (موصى به)" : "Epilod Aura (Recommended)" },
+                            { value: "classic", label: isAr ? "كلاسيكي" : "Classic" },
                           ]}
                         />
                       </div>
 
                       <ComfortSwitchRow
                         flush
-                        title="Echo Protection"
-                        tip="Detects speaker-to-mic leak and applies echo cancellation when speakers are active"
+                        title={isAr ? "حماية من الصدى" : "Echo Protection"}
+                        tip={
+                          isAr
+                            ? "يكتشف تسرب صوت السماعات إلى الميكروفون ويطبّق إلغاء الصدى تلقائياً"
+                            : "Detects speaker-to-mic leak and applies echo cancellation when speakers are active"
+                        }
                         checked={voiceEchoGuard}
                         onChange={(v) => updateVoiceConfig({ echoGuardEnabled: v })}
                       />
 
                       <ComfortSwitchRow
                         flush
-                        title="Windows Hardware AEC (Communications)"
-                        tip="Uses Windows Communications capture mode (may trigger OEM mic processing on some laptops)"
+                        title={isAr ? "إلغاء الصدى عبر ويندوز (الاتصالات)" : "Windows Hardware AEC (Communications)"}
+                        tip={
+                          isAr
+                            ? "يستخدم وضع الاتصالات في ويندوز (قد يفعّل معالجة صوتية مدمجة في بعض الحواسيب)"
+                            : "Uses Windows Communications capture mode (may trigger OEM mic processing on some laptops)"
+                        }
                         checked={voiceUseWindowsCommAec}
                         onChange={(v) => updateVoiceConfig({ useWindowsCommAec: v })}
                       />
 
                       <ComfortSwitchRow
                         flush
-                        title="Allow P2P Voice Relay"
-                        tip="Relays encrypted voice through room peers if strict routers block direct connections"
+                        title={isAr ? "السماح بتمرير الصوت P2P" : "Allow P2P Voice Relay"}
+                        tip={
+                          isAr
+                            ? "يمرّر الصوت المشفّر عبر أعضاء الغرفة إذا منعت الشبكة الاتصال المباشر"
+                            : "Relays encrypted voice through room peers if strict routers block direct connections"
+                        }
                         checked={voiceAllowRelayForOthers && voiceAllowRelayedVoice}
                         onChange={(v) =>
                           updateVoiceConfig({ allowRelayForOthers: v, allowRelayedVoice: v })
@@ -2398,8 +2472,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                       <ComfortSwitchRow
                         flush
-                        title="Voice Data Saver (28 kbps)"
-                        tip="Caps speech bitrate at 28 kbps and avoids relaying other peers' voice (auto-enabled on metered connections)"
+                        title={isAr ? "توفير بيانات الصوت (\u206628 kbps\u2069)" : "Voice Data Saver (28 kbps)"}
+                        tip={
+                          isAr
+                            ? "يحدّ معدل الصوت عند \u206628 kbps\u2069 ويتجنب تمرير صوت الأعضاء (يتفعّل تلقائياً على الشبكات المحدودة)"
+                            : "Caps speech bitrate at 28 kbps and avoids relaying other peers' voice (auto-enabled on metered connections)"
+                        }
                         checked={voiceDataSaverMode}
                         onChange={(v) => updateVoiceConfig({ dataSaverMode: v })}
                       />
@@ -2425,21 +2503,53 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         {voiceDiag ? (
                           <div className="space-y-1.5">
                             <div className="text-secondary num">
-                              NAT: {voiceDiag.natMode} · Stream: {voiceDiag.streamStatus} · Capture:{" "}
-                              {voiceDiag.captureBackend} · AEC: {voiceDiag.aecBackend} · Bitrate:{" "}
-                              {voiceDiag.bitrateKbps} kbps · Relays:{" "}
-                              {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
+                              {isAr ? (
+                                <>
+                                  NAT: {voiceDiag.natMode} · البث: {voiceDiag.streamStatus} · الالتقاط:{" "}
+                                  {voiceDiag.captureBackend} · إلغاء الصدى: {voiceDiag.aecBackend} · معدل البت:{" "}
+                                  {voiceDiag.bitrateKbps} kbps · التحويل:{" "}
+                                  {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
+                                </>
+                              ) : (
+                                <>
+                                  NAT: {voiceDiag.natMode} · Stream: {voiceDiag.streamStatus} · Capture:{" "}
+                                  {voiceDiag.captureBackend} · AEC: {voiceDiag.aecBackend} · Bitrate:{" "}
+                                  {voiceDiag.bitrateKbps} kbps · Relays:{" "}
+                                  {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
+                                </>
+                              )}
                             </div>
                             <div className="text-secondary num">
-                              Targets: {voiceDiag.txTargetCount} · Avg Loss: {voiceDiag.avgLossPct.toFixed(1)}% ·
-                              Jitter: {voiceDiag.avgJitterMs} ms · Duck: {Math.round(voiceDiag.duckFactor * 100)}%
+                              {isAr ? (
+                                <>
+                                  الوجهات: {voiceDiag.txTargetCount} · متوسط الفقد: {voiceDiag.avgLossPct.toFixed(1)}% ·
+                                  التذبذب: {voiceDiag.avgJitterMs} ms · خفض الصوت: {Math.round(voiceDiag.duckFactor * 100)}%
+                                </>
+                              ) : (
+                                <>
+                                  Targets: {voiceDiag.txTargetCount} · Avg Loss: {voiceDiag.avgLossPct.toFixed(1)}% ·
+                                  Jitter: {voiceDiag.avgJitterMs} ms · Duck: {Math.round(voiceDiag.duckFactor * 100)}%
+                                </>
+                              )}
                             </div>
                             <div className="text-secondary num">
-                              DSP: {voiceDiag.dspAvgFrameUs} µs avg / {voiceDiag.dspMaxFrameUs} µs max (
-                              {voiceDiag.dspOverrunFrames} overruns) · TX drops:{" "}
-                              {voiceDiag.txFifoDroppedFrames} · Gate toggles:{" "}
-                              {voiceDiag.gateTransitions} · RX underruns: {voiceDiag.rxJitterUnderruns} ·
-                              Rate drops: {voiceDiag.rxRateLimitedDrops}
+                              {isAr ? (
+                                <>
+                                  DSP: {voiceDiag.dspAvgFrameUs} µs متوسط / {voiceDiag.dspMaxFrameUs} µs أقصى (
+                                  {voiceDiag.dspOverrunFrames} تجاوزات) · فقد إرسال:{" "}
+                                  {voiceDiag.txFifoDroppedFrames} · تبديل البوابة:{" "}
+                                  {voiceDiag.gateTransitions} · نقص استقبال: {voiceDiag.rxJitterUnderruns} ·
+                                  تقييد المعدل: {voiceDiag.rxRateLimitedDrops}
+                                </>
+                              ) : (
+                                <>
+                                  DSP: {voiceDiag.dspAvgFrameUs} µs avg / {voiceDiag.dspMaxFrameUs} µs max (
+                                  {voiceDiag.dspOverrunFrames} overruns) · TX drops:{" "}
+                                  {voiceDiag.txFifoDroppedFrames} · Gate toggles:{" "}
+                                  {voiceDiag.gateTransitions} · RX underruns: {voiceDiag.rxJitterUnderruns} ·
+                                  Rate drops: {voiceDiag.rxRateLimitedDrops}
+                                </>
+                              )}
                             </div>
                             {voiceDiag.streamError && (
                               <div className="text-bad">{voiceDiag.streamError}</div>
@@ -2457,18 +2567,24 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       </span>
                                       <span className="text-secondary num">
                                         {peer.transport === "relayed" && peer.relayVia
-                                          ? `Relayed via ${peer.relayVia}`
+                                          ? isAr
+                                            ? `عبر ${peer.relayVia}`
+                                            : `Relayed via ${peer.relayVia}`
                                           : peer.transport}{" "}
-                                        · {peer.rttMs ?? "—"} ms · {peer.lossPct.toFixed(1)}% loss ·{" "}
-                                        {peer.jitterMs} ms jitter · {peer.bitrateKbps} kbps ·{" "}
-                                        {peer.qualityBars}/4 bars
+                                        · {peer.rttMs ?? "—"} ms · {peer.lossPct.toFixed(1)}%{" "}
+                                        {isAr ? "فقد" : "loss"} · {peer.jitterMs} ms{" "}
+                                        {isAr ? "تذبذب" : "jitter"} · {peer.bitrateKbps} kbps ·{" "}
+                                        {peer.qualityBars}/4 {isAr ? "أشرطة" : "bars"}
                                       </span>
                                     </div>
                                     {peer.healthReason && (
                                       <div className="text-warn">{peer.healthReason}</div>
                                     )}
                                     {peer.healthFix && (
-                                      <div className="text-muted">Fix: {peer.healthFix}</div>
+                                      <div className="text-muted">
+                                        {isAr ? "الحل المقترح: " : "Fix: "}
+                                        {peer.healthFix}
+                                      </div>
                                     )}
                                   </div>
                                 ))}
@@ -2477,13 +2593,17 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           </div>
                         ) : (
                           <div className="text-muted">
-                            Voice diagnostics ready once connected or mic monitor starts.
+                            {isAr
+                              ? "تشخيص الصوت جاهز عند الاتصال أو بدء اختبار الميكروفون."
+                              : "Voice diagnostics ready once connected or mic monitor starts."}
                           </div>
                         )}
                         <div className="pt-1.5 space-y-1.5">
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <span className="text-muted">
-                              Local only — never uploaded. Records up to 60s before &amp; after DSP.
+                              {isAr
+                                ? "محلي فقط — لا يُرفع أبداً. يسجّل حتى 60 ثانية قبل المعالجة وبعدها."
+                                : "Local only — never uploaded. Records up to 60s before & after DSP."}
                             </span>
                             {voiceDiagRecording ? (
                               <Button
@@ -2499,7 +2619,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                         setVoiceDiagResult(res);
                                         pushNote(
                                           "success",
-                                          `Saved ${res.durationSec.toFixed(1)}s local voice diagnostic.`,
+                                          isAr
+                                            ? `تم حفظ تسجيل تشخيص صوت محلي (${res.durationSec.toFixed(1)} ث).`
+                                            : `Saved ${res.durationSec.toFixed(1)}s local voice diagnostic.`,
                                           3400,
                                           "voice-diag",
                                         );
@@ -2507,12 +2629,22 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                     })
                                     .catch((err) => {
                                       setVoiceDiagRecording(false);
-                                      pushNote("error", formatUserError(err, "Could not save voice diagnostic."), 5000, "voice-diag");
+                                      pushNote(
+                                        "error",
+                                        formatUserError(
+                                          err,
+                                          isAr
+                                            ? "تعذّر حفظ تسجيل تشخيص الصوت."
+                                            : "Could not save voice diagnostic.",
+                                        ),
+                                        5000,
+                                        "voice-diag",
+                                      );
                                     })
                                     .finally(() => setDiagBusy(false));
                                 }}
                               >
-                                Stop &amp; Save Recording
+                                {isAr ? "إيقاف وحفظ التسجيل" : "Stop & Save Recording"}
                               </Button>
                             ) : (
                               <Button
@@ -2526,22 +2658,37 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       setVoiceDiagRecording(true);
                                       setVoiceDiagResult(null);
                                     })
-                                    .catch((err) => pushNote("error", formatUserError(err, "Could not start voice diagnostic."), 5000, "voice-diag"))
+                                    .catch((err) =>
+                                      pushNote(
+                                        "error",
+                                        formatUserError(
+                                          err,
+                                          isAr
+                                            ? "تعذّر بدء تسجيل تشخيص الصوت."
+                                            : "Could not start voice diagnostic.",
+                                        ),
+                                        5000,
+                                        "voice-diag",
+                                      ),
+                                    )
                                     .finally(() => setDiagBusy(false));
                                 }}
                               >
-                                Record Local Voice Diagnostic (Raw vs Processed)
+                                {isAr
+                                  ? "تسجيل فحص صوتي (قبل / بعد المعالجة)"
+                                  : "Record Local Voice Diagnostic (Raw vs Processed)"}
                               </Button>
                             )}
                           </div>
                           {voiceDiagResult && (
                             <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 space-y-0.5 text-[10.5px] text-secondary break-words num">
                               <div className="text-white font-medium">
-                                Saved {voiceDiagResult.durationSec.toFixed(1)}s @{" "}
-                                {voiceDiagResult.sampleRate} Hz:
+                                {isAr
+                                  ? `تم الحفظ ${voiceDiagResult.durationSec.toFixed(1)} ث @ ${voiceDiagResult.sampleRate} Hz:`
+                                  : `Saved ${voiceDiagResult.durationSec.toFixed(1)}s @ ${voiceDiagResult.sampleRate} Hz:`}
                               </div>
-                              <div>Raw: {voiceDiagResult.rawPath}</div>
-                              <div>Processed: {voiceDiagResult.processedPath}</div>
+                              <div>{isAr ? "قبل المعالجة:" : "Raw:"} {voiceDiagResult.rawPath}</div>
+                              <div>{isAr ? "معالج:" : "Processed:"} {voiceDiagResult.processedPath}</div>
                             </div>
                           )}
                         </div>
@@ -2558,7 +2705,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="rounded-2xl bg-[#5865F2]/[0.11] p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-[#b4bdfb]">
-                      {isAr ? "استرداد الحساب" : "Account Recovery"}
+                      {isAr ? "استعادة الحساب" : "Account Recovery"}
                     </span>
                     <span className="text-[11px] text-[#b4bdfb]/75">
                       {linkedAccount
@@ -2584,12 +2731,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             <div className="flex items-center gap-1.5 text-xs font-medium text-white truncate">
                               <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
                               <span className="truncate">
-                                {linkedAccount.displayHint || "Discord connected"}
+                                {linkedAccount.displayHint || (isAr ? "متصل بـ Discord" : "Discord connected")}
                               </span>
                             </div>
                             <div className="text-[11px] text-secondary truncate">
                               {isAr
-                                ? "الأصدقاء والرسائل والتقييمات والتقدم محفوظة"
+                                ? "الأصدقاء والرسائل والتقييمات وسجل المشاهدة محفوظة"
                                 : "Friends, DMs, ratings & progress backed up"}
                             </div>
                           </>
@@ -2598,7 +2745,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             <div className="text-xs font-medium text-white">Discord</div>
                             <div className="text-[11px] text-secondary">
                               {isAr
-                                ? "احفظ أصدقاءك وتقدمك حتى لو أعدت تثبيت ويندوز"
+                                ? "احفظ أصدقاءك وسجل مشاهدتك حتى لو أعدت تثبيت ويندوز"
                                 : "Keep friends & progress across Windows reinstalls"}
                             </div>
                           </>
@@ -2627,7 +2774,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               } catch (err) {
                                 pushNote(
                                   "error",
-                                  formatUserError(err, "Could not sync cloud backup."),
+                                  formatUserError(
+                                    err,
+                                    isAr ? "تعذّرت مزامنة النسخة السحابية." : "Could not sync cloud backup.",
+                                  ),
                                   5000,
                                   "settings-backup",
                                 );
@@ -2639,7 +2789,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             {oauthBusy === "sync" ? (
                               <span className="inline-flex items-center gap-1.5">
                                 <EpilodSpinner size={12} />
-                                <span>Syncing</span>
+                                <span>{isAr ? "جارٍ المزامنة" : "Syncing"}</span>
                               </span>
                               ) : (
                                 isAr ? "مزامنة" : "Sync"
@@ -2657,12 +2807,22 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 await unlinkLinkedAccount(serverEndpoint);
                                 setLinkedAccount(null);
                                 setOauthUnlinkForceAvailable(false);
-                                pushNote("info", `${providerLabel} unlinked.`, 3200, "settings-backup");
+                                pushNote(
+                                  "info",
+                                  isAr ? `تم فك ربط ${providerLabel}.` : `${providerLabel} unlinked.`,
+                                  3200,
+                                  "settings-backup",
+                                );
                               } catch (err) {
                                 setOauthUnlinkForceAvailable(true);
                                 pushNote(
                                   "error",
-                                  formatUserError(err, "Could not unlink account on server."),
+                                  formatUserError(
+                                    err,
+                                    isAr
+                                      ? "تعذّر فك ربط الحساب على الخادم."
+                                      : "Could not unlink account on server.",
+                                  ),
                                   5000,
                                   "settings-backup",
                                 );
@@ -2684,13 +2844,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   await unlinkLinkedAccount(serverEndpoint, { forceLocal: true });
                                   setLinkedAccount(null);
                                   setOauthUnlinkForceAvailable(false);
-                                  pushNote("info", "Local account link cleared.", 3200, "settings-backup");
+                                  pushNote(
+                                    "info",
+                                    isAr ? "تمت إزالة ربط الحساب محلياً." : "Local account link cleared.",
+                                    3200,
+                                    "settings-backup",
+                                  );
                                 } finally {
                                   setOauthBusy(null);
                                 }
                               }}
                             >
-                              Disconnect locally
+                              {isAr ? "فصل محلياً" : "Disconnect locally"}
                             </Button>
                           )}
                         </>
@@ -2731,7 +2896,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               } catch (err) {
                                 pushNote(
                                   "error",
-                                  formatUserError(err, "Discord sign-in failed."),
+                                  formatUserError(
+                                    err,
+                                    isAr ? "فشل تسجيل الدخول عبر Discord." : "Discord sign-in failed.",
+                                  ),
                                   5000,
                                   "settings-backup",
                                 );
@@ -2769,7 +2937,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   playSoundCue("codeCopied");
                                   pushNote(
                                     "success",
-                                    "Account, friends, and progress restored.",
+                                    isAr
+                                      ? "تمت استعادة الحساب والأصدقاء وسجل المشاهدة."
+                                      : "Account, friends, and progress restored.",
                                     4000,
                                     "settings-backup",
                                   );
@@ -2779,7 +2949,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               } catch (err) {
                                 pushNote(
                                   "error",
-                                  formatUserError(err, "Could not restore account."),
+                                  formatUserError(
+                                    err,
+                                    isAr ? "تعذّرت استعادة الحساب." : "Could not restore account.",
+                                  ),
                                   5000,
                                   "settings-backup",
                                 );
@@ -2809,10 +2982,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       onChange={(e) => setOauthPassphrase(e.target.value)}
                       placeholder={
                         isAr
-                          ? "عبارة الاسترداد (6 أحرف على الأقل، تشفّر النسخة السحابية)…"
+                          ? "كلمة سر الاستعادة (6 أحرف على الأقل، لتشفير النسخة السحابية)…"
                           : "Recovery passphrase (min 6 chars, encrypts cloud vault)…"
                       }
-                      aria-label={isAr ? "عبارة استرداد النسخة السحابية" : "Cloud recovery passphrase"}
+                      aria-label={isAr ? "كلمة سر استعادة النسخة السحابية" : "Cloud recovery passphrase"}
                       className="ep-glass-input w-full h-8 px-3 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
                     />
                   </div>
@@ -2820,14 +2993,20 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   {(oauthBusy === "link-discord" || oauthBusy === "restore-discord") && (
                     <div className="rounded-xl bg-[#5865F2]/15 px-3 py-2 text-[11px] text-[#c5cdfc] flex items-center gap-2 ep-fluid-overlay-in">
                       <EpilodSpinner size={13} />
-                      <span>Waiting for Discord authorization in your browser…</span>
+                      <span>
+                        {isAr
+                          ? "بانتظار موافقة Discord في المتصفح…"
+                          : "Waiting for Discord authorization in your browser…"}
+                      </span>
                     </div>
                   )}
 
                   {oauthConflict && (
                     <div className="rounded-xl bg-warn/10 px-3 py-2 text-[11px] text-warn flex flex-wrap items-center justify-between gap-2 ep-fluid-overlay-in">
                       <span>
-                        {oauthConflict.displayHint} already has a saved Epilod account.
+                        {isAr
+                          ? `لدى ${oauthConflict.displayHint} حساب Epilod محفوظ بالفعل.`
+                          : `${oauthConflict.displayHint} already has a saved Epilod account.`}
                       </span>
                       <Button
                         variant="secondary"
@@ -2847,7 +3026,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               setLinkedAccount(res.linked);
                               setOauthConflict(null);
                               playSoundCue("codeCopied");
-                              pushNote("success", "Previous account restored.", 4000, "settings-backup");
+                              pushNote(
+                                "success",
+                                isAr ? "تمت استعادة الحساب السابق." : "Previous account restored.",
+                                4000,
+                                "settings-backup",
+                              );
                             } else {
                               pushNote("warn", res.error, 4500, "settings-backup");
                             }
@@ -2856,7 +3040,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           }
                         }}
                       >
-                        Restore Old Account
+                        {isAr ? "استعادة الحساب السابق" : "Restore Old Account"}
                       </Button>
                     </div>
                   )}
@@ -2899,7 +3083,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                               } catch (err) {
                                 pushNote(
                                   "error",
-                                  formatUserError(err, "Could not save local snapshot."),
+                                  formatUserError(
+                                    err,
+                                    isAr ? "تعذّر حفظ النسخة المحلية." : "Could not save local snapshot.",
+                                  ),
                                   5000,
                                   "settings-backup",
                                 );
@@ -2918,9 +3105,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             <div className="text-xs font-medium text-white">
                               {isAr ? "ملف نسخة احتياطية محلي" : "Local Backup File"}
                             </div>
-                            <div className="text-[11px] text-secondary truncate">
+                            <div className="text-[11px] text-secondary">
                               {isAr
-                                ? <>احفظ أو استعد ملف <span dir="ltr" className="inline-block">.epilodbackup</span></>
+                                ? <>ملف <bdi dir="ltr">.epilodbackup</bdi> محلي</>
                                 : "Save or restore a .epilodbackup file"}
                             </div>
                           </div>
@@ -2939,7 +3126,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   const defaultName = `epilod-party-backup-${dateTag}.epilodbackup`;
                                   if (isDesktop()) {
                                     const path = await saveDialog({
-                                      title: "Export Epilod Party Backup",
+                                      title: isAr
+                                        ? "حفظ نسخة احتياطية من Epilod Party"
+                                        : "Export Epilod Party Backup",
                                       defaultPath: defaultName,
                                       filters: [
                                         { name: "Epilod Backup", extensions: ["epilodbackup"] },
@@ -2964,7 +3153,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 } catch (err) {
                                   pushNote(
                                     "error",
-                                    formatUserError(err, "Could not export backup."),
+                                    formatUserError(
+                                      err,
+                                      isAr
+                                        ? "تعذّر حفظ النسخة الاحتياطية."
+                                        : "Could not export backup.",
+                                    ),
                                     5000,
                                     "settings-backup",
                                   );
@@ -2973,7 +3167,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                               }}
                             >
-                              {isAr ? "تصدير" : "Export"}
+                              {isAr ? "حفظ نسخة" : "Export"}
                             </Button>
 
                             <Button
@@ -2984,7 +3178,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 if (isDesktop()) {
                                   try {
                                     const selected = await openDialog({
-                                      title: "Restore Epilod Party Backup",
+                                      title: isAr
+                                        ? "استعادة نسخة احتياطية لـ Epilod Party"
+                                        : "Restore Epilod Party Backup",
                                       multiple: false,
                                       filters: [
                                         { name: "Epilod Backup", extensions: ["epilodbackup"] },
@@ -3000,7 +3196,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   } catch (err) {
                                     pushNote(
                                       "error",
-                                      formatUserError(err, "Could not import backup."),
+                                      formatUserError(
+                                        err,
+                                        isAr
+                                          ? "تعذّرت قراءة ملف النسخة الاحتياطية."
+                                          : "Could not import backup.",
+                                      ),
                                       5000,
                                       "settings-backup",
                                     );
@@ -3010,7 +3211,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 }
                               }}
                             >
-                              {isAr ? "استيراد" : "Import"}
+                              {isAr ? "استعادة نسخة" : "Import"}
                             </Button>
 
                             <input
@@ -3031,7 +3232,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   } catch (err) {
                                     pushNote(
                                       "error",
-                                      formatUserError(err, "Could not import backup."),
+                                      formatUserError(
+                                        err,
+                                        isAr
+                                          ? "تعذّرت قراءة ملف النسخة الاحتياطية."
+                                          : "Could not import backup.",
+                                      ),
                                       5000,
                                       "settings-backup",
                                     );
@@ -3042,28 +3248,122 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           </div>
                         </div>
 
+                        <div className="pt-2 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-white">
+                              {isAr ? "تصدير التقييمات فقط" : "Export Ratings Only"}
+                            </div>
+                            <div className="text-[11px] text-secondary">
+                              {ratedCount > 0
+                                ? isAr
+                                  ? (
+                                    <>
+                                      {ratedCount === 1
+                                        ? "تقييم واحد"
+                                        : ratedCount === 2
+                                          ? "تقييمان"
+                                          : ratedCount >= 3 && ratedCount <= 10
+                                            ? `${ratedCount} تقييمات`
+                                            : `${ratedCount} تقييم`}{" "}
+                                      · ملف <bdi dir="ltr">.json</bdi> لنقله لموقع Epilod مستقبلاً
+                                    </>
+                                  )
+                                  : `${ratedCount} ${ratedCount === 1 ? "rating" : "ratings"} · Portable .json for Epilod web`
+                                : isAr
+                                  ? "لا توجد تقييمات محفوظة بعد"
+                                  : "No ratings saved yet"}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={storageBusyAction !== null || ratedCount === 0}
+                              onClick={async () => {
+                                setStorageBusyAction("export-ratings");
+                                try {
+                                  const payload = buildRatingsExportJson(
+                                    updateStatus?.currentVersion ?? "0.1.5",
+                                  );
+                                  const dateTag = new Date().toISOString().slice(0, 10);
+                                  const defaultName = `epilod-ratings-${dateTag}.json`;
+                                  if (isDesktop()) {
+                                    const path = await saveDialog({
+                                      title: isAr
+                                        ? "تصدير تقييمات Epilod"
+                                        : "Export Epilod Ratings",
+                                      defaultPath: defaultName,
+                                      filters: [{ name: "JSON", extensions: ["json"] }],
+                                    });
+                                    if (!path) return;
+                                    await storageExportBackup(path, payload);
+                                  } else {
+                                    const blob = new Blob([payload], {
+                                      type: "application/json",
+                                    });
+                                    const url = URL.createObjectURL(blob);
+                                    const a = document.createElement("a");
+                                    a.href = url;
+                                    a.download = defaultName;
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    a.remove();
+                                    URL.revokeObjectURL(url);
+                                  }
+                                  pushNote(
+                                    "success",
+                                    isAr
+                                      ? "تم تصدير التقييمات بنجاح."
+                                      : "Ratings exported cleanly.",
+                                    3400,
+                                    "settings-backup",
+                                  );
+                                } catch (err) {
+                                  pushNote(
+                                    "error",
+                                    formatUserError(
+                                      err,
+                                      isAr
+                                        ? "تعذّر تصدير التقييمات."
+                                        : "Could not export ratings.",
+                                    ),
+                                    5000,
+                                    "settings-backup",
+                                  );
+                                } finally {
+                                  setStorageBusyAction(null);
+                                }
+                              }}
+                            >
+                              {isAr ? "تصدير" : "Export"}
+                            </Button>
+                          </div>
+                        </div>
+
                         {pendingRestore && (
                           <div className="rounded-xl bg-white/[0.05] p-3 space-y-2.5 anim-pop-in">
                             <div className="flex items-center justify-between gap-3">
                               <div className="min-w-0">
                                 <div className="text-xs font-semibold text-white truncate">
-                                  Restore: {pendingRestore.sourceLabel}
+                                  {isAr
+                                    ? `استعادة: ${pendingRestore.sourceLabel}`
+                                    : `Restore: ${pendingRestore.sourceLabel}`}
                                 </div>
                                 <div className="text-[11px] text-secondary truncate">
-                                  {new Date(pendingRestore.summary.envelope.createdAt).toLocaleDateString()} ·{" "}
-                                  {pendingRestore.summary.ratingsCount} ratings ·{" "}
-                                  {pendingRestore.summary.seriesCount} shows ·{" "}
-                                  {pendingRestore.summary.resumeCount} resume
+                                  {new Date(pendingRestore.summary.envelope.createdAt).toLocaleDateString(isAr ? "ar-EG-u-nu-latn" : undefined)} ·{" "}
+                                  {isAr
+                                    ? `${pendingRestore.summary.ratingsCount} تقييم · ${pendingRestore.summary.seriesCount} مسلسل · ${pendingRestore.summary.resumeCount} استكمال`
+                                    : `${pendingRestore.summary.ratingsCount} ratings · ${pendingRestore.summary.seriesCount} shows · ${pendingRestore.summary.resumeCount} resume`}
                                 </div>
                               </div>
                               <SegmentedTabs<"merge" | "replace">
-                                ariaLabel="Backup restore mode"
+                                ariaLabel={isAr ? "وضع استعادة النسخة" : "Backup restore mode"}
                                 size="sm"
                                 value={restoreMode}
                                 onChange={setRestoreMode}
                                 items={[
-                                  { value: "merge", label: "Merge" },
-                                  { value: "replace", label: "Replace" },
+                                  { value: "merge", label: isAr ? "دمج" : "Merge" },
+                                  { value: "replace", label: isAr ? "استبدال" : "Replace" },
                                 ]}
                               />
                             </div>
@@ -3073,7 +3373,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 size="sm"
                                 onClick={() => setPendingRestore(null)}
                               >
-                                Cancel
+                                {isAr ? "إلغاء" : "Cancel"}
                               </Button>
                               <Button
                                 variant="primary"
@@ -3090,14 +3390,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                     await refreshStorageStats();
                                     pushNote(
                                       "success",
-                                      `Restored backup (${restoreMode === "merge" ? "merged" : "replaced"}).`,
+                                      isAr
+                                        ? `تمت استعادة النسخة (${restoreMode === "merge" ? "دمج" : "استبدال"}).`
+                                        : `Restored backup (${restoreMode === "merge" ? "merged" : "replaced"}).`,
                                       3400,
                                       "settings-backup",
                                     );
                                   } catch (err) {
                                     pushNote(
                                       "error",
-                                      formatUserError(err, "Could not restore backup."),
+                                      formatUserError(
+                                        err,
+                                        isAr
+                                          ? "تعذّرت استعادة النسخة."
+                                          : "Could not restore backup.",
+                                      ),
                                       5000,
                                       "settings-backup",
                                     );
@@ -3106,7 +3413,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   }
                                 }}
                               >
-                                Confirm {restoreMode === "merge" ? "Merge" : "Replace"}
+                                {isAr
+                                  ? restoreMode === "merge"
+                                    ? "تأكيد الدمج"
+                                    : "تأكيد الاستبدال"
+                                  : `Confirm ${restoreMode === "merge" ? "Merge" : "Replace"}`}
                               </Button>
                             </div>
                           </div>
@@ -3126,7 +3437,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   onClick={() => setSnapshotsExpanded((v) => !v)}
                                   className="text-[11px] text-secondary hover:text-white cursor-pointer"
                                 >
-                                  {snapshotsExpanded ? "Show less" : `View all (${snapshots.length})`}
+                                  {snapshotsExpanded
+                                    ? isAr
+                                      ? "إخفاء"
+                                      : "Show less"
+                                    : isAr
+                                      ? `عرض الكل (${snapshots.length})`
+                                      : `View all (${snapshots.length})`}
                                 </button>
                               )}
                             </div>
@@ -3137,8 +3454,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   className="py-1 flex items-center justify-between gap-3"
                                 >
                                   <div className="min-w-0 flex items-center gap-2">
-                                    <span dir="ltr" className="text-xs text-white/90 truncate [unicode-bidi:isolate]">
-                                      {new Date(snap.createdAtSecs * 1000).toLocaleString()}
+                                    <span dir={isAr ? "rtl" : "ltr"} className="text-xs text-white/90 truncate [unicode-bidi:isolate]">
+                                      {new Date(snap.createdAtSecs * 1000).toLocaleString(isAr ? "ar-EG-u-nu-latn" : undefined)}
                                     </span>
                                     <span className="px-1.5 py-0.5 rounded-full bg-white/[0.08] text-[10px] font-medium text-secondary shrink-0">
                                       {isAr
@@ -3148,7 +3465,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                             ? "يدوي"
                                             : snap.reason === "daily"
                                               ? "يومي"
-                                              : snap.reason
+                                              : snap.reason === "pre-update"
+                                                ? "قبل التحديث"
+                                                : snap.reason
                                         : snap.reason}
                                     </span>
                                     <span dir="ltr" className="text-[10.5px] text-muted num shrink-0 [unicode-bidi:isolate]">
@@ -3167,7 +3486,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       } catch (err) {
                                         pushNote(
                                           "error",
-                                          formatUserError(err, "Could not import backup."),
+                                          formatUserError(
+                                            err,
+                                            isAr
+                                              ? "تعذّرت قراءة ملف النسخة الاحتياطية."
+                                              : "Could not import backup.",
+                                          ),
                                           5000,
                                           "settings-backup",
                                         );
@@ -3188,7 +3512,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                              {isAr ? "التخزين والكاش" : "Storage & Cache"}
+                              {isAr ? "التخزين والملفات المؤقتة" : "Storage & Cache"}
                             </span>
                             {storageStats && (
                               <span className="inline-flex items-center gap-1.5 text-[11px] text-secondary num">
@@ -3206,7 +3530,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   void storageOpenUserdataFolder().catch((err) =>
                                     pushNote(
                                       "error",
-                                      formatUserError(err, "Could not open data folder."),
+                                      formatUserError(
+                                        err,
+                                        isAr
+                                          ? "تعذّر فتح مجلد البيانات."
+                                          : "Could not open data folder.",
+                                      ),
                                       5000,
                                       "settings-cache",
                                     ),
@@ -3231,7 +3560,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         <div className="space-y-3">
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-white">{isAr ? "سجل الشات" : "Chat History"}</div>
+                              <div className="text-xs font-medium text-white">{isAr ? "سجل الدردشة" : "Chat History"}</div>
                               <div className="text-[11px] text-secondary">
                                 {chatHistoryRooms.length > 0 ? (
                                   <button
@@ -3265,7 +3594,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 <GlassSwitch
                                   checked={saveChatHistory}
                                   onChange={() => setSaveChatHistory(!saveChatHistory)}
-                                  ariaLabel={isAr ? "حفظ سجل الشات" : "Save chat history"}
+                                  ariaLabel={isAr ? "حفظ سجل الدردشة" : "Save chat history"}
                                 />
                               </div>
                               {chatHistoryRooms.length > 0 && (
@@ -3285,14 +3614,21 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       await refreshStorageStats();
                                       pushNote(
                                         "info",
-                                        "Cleared all saved chat history.",
+                                        isAr
+                                          ? "تم مسح سجل الدردشة المحفوظ بالكامل."
+                                          : "Cleared all saved chat history.",
                                         3400,
                                         "settings-cache",
                                       );
                                     } catch (err) {
                                       pushNote(
                                         "error",
-                                        formatUserError(err, "Could not clear chat history."),
+                                        formatUserError(
+                                          err,
+                                          isAr
+                                            ? "تعذّر مسح سجل الدردشة."
+                                            : "Could not clear chat history.",
+                                        ),
                                         5000,
                                         "settings-cache",
                                       );
@@ -3301,7 +3637,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                     }
                                   }}
                                 >
-                                  {confirmClearAllChats ? "Confirm?" : "Clear"}
+                                  {confirmClearAllChats
+                                    ? isAr
+                                      ? "تأكيد؟"
+                                      : "Confirm?"
+                                    : isAr
+                                      ? "مسح"
+                                      : "Clear"}
                                 </Button>
                               )}
                             </div>
@@ -3316,7 +3658,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 const nick = matchedRecent?.nickname || room.nickname;
                                 const formattedCode =
                                   room.roomName === "Unknown room"
-                                    ? "Unknown room"
+                                    ? isAr
+                                      ? "غرفة غير معروفة"
+                                      : "Unknown room"
                                     : room.literalRoom
                                       ? room.roomName
                                       : formatRoomCodeDisplay(room.roomName);
@@ -3343,8 +3687,8 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                       <button
                                         type="button"
                                         disabled={storageBusyAction !== null}
-                                        title={`Delete chat history for ${label}`}
-                                        aria-label={`Delete chat history for ${label}`}
+                                        title={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}
+                                        aria-label={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}
                                         onClick={async () => {
                                           setStorageBusyAction(`chat:${room.roomHash}`);
                                           setConfirmClearAllChats(false);
@@ -3359,7 +3703,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                               "error",
                                               formatUserError(
                                                 err,
-                                                "Could not delete room chat history.",
+                                                isAr
+                                                  ? "تعذّر حذف سجل دردشة الغرفة."
+                                                  : "Could not delete room chat history.",
                                               ),
                                               5000,
                                               "settings-cache",
@@ -3381,7 +3727,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
 
                           <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-white">{isAr ? "الكاش المؤقت" : "Temporary Cache"}</div>
+                              <div className="text-xs font-medium text-white">{isAr ? "الملفات المؤقتة" : "Temporary Cache"}</div>
                               <div className="text-[11px] text-secondary">
                                 {storageStats
                                   ? (isAr
@@ -3405,7 +3751,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                   await refreshStorageStats();
                                   pushNote(
                                     "success",
-                                    isAr ? "تم مسح الكاش المؤقت." : "Cleared all regenerable caches.",
+                                    isAr ? "تم مسح جميع الملفات المؤقتة." : "Cleared all regenerable caches.",
                                     3400,
                                     "settings-cache",
                                   );
@@ -3426,14 +3772,18 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             >
                               {cacheDetailsExpanded
                                 ? (isAr ? "▾ إخفاء التفاصيل وحد الصور المصغرة" : "▾ Hide breakdown & thumbnail limit")
-                                : (isAr ? "▸ التفاصيل وحد كاش الصور المصغرة" : "▸ Breakdown & thumbnail cache limit")}
+                                : (isAr ? "◂ التفاصيل وحد الصور المصغرة" : "▸ Breakdown & thumbnail cache limit")}
                             </button>
 
                             {cacheDetailsExpanded && (
                               <div className="mt-2.5 rounded-xl bg-white/[0.03] p-3 space-y-2.5 text-[11px]">
                                 <div className="flex items-center justify-between text-secondary">
-                                  <span>Your data (ratings, progress, settings)</span>
-                                  <span className="text-white num">
+                                  <span>
+                                    {isAr
+                                      ? "بياناتك (التقييمات، سجل المشاهدة، الإعدادات)"
+                                      : "Your data (ratings, progress, settings)"}
+                                  </span>
+                                  <span dir="ltr" className="text-white num">
                                     {storageStats
                                       ? formatBytesCompact(storageStats.userdataBytes)
                                       : "—"}
@@ -3441,10 +3791,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 </div>
                                 <div className="flex items-center justify-between text-secondary">
                                   <span>
-                                    Seekbar thumbnails (
-                                    {storageStats ? `${storageStats.thumbsFiles} sprites` : "—"})
+                                    {isAr
+                                      ? `مصغرات شريط التقديم (${storageStats ? storageStats.thumbsFiles : "—"})`
+                                      : `Seekbar thumbnails (${storageStats ? `${storageStats.thumbsFiles} sprites` : "—"})`}
                                   </span>
-                                  <span className="text-white num">
+                                  <span dir="ltr" className="text-white num">
                                     {storageStats
                                       ? formatBytesCompact(storageStats.thumbsBytes)
                                       : "—"}
@@ -3452,28 +3803,34 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                 </div>
                                 <div className="flex items-center justify-between text-secondary">
                                   <span>
-                                    Subtitle cache (
-                                    {storageStats ? `${storageStats.subtitlesFiles} files` : "—"})
+                                    {isAr
+                                      ? `ترجمات مؤقتة (${storageStats ? `${storageStats.subtitlesFiles} ملف` : "—"})`
+                                      : `Subtitle cache (${storageStats ? `${storageStats.subtitlesFiles} files` : "—"})`}
                                   </span>
-                                  <span className="text-white num">
+                                  <span dir="ltr" className="text-white num">
                                     {storageStats
                                       ? formatBytesCompact(storageStats.subtitlesBytes)
                                       : "—"}
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between text-secondary">
-                                  <span>Other cache &amp; updates</span>
-                                  <span className="text-white num">
+                                  <span>
+                                    {isAr ? "ملفات مؤقتة وتحديثات أخرى" : "Other cache & updates"}
+                                  </span>
+                                  <span dir="ltr" className="text-white num">
                                     {storageStats
                                       ? formatBytesCompact(storageStats.otherCacheBytes)
                                       : "—"}
                                   </span>
                                 </div>
-                                <div className="pt-2 flex items-center justify-between gap-3">
-                                  <span className="text-muted">Thumbnail limit</span>
+                                <div className="pt-2 space-y-1.5">
+                                  <span className="text-muted block">
+                                    {isAr ? "حد الصور المصغرة" : "Thumbnail limit"}
+                                  </span>
                                   <SegmentedTabs<"12" | "24" | "50" | "100">
-                                    ariaLabel="Thumbnail cache limit"
+                                    ariaLabel={isAr ? "حد الملفات المؤقتة للصور" : "Thumbnail cache limit"}
                                     size="sm"
+                                    fullWidth
                                     value={
                                       ([12, 24, 50, 100].includes(thumbCacheCapMb)
                                         ? String(thumbCacheCapMb)
@@ -3487,10 +3844,10 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                                         .catch(() => undefined);
                                     }}
                                     items={[
-                                      { value: "12", label: "12 MB" },
-                                      { value: "24", label: "24 MB" },
-                                      { value: "50", label: "50 MB" },
-                                      { value: "100", label: "100 MB" },
+                                      { value: "12", label: "\u206612 MB\u2069" },
+                                      { value: "24", label: "\u206624 MB\u2069" },
+                                      { value: "50", label: "\u206650 MB\u2069" },
+                                      { value: "100", label: "\u2066100 MB\u2069" },
                                     ]}
                                   />
                                 </div>
@@ -3529,17 +3886,36 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                     </div>
                     <p className="text-xs text-secondary leading-relaxed">
                       {availability === "downloadedReady" && availableRelease
-                        ? `Version ${availableRelease.version} is ready to install`
+                        ? isAr
+                          ? `الإصدار ${availableRelease.version} جاهز للتثبيت`
+                          : `Version ${availableRelease.version} is ready to install`
                         : availability === "updateAvailable" && availableRelease
-                          ? `Version ${availableRelease.version} is available · ${formatBytesCompact(
-                              updateStatus?.effectiveSizeBytes &&
-                                updateStatus.effectiveSizeBytes > 0
-                                ? updateStatus.effectiveSizeBytes
-                                : availableRelease.sizeBytes,
-                            )}${updateStatus?.isPatchUpdate ? " (Quick Patch)" : ""}`
-                          : updateStatus?.message ?? "You’re on the latest version"}
+                          ? isAr
+                            ? `يتوفر الإصدار ${availableRelease.version} · ${formatBytesCompact(
+                                updateStatus?.effectiveSizeBytes &&
+                                  updateStatus.effectiveSizeBytes > 0
+                                  ? updateStatus.effectiveSizeBytes
+                                  : availableRelease.sizeBytes,
+                              )}${updateStatus?.isPatchUpdate ? " (تحديث سريع)" : ""}`
+                            : `Version ${availableRelease.version} is available · ${formatBytesCompact(
+                                updateStatus?.effectiveSizeBytes &&
+                                  updateStatus.effectiveSizeBytes > 0
+                                  ? updateStatus.effectiveSizeBytes
+                                  : availableRelease.sizeBytes,
+                              )}${updateStatus?.isPatchUpdate ? " (Quick Patch)" : ""}`
+                          : availability === "unsupportedUpgrade"
+                            ? isAr
+                              ? "هذا الإصدار قديم ويتطلب تثبيت النسخة الجديدة يدوياً"
+                              : updateStatus?.message ?? "Manual upgrade required"
+                            : isAr
+                              ? "لديك أحدث إصدار"
+                              : updateStatus?.message ?? "You’re on the latest version"}
                       {!availableRelease && lastCheckedLabel && (
-                        <span className="text-muted"> · Checked at {lastCheckedLabel}</span>
+                        <span className="text-muted">
+                          {isAr
+                            ? ` · آخر فحص ${lastCheckedLabel}`
+                            : ` · Checked at ${lastCheckedLabel}`}
+                        </span>
                       )}
                     </p>
                   </div>
@@ -3558,8 +3934,12 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           className={isApplyingUpdate ? "animate-spin" : ""}
                         />
                         {isApplyingUpdate
-                          ? "Launching Updater..."
-                          : `Restart & Update to v${availableRelease.version}`}
+                          ? isAr
+                            ? "جارٍ تشغيل المثبّت…"
+                            : "Launching Updater..."
+                          : isAr
+                            ? `إعادة التشغيل والتحديث إلى v${availableRelease.version}`
+                            : `Restart & Update to v${availableRelease.version}`}
                       </Button>
                     ) : isDownloadingUpdate ? (
                       <Button
@@ -3568,7 +3948,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         onClick={() => void cancelUpdateDownload()}
                       >
                         <PlayerPauseIcon size={14} />
-                        Pause
+                        {isAr ? "إيقاف مؤقت" : "Pause"}
                       </Button>
                     ) : availability === "updateAvailable" && availableRelease ? (
                       <Button
@@ -3577,7 +3957,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         onClick={() => void startUpdateDownload()}
                       >
                         <AppDownloadIcon size={14} />
-                        {isUpdatePaused ? "Resume" : `Download v${availableRelease.version}`}
+                        {isUpdatePaused
+                          ? isAr
+                            ? "استكمال"
+                            : "Resume"
+                          : isAr
+                            ? `تحميل v${availableRelease.version}`
+                            : `Download v${availableRelease.version}`}
                       </Button>
                     ) : (
                       <Button
@@ -3612,10 +3998,22 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-secondary truncate num">
                           {updateProgress.totalBytes > 0
-                            ? `${formatBytesCompact(updateProgress.downloadedBytes)} of ${formatBytesCompact(updateProgress.totalBytes)}`
-                            : updateProgress.message}
+                            ? isAr
+                              ? `${formatBytesCompact(updateProgress.downloadedBytes)} من ${formatBytesCompact(updateProgress.totalBytes)}`
+                              : `${formatBytesCompact(updateProgress.downloadedBytes)} of ${formatBytesCompact(updateProgress.totalBytes)}`
+                            : isAr
+                              ? updateProgress.stage === "verifying"
+                                ? "جارٍ التحقق من سلامة الملف…"
+                                : updateProgress.stage === "paused"
+                                  ? "التحميل متوقف مؤقتاً"
+                                  : updateProgress.stage === "ready"
+                                    ? "التحديث جاهز للتثبيت"
+                                    : updateProgress.stage === "downloading"
+                                      ? "جارٍ تحميل التحديث…"
+                                      : "جارٍ التحضير…"
+                              : updateProgress.message}
                           {updateProgress.speedBps > 0 && (
-                            <span className="text-muted"> · {formatTransferSpeed(updateProgress.speedBps)}</span>
+                            <span dir="ltr" className="text-muted"> · {formatTransferSpeed(updateProgress.speedBps)}</span>
                           )}
                         </span>
                         <span className="num font-semibold text-accent-soft shrink-0">
@@ -3636,7 +4034,9 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                   <div className="pt-2 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        What’s New in v{availableRelease.version}
+                        {isAr
+                          ? `الجديد في v${availableRelease.version}`
+                          : `What’s New in v${availableRelease.version}`}
                       </span>
                       <button
                         type="button"
@@ -3644,7 +4044,13 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                         onClick={() => void checkForUpdates(false)}
                         className="ep-press text-[11px] font-medium text-secondary hover:text-white cursor-pointer disabled:opacity-45"
                       >
-                        {isCheckingUpdates ? "Checking…" : "Check again"}
+                        {isCheckingUpdates
+                          ? isAr
+                            ? "جارٍ الفحص…"
+                            : "Checking…"
+                          : isAr
+                            ? "فحص مجدداً"
+                            : "Check again"}
                       </button>
                     </div>
                     <ul className="space-y-2.5">
@@ -3718,7 +4124,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
               <div className="anim-tab-in space-y-4">
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-1.5">
-                    <div className="text-xs font-medium text-white">{isAr ? "سيرفر المزامنة" : "Sync Server"}</div>
+                    <div className="text-xs font-medium text-white">{isAr ? "خادم المزامنة" : "Sync Server"}</div>
                     <InfoTipDot tip={isAr ? "الجميع يستخدم Epilod Cloud لضمان تطابق أكواد الغرف المكونة من 6 أرقام." : "Everyone uses Epilod Cloud so 6-digit room codes always match."} />
                   </div>
                   <div className="ep-glass-input rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
@@ -3800,7 +4206,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                           </span>
                           <button
                             type="button"
-                            aria-label={`Remove ${folder}`}
+                            aria-label={isAr ? `إزالة ${folder}` : `Remove ${folder}`}
                             onClick={() => {
                               removeCustomLibraryFolder(folder);
                               clearLocalMatchCache();
@@ -3865,13 +4271,20 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                             }, 2000);
                             pushNote("success", isAr ? "تم نسخ تقرير التشخيص (بعد إخفاء المسارات وكلمات السر)." : "Diagnostic report copied (paths & passwords redacted).", 3400, "diag-copy");
                           })
-                          .catch(() => pushNote("error", "Could not copy diagnostic report.", 5000, "diag-copy"));
+                          .catch(() =>
+                            pushNote(
+                              "error",
+                              isAr ? "تعذّر نسخ تقرير التشخيص." : "Could not copy diagnostic report.",
+                              5000,
+                              "diag-copy",
+                            ),
+                          );
                       }}
                     >
                       {reportCopied ? (
                         <>
                           <AppCheckIcon size={13} className="text-ok anim-pop-in" />
-                          <span className="text-ok">Copied</span>
+                          <span className="text-ok">{isAr ? "تم النسخ" : "Copied"}</span>
                         </>
                       ) : (
                         isAr ? "نسخ تقرير التشخيص" : "Copy diagnostic report"
@@ -3887,7 +4300,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
                 <div className="ep-glass-tray h-64 overflow-hidden rounded-2xl py-2 flex flex-col">
                   <div dir="ltr" className="ep-settings-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-1 ep-mono-log text-[11px] space-y-1">
                     {logs.length === 0 ? (
-                      <p dir={dir} className="text-muted p-2 text-start">{isAr ? "لا توجد أحداث تشخيص مسجلة بعد." : "No diagnostic events recorded yet."}</p>
+                      <p dir={dir} className="font-sans text-muted p-2 text-start">{isAr ? "لا توجد أحداث تشخيص مسجلة بعد." : "No diagnostic events recorded yet."}</p>
                     ) : (
                       logs.map((entry, idx) => (
                         <div key={`${entry.tsMs}-${idx}`} className="flex items-start gap-2 leading-snug">
@@ -3944,11 +4357,11 @@ function ActiveSessionsSection() {
         setSessions(res.sessions);
       }
     } catch {
-      setStatusMsg("Presence channel offline.");
+      setStatusMsg(isAr ? "قناة الاتصال غير متصلة حالياً." : "Presence channel offline.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAr]);
 
   const handleRevokeOthers = async () => {
     setRevoking(true);
@@ -3957,11 +4370,15 @@ function ActiveSessionsSection() {
         type: "revokeOtherSessions",
       });
       if (res?.ok) {
-        setStatusMsg(`Signed out ${res.revokedCount ?? 0} other session(s).`);
+        setStatusMsg(
+          isAr
+            ? `تم تسجيل خروج ${res.revokedCount ?? 0} جهاز آخر.`
+            : `Signed out ${res.revokedCount ?? 0} other session(s).`,
+        );
         void loadSessions();
       }
     } catch {
-      setStatusMsg("Failed to revoke sessions.");
+      setStatusMsg(isAr ? "تعذّر تسجيل خروج الجلسات الأخرى." : "Failed to revoke sessions.");
     } finally {
       setRevoking(false);
     }
@@ -4013,10 +4430,10 @@ function ActiveSessionsSection() {
                 className="flex items-center justify-between text-[11px] px-2 py-1 rounded-lg bg-white/[0.03]"
               >
                 <span className="text-primary truncate">
-                  {s.username || "Device"} · <span className="font-mono text-muted">{s.deviceId.slice(0, 12)}</span>
+                  {s.username || (isAr ? "جهاز" : "Device")} · <span className="font-mono text-muted">{s.deviceId.slice(0, 12)}</span>
                 </span>
                 <span className={s.isCurrent ? "text-ok font-medium" : "text-muted"}>
-                  {s.isCurrent ? "This device" : "Active"}
+                  {s.isCurrent ? (isAr ? "هذا الجهاز" : "This device") : (isAr ? "نشط" : "Active")}
                 </span>
               </div>
             ))}

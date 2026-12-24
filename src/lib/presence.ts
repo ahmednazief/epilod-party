@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 import { dpapiProtectSecret, dpapiUnprotectSecret } from "./localLibrary";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
@@ -619,7 +620,11 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
             persistPublicIdentityToStorage(vaultBacked);
             return vaultBacked;
           }
-          throw new Error("Desktop identity vault returned an invalid identity payload.");
+          throw new Error(
+            getLocale() === "ar"
+              ? "أعادت خزنة الهوية بيانات غير صالحة."
+              : "Desktop identity vault returned an invalid identity payload.",
+          );
         } catch (err) {
           // Never wipe localStorage or silently generate a replacement identity on desktop vault failure.
           if (legId && WATCHER_ID_RE.test(legId) && legSecret && HEX64_RE.test(legSecret)) {
@@ -634,7 +639,11 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
           }
           throw err instanceof Error
             ? err
-            : new Error("Failed to load Epilod identity vault.");
+            : new Error(
+                getLocale() === "ar"
+                  ? "تعذّر تحميل خزنة هوية Epilod."
+                  : "Failed to load Epilod identity vault.",
+              );
         }
       }
 
@@ -832,7 +841,11 @@ export async function presenceRpc<T = Record<string, unknown>>(
   payload: Record<string, unknown>,
 ): Promise<T> {
   if (!isDesktop()) {
-    throw new Error("Presence channel is only available on the desktop app.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "قناة التواجد متاحة فقط في تطبيق سطح المكتب."
+        : "Presence channel is only available on the desktop app.",
+    );
   }
   return safeInvoke<T>("presence_rpc", { payload });
 }

@@ -126,8 +126,8 @@ const PERMISSION_COPY_AR: Record<
   { title: string; description: string }
 > = {
   microphone: {
-    title: "صلاحية المايكروفون",
-    description: "السماح لـ Epilod Party باستخدام المايك لتسجيل الرسائل الصوتية.",
+    title: "صلاحية الميكروفون",
+    description: "السماح لـ Epilod Party باستخدام الميكروفون لتسجيل الرسائل الصوتية.",
   },
   camera: {
     title: "صلاحية الكاميرا",
@@ -283,7 +283,7 @@ export function WebviewPermissionModal() {
           <button
             type="button"
             onClick={() => resolveRequest(activeItem, false)}
-            aria-label="Deny permission"
+            aria-label={isAr ? "رفض الصلاحية" : "Deny permission"}
             className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
           >
             <AppCloseIcon size={15} />
@@ -300,14 +300,14 @@ export function WebviewPermissionModal() {
             onClick={() => resolveRequest(activeItem, false)}
             className="ep-glass-pill ep-press h-8 px-4 rounded-full text-[12px] font-medium text-secondary hover:text-white cursor-pointer"
           >
-            Block
+            {isAr ? "حظر" : "Block"}
           </button>
           <button
             type="button"
             onClick={() => resolveRequest(activeItem, true)}
             className="ep-press h-8 px-4 rounded-full text-[12px] font-semibold bg-accent text-white hover:bg-accent-bright cursor-pointer shadow-sm"
           >
-            Allow
+            {isAr ? "سماح" : "Allow"}
           </button>
         </div>
       </div>

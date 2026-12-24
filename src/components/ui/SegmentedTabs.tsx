@@ -122,7 +122,7 @@ export function SegmentedTabs<T extends string>({
       aria-label={ariaLabel}
       className={`${
         isUnderline
-          ? "flex w-full items-center gap-4 border-b border-white/[0.08]"
+          ? "flex w-full items-center gap-4"
           : `${
               isSubtle
                 ? "bg-white/[0.035] border border-white/[0.06] gap-0.5"
@@ -135,7 +135,7 @@ export function SegmentedTabs<T extends string>({
           aria-hidden="true"
           className={
             isUnderline
-              ? `pointer-events-none absolute -bottom-px left-0 h-[2px] rounded-full bg-white/90 ${
+              ? `pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-white/90 ${
                   hasMeasured ? "transition-[transform,width] duration-[320ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]" : ""
                 } will-change-[transform,width]`
               : `pointer-events-none absolute ${insetClass} left-0 ${

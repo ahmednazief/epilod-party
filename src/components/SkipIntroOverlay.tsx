@@ -14,6 +14,7 @@ import {
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import { PlayerSkipIntroIcon } from "./ui/PlayerIcons";
 
 const AUTO_SKIP_DELAY_MS = 1600;
@@ -148,13 +149,28 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
     (u) => u.trim().toLowerCase() === effectiveUsername.trim().toLowerCase(),
   );
   const spanSecs = Math.max(1, Math.round(segment.skipTargetSecs - segment.startSecs));
+  const totalVoters = Math.max(1, participantCount);
   const titleText = canVoteOnly
     ? iVoted
-      ? `Voted to skip (${voters.length}/${Math.max(1, participantCount)}) · Waiting for host`
-      : "Vote to ask the host to skip"
+      ? isAr
+        ? `صوّتّ للتخطي (${voters.length}/${totalVoters}) · بانتظار المضيف`
+        : `Voted to skip (${voters.length}/${totalVoters}) · Waiting for host`
+      : isAr
+        ? "صوّت لطلب التخطي من المضيف"
+        : "Vote to ask the host to skip"
     : segment.source === "audioMatch" && segment.matchedEpisodes >= 2
-      ? `Matched opening across ${segment.matchedEpisodes} episodes (${spanSecs}s) · Press I to skip`
-      : `Detected opening (${spanSecs}s) · Press I to skip`;
+      ? isAr
+        ? `مقدمة مطابقة عبر ${formatPlural(locale, segment.matchedEpisodes, {
+            one: "حلقة واحدة",
+            two: "حلقتين",
+            few: "{count} حلقات",
+            many: "{count} حلقة",
+            other: "{count} حلقة",
+          })} (${spanSecs}ث) · اضغط I للتخطي`
+        : `Matched opening across ${segment.matchedEpisodes} episodes (${spanSecs}s) · Press I to skip`
+      : isAr
+        ? `مقدمة مكتشفة (${spanSecs}ث) · اضغط I للتخطي`
+        : `Detected opening (${spanSecs}s) · Press I to skip`;
 
   const handleManualSkip = () => {
     if (canVoteOnly) {
@@ -167,15 +183,31 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
     void executeSkipIntro(segment);
   };
 
+  const localizedSegLabel = isAr
+    ? segment.kind === "recap"
+      ? "تخطي الملخص"
+      : segment.label === "Opening Theme" || segment.label === "Skip Intro" || segment.kind === "intro"
+        ? "تخطي المقدمة"
+        : segment.label
+    : segment.label;
+
   const pillLabel = canVoteOnly
     ? iVoted
-      ? `Voted to Skip (${voters.length}/${Math.max(1, participantCount)})`
+      ? isAr
+        ? `تم التصويت (${voters.length}/${totalVoters})`
+        : `Voted to Skip (${voters.length}/${totalVoters})`
       : voters.length > 0
-        ? `Vote to Skip (${voters.length}/${Math.max(1, participantCount)})`
-        : "Vote to Skip"
+        ? isAr
+          ? `تصويت التخطي (${voters.length}/${totalVoters})`
+          : `Vote to Skip (${voters.length}/${totalVoters})`
+        : isAr
+          ? "تصويت للتخطي"
+          : "Vote to Skip"
     : voters.length > 0
-      ? `${segment.label} · ${voters.length} asked`
-      : segment.label;
+      ? isAr
+        ? `${localizedSegLabel} · ${voters.length} طلبوا`
+        : `${segment.label} · ${voters.length} asked`
+      : localizedSegLabel;
 
   return (
     <div
@@ -193,7 +225,11 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           data-glass-region="true"
           onClick={handleManualSkip}
           title={titleText}
-          aria-label={isAr ? `تخطي المقدمة (اختصار I)` : `${segment.label} (shortcut I)`}
+          aria-label={
+            isAr
+              ? `${localizedSegLabel} (اختصار I)`
+              : `${segment.label} (shortcut I)`
+          }
           className={`ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none ${
             presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
           }`}
@@ -207,7 +243,7 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           )}
           <span className="relative z-[1] flex items-center gap-2">
             <PlayerSkipIntroIcon size={15} className="rtl:-scale-x-100" />
-            <span>{isAr && pillLabel === "Opening Theme" ? "تخطي المقدمة" : pillLabel}</span>
+            <span>{pillLabel}</span>
           </span>
         </button>
       </div>

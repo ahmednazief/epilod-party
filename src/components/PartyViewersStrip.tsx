@@ -219,10 +219,16 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
       await syncSetRoomAdmin(peerUsername, grant);
       pushNote(
         "info",
-        grant ? `${peerUsername} is now a room admin` : `Removed admin from ${peerUsername}`,
+        grant
+          ? isAr
+            ? `أصبح ${peerUsername} مشرفاً للغرفة`
+            : `${peerUsername} is now a room admin`
+          : isAr
+            ? `تمت إزالة صلاحية الإشراف من ${peerUsername}`
+            : `Removed admin from ${peerUsername}`,
       );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not update room admin."));
+      pushNote("error", formatUserError(err, isAr ? "تعذّر تحديث مشرف الغرفة." : "Could not update room admin."));
     } finally {
       setBusyAdminUser((prev) => (prev === peerUsername ? null : prev));
     }
@@ -300,8 +306,12 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
                       aria-expanded={viewersExpanded}
                       aria-label={
                         viewersExpanded
-                          ? "Collapse viewers"
-                          : `Show ${extraCount} more viewers`
+                          ? isAr
+                            ? "طي المشاهدين"
+                            : "Collapse viewers"
+                          : isAr
+                            ? `عرض ${extraCount} مشاهدين إضافيين`
+                            : `Show ${extraCount} more viewers`
                       }
                       onClick={() => setViewersExpanded((v) => !v)}
                       className="ep-bar-pill ep-press h-7 min-w-7 px-2 rounded-full inline-flex items-center justify-center text-[11px] font-semibold text-secondary hover:text-white num cursor-pointer shrink-0"
@@ -322,7 +332,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
                 </span>
               ) : notReadyCount > 0 ? (
                 <span className="text-[10.5px] font-medium text-warn num shrink-0">
-                  {readyCount}/{participants.length} ready
+                  {isAr ? `${readyCount}/${participants.length} جاهز` : `${readyCount}/${participants.length} ready`}
                 </span>
               ) : (
                 <span className="text-[10.5px] font-medium text-muted/80 shrink-0">
@@ -385,7 +395,9 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
           onFixFps={(scale, label) => {
             void applyTimelineTransform(
               { offsetSecs: timelineOffsetSecs, scale },
-              `FPS matched (${label ?? "calibrated"})`,
+              isAr
+                ? `تمت مطابقة FPS (${label ?? "معاير"})`
+                : `FPS matched (${label ?? "calibrated"})`,
             );
           }}
           onAlignScene={() => {
@@ -426,6 +438,8 @@ const ViewerCircleItem = memo(function ViewerCircleItem({
   setAnchorEl: (el: HTMLElement | null) => void;
   onToggleMenu: () => void;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const hopRef = useAvatarHopRef(meta.peerKey, "watching");
   const badge = formatParticipantMatchBadge(p, {
     localHasFile,
@@ -460,7 +474,7 @@ const ViewerCircleItem = memo(function ViewerCircleItem({
   return (
     <GlassHoverTip
       placement="top"
-      label={meta.isSelf ? `${p.username} (you)` : p.username}
+      label={meta.isSelf ? (isAr ? `${p.username} (أنت)` : `${p.username} (you)`) : p.username}
       badge={
         <>
           <VerifiedBadge username={p.username} size="xs" disableTooltip className="-ml-0.5" />
@@ -474,7 +488,7 @@ const ViewerCircleItem = memo(function ViewerCircleItem({
       <button
         ref={setAnchorEl}
         type="button"
-        aria-label={meta.isSelf ? `${p.username} (you)` : p.username}
+        aria-label={meta.isSelf ? (isAr ? `${p.username} (أنت)` : `${p.username} (you)`) : p.username}
         onClick={(e) => {
           e.stopPropagation();
           onToggleMenu();

@@ -78,7 +78,9 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
     if (passphrase.trim().length < 6) {
       pushNote(
         "warn",
-        "Enter a recovery passphrase (min 6 chars) to encrypt your cloud backup.",
+        isAr
+          ? "أدخل كلمة سر استعادة (6 أحرف على الأقل) لتشفير النسخة السحابية."
+          : "Enter a recovery passphrase (min 6 chars) to encrypt your cloud backup.",
       );
       return;
     }
@@ -93,21 +95,40 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
       });
       if (res.ok) {
         playSoundCue("codeCopied");
-        pushNote("success", "Connected with Discord — your data is backed up.", 4000, "discord-link-prompt");
+        pushNote(
+          "success",
+          isAr
+            ? "تم ربط Discord — بياناتك محفوظة الآن."
+            : "Connected with Discord — your data is backed up.",
+          4000,
+          "discord-link-prompt",
+        );
         dismiss();
       } else if (res.conflict) {
         pushNote(
           "info",
-          "This Discord account is already linked. You can restore it from Settings → Account.",
+          isAr
+            ? "حساب Discord هذا مرتبط مسبقاً. يمكنك استعادته من الإعدادات ← الحساب."
+            : "This Discord account is already linked. You can restore it from Settings → Account.",
           5500,
           "discord-link-prompt",
         );
         dismiss();
       } else {
-        pushNote("warn", res.error || "Could not link Discord.", 4500, "discord-link-prompt");
+        pushNote(
+          "warn",
+          res.error || (isAr ? "تعذر ربط حساب Discord." : "Could not link Discord."),
+          4500,
+          "discord-link-prompt",
+        );
       }
     } catch (err) {
-      pushNote("error", formatUserError(err, "Discord sign-in failed."), 5000, "discord-link-prompt");
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "فشل تسجيل الدخول عبر Discord." : "Discord sign-in failed."),
+        5000,
+        "discord-link-prompt",
+      );
     } finally {
       setConnecting(false);
     }
@@ -156,7 +177,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
             type="password"
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
-            placeholder={isAr ? "عبارة الاسترداد (6 أحرف على الأقل)" : "Recovery passphrase (min 6 chars)"}
+            placeholder={isAr ? "كلمة سر الاستعادة (6 أحرف على الأقل)" : "Recovery passphrase (min 6 chars)"}
             disabled={connecting}
             className="mt-2 w-full h-7 px-2.5 rounded-lg bg-black/30 border border-white/15 text-[11px] text-white placeholder:text-white/40 focus:outline-none focus:border-[#5865F2]/70"
           />

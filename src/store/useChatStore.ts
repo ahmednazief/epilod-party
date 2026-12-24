@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { unregisterChatImageObjectUrl } from "../lib/chatImages";
 
 export type ChatTransportVia = "local" | "p2p" | "p2pRelay" | "syncplay" | "system";
@@ -744,7 +745,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
 
     const shouldPeek = !state.chatOpen && (options.allowPeek ?? true);
-    const peekText = msg.caption?.trim() ? `📷 ${msg.caption.trim()}` : "📷 Sent a photo";
+    const peekText = msg.caption?.trim()
+      ? `📷 ${msg.caption.trim()}`
+      : getLocale() === "ar"
+        ? "📷 أرسل صورة"
+        : "📷 Sent a photo";
     const nextPeeks = shouldPeek
       ? [
           ...state.peeks.filter((p) => p.expiresAtMs > nowMs && p.id !== msg.id),

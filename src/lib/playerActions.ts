@@ -140,7 +140,7 @@ export function setMutePlayback(
   player.setMuted(nextMuted);
   if (options?.flash !== false) {
     const isAr = getLocale() === "ar";
-    player.flashFeedback(nextMuted ? (isAr ? "تم كتم الصوت" : "Muted") : (isAr ? "تم تشغيل الصوت" : "Unmuted"));
+    player.flashFeedback(nextMuted ? (isAr ? "تم كتم الصوت" : "Muted") : (isAr ? "تم إلغاء كتم الصوت" : "Unmuted"));
   }
   safeMpvCall(setMute(nextMuted), "setMutePlayback:mpvSetMute");
 
@@ -310,7 +310,12 @@ export function toggleLoopPlayback(deps?: LoopActionDeps): void {
   if (connected && !aligning && lock.lockedForLocalUser) {
     useNotificationStore
       .getState()
-      .push("warn", "Playback control is restricted to the room controller.");
+      .push(
+        "warn",
+        getLocale() === "ar"
+          ? "التحكم في التشغيل للمضيف أو المشرف فقط."
+          : "Playback control is restricted to the room controller.",
+      );
     return;
   }
 
@@ -321,7 +326,7 @@ export function toggleLoopPlayback(deps?: LoopActionDeps): void {
   {
     const isAr = getLocale() === "ar";
     player.flashFeedback(
-      nextLooping ? (isAr ? "التكرار مفعّل" : "Loop On") : (isAr ? "التكرار موقوف" : "Loop Off"),
+      nextLooping ? (isAr ? "التكرار مفعّل" : "Loop On") : (isAr ? "التكرار معطّل" : "Loop Off"),
     );
   }
   safeMpvCall(setLoop(nextLooping), "toggleLoopPlayback:mpvSetLoop");
@@ -732,7 +737,14 @@ export function toggleReadyStatus(): void {
   const sync = useSyncStore.getState();
   const app = useAppStore.getState();
   if (!canToggleReady(player.loaded)) {
-    useNotificationStore.getState().push("info", "Load a video file before marking yourself Ready.");
+    useNotificationStore
+      .getState()
+      .push(
+        "info",
+        getLocale() === "ar"
+          ? "افتح ملف فيديو أولاً قبل تفعيل الجاهزية."
+          : "Load a video file before marking yourself Ready.",
+      );
     return;
   }
   const target = resolveReadyToggleTarget(player.loaded, sync.localReady);
@@ -916,7 +928,9 @@ export class SyncDisconnectTracker {
     pausePlaybackLocally("syncDisconnect:mpvSetPause", false);
     noteStore.push(
       "warn",
-      "Disconnected from Watch Party — playback paused.",
+      getLocale() === "ar"
+        ? "انقطع الاتصال بغرفة المشاهدة — تم إيقاف التشغيل مؤقتاً."
+        : "Disconnected from Watch Party — playback paused.",
       5500,
       LOCAL_DISCONNECT_TAG,
     );

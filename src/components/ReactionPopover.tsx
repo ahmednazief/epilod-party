@@ -457,8 +457,8 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     type="button"
                     disabled={selectedSlot <= 0}
                     onClick={() => moveSelectedSlot(-1)}
-                    aria-label="Move slot left"
-                    title="Move left"
+                    aria-label={isAr ? "نقل الخانة لليسار" : "Move slot left"}
+                    title={isAr ? "نقل لليسار" : "Move left"}
                     className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
                   >
                     <AppChevronIcon direction="left" size={11} />
@@ -467,8 +467,8 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     type="button"
                     disabled={selectedSlot >= REACTION_PRESET_COUNT - 1}
                     onClick={() => moveSelectedSlot(1)}
-                    aria-label="Move slot right"
-                    title="Move right"
+                    aria-label={isAr ? "نقل الخانة لليمين" : "Move slot right"}
+                    title={isAr ? "نقل لليمين" : "Move right"}
                     className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
                   >
                     <AppChevronIcon direction="right" size={11} />
@@ -477,8 +477,8 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     type="button"
                     disabled={isDefaultPresets}
                     onClick={resetReactionPresets}
-                    aria-label="Reset quick emojis to defaults"
-                    title="Reset to default 7 emojis"
+                    aria-label={isAr ? "إعادة ضبط التفاعلات السريعة للافتراضي" : "Reset quick emojis to defaults"}
+                    title={isAr ? "إعادة التفاعلات السبعة للافتراضي" : "Reset to default 7 emojis"}
                     className="ep-press h-6 px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 inline-flex items-center gap-1 text-[10px] font-medium text-secondary hover:text-white cursor-pointer disabled:cursor-default"
                   >
                     <AppResetIcon size={10} />
@@ -498,9 +498,13 @@ export const ReactionPopover = memo(function ReactionPopover() {
                         slotBtnRefs.current[idx] = el;
                       }}
                       type="button"
-                      aria-label={`Slot ${idx + 1}: ${item.label}`}
+                      aria-label={isAr ? `الخانة ${idx + 1}: ${item.label}` : `Slot ${idx + 1}: ${item.label}`}
                       aria-pressed={isSelected}
-                      title={`Slot ${idx + 1} (${item.label}) — Click to replace or drag to reorder`}
+                      title={
+                        isAr
+                          ? `الخانة ${idx + 1} (${item.label}) — اضغط للاستبدال أو اسحب لإعادة الترتيب`
+                          : `Slot ${idx + 1} (${item.label}) — Click to replace or drag to reorder`
+                      }
                       onPointerDown={(e) => {
                         if (e.button !== 0) return;
                         e.preventDefault();
@@ -546,8 +550,12 @@ export const ReactionPopover = memo(function ReactionPopover() {
             >
               <span>
                 {customizing
-                  ? `Set slot ${selectedSlot + 1} to custom emoji`
-                  : "Send custom emoji"}
+                  ? isAr
+                    ? `تعيين الخانة ${selectedSlot + 1} كإيموجي مخصص`
+                    : `Set slot ${selectedSlot + 1} to custom emoji`
+                  : isAr
+                    ? "إرسال إيموجي مخصص"
+                    : "Send custom emoji"}
               </span>
               <span className="text-lg leading-none">{customPasteEmoji}</span>
             </button>
@@ -556,18 +564,22 @@ export const ReactionPopover = memo(function ReactionPopover() {
           {!query.trim() && recentEmojis.length > 0 && (
             <div className="ep-glass-tray rounded-2xl p-1.5 space-y-1">
               <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/55">
-                Recent
+                {isAr ? "الأخيرة" : "Recent"}
               </div>
               <div className="flex flex-wrap gap-0.5">
                 {recentEmojis.map((emoji) => (
                   <EmojiHoldButton
                     key={`recent-${emoji}`}
                     emoji={emoji}
-                    label={`Recent emoji ${emoji}`}
+                    label={isAr ? `إيموجي أخير ${emoji}` : `Recent emoji ${emoji}`}
                     title={
                       customizing
-                        ? `${emoji} — Assign to slot ${selectedSlot + 1}`
-                        : `${emoji} — Click or hold`
+                        ? isAr
+                          ? `${emoji} — تعيين للخانة ${selectedSlot + 1}`
+                          : `${emoji} — Assign to slot ${selectedSlot + 1}`
+                        : isAr
+                          ? `${emoji} — اضغط أو اضغط مطوّلاً`
+                          : `${emoji} — Click or hold`
                     }
                     recordRecent
                     dataPulsing={pulsingEmoji === emoji}
@@ -584,7 +596,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
           )}
 
           <SegmentedTabs
-            ariaLabel="Emoji category"
+            ariaLabel={isAr ? "فئة الإيموجي" : "Emoji category"}
             size="sm"
             fullWidth
             value={category}
@@ -606,8 +618,12 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     label={item.name}
                     title={
                       customizing
-                        ? `${item.name} — Assign to slot ${selectedSlot + 1}`
-                        : `${item.name} — Click or hold`
+                        ? isAr
+                          ? `${item.name} — تعيين للخانة ${selectedSlot + 1}`
+                          : `${item.name} — Assign to slot ${selectedSlot + 1}`
+                        : isAr
+                          ? `${item.name} — اضغط أو اضغط مطوّلاً`
+                          : `${item.name} — Click or hold`
                     }
                     recordRecent
                     dataPulsing={pulsingEmoji === item.emoji}
@@ -655,7 +671,9 @@ export const ReactionPopover = memo(function ReactionPopover() {
                   {hintItem.label}
                 </span>
                 <span className="text-[10px] text-white/30">·</span>
-                <span className="text-[10px] font-medium text-white/55">Press</span>
+                <span className="text-[10px] font-medium text-white/55">
+                  {isAr ? "اضغط" : "Press"}
+                </span>
                 <kbd
                   data-pressing={pulsingEmoji === hintItem.emoji ? "true" : "false"}
                   className="ep-reaction-kbd"
@@ -712,7 +730,11 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     presetBtnRefs.current[idx] = el;
                   }}
                   type="button"
-                  aria-label={`React ${item.label} (${item.shortcut})`}
+                  aria-label={
+                    isAr
+                      ? `تفاعل ${item.label} (${item.shortcut})`
+                      : `React ${item.label} (${item.shortcut})`
+                  }
                   onMouseEnter={() => enterHoveredIdx(idx)}
                   onFocus={() => enterHoveredIdx(idx)}
                   onBlur={() => {
@@ -764,8 +786,24 @@ export const ReactionPopover = memo(function ReactionPopover() {
             data-open={pickerOpen ? "true" : "false"}
             onClick={() => setPickerOpen((v) => !v)}
             aria-expanded={pickerOpen}
-            aria-label={pickerOpen ? "Close full emoji picker" : "Browse all emojis"}
-            title={pickerOpen ? "Close emoji picker" : "Browse all emojis"}
+            aria-label={
+              pickerOpen
+                ? isAr
+                  ? "إغلاق منتقي الإيموجي"
+                  : "Close full emoji picker"
+                : isAr
+                  ? "تصفح كل الإيموجي"
+                  : "Browse all emojis"
+            }
+            title={
+              pickerOpen
+                ? isAr
+                  ? "إغلاق منتقي الإيموجي"
+                  : "Close emoji picker"
+                : isAr
+                  ? "تصفح كل الإيموجي"
+                  : "Browse all emojis"
+            }
             className="ep-glass-reaction-orb ep-press relative z-[1] ml-1 h-8.5 w-8.5 rounded-full flex items-center justify-center text-white/90 hover:text-white cursor-pointer shrink-0"
           >
             <PlayerReactionPickerIcon

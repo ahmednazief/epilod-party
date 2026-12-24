@@ -95,9 +95,9 @@ async function encodeCroppedImage(
 const CATEGORIES_AR: Record<BetaIssueCategory, string> = {
   visual: "الواجهة",
   sync: "التشغيل",
-  voice: "الفويس",
-  chat: "الشات",
-  server: "السيرفر",
+  voice: "الصوت",
+  chat: "الدردشة",
+  server: "الخادم",
   functional: "الأداء",
   other: "أخرى",
 };
@@ -441,17 +441,28 @@ export function BugReportOverlay() {
         },
       });
       if (!res.ok) {
-        setStatus({ ok: false, text: res.error || "Failed to send report" });
+        setStatus({
+          ok: false,
+          text: res.error || (isAr ? "تعذّر إرسال البلاغ" : "Failed to send report"),
+        });
         return;
       }
-      setStatus({ ok: true, text: "Sent! Thanks for reporting." });
+      setStatus({ ok: true, text: isAr ? "تم الإرسال! شكراً لملاحظتك." : "Sent! Thanks for reporting." });
       if (submitTimerRef.current !== null) window.clearTimeout(submitTimerRef.current);
       submitTimerRef.current = window.setTimeout(() => {
         submitTimerRef.current = null;
         closeOverlay();
       }, 900);
     } catch (err) {
-      setStatus({ ok: false, text: err instanceof Error ? err.message : "Failed to prepare screenshot" });
+      setStatus({
+        ok: false,
+        text:
+          err instanceof Error && !isAr
+            ? err.message
+            : isAr
+              ? "تعذّر تجهيز لقطة الشاشة"
+              : "Failed to prepare screenshot",
+      });
     } finally {
       setSubmitting(false);
     }
@@ -475,7 +486,7 @@ export function BugReportOverlay() {
       }`}
       role="dialog"
       aria-modal="true"
-      aria-label="Report an issue"
+      aria-label={isAr ? "الإبلاغ عن مشكلة" : "Report an issue"}
     >
       <div
         aria-hidden="true"
@@ -498,20 +509,24 @@ export function BugReportOverlay() {
             exiting ? "anim-modal-out" : "anim-modal-in"
           }`}
         >
-          <div className="ep-glass-capsule rounded-full px-3.5 py-1.5 flex items-center gap-2.5 text-[12px] shrink-0 max-w-[calc(100vw-48px)]">
+          <div dir={dir} className="ep-glass-capsule rounded-full px-3.5 py-1.5 flex items-center gap-2.5 text-[12px] shrink-0 max-w-[calc(100vw-48px)]">
             {activeHoverTarget ? (
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-medium text-white truncate max-w-[200px]">
                   {activeHoverTarget.label}
                 </span>
-                <span className="text-white/45 whitespace-nowrap">Click to crop</span>
+                <span className="text-white/45 whitespace-nowrap">
+                  {isAr ? "اضغط للقص" : "Click to crop"}
+                </span>
                 {hoveredMatches.length > 1 && (
-                  <span className="text-white/35 whitespace-nowrap">· Scroll to expand</span>
+                  <span className="text-white/35 whitespace-nowrap">
+                    {isAr ? "· مرّر للتوسيع" : "· Scroll to expand"}
+                  </span>
                 )}
               </div>
             ) : (
               <span className="text-white/75 whitespace-nowrap">
-                Click an element or drag to crop
+                {isAr ? "اضغط على عنصر أو اسحب للقص" : "Click an element or drag to crop"}
               </span>
             )}
             <span className="h-3 w-px bg-white/15 shrink-0" aria-hidden="true" />
@@ -528,7 +543,7 @@ export function BugReportOverlay() {
               }}
               className="text-white/60 hover:text-white font-medium cursor-pointer transition-colors shrink-0"
             >
-              Cancel
+              {isAr ? "إلغاء" : "Cancel"}
             </button>
           </div>
 
@@ -544,7 +559,7 @@ export function BugReportOverlay() {
             <img
               ref={cropImgRef}
               src={capture!.dataUrl}
-              alt="Select area to capture"
+              alt={isAr ? "اختر المنطقة المطلوبة" : "Select area to capture"}
               draggable={false}
               onLoad={(e) => {
                 const b = e.currentTarget.getBoundingClientRect();
@@ -634,8 +649,8 @@ export function BugReportOverlay() {
             }}
             placeholder={isAr ? "ما المشكلة التي واجهتك؟" : "What went wrong?"}
             maxLength={600}
-            dir="auto"
-            className="w-full min-h-[88px] rounded-2xl bg-white/[0.04] focus:bg-white/[0.06] px-3.5 py-3 text-[13px] leading-relaxed text-white placeholder:text-white/35 resize-none transition-colors focus:outline-none"
+            dir={dir}
+            className="w-full min-h-[88px] rounded-2xl bg-white/[0.04] focus:bg-white/[0.06] px-3.5 py-3 text-[13px] text-start leading-relaxed text-white placeholder:text-white/35 resize-none transition-colors focus:outline-none"
           />
 
           {/* Optional Screenshot Card (Tonal, zero floating pills on image) */}
@@ -645,12 +660,12 @@ export function BugReportOverlay() {
                 <button
                   type="button"
                   onClick={() => setCropMode(true)}
-                  aria-label="Click to crop screenshot"
+                  aria-label={isAr ? "اضغط لقص لقطة الشاشة" : "Click to crop screenshot"}
                   className="group relative block w-full aspect-[16/9] max-h-[170px] rounded-xl overflow-hidden bg-[#09080f] cursor-pointer"
                 >
                   <img
                     src={previewSrc}
-                    alt="Attached screenshot"
+                    alt={isAr ? "لقطة الشاشة المرفقة" : "Attached screenshot"}
                     draggable={false}
                     className={`w-full h-full select-none transition-opacity duration-150 group-hover:opacity-80 ${
                       normCrop ? "object-contain" : "object-cover object-top"
@@ -711,13 +726,11 @@ export function BugReportOverlay() {
                 </button>
               </div>
             )
-          ) : (
+          ) : captureError ? (
             <p className="text-[11.5px] text-white/40">
-              {captureError
-                ? (isAr ? "لقطة الشاشة غير متاحة — ستُرفق السجلات." : "Screenshot unavailable — logs will still be attached.")
-                : (isAr ? "ستُرفق أحدث السجلات مع بلاغك." : "Recent logs will be attached with your report.")}
+              {isAr ? "لقطة الشاشة غير متاحة — ستُرفق السجلات." : "Screenshot unavailable — logs will still be attached."}
             </p>
-          )}
+          ) : null}
 
           {status && !status.ok && (
             <p className="text-[11.5px] text-rose-300">{status.text}</p>

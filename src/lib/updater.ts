@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 
 export type UpdateAvailability =
@@ -195,7 +196,10 @@ export function getPreviewDownloadingProgress(): UpdateProgressEvent {
     totalBytes: 96_400_000,
     percent: 64,
     speedBps: 5_872_025,
-    message: "Downloading update (58.8 / 91.9 MB)",
+    message:
+      getLocale() === "ar"
+        ? "جارٍ تحميل التحديث (58.8 / 91.9 MB)"
+        : "Downloading update (58.8 / 91.9 MB)",
   };
 }
 
@@ -238,9 +242,14 @@ function getPreviewFallbackStatus(
       signatureVerified: false,
       effectiveSizeBytes: release.sizeBytes,
       isPatchUpdate: false,
-      message: isReady
-        ? `Epilod Party v${release.version} downloaded and verified — ready to install`
-        : `Update available: Epilod Party v${release.version}`,
+      message:
+        getLocale() === "ar"
+          ? isReady
+            ? `تم تحميل الإصدار v${release.version} والتحقق منه — جاهز للتثبيت`
+            : `يتوفر تحديث: Epilod Party v${release.version}`
+          : isReady
+            ? `Epilod Party v${release.version} downloaded and verified — ready to install`
+            : `Update available: Epilod Party v${release.version}`,
     };
   }
 
@@ -254,7 +263,10 @@ function getPreviewFallbackStatus(
     signatureVerified: false,
     effectiveSizeBytes: 0,
     isPatchUpdate: false,
-    message: "Epilod Party v0.1.0 is up to date",
+    message:
+      getLocale() === "ar"
+        ? "Epilod Party v0.1.0 على أحدث إصدار"
+        : "Epilod Party v0.1.0 is up to date",
   };
 }
 

@@ -132,7 +132,9 @@ export function computeRoomSyncHealth(params: {
     maxDriftSecs,
     peerCount,
     needsResync,
-    statusLabel: needsResync ? `Drift ${maxDriftSecs.toFixed(1)}s` : "In sync",
+    statusLabel: isAr
+      ? (needsResync ? `فرق ${maxDriftSecs.toFixed(1)} ث` : "متزامن")
+      : (needsResync ? `Drift ${maxDriftSecs.toFixed(1)}s` : "In sync"),
   };
 }
 

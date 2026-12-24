@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getLocale } from "../lib/localeSafe";
 import { isDesktop } from "../lib/bridge";
 import {
   analyzePartyFileMismatch,
@@ -225,23 +226,30 @@ export function usePartyFileMismatch(): {
         offsetSecs: timelineOffsetSecs,
         scale: timelineScale,
       };
+      const isAr = getLocale() === "ar";
       const nextScale = settledMismatch.suggestedFpsScale;
-      const label = settledMismatch.suggestedFpsLabel ?? "calibrated";
+      const label = settledMismatch.suggestedFpsLabel ?? (isAr ? "تلقائي" : "calibrated");
+      const autoMatchMsg = isAr
+        ? `تمت مطابقة الإطارات تلقائياً (\u2066${label}\u2069)`
+        : `Auto-matched FPS (${label})`;
       markMismatchSigAutoFixed(sig);
       void applyTimelineTransform(
         { offsetSecs: prevTransform.offsetSecs, scale: nextScale },
-        `Auto-matched FPS (${label})`,
+        autoMatchMsg,
       );
       useNotificationStore.getState().push(
         "info",
-        `Auto-matched FPS (${label})`,
+        autoMatchMsg,
         7500,
         `autofix:${sig}`,
         {
-          label: "Undo",
+          label: isAr ? "تراجع" : "Undo",
           onClick: () => {
             markMismatchSigUndone(sig);
-            void applyTimelineTransform(prevTransform, "Reverted auto-fix");
+            void applyTimelineTransform(
+              prevTransform,
+              isAr ? "تم التراجع عن التصحيح التلقائي" : "Reverted auto-fix",
+            );
           },
         },
       );

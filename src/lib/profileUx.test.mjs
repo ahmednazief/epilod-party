@@ -111,8 +111,8 @@ test("UX-02: cleared empty display name resolves to 'Set name' and does not masq
 
   // Verify HomeScreen & SettingsModal wire draft onChange, commit onBlur, and non-Viewer empty label
   const homeSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/HomeScreen.tsx"), "utf8");
-  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set name"\)/);
-  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set (?:display )?name"\)/);
+  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Set name"\)/);
+  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Set (?:display )?name"\)/);
   assert.match(homeSrc, /setUsernameDraft\(e\.target\.value\)/);
   assert.match(homeSrc, /onBlur=\{\(\)\s*=>\s*commitUsername\(\)\}/);
 
@@ -174,7 +174,7 @@ test("Visual QA fixes: monospace font token, room-code tooltip detail, and Voice
   );
   assert.match(
     chatSidebarSrc,
-    /<GlassHoverTip\s+placement="top"\s+allowFlip=\{false\}[\s\S]*?detail=\{\s*roomCodeCopied \|\| roomLinkCopied\s*\?\s*undefined\s*:\s*"Right-click: invite link"\s*\}/,
+    /<GlassHoverTip\s+placement="top"\s+allowFlip=\{false\}[\s\S]*?detail=\{\s*roomCodeCopied \|\| roomLinkCopied\s*\?\s*undefined\s*:\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Right-click: invite link"\s*\}/,
   );
 
   const voiceStageSrc = fs.readFileSync(
@@ -183,7 +183,7 @@ test("Visual QA fixes: monospace font token, room-code tooltip detail, and Voice
   );
   assert.match(
     voiceStageSrc,
-    /<GlassHoverTip\s+label="Voice Settings"\s+placement="top"\s+disabled=\{voiceSetupOpen\}\s*>/,
+    /<GlassHoverTip\s+label=\{(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Voice Settings"\}\s+placement="top"\s+disabled=\{voiceSetupOpen\}\s*>/,
   );
 });
 

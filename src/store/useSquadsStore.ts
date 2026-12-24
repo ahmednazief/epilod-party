@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "../lib/bridge";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 
@@ -216,15 +217,24 @@ export const useSquadsStore = create<{
   clearError: () => set({ lastError: null }),
 
   createSquad: async (name, self) => {
+    const isAr = getLocale() === "ar";
     set({ lastError: null });
     if (get().squadIds.length >= MAX_USER_SQUADS) {
-      set({ lastError: `You can join at most ${MAX_USER_SQUADS} Watch Squads.` });
+      set({
+        lastError: isAr
+          ? `يمكنك الانضمام إلى ${MAX_USER_SQUADS} مجموعات مشاهدة كحد أقصى.`
+          : `You can join at most ${MAX_USER_SQUADS} Watch Squads.`,
+      });
       return null;
     }
     const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const proof = await signSquadAction("create", id, self.watcherId);
     if (!proof) {
-      set({ lastError: "Watch Squads require the desktop watcher identity." });
+      set({
+        lastError: isAr
+          ? "مجموعات المشاهدة تتطلب تطبيق سطح المكتب."
+          : "Watch Squads require the desktop watcher identity.",
+      });
       return null;
     }
     try {
@@ -253,7 +263,11 @@ export const useSquadsStore = create<{
         reason?: string;
       } | null;
       if (!res.ok || !created?.ok) {
-        set({ lastError: `Could not create squad (${created?.reason || res.status}).` });
+        set({
+          lastError: isAr
+            ? `تعذر إنشاء المجموعة (${created?.reason || res.status}).`
+            : `Could not create squad (${created?.reason || res.status}).`,
+        });
         return null;
       }
       if (created.memberToken) {
@@ -285,23 +299,36 @@ export const useSquadsStore = create<{
       }
       return id;
     } catch {
-      set({ lastError: "Network error creating Watch Squad." });
+      set({
+        lastError: isAr
+          ? "خطأ في الشبكة أثناء إنشاء المجموعة."
+          : "Network error creating Watch Squad.",
+      });
       return null;
     }
   },
 
   joinSquad: async (squadIdOrCombined, self, explicitInvite = "") => {
+    const isAr = getLocale() === "ar";
     set({ lastError: null });
     const parsed = parseSquadJoinInput(squadIdOrCombined);
     const clean = parsed.squadId;
     const inviteCode = explicitInvite.trim() || parsed.inviteCode;
     if (!clean || !inviteCode) {
-      set({ lastError: "Enter a Squad Invite (squadId:inviteCode) to join." });
+      set({
+        lastError: isAr
+          ? "أدخل رمز دعوة المجموعة (معرّف:رمز_الدعوة) للانضمام."
+          : "Enter a Squad Invite (squadId:inviteCode) to join.",
+      });
       return null;
     }
     const proof = await signSquadAction("join", clean, self.watcherId);
     if (!proof) {
-      set({ lastError: "Watch Squads require the desktop watcher identity." });
+      set({
+        lastError: isAr
+          ? "مجموعات المشاهدة تتطلب تطبيق سطح المكتب."
+          : "Watch Squads require the desktop watcher identity.",
+      });
       return null;
     }
     try {
@@ -332,10 +359,16 @@ export const useSquadsStore = create<{
         set({
           lastError:
             joined?.reason === "unauthorized"
-              ? "Invalid squad invite code."
+              ? isAr
+                ? "رمز دعوة المجموعة غير صحيح."
+                : "Invalid squad invite code."
               : joined?.reason === "squadFull"
-                ? "This Watch Squad is full (6/6)."
-                : `Could not join squad (${joined?.reason || res.status}).`,
+                ? isAr
+                  ? "هذه المجموعة ممتلئة (6/6)."
+                  : "This Watch Squad is full (6/6)."
+                : isAr
+                  ? `تعذر الانضمام إلى المجموعة (${joined?.reason || res.status}).`
+                  : `Could not join squad (${joined?.reason || res.status}).`,
         });
         return null;
       }
@@ -366,12 +399,17 @@ export const useSquadsStore = create<{
       }
       return clean;
     } catch {
-      set({ lastError: "Network error joining Watch Squad." });
+      set({
+        lastError: isAr
+          ? "خطأ في الشبكة أثناء الانضمام إلى المجموعة."
+          : "Network error joining Watch Squad.",
+      });
       return null;
     }
   },
 
   leaveSquad: async (squadId, watcherId) => {
+    const isAr = getLocale() === "ar";
     set({ lastError: null });
     try {
       const token = await resolveSquadToken(squadId);
@@ -388,7 +426,11 @@ export const useSquadsStore = create<{
           }),
         });
         if (!res.ok && res.status !== 401 && res.status !== 403 && res.status !== 404) {
-          set({ lastError: `Could not leave Watch Squad on server (HTTP ${res.status}).` });
+          set({
+            lastError: isAr
+              ? `تعذر مغادرة المجموعة على الخادم (HTTP ${res.status}).`
+              : `Could not leave Watch Squad on server (HTTP ${res.status}).`,
+          });
           return false;
         }
       }
@@ -402,7 +444,11 @@ export const useSquadsStore = create<{
       });
       return true;
     } catch {
-      set({ lastError: "Network error leaving Watch Squad; please retry." });
+      set({
+        lastError: isAr
+          ? "خطأ في الشبكة أثناء مغادرة المجموعة؛ حاول مرة أخرى."
+          : "Network error leaving Watch Squad; please retry.",
+      });
       return false;
     }
   },
@@ -440,6 +486,7 @@ export const useSquadsStore = create<{
   },
 
   sendSquadMessage: async (squadId, self, text, roomCode = "") => {
+    const isAr = getLocale() === "ar";
     set({ lastError: null });
     try {
       const token = await resolveSquadToken(squadId);
@@ -458,7 +505,11 @@ export const useSquadsStore = create<{
         }),
       });
       if (!res.ok) {
-        set({ lastError: "Could not send squad message." });
+        set({
+          lastError: isAr
+            ? "تعذر إرسال رسالة المجموعة."
+            : "Could not send squad message.",
+        });
         return false;
       }
       const sent = (await res.json().catch(() => null)) as {
@@ -488,7 +539,11 @@ export const useSquadsStore = create<{
       }
       return true;
     } catch {
-      set({ lastError: "Network error sending squad message." });
+      set({
+        lastError: isAr
+          ? "خطأ في الشبكة أثناء إرسال الرسالة."
+          : "Network error sending squad message.",
+      });
       return false;
     }
   },

@@ -52,7 +52,10 @@ export function LocalLibraryShelf({
         out.push({
           id: `ser-${s.seriesKey}`,
           title: item.title,
-          subtitle: item.badgeText || item.timeLeftLabel || `${watchedCount}/${total} eps`,
+          subtitle:
+            item.badgeText ||
+            item.timeLeftLabel ||
+            (isAr ? `${watchedCount}/${total} حلقة` : `${watchedCount}/${total} eps`),
           kind: "series",
           progressPct: pct,
           seriesEntry: s,
@@ -65,7 +68,10 @@ export function LocalLibraryShelf({
         out.push({
           id: `mov-${item.id}`,
           title: item.title,
-          subtitle: item.timeLeftLabel || item.badgeText || `${pct}% watched`,
+          subtitle:
+            item.timeLeftLabel ||
+            item.badgeText ||
+            (isAr ? `تمت مشاهدة ${pct}%` : `${pct}% watched`),
           kind: "movie",
           progressPct: pct,
           movieItem: item,
@@ -73,7 +79,7 @@ export function LocalLibraryShelf({
       }
     }
     return out.slice(0, 10);
-  }, [seriesMap, resumeEntries, recentRooms, excludeItemId]);
+  }, [seriesMap, resumeEntries, recentRooms, excludeItemId, isAr]);
 
   useEffect(() => {
     let active = true;
@@ -106,7 +112,15 @@ export function LocalLibraryShelf({
           {isAr ? "مكتبتك المحلية" : "Local Cinema Library"}
         </span>
         <span className="text-[10px] text-white/35 num">
-          {isAr ? `${cards.length} عناصر` : `${cards.length} items`}
+          {isAr
+            ? cards.length === 1
+              ? "1 عنصر"
+              : cards.length === 2
+                ? "2 عنصران"
+                : cards.length <= 10
+                  ? `${cards.length} عناصر`
+                  : `${cards.length} عنصر`
+            : `${cards.length} ${cards.length === 1 ? "item" : "items"}`}
         </span>
       </div>
       <div className="ep-menu-scroll flex gap-2.5 overflow-x-auto pb-1">

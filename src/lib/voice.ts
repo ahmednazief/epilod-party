@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 
 export type VoiceInputMode = "vad" | "ptt";
@@ -336,15 +337,16 @@ export function onVoiceDiagnosticCaptureFinished(
 }
 
 export function formatVkLabel(vk: number): string {
-  if (!vk || vk <= 0) return "Unbound";
+  const isAr = getLocale() === "ar";
+  if (!vk || vk <= 0) return isAr ? "غير معيّن" : "Unbound";
   if (vk >= 0x41 && vk <= 0x5a) return String.fromCharCode(vk);
   if (vk >= 0x30 && vk <= 0x39) return String.fromCharCode(vk);
   if (vk >= 0x70 && vk <= 0x7b) return `F${vk - 0x6f}`;
   switch (vk) {
     case 0x05:
-      return "Mouse 4";
+      return isAr ? "زر الماوس 4" : "Mouse 4";
     case 0x06:
-      return "Mouse 5";
+      return isAr ? "زر الماوس 5" : "Mouse 5";
     case 0x10:
       return "Shift";
     case 0x11:
@@ -354,7 +356,7 @@ export function formatVkLabel(vk: number): string {
     case 0x14:
       return "CapsLock";
     case 0x20:
-      return "Space";
+      return isAr ? "المسافة" : "Space";
     case 0xc0:
       return "`";
     default:
@@ -363,7 +365,7 @@ export function formatVkLabel(vk: number): string {
 }
 
 export function formatVoiceHotkey(vk: number, mod = 0): string {
-  if (!vk || vk <= 0) return "Unbound";
+  if (!vk || vk <= 0) return getLocale() === "ar" ? "غير معيّن" : "Unbound";
   const parts: string[] = [];
   if (mod & VOICE_MOD_CTRL) parts.push("Ctrl");
   if (mod & VOICE_MOD_ALT) parts.push("Alt");
@@ -401,6 +403,23 @@ const APP_SINGLE_KEY_CONFLICTS: Record<number, string> = {
   0x45: "E (Reactions bar)",
 };
 
+const APP_SINGLE_KEY_CONFLICTS_AR: Record<number, string> = {
+  0x20: "المسافة (تشغيل / إيقاف)",
+  0x4b: "K (تشغيل / إيقاف)",
+  0x4a: "J (رجوع 10ث)",
+  0x4c: "L (تقديم 10ث)",
+  0x4d: "M (كتم الفيديو)",
+  0x49: "I (تخطي المقدمة)",
+  0x56: "V (إظهار/إخفاء الترجمة)",
+  0x53: "S (تبديل الترجمة)",
+  0x5a: "Z (توقيت الترجمة -0.1ث)",
+  0x58: "X (توقيت الترجمة +0.1ث)",
+  0x46: "F (ملء الشاشة)",
+  0x52: "R (تبديل الجاهزية)",
+  0x43: "C (إظهار/إخفاء الدردشة)",
+  0x45: "E (شريط التفاعلات)",
+};
+
 export interface HotkeyValidationResult {
   valid: boolean;
   reason: string | null;
@@ -412,6 +431,7 @@ export function validateVoiceHotkey(
   mod = 0,
   hotkeyScope: VoiceHotkeyScope = "global",
 ): HotkeyValidationResult {
+  const isAr = getLocale() === "ar";
   if (!vk || vk <= 0) {
     return { valid: true, reason: null, warning: null };
   }
@@ -421,8 +441,9 @@ export function validateVoiceHotkey(
   if (mod === 0 && (isPlainLetter || isPlainDigit || isPlainSpace)) {
     return {
       valid: false,
-      reason:
-        "Plain letters, numbers, and Space need a modifier (Ctrl/Alt/Shift) so typing elsewhere won't toggle voice. Use an F-key, Mouse 4/5, or a modifier combo.",
+      reason: isAr
+        ? "الحروف والأرقام ومفتاح المسافة تحتاج إلى مفتاح مساعد (Ctrl/Alt/Shift) حتى لا تتعارض مع الكتابة. استخدم مفاتيح F أو أزرار الماوس الجانبية أو اختصاراً مركباً."
+        : "Plain letters, numbers, and Space need a modifier (Ctrl/Alt/Shift) so typing elsewhere won't toggle voice. Use an F-key, Mouse 4/5, or a modifier combo.",
       warning: null,
     };
   }
@@ -430,14 +451,18 @@ export function validateVoiceHotkey(
     return {
       valid: true,
       reason: null,
-      warning: `Conflicts with player shortcut ${APP_SINGLE_KEY_CONFLICTS[vk]}.`,
+      warning: isAr
+        ? `يتعارض مع اختصار المشغّل ${APP_SINGLE_KEY_CONFLICTS_AR[vk] ?? APP_SINGLE_KEY_CONFLICTS[vk]}.`
+        : `Conflicts with player shortcut ${APP_SINGLE_KEY_CONFLICTS[vk]}.`,
     };
   }
   if (mod === VOICE_MOD_CTRL && vk === 0x4f) {
     return {
       valid: true,
       reason: null,
-      warning: "Ctrl+O conflicts with Open File.",
+      warning: isAr
+        ? "الاختصار Ctrl+O يتعارض مع فتح ملف."
+        : "Ctrl+O conflicts with Open File.",
     };
   }
   return { valid: true, reason: null, warning: null };

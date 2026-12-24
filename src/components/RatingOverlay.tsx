@@ -29,6 +29,7 @@ import { useAppStore } from "../store/useAppStore";
 import { useIntroStore } from "../store/useIntroStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useI18n } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import { useRatingStore } from "../store/useRatingStore";
 import { useSyncStore } from "../store/useSyncStore";
 
@@ -112,10 +113,11 @@ export const RatingOverlay = memo(function RatingOverlay({
   useEffect(() => {
     if (inOutroWindow && currentKey) {
       const displayTitle =
-        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") || "Current video";
+        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
+        (isAr ? "الفيديو الحالي" : "Current video");
       openForKey(currentKey, displayTitle, selectedFileName);
     }
-  }, [currentKey, inOutroWindow, openForKey, selectedFileName]);
+  }, [currentKey, inOutroWindow, isAr, openForKey, selectedFileName]);
 
   const votes = useMemo(
     () => (activeKey ? votesByKey[activeKey] ?? {} : {}),
@@ -164,7 +166,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
         activeTitle ||
         activeFileName ||
-        "Movie Night";
+        (isAr ? "سهرة مشاهدة" : "Movie Night");
       castLocalVote(
         activeKey,
         effectiveUsername,
@@ -196,9 +198,11 @@ export const RatingOverlay = memo(function RatingOverlay({
     [
       activeFileName,
       activeKey,
+      activeTitle,
       castLocalVote,
       currentKey,
       effectiveUsername,
+      isAr,
       localAvatarId,
       myHearted,
       selectedFileName,
@@ -446,8 +450,12 @@ export const RatingOverlay = memo(function RatingOverlay({
   const showHintPill = hoverHeart || hoverScore !== null;
   const hintLabel = hoverHeart
     ? myHearted
-      ? "Unheart"
-      : "Heart"
+      ? isAr
+        ? "إزالة القلب"
+        : "Unheart"
+      : isAr
+        ? "إعجاب بالقلب"
+        : "Heart"
     : hoverScore !== null
       ? getRatingLabel(hoverScore)
       : "";
@@ -515,7 +523,9 @@ export const RatingOverlay = memo(function RatingOverlay({
                     {hintLabel}
                   </span>
                   <span className="text-[10px] text-white/30">·</span>
-                  <span className="text-[10px] font-medium text-white/55">Press</span>
+                  <span className="text-[10px] font-medium text-white/55">
+                    {isAr ? "اضغط" : "Press"}
+                  </span>
                   <kbd className="ep-reaction-kbd">{hintKey}</kbd>
                 </div>
               </div>
@@ -527,10 +537,20 @@ export const RatingOverlay = memo(function RatingOverlay({
             className="w-[54px] shrink-0 flex items-center justify-center gap-1.5"
             title={
               summary.totalVotes > 0
-                ? `Room average: ${summary.average.toFixed(1)}/10 (${summary.totalVotes} vote${
-                    summary.totalVotes === 1 ? "" : "s"
-                  })`
-                : "Rate this watch"
+                ? isAr
+                  ? `متوسط الغرفة: ${summary.average.toFixed(1)}/10 (${formatPlural(locale, summary.totalVotes, {
+                      one: "تصويت واحد",
+                      two: "تصويتان",
+                      few: "{count} تصويتات",
+                      many: "{count} تصويتاً",
+                      other: "{count} تصويت",
+                    })})`
+                  : `Room average: ${summary.average.toFixed(1)}/10 (${summary.totalVotes} vote${
+                      summary.totalVotes === 1 ? "" : "s"
+                    })`
+                : isAr
+                  ? "قيّم هذه المشاهدة"
+                  : "Rate this watch"
             }
           >
             {myHearted ? (
@@ -657,7 +677,11 @@ export const RatingOverlay = memo(function RatingOverlay({
                     btnRefs.current[n] = el;
                   }}
                   type="button"
-                  aria-label={`Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "X" : n})`}
+                  aria-label={
+                    isAr
+                      ? `تقييم ${n} من 10 (${getRatingLabel(n)}، اختصار ${n === 10 ? "X" : n})`
+                      : `Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "X" : n})`
+                  }
                   aria-pressed={active}
                   onMouseEnter={() => {
                     setHoverHeart(false);
@@ -706,7 +730,15 @@ export const RatingOverlay = memo(function RatingOverlay({
                 : undefined
             }
             aria-pressed={myHearted}
-            aria-label={myHearted ? "Remove heart (H)" : "Heart this episode (H)"}
+            aria-label={
+              myHearted
+                ? isAr
+                  ? "إزالة القلب (H)"
+                  : "Remove heart (H)"
+                : isAr
+                  ? "إعجاب بهذه الحلقة (H)"
+                  : "Heart this episode (H)"
+            }
             onMouseEnter={() => {
               setHoverScore(null);
               setHoverHeart(true);
@@ -765,7 +797,13 @@ export const RatingOverlay = memo(function RatingOverlay({
           onClick={() => {
             if (barCollapsed) setBarCollapsed(false);
           }}
-          title={barCollapsed ? "Click to change your rating" : undefined}
+          title={
+            barCollapsed
+              ? isAr
+                ? "اضغط لتغيير تقييمك"
+                : "Click to change your rating"
+              : undefined
+          }
           className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1 transition-all duration-300 ${
             containerPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : ""
           } ${barCollapsed ? "cursor-pointer hover:brightness-115 hover:scale-[1.02]" : ""}`}

@@ -1057,7 +1057,7 @@ export function AvatarPicker({
                 <button
                   type="button"
                   onClick={handleCustomizeClick}
-                  title="Edit custom character in Studio"
+                  title={getLocale() === "ar" ? "تعديل الشخصية في الاستوديو" : "Edit custom character in Studio"}
                   className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
                 >
                   <AppEditIcon size={10.5} className="shrink-0" />
@@ -1077,7 +1077,7 @@ export function AvatarPicker({
                   <button
                     type="button"
                     onClick={() => onChange(customId)}
-                    aria-label={`Custom Character ${idx + 1}`}
+                    aria-label={getLocale() === "ar" ? `شخصية مخصصة ${idx + 1}` : `Custom Character ${idx + 1}`}
                     aria-pressed={selected}
                     className={`ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
                       selected
@@ -1093,8 +1093,8 @@ export function AvatarPicker({
                       e.stopPropagation();
                       handleDeleteSavedCustom(customId);
                     }}
-                    aria-label="Remove saved character"
-                    title="Remove saved character"
+                    aria-label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
+                    title={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
                     className="ep-bar-icon-btn ep-press opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute -top-1 -right-1 w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
                   >
                     <AppCloseIcon size={10} />
@@ -1107,8 +1107,8 @@ export function AvatarPicker({
               <button
                 type="button"
                 onClick={handleNewCustomClick}
-                aria-label="Create new custom character"
-                title="Create new character"
+                aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
+                title={getLocale() === "ar" ? "إنشاء شخصية جديدة" : "Create new character"}
                 className="ep-press rounded-2xl py-2 px-1 flex items-center justify-center bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
               >
                 <span
@@ -1125,7 +1125,7 @@ export function AvatarPicker({
 
       <div className="space-y-2.5">
         <SegmentedTabs
-          ariaLabel="Avatar style category"
+          ariaLabel={getLocale() === "ar" ? "فئة الشخصيات" : "Avatar style category"}
           variant="underline"
           value={filter}
           items={[
@@ -1184,8 +1184,16 @@ export function AvatarPicker({
                 aria-hidden={expanded || undefined}
                 inert={expanded || undefined}
                 tabIndex={expanded ? -1 : undefined}
-                aria-label={t("avatar.showMore", { count: hiddenCount })}
-                title={t("avatar.showMore", { count: hiddenCount })}
+                aria-label={
+                  getLocale() === "ar"
+                    ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
+                    : t("avatar.showMore", { count: hiddenCount })
+                }
+                title={
+                  getLocale() === "ar"
+                    ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
+                    : t("avatar.showMore", { count: hiddenCount })
+                }
                 data-revealed={expanded ? "true" : "false"}
                 className="ep-avatar-more-slot ep-press absolute inset-0 rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer"
               >

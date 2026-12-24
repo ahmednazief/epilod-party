@@ -41,7 +41,7 @@ function localizeKnownError(raw: string): string | null {
     lower.includes("econnrefused") ||
     lower.includes("dns")
   ) {
-    return "تعذّر الوصول إلى السيرفر — تأكد من اتصالك بالإنترنت.";
+    return "تعذّر الوصول إلى الخادم — تأكد من اتصالك بالإنترنت.";
   }
   if (lower.includes("offline") || lower.includes("disconnected")) {
     return "انقطع الاتصال — جارٍ المحاولة مجدداً.";
@@ -56,7 +56,7 @@ function localizeKnownError(raw: string): string | null {
     return "الغرفة ممتلئة حالياً.";
   }
   if (lower.includes("room code is already in use")) {
-    return "كود الغرفة مستخدم بالفعل — جرّب كوداً آخر.";
+    return "رمز الغرفة مستخدم بالفعل — جرّب رمزاً آخر.";
   }
   if (lower.includes("cannot remove this participant")) {
     return "لا يمكنك إخراج هذا العضو.";
@@ -65,7 +65,7 @@ function localizeKnownError(raw: string): string | null {
     return "الرسالة أطول من الحد المسموح.";
   }
   if (lower.includes("invalid cloud endpoint")) {
-    return "عنوان السيرفر غير صالح.";
+    return "عنوان الخادم غير صالح.";
   }
   return null;
 }

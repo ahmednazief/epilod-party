@@ -41,7 +41,8 @@ interface TitleBarProps {
 }
 
 export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls = false }: TitleBarProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isAr = locale === "ar";
   const [isMaximized, setIsMaximized] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -272,10 +273,20 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             onClick={handleOpenUpdates}
             aria-label={
               isVerifying
-                ? "Updating — Verifying package 100%"
-                : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+                ? isAr
+                  ? "جارٍ التحقق من التحديث 100%"
+                  : "Updating — Verifying package 100%"
+                : isAr
+                  ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+                  : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
             }
-            title={updateProgress?.message || "Downloading update in background"}
+            title={
+              isAr
+                ? isVerifying
+                  ? "جارٍ التحقق من حزمة التحديث"
+                  : "جارٍ تحميل التحديث في الخلفية"
+                : updateProgress?.message || "Downloading update in background"
+            }
             className="ep-glass-pill ep-update-pill ep-press relative overflow-hidden h-7 pl-2 pr-2.5 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
           >
             <AppUpdateProgressIcon
@@ -287,16 +298,24 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             <span className="text-[11.5px] font-medium text-white whitespace-nowrap">
               {isVerifying ? (
                 <>
-                  <span className="hidden sm:inline">Verifying Update</span>
-                  <span className="sm:hidden">Verifying</span>
+                  <span className="hidden sm:inline">
+                    {isAr ? "جارٍ التحقق" : "Verifying Update"}
+                  </span>
+                  <span className="sm:hidden">{isAr ? "تحقق" : "Verifying"}</span>
                 </>
               ) : (
                 <>
                   <span className="hidden sm:inline">
-                    {`Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
+                    {isAr
+                      ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""}`
+                      : `Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
                   </span>
                   <span className="sm:hidden">
-                    {availableRelease ? `v${availableRelease.version}` : "Updating"}
+                    {availableRelease
+                      ? `v${availableRelease.version}`
+                      : isAr
+                        ? "تحديث"
+                        : "Updating"}
                   </span>
                 </>
               )}
@@ -322,23 +341,42 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             <button
               type="button"
               onClick={handleOpenUpdates}
-              title={`View Epilod Party v${availableRelease.version} release details`}
+              title={
+                isAr
+                  ? `عرض تفاصيل الإصدار v${availableRelease.version} من Epilod Party`
+                  : `View Epilod Party v${availableRelease.version} release details`
+              }
               className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgba(34,197,94,0.7)] shrink-0" />
               <span className="whitespace-nowrap">
-                <span className="hidden sm:inline">Update Ready · </span>v{availableRelease.version}
+                <span className="hidden sm:inline">
+                  {isAr ? "تحديث جاهز · " : "Update Ready · "}
+                </span>
+                v{availableRelease.version}
               </span>
             </button>
             <button
               type="button"
               disabled={isApplyingUpdate}
               onClick={() => void applyAndRestartUpdate()}
-              title={`Restart now and install Epilod Party v${availableRelease.version}`}
+              title={
+                isAr
+                  ? `إعادة التشغيل الآن وتثبيت Epilod Party v${availableRelease.version}`
+                  : `Restart now and install Epilod Party v${availableRelease.version}`
+              }
               className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60 shrink-0"
             >
               <AppResetIcon clockwise size={12} className={isApplyingUpdate ? "animate-spin" : ""} />
-              <span>{isApplyingUpdate ? "Restarting..." : "Restart"}</span>
+              <span className="whitespace-nowrap">
+                {isApplyingUpdate
+                  ? isAr
+                    ? "جارٍ الإعادة…"
+                    : "Restarting..."
+                  : isAr
+                    ? "إعادة التشغيل"
+                    : "Restart"}
+              </span>
             </button>
           </div>
         ) : availability === "updateAvailable" && availableRelease ? (
@@ -349,22 +387,26 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             <button
               type="button"
               onClick={handleOpenUpdates}
-              title={`Update available: Epilod Party v${availableRelease.version}`}
+              title={
+                isAr
+                  ? `تحديث متاح: Epilod Party v${availableRelease.version}`
+                  : `Update available: Epilod Party v${availableRelease.version}`
+              }
               className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
             >
               <AppDownloadIcon size={14} className="text-accent-soft shrink-0" />
               <span className="whitespace-nowrap">
                 {isUpdatePaused ? (
                   <>
-                    <span className="hidden sm:inline">Update Paused · </span>v{availableRelease.version}
+                    <span className="hidden sm:inline">{t("title.updatePaused")} · </span>v{availableRelease.version}
                   </>
                 ) : updateError ? (
                   <>
-                    <span className="hidden sm:inline">Update Retry · </span>v{availableRelease.version}
+                    <span className="hidden sm:inline">{t("title.updateRetry")} · </span>v{availableRelease.version}
                   </>
                 ) : (
                   <>
-                    <span className="hidden sm:inline">Update Available · </span>v{availableRelease.version}
+                    <span className="hidden sm:inline">{t("title.updateAvailable")} · </span>v{availableRelease.version}
                   </>
                 )}
               </span>
@@ -379,8 +421,12 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
               onClick={() => void startUpdateDownload()}
               title={
                 isUpdatePaused
-                  ? `Resume downloading Epilod Party v${availableRelease.version}`
-                  : `Download Epilod Party v${availableRelease.version} now`
+                  ? isAr
+                    ? `استكمال تحميل Epilod Party v${availableRelease.version}`
+                    : `Resume downloading Epilod Party v${availableRelease.version}`
+                  : isAr
+                    ? `تحميل Epilod Party v${availableRelease.version} الآن`
+                    : `Download Epilod Party v${availableRelease.version} now`
               }
               className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer shrink-0"
             >
@@ -405,7 +451,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
             >
               <button
                 type="button"
-                aria-label={miniMode ? "Exit mini mode" : "Mini mode"}
+                aria-label={miniMode ? t("title.exitMiniMode") : t("title.miniMode")}
                 aria-pressed={miniMode}
                 onClick={() => void handleToggleMiniMode()}
                 className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
@@ -424,7 +470,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           >
             <button
               type="button"
-              aria-label="Report issue and capture screenshot"
+              aria-label={isAr ? "إبلاغ عن مشكلة والتقاط لقطة شاشة" : "Report issue and capture screenshot"}
               onClick={() => openBugReport()}
               className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer text-white/70 hover:text-white"
             >
@@ -440,7 +486,15 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           >
             <button
               type="button"
-              aria-label={alwaysOnTop ? "Unpin window from top" : "Keep window always on top"}
+              aria-label={
+                alwaysOnTop
+                  ? isAr
+                    ? "إلغاء تثبيت النافذة بالأعلى"
+                    : "Unpin window from top"
+                  : isAr
+                    ? "تثبيت النافذة بالأعلى دائماً"
+                    : "Keep window always on top"
+              }
               aria-pressed={alwaysOnTop}
               onClick={() => void handleToggleAlwaysOnTop()}
               className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${

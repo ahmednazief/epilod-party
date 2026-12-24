@@ -74,7 +74,7 @@ export function sanitizeSyncStatusMessage(raw: string | null | undefined): strin
     low.includes("dns error")
   ) {
     return isAr
-      ? "تعذّر الوصول إلى السيرفر — تحقق من اتصالك بالإنترنت."
+      ? "تعذّر الوصول إلى الخادم — تحقق من اتصالك بالإنترنت."
       : "Unable to reach server — check your internet connection.";
   }
   return cleaned;
@@ -102,17 +102,23 @@ export function describeSyncEndpoint(
   const isCloud = isCloudEndpoint(activeEndpoint);
   const displayLabel = formatServerDisplayName(activeEndpoint);
 
+  const isAr = getLocale() === "ar";
   if (status.state === "connected") {
     return {
       activeEndpoint,
       isBackupServer,
-      badgeText: isBackupServer ? `${activeEndpoint} (Backup)` : displayLabel,
+      badgeText: isBackupServer
+        ? isAr
+          ? `${activeEndpoint} (احتياطي)`
+          : `${activeEndpoint} (Backup)`
+        : displayLabel,
       detailText: isBackupServer
-        ? "Connected to backup server (:8998). Peers must also use the backup server to see this room."
+        ? isAr
+          ? "متصل بالخادم الاحتياطي (:8998). يجب أن يستخدم الجميع نفس الخادم لرؤية هذه الغرفة."
+          : "Connected to backup server (:8998). Peers must also use the backup server to see this room."
         : null,
     };
   }
-  const isAr = getLocale() === "ar";
   if (status.state === "connecting") {
     return {
       activeEndpoint,
@@ -130,8 +136,12 @@ export function describeSyncEndpoint(
         : `Reconnecting (${displayLabel}) in ${status.retryInSecs}s`,
       detailText: status.suggestBackup
         ? isCloud
-          ? "Epilod Cloud is temporarily busy — retrying automatically."
-          : "Primary server unreachable — you can try switching everyone in your room to the backup server (:8998)."
+          ? isAr
+            ? "Epilod Cloud مشغول مؤقتاً — جارٍ إعادة المحاولة تلقائياً."
+            : "Epilod Cloud is temporarily busy — retrying automatically."
+          : isAr
+            ? "تعذّر الوصول إلى الخادم الرئيسي — يمكنك تجربة نقل الغرفة إلى الخادم الاحتياطي (:8998)."
+            : "Primary server unreachable — you can try switching everyone in your room to the backup server (:8998)."
         : null,
     };
   }
@@ -139,14 +149,16 @@ export function describeSyncEndpoint(
     return {
       activeEndpoint,
       isBackupServer,
-      badgeText: `Connection failed (${displayLabel})`,
+      badgeText: isAr
+        ? `فشل الاتصال (${displayLabel})`
+        : `Connection failed (${displayLabel})`,
       detailText: sanitizeSyncStatusMessage(status.message),
     };
   }
   return {
     activeEndpoint,
     isBackupServer,
-    badgeText: "Disconnected",
+    badgeText: isAr ? "غير متصل" : "Disconnected",
     detailText: null,
   };
 }

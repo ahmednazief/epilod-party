@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { useI18n } from "../../i18n";
 import { getOrCreateWatcherIdentity, type WatcherBadgeTier } from "../../lib/presence";
 import { getUserVerificationTier } from "../../lib/verifiedUsers";
 import { useAppStore } from "../../store/useAppStore";
@@ -30,6 +31,14 @@ const DYNAMIC_BADGE_LABELS: Record<Exclude<WatcherBadgeTier, "none">, string> = 
   staff: "Staff",
 };
 
+const DYNAMIC_BADGE_LABELS_AR: Record<Exclude<WatcherBadgeTier, "none">, string> = {
+  verified: "موثّق",
+  founder: "مؤسّس",
+  vip: "VIP",
+  early_supporter: "داعم مبكر",
+  staff: "فريق العمل",
+};
+
 function DynamicBadgeSvg({ tier, size }: { tier: Exclude<WatcherBadgeTier, "none">; size: number }) {
   return <AppDynamicBadgeIcon tier={tier} size={size} />;
 }
@@ -46,6 +55,8 @@ export function VerifiedBadge({
   disableTooltip = false,
   className = "",
 }: VerifiedBadgeProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const gradId = useId();
   const peerWatcherIds = useAppStore((s) => s.peerWatcherIds);
   const localUsername = useAppStore((s) => s.username);
@@ -67,12 +78,18 @@ export function VerifiedBadge({
   let dynamicLabel = "";
   if (resolvedWid && resolvedWid === localWatcherId.toLowerCase() && selfBadge?.tier && selfBadge.tier !== "none") {
     dynamicTier = selfBadge.tier;
-    dynamicLabel = selfBadge.label?.trim() || DYNAMIC_BADGE_LABELS[selfBadge.tier];
+    dynamicLabel =
+      selfBadge.label?.trim() ||
+      (isAr ? DYNAMIC_BADGE_LABELS_AR[selfBadge.tier] : DYNAMIC_BADGE_LABELS[selfBadge.tier]);
   } else if (resolvedWid) {
     const matchedFriend = friends.find((f) => f.watcherId === resolvedWid);
     if (matchedFriend?.badgeTier && matchedFriend.badgeTier !== "none") {
       dynamicTier = matchedFriend.badgeTier;
-      dynamicLabel = matchedFriend.badgeLabel?.trim() || DYNAMIC_BADGE_LABELS[matchedFriend.badgeTier];
+      dynamicLabel =
+        matchedFriend.badgeLabel?.trim() ||
+        (isAr
+          ? DYNAMIC_BADGE_LABELS_AR[matchedFriend.badgeTier]
+          : DYNAMIC_BADGE_LABELS[matchedFriend.badgeTier]);
     }
   }
 
@@ -108,7 +125,14 @@ export function VerifiedBadge({
 
   if (!tier) return null;
 
-  const label = tier === "og_beta" ? "Verified OG Beta Tester" : "Verified";
+  const label =
+    tier === "og_beta"
+      ? isAr
+        ? "مُجرّب مبكر موثّق (OG)"
+        : "Verified OG Beta Tester"
+      : isAr
+        ? "موثّق"
+        : "Verified";
   const glowClass =
     tier === "og_beta"
       ? "drop-shadow-[0_0_6px_rgba(245,158,11,0.42)]"

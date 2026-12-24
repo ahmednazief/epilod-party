@@ -1,19 +1,20 @@
 export interface PresetReaction {
   emoji: string;
   label: string;
+  labelAr?: string;
   shortcut: string;
 }
 
 export const REACTION_PRESET_COUNT = 7;
 
 export const PRESET_REACTIONS: readonly PresetReaction[] = [
-  { emoji: "❤️", label: "Love", shortcut: "1" },
-  { emoji: "😂", label: "Laugh", shortcut: "2" },
-  { emoji: "😮", label: "Whoa", shortcut: "3" },
-  { emoji: "😱", label: "Scared", shortcut: "4" },
-  { emoji: "😢", label: "Cry", shortcut: "5" },
-  { emoji: "🔥", label: "Fire", shortcut: "6" },
-  { emoji: "👏", label: "Clap", shortcut: "7" },
+  { emoji: "❤️", label: "Love", labelAr: "إعجاب", shortcut: "1" },
+  { emoji: "😂", label: "Laugh", labelAr: "ضحك", shortcut: "2" },
+  { emoji: "😮", label: "Whoa", labelAr: "واو", shortcut: "3" },
+  { emoji: "😱", label: "Scared", labelAr: "مخيف", shortcut: "4" },
+  { emoji: "😢", label: "Cry", labelAr: "حزين", shortcut: "5" },
+  { emoji: "🔥", label: "Fire", labelAr: "حماس", shortcut: "6" },
+  { emoji: "👏", label: "Clap", labelAr: "تصفيق", shortcut: "7" },
 ] as const;
 
 export const DEFAULT_REACTION_EMOJIS: readonly string[] = PRESET_REACTIONS.map((p) => p.emoji);

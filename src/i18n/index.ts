@@ -113,9 +113,6 @@ export function switchLocaleWithTransition(
   }
 
   const calmMotion = document.documentElement.dataset.reducedMotion === "true";
-  const osReduced =
-    typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   if (calmMotion) {
     apply();
     return;
@@ -130,7 +127,7 @@ export function switchLocaleWithTransition(
     };
   };
 
-  if (!osReduced && !videoActive && typeof doc.startViewTransition === "function") {
+  if (!videoActive && typeof doc.startViewTransition === "function") {
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 720;
     let x = vw / 2;
@@ -155,42 +152,35 @@ export function switchLocaleWithTransition(
     const cx = Math.round(x);
     const cy = Math.round(y);
     const root = document.documentElement;
+    root.style.setProperty("--ep-vt-x", `${cx}px`);
+    root.style.setProperty("--ep-vt-y", `${cy}px`);
+    root.style.setProperty("--ep-vt-r", `${endRadius}px`);
     root.dataset.localeSwitching = "true";
 
     const vt = doc.startViewTransition(() => {
+      document.querySelectorAll(".ep-locale-wave").forEach((el) => el.remove());
+      const wave = document.createElement("div");
+      wave.className = "ep-locale-wave";
+      wave.setAttribute("aria-hidden", "true");
+      document.body.appendChild(wave);
       if (typeof ReactDOM.flushSync === "function") {
         ReactDOM.flushSync(apply);
       } else {
         apply();
       }
     });
-    void vt.ready
-      ?.then(() => {
-        if (seq !== localeTransitionSeq) return;
-        root.animate(
-          {
-            clipPath: [
-              `circle(0px at ${cx}px ${cy}px)`,
-              `circle(${endRadius}px at ${cx}px ${cy}px)`,
-            ],
-          },
-          {
-            duration: 440,
-            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            pseudoElement: "::view-transition-new(root)",
-            fill: "both",
-          },
-        );
-      })
-      .catch(() => undefined);
     void vt.finished.finally(() => {
       if (seq !== localeTransitionSeq) return;
+      document.querySelectorAll(".ep-locale-wave").forEach((el) => el.remove());
       delete root.dataset.localeSwitching;
+      root.style.removeProperty("--ep-vt-x");
+      root.style.removeProperty("--ep-vt-y");
+      root.style.removeProperty("--ep-vt-r");
     });
     return;
   }
 
-  // Fallback crossfade
+  // Fallback crossfade (used when video is active or View Transitions API is unavailable)
   if (localeSwitchTimer !== null) {
     window.clearTimeout(localeSwitchTimer);
   }
@@ -201,7 +191,7 @@ export function switchLocaleWithTransition(
       document.documentElement.classList.remove("ep-locale-fade");
       localeSwitchTimer = null;
     });
-  }, 110);
+  }, 150);
 }
 
 export function useI18n() {

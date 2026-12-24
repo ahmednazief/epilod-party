@@ -240,20 +240,28 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
 
   const handleLoadExternalSubtitle = async () => {
     if (!loaded) {
-      pushNote("info", "Open a movie before loading a subtitle.");
+      pushNote("info", isAr ? "افتح فيديو قبل تحميل ملف ترجمة." : "Open a movie before loading a subtitle.");
       return;
     }
     if (!isDesktop()) {
-      pushNote("warn", "File dialog is only available in the Windows desktop app.");
+      pushNote(
+        "warn",
+        isAr
+          ? "اختيار الملفات متاح فقط في تطبيق Windows."
+          : "File dialog is only available in the Windows desktop app.",
+      );
       return;
     }
     let chosen: string | null = null;
     await runWithHiddenMpvSurface(true, async () => {
       const picked = await open({
         multiple: false,
-        title: "Choose Subtitle File",
+        title: isAr ? "اختيار ملف ترجمة" : "Choose Subtitle File",
         filters: [
-          { name: "Subtitles", extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx", "*"] },
+          {
+            name: isAr ? "ملفات الترجمة" : "Subtitles",
+            extensions: ["srt", "ass", "ssa", "vtt", "sub", "idx", "*"],
+          },
         ],
       });
       if (typeof picked === "string" && picked) {
@@ -267,9 +275,17 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       setDelaySecs(0);
       setLoadedTrack(chosen, chosen);
       applyStyleNow();
-      pushNote("success", `Loaded subtitle: ${getFileDisplayName(chosen)}`);
+      pushNote(
+        "success",
+        isAr
+          ? `تم تحميل الترجمة: ${getFileDisplayName(chosen)}`
+          : `Loaded subtitle: ${getFileDisplayName(chosen)}`,
+      );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Failed loading subtitle file."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر تحميل ملف الترجمة." : "Failed loading subtitle file."),
+      );
     }
   };
 
@@ -283,9 +299,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         }
         await mpvAddSubtitle(targetPath, hint, getFileDisplayName(targetPath));
         applyStyleNow();
-        pushNote("info", "Reloaded subtitle encoding.");
+        pushNote("info", isAr ? "أُعيد تحميل ترميز الترجمة." : "Reloaded subtitle encoding.");
       } catch (err) {
-        pushNote("error", formatUserError(err, "Failed re-decoding subtitle."));
+        pushNote(
+          "error",
+          formatUserError(err, isAr ? "تعذّرت إعادة قراءة ترميز الترجمة." : "Failed re-decoding subtitle."),
+        );
       }
     }
   };
@@ -357,8 +376,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           : null;
         const syncedTitle = !useExternalSub
           ? embeddedTrackLabel
-            ? `${embeddedTrackLabel} (Synced)`
-            : "Synced Subtitles"
+            ? isAr
+              ? `${embeddedTrackLabel} (مزامنة)`
+              : `${embeddedTrackLabel} (Synced)`
+            : isAr
+              ? "ترجمة متزامنة"
+              : "Synced Subtitles"
           : capturedPreSyncTarget.wasEmbedded && selectedSub?.title?.trim()
             ? selectedSub.title.trim()
             : syncedDisplaySource
@@ -388,7 +411,10 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       ) {
         return;
       }
-      const msg = formatUserError(err, "Could not match subtitles automatically.");
+      const msg = formatUserError(
+        err,
+        isAr ? "تعذّرت مطابقة الترجمة تلقائياً." : "Could not match subtitles automatically.",
+      );
       setAutoSyncError(msg);
       pushNote("error", msg);
     }
@@ -405,7 +431,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         const appNow = useAppStore.getState();
         const durNow = usePlayerStore.getState().durationSecs;
         clearPerFileSubtitlePref(buildMediaFileKey(appNow.selectedFileName, durNow));
-        pushNote("info", "Reverted Magic Sync timing.");
+        pushNote("info", isAr ? "تم التراجع عن توقيت Magic Sync." : "Reverted Magic Sync timing.");
         return;
       }
       const activeSub = usePlayerStore
@@ -417,7 +443,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           await mpvRemoveSubtitle(activeSub.id).catch(() => undefined);
         }
         clearLoadedTrack();
-        pushNote("info", "Reverted Magic Sync timing.");
+        pushNote("info", isAr ? "تم التراجع عن توقيت Magic Sync." : "Reverted Magic Sync timing.");
         return;
       }
       const origPath = preSyncTarget?.originalFilePath || originalFilePath;
@@ -435,19 +461,25 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         const appNow = useAppStore.getState();
         const durNow = usePlayerStore.getState().durationSecs;
         clearPerFileSubtitlePref(buildMediaFileKey(appNow.selectedFileName, durNow));
-        pushNote("info", "Reverted Magic Sync timing.");
+        pushNote("info", isAr ? "تم التراجع عن توقيت Magic Sync." : "Reverted Magic Sync timing.");
       }
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not revert Magic Sync timing."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر التراجع عن توقيت Magic Sync." : "Could not revert Magic Sync timing."),
+      );
     }
   };
 
   const handleCancelAutoSync = async () => {
     try {
       await subtitleCancelAutoSync();
-      pushNote("info", "Magic Sync cancelled.");
+      pushNote("info", isAr ? "تم إلغاء Magic Sync." : "Magic Sync cancelled.");
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not cancel Magic Sync."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر إلغاء Magic Sync." : "Could not cancel Magic Sync."),
+      );
     } finally {
       setAutoSyncBusy(false);
     }
@@ -470,13 +502,21 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
     overrideLang?: string,
   ) => {
     if (!isDesktop()) {
-      setSearchError("Online subtitle search requires the Windows desktop app.");
+      setSearchError(
+        isAr
+          ? "البحث عن الترجمة أونلاين يتطلب تطبيق Windows."
+          : "Online subtitle search requires the Windows desktop app.",
+      );
       return;
     }
     const q = (overrideQuery ?? searchQuery).trim();
     const lang = overrideLang ?? searchLang;
     if (!q && !videoPath) {
-      setSearchError("Type a movie or show title to search.");
+      setSearchError(
+        isAr
+          ? "اكتب اسم الفيلم أو المسلسل للبحث."
+          : "Type a movie or show title to search.",
+      );
       return;
     }
     const gen = ++searchGenRef.current;
@@ -493,11 +533,20 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       if (searchGenRef.current !== gen) return;
       setSearchResult(res);
       if (res.items.length === 0) {
-        setSearchError("No subtitles matched. Try another title or language.");
+        setSearchError(
+          isAr
+            ? "لم يتم العثور على ترجمات مطابقة. جرّب عنواناً أو لغة أخرى."
+            : "No subtitles matched. Try another title or language.",
+        );
       }
     } catch (err) {
       if (searchGenRef.current !== gen) return;
-      setSearchError(formatUserError(err, "Could not search online subtitles."));
+      setSearchError(
+        formatUserError(
+          err,
+          isAr ? "تعذّر البحث عن الترجمات أونلاين." : "Could not search online subtitles.",
+        ),
+      );
     } finally {
       if (searchGenRef.current === gen) {
         setSearchBusy(false);
@@ -519,7 +568,10 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
   const handleDownloadOnlineCandidate = async (item: OnlineSubtitleCandidate) => {
     if (downloadingId) return;
     if (!loaded) {
-      pushNote("info", "Open a movie or episode before loading a subtitle.");
+      pushNote(
+        "info",
+        isAr ? "افتح فيلماً أو حلقة قبل تحميل الترجمة." : "Open a movie or episode before loading a subtitle.",
+      );
       return;
     }
     const startGen = useSubtitleStore.getState().sessionGen;
@@ -552,11 +604,19 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       await mpvSetSubDelay(0);
       setDelaySecs(0);
       setLoadedTrack(dl.subtitlePath, dl.subtitlePath);
-      setAutoFetchState("loaded", `Loaded ${dl.languageLabel}`);
+      setAutoFetchState(
+        "loaded",
+        isAr ? `تم تحميل ${dl.languageLabel}` : `Loaded ${dl.languageLabel}`,
+      );
       applyStyleNow({ visible: true });
-      pushNote("success", `Loaded ${dl.languageLabel} subtitle: ${item.releaseName}`);
+      pushNote(
+        "success",
+        isAr
+          ? `تم تحميل ترجمة ${dl.languageLabel}: ${item.releaseName}`
+          : `Loaded ${dl.languageLabel} subtitle: ${item.releaseName}`,
+      );
     } catch (err) {
-      const msg = formatUserError(err, "Failed downloading subtitle.");
+      const msg = formatUserError(err, isAr ? "تعذّر تنزيل الترجمة." : "Failed downloading subtitle.");
       setSearchError(msg);
       pushNote("error", msg);
     } finally {
@@ -585,7 +645,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
       (p) => p.username.trim().toLowerCase() !== selfLower,
     );
     if (!hasOtherPeer) {
-      pushNote("info", "Wait for another peer to join before sharing subtitles.");
+      pushNote(
+        "info",
+        isAr
+          ? "انتظر انضمام صديق آخر قبل مشاركة الترجمة."
+          : "Wait for another peer to join before sharing subtitles.",
+      );
       return;
     }
     setSharingSub(true);
@@ -604,9 +669,17 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         displayName,
         lang,
       });
-      pushNote("success", `Shared "${res.fileName}" with room`);
+      pushNote(
+        "success",
+        isAr
+          ? `تمت مشاركة "${res.fileName}" مع الغرفة`
+          : `Shared "${res.fileName}" with room`,
+      );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Failed sharing subtitle with room."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّرت مشاركة الترجمة مع الغرفة." : "Failed sharing subtitle with room."),
+      );
     } finally {
       setSharingSub(false);
     }
@@ -724,11 +797,14 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         <AnimatedCollapse open={showOnlineSearch} innerClassName="pt-2 space-y-2">
           <div>
             <SelectMenu
-              ariaLabel="Subtitle Search Language"
+              ariaLabel={isAr ? "لغة البحث عن الترجمة" : "Subtitle Search Language"}
               placement="bottom"
               triggerIcon={<MenuEncodingIcon size={13} />}
               value={searchLang}
-              options={SUBTITLE_SEARCH_LANGUAGES}
+              options={SUBTITLE_SEARCH_LANGUAGES.map((opt) => ({
+                value: opt.value,
+                label: isAr ? opt.labelAr : opt.label,
+              }))}
               onChange={(val) => {
                 setSearchLang(val);
                 if (val !== "all") {
@@ -754,8 +830,8 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Movie or show (e.g. Inception)"
-              aria-label="Search subtitles query"
+              placeholder={isAr ? "اسم فيلم أو مسلسل (مثال: Inception)" : "Movie or show (e.g. Inception)"}
+              aria-label={isAr ? "عبارة البحث عن الترجمة" : "Search subtitles query"}
               className="ep-glass-input flex-1 min-w-0 h-9 px-3 rounded-xl text-xs text-primary placeholder:text-white/40 focus:outline-none"
             />
             <button
@@ -763,13 +839,15 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               disabled={searchBusy}
               className="ep-glass-pill ep-press h-9 px-3.5 rounded-xl text-xs font-medium text-white shrink-0 cursor-pointer disabled:opacity-45"
             >
-              {searchBusy ? "…" : "Search"}
+              {searchBusy ? "…" : isAr ? "بحث" : "Search"}
             </button>
           </form>
 
           {searchBusy && (
             <div className="px-3 py-1.5 text-[11px] text-secondary">
-              Searching OpenSubtitles &amp; matching file hash…
+              {isAr
+                ? "جارٍ البحث في OpenSubtitles ومطابقة بصمة الملف…"
+                : "Searching OpenSubtitles & matching file hash…"}
             </div>
           )}
 
@@ -786,7 +864,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               </span>
               {searchResult.items.some((i) => i.matchKind === "hash") && (
                 <span className="text-ok font-medium shrink-0">
-                  {isAr ? "مطابقة تامة" : "Exact hash"}
+                  {isAr ? "تطابق تام" : "Exact hash"}
                 </span>
               )}
             </div>
@@ -808,7 +886,13 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                     type="button"
                     disabled={Boolean(downloadingId) || !loaded}
                     onClick={() => void handleDownloadOnlineCandidate(item)}
-                    title={!loaded ? "Open a video to load subtitles" : item.releaseName}
+                    title={
+                      !loaded
+                        ? isAr
+                          ? "افتح فيديو لتحميل الترجمة"
+                          : "Open a video to load subtitles"
+                        : item.releaseName
+                    }
                     className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-2 text-start cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
@@ -830,7 +914,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                           </span>
                         )}
                         {item.fps && <span className="num">{item.fps.toFixed(2)} fps</span>}
-                        {item.hearingImpaired && <span>HI</span>}
+                        {item.hearingImpaired && <span>{isAr ? "ترجمة وصفية" : "HI"}</span>}
                       </div>
                     </div>
                     <span className="w-5 h-5 flex items-center justify-center shrink-0 text-accent-soft">
@@ -875,7 +959,13 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 <PlayerSendIcon size={14} />
               </span>
               <span className="truncate">
-                {sharingSub ? "Sharing Subtitle…" : "Share Subtitle with Room"}
+                {sharingSub
+                  ? isAr
+                    ? "جارٍ مشاركة الترجمة…"
+                    : "Sharing Subtitle…"
+                  : isAr
+                    ? "مشاركة الترجمة مع الغرفة"
+                    : "Share Subtitle with Room"}
               </span>
             </span>
           </button>
@@ -898,7 +988,10 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         ) : subOptions.length === 0 ? (
           <div className="px-3 py-1.5 text-xs text-muted">
             {autoFetchStatus === "searching"
-              ? autoFetchMessage ?? "Searching online subtitles automatically…"
+              ? autoFetchMessage ??
+                (isAr
+                  ? "جارٍ البحث عن ترجمة أونلاين تلقائياً…"
+                  : "Searching online subtitles automatically…")
               : isAr
                 ? "لا توجد مسارات بعد — ابحث أونلاين أو أضف ملفاً"
                 : "No tracks yet — search online or add a file"}
@@ -979,12 +1072,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         {loaded && subOptions.length > 1 && (
           <SelectMenu
             variant="row"
-            label="Secondary (top)"
-            ariaLabel="Secondary subtitle track"
+            label={isAr ? "ثانوية (أعلى)" : "Secondary (top)"}
+            ariaLabel={isAr ? "مسار الترجمة الثانوي" : "Secondary subtitle track"}
             placement="top"
             value={secondarySubId !== null ? String(secondarySubId) : ""}
             options={[
-              { value: "", label: "Off" },
+              { value: "", label: isAr ? "إيقاف" : "Off" },
               ...subOptions
                 .filter((o) => o.value !== currentSubVal && o.track)
                 .map((opt) => {
@@ -1038,7 +1131,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                         {item.fileName}
                       </div>
                       <div className="text-[10px] text-white/50 truncate">
-                        from {item.sender}
+                        {isAr ? `من ${item.sender}` : `from ${item.sender}`}
                       </div>
                     </div>
                     <button
@@ -1054,7 +1147,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                         item.applied ? "text-ok" : "text-accent-soft hover:text-white"
                       }`}
                     >
-                      {isBusy ? "…" : item.applied ? "Applied" : "Apply"}
+                      {isBusy ? "…" : item.applied ? (isAr ? "مُطبّق" : "Applied") : isAr ? "تطبيق" : "Apply"}
                     </button>
                   </div>
                 );
@@ -1066,17 +1159,29 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         {subIsBitmap && fallbackEmbeddedSub && (
           <div className="px-3 pt-1 text-[10.5px] space-y-1">
             <GlassHoverTip
-              label={`Image-based track (${selectedSub?.codec ?? "bitmap"})`}
-              detail={`Magic Sync aligns via ${
-                formatSubtitleTrackDisplay(fallbackEmbeddedSub, {
-                  detectedLang: detectedSubLangs[fallbackEmbeddedSub.id],
-                }).label
-              }`}
+              label={
+                isAr
+                  ? `مسار صوري (${selectedSub?.codec ?? "bitmap"})`
+                  : `Image-based track (${selectedSub?.codec ?? "bitmap"})`
+              }
+              detail={
+                isAr
+                  ? `تتم المزامنة عبر ${
+                      formatSubtitleTrackDisplay(fallbackEmbeddedSub, {
+                        detectedLang: detectedSubLangs[fallbackEmbeddedSub.id],
+                      }).label
+                    }`
+                  : `Magic Sync aligns via ${
+                      formatSubtitleTrackDisplay(fallbackEmbeddedSub, {
+                        detectedLang: detectedSubLangs[fallbackEmbeddedSub.id],
+                      }).label
+                    }`
+              }
               accent="warn"
             >
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warn/12 text-warn font-medium cursor-default">
                 <AppAlertIcon variant="info" size={11} />
-                <span>Image sub</span>
+                <span>{isAr ? "ترجمة صورية" : "Image sub"}</span>
               </span>
             </GlassHoverTip>
           </div>
@@ -1124,7 +1229,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 className="ep-press inline-flex items-center gap-1 px-2 py-1 rounded-full bg-bad/15 text-bad hover:bg-bad/25 text-[11px] font-medium shrink-0 cursor-pointer"
               >
                 <AppStopIcon size={10} />
-                <span>Cancel</span>
+                <span>{isAr ? "إلغاء" : "Cancel"}</span>
               </button>
             </div>
           ) : (
@@ -1135,8 +1240,12 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               onClick={() => void handleAutoSync()}
               title={
                 !canAutoSync
-                  ? "Select a subtitle track above or add a subtitle file first"
-                  : "Automatically align subtitles to speech"
+                  ? isAr
+                    ? "اختر مسار ترجمة بالأعلى أو أضف ملف ترجمة أولاً"
+                    : "Select a subtitle track above or add a subtitle file first"
+                  : isAr
+                    ? "مزامنة الترجمة تلقائياً مع الحوار"
+                    : "Automatically align subtitles to speech"
               }
               className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-1.5 text-start text-xs font-medium text-accent-soft hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
@@ -1208,7 +1317,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                   onClick={() => void handleUndoAutoSync()}
                   className="ep-press px-2 py-0.5 rounded-full bg-white/8 hover:bg-white/14 text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
                 >
-                  Undo
+                  {isAr ? "تراجع" : "Undo"}
                 </button>
               )}
             </div>
@@ -1275,12 +1384,13 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         <div className="px-3 flex items-center gap-2.5">
           {SUBTITLE_COLORS.map((c) => {
             const active = color.toUpperCase() === c.hex.toUpperCase();
+            const colorLabel = isAr ? c.labelAr : c.label;
             return (
               <button
                 key={c.hex}
                 type="button"
-                aria-label={`Color ${c.label}`}
-                title={c.label}
+                aria-label={isAr ? `لون ${colorLabel}` : `Color ${colorLabel}`}
+                title={colorLabel}
                 onClick={() => {
                   setColor(c.hex);
                   applyStyleNow();
@@ -1327,12 +1437,15 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         {hasExternalFile && (
           <SelectMenu
             variant="row"
-            label="Text Encoding"
-            ariaLabel="Subtitle Encoding"
+            label={isAr ? "ترميز النص" : "Text Encoding"}
+            ariaLabel={isAr ? "ترميز الترجمة" : "Subtitle Encoding"}
             placement="top"
             triggerIcon={<MenuEncodingIcon size={14} />}
             value={encodingHint}
-            options={SUBTITLE_ENCODING_OPTIONS}
+            options={SUBTITLE_ENCODING_OPTIONS.map((opt) => ({
+              value: opt.value,
+              label: isAr ? opt.labelAr : opt.label,
+            }))}
             onChange={(val) => void handleEncodingChange(val)}
           />
         )}
@@ -1368,8 +1481,8 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
         <AnimatedCollapse open={showAdvanced} innerClassName="pt-1.5 space-y-2.5">
           <SelectMenu
             variant="row"
-            label="Font Family"
-            ariaLabel="Subtitle Font Family"
+            label={isAr ? "نوع الخط" : "Font Family"}
+            ariaLabel={isAr ? "خط الترجمة" : "Subtitle Font Family"}
             placement="top"
             triggerIcon={<MenuFontIcon size={14} />}
             value={font}
@@ -1396,7 +1509,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 <span className="w-4 h-4 flex items-center justify-center shrink-0">
                   <MenuBoldIcon size={14} />
                 </span>
-                <span className="truncate">Bold font</span>
+                <span className="truncate">{isAr ? "خط عريض" : "Bold font"}</span>
               </span>
               <GlassSwitchTrack checked={bold} size="sm" />
             </button>
@@ -1416,7 +1529,9 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 <span className="w-4 h-4 flex items-center justify-center shrink-0">
                   <MenuOverrideFansubIcon size={14} />
                 </span>
-                <span className="truncate">Override styled fansubs</span>
+                <span className="truncate">
+                  {isAr ? "تجاهل تنسيق الترجمة الأصلي" : "Override styled fansubs"}
+                </span>
               </span>
               <GlassSwitchTrack checked={overrideAssStyle} size="sm" />
             </button>
@@ -1425,11 +1540,11 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           <div className="space-y-2.5 pt-0.5">
             <div className="px-3">
               <div className="flex justify-between text-[11px] text-secondary">
-                <span>Exact Size</span>
+                <span>{isAr ? "الحجم الدقيق" : "Exact Size"}</span>
                 <span className="num">{fontSize}px</span>
               </div>
               <Scrubber
-                ariaLabel="Subtitle Font Size"
+                ariaLabel={isAr ? "حجم خط الترجمة" : "Subtitle Font Size"}
                 value={fontSize}
                 min={20}
                 max={80}
@@ -1445,11 +1560,11 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
 
             <div className="px-3">
               <div className="flex justify-between text-[11px] text-secondary">
-                <span>Vertical Position</span>
+                <span>{isAr ? "الموضع العمودي" : "Vertical Position"}</span>
                 <span className="num">{pos}%</span>
               </div>
               <Scrubber
-                ariaLabel="Subtitle Position"
+                ariaLabel={isAr ? "موضع الترجمة" : "Subtitle Position"}
                 value={pos}
                 min={20}
                 max={100}
@@ -1465,11 +1580,11 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
 
             <div className="px-3">
               <div className="flex justify-between text-[11px] text-secondary">
-                <span>Outline Weight</span>
+                <span>{isAr ? "سُمك الإطار" : "Outline Weight"}</span>
                 <span className="num">{borderSize.toFixed(1)}</span>
               </div>
               <Scrubber
-                ariaLabel="Subtitle Border Size"
+                ariaLabel={isAr ? "سُمك إطار الترجمة" : "Subtitle Border Size"}
                 value={borderSize}
                 min={0}
                 max={6}
@@ -1500,7 +1615,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
             className="ep-menu-row ep-press w-full flex items-center justify-center gap-2 px-3 py-2 text-xs text-muted hover:text-white cursor-pointer"
           >
             <AppResetIcon size={13} />
-            <span>Reset Style Defaults</span>
+            <span>{isAr ? "استعادة التنسيق الافتراضي" : "Reset Style Defaults"}</span>
           </button>
         </AnimatedCollapse>
       </div>

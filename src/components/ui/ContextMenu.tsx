@@ -129,7 +129,8 @@ function findEntryById(entries: readonly ContextMenuEntry[], id: string): Contex
 }
 
 export function ContextMenu({ position, entries, compact = false, onClose }: ContextMenuProps) {
-  const { dir, isRtl } = useI18n();
+  const { dir, isRtl, locale } = useI18n();
+  const isAr = locale === "ar";
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuScrollRef = useRef<HTMLDivElement | null>(null);
   const subMenuRef = useRef<HTMLDivElement | null>(null);
@@ -320,7 +321,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
                   onClose();
                   entry.onSelectEmoji(em);
                 }}
-                aria-label={`React ${em}`}
+                aria-label={isAr ? `تفاعل ${em}` : `React ${em}`}
                 className={`ep-press h-7 w-7 rounded-full flex items-center justify-center text-[15px] leading-none cursor-pointer ${
                   active
                     ? "bg-accent/30 ring-1 ring-accent-soft/50"
@@ -339,7 +340,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
                 onClose();
                 entry.onMore?.(r);
               }}
-              aria-label="More reactions"
+              aria-label={isAr ? "تفاعلات أكثر" : "More reactions"}
               className="ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] cursor-pointer"
             >
               <AppPlusIcon size={13} />
@@ -480,7 +481,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         ref={menuRef}
         dir={dir}
         role="menu"
-        aria-label="Context menu"
+        aria-label={isAr ? "قائمة الخيارات" : "Context menu"}
         data-glass-region="true"
         onContextMenu={(e) => e.preventDefault()}
         style={{
@@ -508,7 +509,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           ref={subMenuRef}
           dir={dir}
           role="menu"
-          aria-label="Submenu options"
+          aria-label={isAr ? "خيارات فرعية" : "Submenu options"}
           data-glass-region="true"
           onContextMenu={(e) => e.preventDefault()}
           onPointerEnter={clearSubmenuTimer}

@@ -267,7 +267,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
       ref={boxRef}
       dir={dir}
       role="dialog"
-      aria-label="Invite recent watchers"
+      aria-label={isAr ? "دعوة الأصدقاء" : "Invite recent watchers"}
       data-glass-region="true"
       style={{
         left: `${presence.value.left}px`,
@@ -320,7 +320,9 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
             {isAr ? "لا يوجد أصدقاء مؤخراً" : "No recent watchers yet"}
           </p>
           <p className="text-[11px] text-muted leading-snug">
-            Anyone who watches with you in a party appears here automatically for one-click invites.
+            {isAr
+              ? "أي شخص يشاهد معك في غرفة سيظهر هنا تلقائياً لدعوته بضغطة واحدة."
+              : "Anyone who watches with you in a party appears here automatically for one-click invites."}
           </p>
         </div>
       ) : (
@@ -332,11 +334,17 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
             const friendRequested = Boolean(outgoingPendingIds[watcher.watcherId]);
 
             const subLabel = alreadyHere
-              ? "In this room"
+              ? isAr
+                ? "في هذه الغرفة"
+                : "In this room"
               : isOnline
                 ? watcher.inRoom
-                  ? "Online · In a room"
-                  : "Online now"
+                  ? isAr
+                    ? "متصل · في غرفة"
+                    : "Online · In a room"
+                  : isAr
+                    ? "متصل الآن"
+                    : "Online now"
                 : formatLastSeen(watcher.lastSeenAt, isAr);
 
             return (
@@ -384,15 +392,15 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
 
                 <div className="flex items-center gap-1 shrink-0">
                   {alreadyHere ? (
-                    <span className="h-6.5 px-2.5 rounded-full bg-white/[0.05] text-[10.5px] font-medium text-muted inline-flex items-center">
-                      Here
+                    <span className="h-6.5 px-2.5 rounded-full bg-white/[0.05] text-[10.5px] font-medium text-muted inline-flex items-center whitespace-nowrap">
+                      {isAr ? "هنا" : "Here"}
                     </span>
                   ) : (
                     <button
                       type="button"
                       disabled={sendState === "sending" || !roomCode}
                       onClick={() => void sendInviteToWatcher(watcher.watcherId, watcher.inviteCap)}
-                      className={`ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium cursor-pointer disabled:opacity-60 ${
+                      className={`ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                         sendState === "sent"
                           ? "bg-ok/18 text-ok"
                           : sendState === "offline" || sendState === "error"
@@ -405,14 +413,14 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                       {sendState === "sent" ? (
                         <>
                           <AppCheckIcon size={11} />
-                          <span>Sent</span>
+                          <span>{isAr ? "أُرسلت" : "Sent"}</span>
                         </>
                       ) : sendState === "sending" ? (
-                        <span>Sending…</span>
+                        <span>{isAr ? "جارٍ الإرسال…" : "Sending…"}</span>
                       ) : sendState === "offline" ? (
-                        <span>Offline</span>
+                        <span>{isAr ? "غير متصل" : "Offline"}</span>
                       ) : sendState === "error" ? (
-                        <span>Retry</span>
+                        <span>{isAr ? "إعادة" : "Retry"}</span>
                       ) : (
                         <>
                           <AppPaperPlaneInviteIcon size={11} />
@@ -428,10 +436,22 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                       disabled={friendRequested}
                       aria-label={
                         friendRequested
-                          ? `Friend request sent to ${watcher.username}`
-                          : `Add ${watcher.username} as Friend`
+                          ? isAr
+                            ? `تم إرسال طلب صداقة إلى ${watcher.username}`
+                            : `Friend request sent to ${watcher.username}`
+                          : isAr
+                            ? `إضافة ${watcher.username} كصديق`
+                            : `Add ${watcher.username} as Friend`
                       }
-                      title={friendRequested ? "Request sent" : "Add as Friend"}
+                      title={
+                        friendRequested
+                          ? isAr
+                            ? "تم إرسال الطلب"
+                            : "Request sent"
+                          : isAr
+                            ? "إضافة كصديق"
+                            : "Add as Friend"
+                      }
                       onClick={() =>
                         void sendFriendRequest({
                           watcherId: watcher.watcherId,
@@ -452,8 +472,12 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                     <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         type="button"
-                        aria-label={`Remove ${watcher.username}`}
-                        title={`Remove ${watcher.username} from recent watchers`}
+                        aria-label={isAr ? `إزالة ${watcher.username}` : `Remove ${watcher.username}`}
+                        title={
+                          isAr
+                            ? `إزالة ${watcher.username} من القائمة`
+                            : `Remove ${watcher.username} from recent watchers`
+                        }
                         onClick={() => removeWatcher(watcher.watcherId)}
                         className="ep-bar-icon-btn h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-bad cursor-pointer"
                       >

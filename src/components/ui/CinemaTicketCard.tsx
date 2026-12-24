@@ -1,7 +1,10 @@
 import { useState } from "react";
+import { useI18n } from "../../i18n";
 import type { CinemaTicketMemory } from "../../lib/cinemaTickets";
 
 export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [copied, setCopied] = useState(false);
 
   const handleCopyTicketPng = async () => {
@@ -46,7 +49,7 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
 
       ctx.fillStyle = "rgba(255,255,255,0.45)";
       ctx.font = "12px monospace";
-      ctx.fillText(new Date(ticket.watchedAtMs).toLocaleDateString(), 28, 168);
+      ctx.fillText(new Date(ticket.watchedAtMs).toLocaleDateString(isAr ? "ar-EG-u-nu-latn" : undefined), 28, 168);
 
       ctx.fillStyle = "#fbbf24";
       ctx.font = "bold 28px sans-serif";
@@ -70,28 +73,36 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
   };
 
   return (
-    <div className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/14 bg-gradient-to-r from-white/[0.07] to-white/[0.03] text-start">
+    <div dir={dir} className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/14 bg-gradient-to-r rtl:bg-gradient-to-l from-white/[0.07] to-white/[0.03] text-start">
       <div className="flex-1 min-w-0 p-3">
         <div className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-accent-soft">
-          Admit One · {new Date(ticket.watchedAtMs).toLocaleDateString()}
+          {isAr
+            ? `تذكرة دخول · ${new Date(ticket.watchedAtMs).toLocaleDateString("ar-EG-u-nu-latn")}`
+            : `Admit One · ${new Date(ticket.watchedAtMs).toLocaleDateString()}`}
         </div>
         <div dir="auto" className="mt-0.5 text-xs font-semibold text-white truncate">
           {ticket.title}
         </div>
         <div className="mt-1 text-[10.5px] text-white/55 truncate">
-          {ticket.companions.length > 0 ? `With ${ticket.companions.join(", ")}` : "Solo screening"}
+          {ticket.companions.length > 0
+            ? isAr
+              ? `مع ${ticket.companions.join("، ")}`
+              : `With ${ticket.companions.join(", ")}`
+            : isAr
+              ? "مشاهدة فردية"
+              : "Solo screening"}
         </div>
       </div>
-      <div className="w-24 shrink-0 border-l border-dashed border-white/20 bg-black/25 p-2.5 flex flex-col items-center justify-center gap-1">
-        <div className="text-sm font-bold text-amber-300 num">
+      <div className="w-24 shrink-0 border-s border-dashed border-white/20 bg-black/25 p-2.5 flex flex-col items-center justify-center gap-1">
+        <div dir="ltr" className="text-sm font-bold text-amber-300 num">
           {ticket.rating.toFixed(1)}★ {ticket.hearted ? "♥" : ""}
         </div>
         <button
           type="button"
           onClick={() => void handleCopyTicketPng()}
-          className="ep-bar-pill ep-press rounded-full px-2 py-0.5 text-[9.5px] text-white/80 hover:text-white cursor-pointer"
+          className="ep-bar-pill ep-press rounded-full px-2 py-0.5 text-[9.5px] text-white/80 hover:text-white cursor-pointer whitespace-nowrap"
         >
-          {copied ? "Copied!" : "Copy PNG"}
+          {copied ? (isAr ? "تم النسخ!" : "Copied!") : (isAr ? "نسخ الصورة" : "Copy PNG")}
         </button>
       </div>
     </div>

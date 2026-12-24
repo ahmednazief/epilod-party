@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { getLocale } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import {
   clearReactions,
@@ -48,7 +49,7 @@ const UI_FONT =
   '"Inter", "Segoe UI Variable Display", system-ui, sans-serif';
 
 function truncateSenderLabel(raw: string): string {
-  const clean = raw.trim() || "Viewer";
+  const clean = raw.trim() || (getLocale() === "ar" ? "مشاهد" : "Viewer");
   return clean.length > 10 ? `${clean.slice(0, 9)}…` : clean;
 }
 

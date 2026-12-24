@@ -296,14 +296,18 @@ export function usePlayerShortcuts({
         const nextSpeed = Math.round(Math.max(0.25, Math.min(3.0, player.speed + delta)) * 100) / 100;
         const targetSpeed = sync.partySpeed * sync.timelineScale;
         if (!canChangePlaybackSpeed(syncConnected, nextSpeed, targetSpeed)) {
+          const speedStr = targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3);
+          const isAr = getLocale() === "ar";
           pushNote(
             "info",
-            `Playback speed is locked to ${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}× while synced with peers.`,
+            isAr
+              ? `سرعة التشغيل مقفلة على \u2066${speedStr}×\u2069 أثناء المزامنة مع الأصدقاء.`
+              : `Playback speed is locked to ${speedStr}× while synced with peers.`,
           );
           player.flashFeedback(
-            getLocale() === "ar"
-              ? `السرعة مقفلة (${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}×)`
-              : `Speed locked (${targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3)}×)`,
+            isAr
+              ? `السرعة مقفلة (${speedStr}×)`
+              : `Speed locked (${speedStr}×)`,
           );
           return;
         }

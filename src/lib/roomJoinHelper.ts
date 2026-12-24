@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import {
   consumePendingDeepLink,
   onDeepLinkInvite,
@@ -104,7 +105,10 @@ export async function verifyRoomExistsBeforeJoin(
       const formatted = `${cleanRoom.slice(0, 3)} ${cleanRoom.slice(3, 6)}`;
       return {
         exists: false,
-        errorMessage: `No active room found for ${formatted}. Ask your friend to create it first, or create a new room.`,
+        errorMessage:
+          getLocale() === "ar"
+            ? `لا توجد غرفة نشطة بالرمز ${formatted}. اطلب من صديقك إنشاءها أولاً، أو أنشئ غرفة جديدة.`
+            : `No active room found for ${formatted}. Ask your friend to create it first, or create a new room.`,
       };
     }
   } catch {
@@ -125,7 +129,12 @@ async function applyDeepLinkInviteInternal(
     if (res.ok) {
       useNotificationStore
         .getState()
-        .push("info", `Friend request sent to ${friendCode}.`);
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? `تم إرسال طلب صداقة إلى ${friendCode}.`
+            : `Friend request sent to ${friendCode}.`,
+        );
     }
     return;
   }
@@ -139,16 +148,26 @@ async function applyDeepLinkInviteInternal(
       : null;
 
   if (currentId && currentId === targetId) {
-    useNotificationStore.getState().push("info", "Already in this Watch Party room.");
+    useNotificationStore
+      .getState()
+      .push(
+        "info",
+        getLocale() === "ar" ? "أنت موجود في هذه الغرفة بالفعل." : "Already in this Watch Party room.",
+      );
     return;
   }
 
   if (options?.requireConfirm && typeof window !== "undefined" && typeof window.confirm === "function") {
+    const isAr = getLocale() === "ar";
     const serverLabel = formatServerDisplayName(targetEndpoint);
     const leaveNotice =
-      app.screen === "room" ? "\nYou will leave your current Watch Party room." : "";
+      app.screen === "room"
+        ? (isAr ? "\nستغادر غرفتك الحالية." : "\nYou will leave your current Watch Party room.")
+        : "";
     const ok = window.confirm(
-      `Join Watch Party room "${invite.roomName}"?\nServer: ${serverLabel}${leaveNotice}`,
+      isAr
+        ? `الانضمام إلى غرفة «${invite.roomName}»؟\nالخادم: ${serverLabel}${leaveNotice}`
+        : `Join Watch Party room "${invite.roomName}"?\nServer: ${serverLabel}${leaveNotice}`,
     );
     if (!ok) {
       return;
@@ -176,7 +195,12 @@ async function applyDeepLinkInviteInternal(
       useAppStore.getState().setPendingDeepLinkPasswordRoomId(recent.id);
       useNotificationStore
         .getState()
-        .push("info", "Enter the room password to join this Watch Party.");
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? "أدخل كلمة سر الغرفة للانضمام."
+            : "Enter the room password to join this Watch Party.",
+        );
       return;
     }
   } else {

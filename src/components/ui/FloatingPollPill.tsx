@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "../../i18n";
 import { syncSendPollVote } from "../../lib/syncplay";
 import { resolveEffectiveUsername } from "../../lib/syncController";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
@@ -13,6 +14,8 @@ interface FloatingPollPillProps {
 }
 
 export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const activePoll = usePollStore((s) => s.activePoll);
   const castOrReceiveVote = usePollStore((s) => s.castOrReceiveVote);
   const dismissPoll = usePollStore((s) => s.dismissPoll);
@@ -42,9 +45,9 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
 
   return (
     <aside
-      aria-label="Live party poll"
+      aria-label={isAr ? "تصويت مباشر" : "Live party poll"}
       style={{ bottom: "calc(var(--ep-playbar-clearance, 124px) + 62px)" }}
-      className={`pointer-events-auto absolute right-6 z-30 origin-bottom-right transition-[bottom] duration-300 ${
+      className={`pointer-events-auto absolute end-6 z-30 origin-bottom-right rtl:origin-bottom-left transition-[bottom] duration-300 ${
         exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
       }`}
     >

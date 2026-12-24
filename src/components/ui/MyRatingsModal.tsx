@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
   cleanPosterQuery,
@@ -6,7 +6,8 @@ import {
   getCachedMediaPoster,
   type PosterMediaKind,
 } from "../../lib/mediaPoster";
-import { formatRatingScore, getRatingLabel, getRatingScorePalette } from "../../lib/ratings";
+import { fetchShowOfficialRatings, getCachedShowRatings } from "../../lib/officialRatings";
+import { formatRatingScore, getRatingScorePalette } from "../../lib/ratings";
 import { playSoundCue } from "../../lib/soundEffects";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
@@ -21,17 +22,215 @@ import { AnimatedCollapse } from "./AnimatedCollapse";
 import { useI18n, formatLocaleDate, type TranslationKey } from "../../i18n";
 import { LtrToken } from "./LtrToken";
 import {
-  AppCelebrationStarIcon,
+  AppCheckIcon,
   AppChevronIcon,
   AppCloseIcon,
   AppHeartIcon as HeartIcon,
+  AppRatingsStarIcon,
   AppSearchIcon,
 } from "./AppIcons";
-import { Scrubber } from "./Scrubber";
 import { SegmentedTabs } from "./SegmentedTabs";
 
 type RatingFilter = "all" | "loved" | "series" | "movies";
 type RatingSort = "recent" | "highest" | "lowest";
+
+const SORT_CYCLE: RatingSort[] = ["recent", "highest", "lowest"];
+
+function TrashIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 7H20M10 11V17M14 11V17M6 7L7 19A2 2 0 0 0 9 20.8H15A2 2 0 0 0 17 19L18 7M9 7V4.8A1 1 0 0 1 10 3.8H14A1 1 0 0 1 15 4.8V7" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function SortArrowsIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M8 7L12 3L16 7M8 17L12 21L16 17" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function RatingsSortMenu({
+  value,
+  onChange,
+  onOpenChange,
+  locale,
+  t,
+}: {
+  value: RatingSort;
+  onChange: (next: RatingSort) => void;
+  onOpenChange?: (open: boolean) => void;
+  locale: "en" | "ar";
+  t: (k: TranslationKey) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const innerRef = useRef<HTMLSpanElement | null>(null);
+  const [pillWidth, setPillWidth] = useState<number | null>(null);
+  const menuPresence = useAnimatedPresence(open, 200);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
+
+  useLayoutEffect(() => {
+    const inner = innerRef.current;
+    if (!inner) return;
+    const measured = inner.getBoundingClientRect().width;
+    if (measured > 0) {
+      setPillWidth(Math.ceil(measured + 28));
+    }
+  }, [value, locale]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={locale === "ar" ? "ترتيب التقييمات" : "Sort ratings"}
+        onClick={() => setOpen((o) => !o)}
+        style={pillWidth ? { width: `${pillWidth}px` } : undefined}
+        className={`ep-press h-9 px-3.5 rounded-xl overflow-hidden inline-flex items-center justify-center text-[12px] font-medium shrink-0 cursor-pointer transition-[width,background-color,box-shadow,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          open
+            ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)]"
+            : "bg-white/[0.06] hover:bg-white/[0.09] text-white/75 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)]"
+        }`}
+      >
+        <span ref={innerRef} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <SortArrowsIcon size={12} />
+          <span>{t(`ratings.sort.${value}` as TranslationKey)}</span>
+        </span>
+      </button>
+
+      {menuPresence.mounted && (
+        <div
+          role="listbox"
+          aria-label={locale === "ar" ? "ترتيب التقييمات" : "Sort ratings"}
+          className={`${
+            menuPresence.exiting ? "ep-ratings-menu-out pointer-events-none" : "ep-ratings-menu-in"
+          } absolute end-0 top-[calc(100%+6px)] z-30 min-w-[152px] overflow-hidden rounded-2xl bg-[#18151f] p-2 flex flex-col gap-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_18px_40px_-10px_rgba(0,0,0,0.75)]`}
+        >
+          {SORT_CYCLE.map((opt) => {
+            const active = opt === value;
+            return (
+              <button
+                key={opt}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onClick={() => {
+                  onChange(opt);
+                  const p = usePlayerStore.getState();
+                  playSoundCue("tabSlide", { moviePlaying: p.loaded && !p.paused });
+                  setOpen(false);
+                }}
+                className={`ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start text-[12px] cursor-pointer transition-colors duration-150 hover:bg-white/[0.06] ${
+                  active
+                    ? "text-white font-medium"
+                    : "text-white/60 hover:text-white"
+                }`}
+              >
+                <span className="truncate">{t(`ratings.sort.${opt}` as TranslationKey)}</span>
+                {active && <AppCheckIcon size={13} className="text-amber-300/90 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TinyStarIcon({ size = 11, color }: { size?: number; color: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={color} aria-hidden="true" className="shrink-0">
+      <path d="M12 2.8L14.7 8.4L20.9 9.2L16.3 13.5L17.5 19.7L12 16.7L6.5 19.7L7.7 13.5L3.1 9.2L9.3 8.4L12 2.8Z" />
+    </svg>
+  );
+}
+
+function TinyFilmIcon({ size = 11 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0 opacity-75">
+      <rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" strokeWidth="1.9" />
+      <path d="M8 5V19M16 5V19M3 10H8M16 10H21M3 14H8M16 14H21" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function TinyLayersIcon({ size = 11 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0 opacity-75">
+      <path d="M4 9.5L12 5L20 9.5L12 14L4 9.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="M4.5 14L12 18.2L19.5 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function resolveEpisodeDisplayLabel(
+  item: ResolvedRatingItem,
+  seriesTitle: string,
+  locale: string,
+  fallbackLabel: string,
+  officialTitle?: string,
+): { label: string; hasNamedTitle: boolean } {
+  const raw = (item.entry.title || "").trim();
+  let cleaned = raw;
+  const escapedSeries = seriesTitle.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (escapedSeries && cleaned) {
+    cleaned = cleaned.replace(new RegExp(`^${escapedSeries}\\s*([·\\-—:]\\s*)?`, "i"), "").trim();
+  }
+  if (cleaned) {
+    cleaned = cleaned.replace(/^S\d{1,2}E\d{1,3}\s*([·\\-—:]\s*)?/i, "").trim();
+  }
+  if (cleaned) return { label: cleaned, hasNamedTitle: true };
+  if (officialTitle?.trim()) return { label: officialTitle.trim(), hasNamedTitle: true };
+  if (item.episode != null) {
+    return {
+      label: locale === "ar" ? `الحلقة ${item.episode}` : `Episode ${item.episode}`,
+      hasNamedTitle: false,
+    };
+  }
+  return { label: fallbackLabel, hasNamedTitle: false };
+}
+
+function formatRatedCountLabel(count: number, locale: string): string {
+  if (locale === "ar") {
+    if (count === 1) return "تقييم واحد";
+    if (count === 2) return "تقييمان";
+    if (count >= 3 && count <= 10) return `${count} تقييمات`;
+    return `${count} تقييم`;
+  }
+  return count === 1 ? "1 rated" : `${count} rated`;
+}
 
 interface ResolvedRatingItem {
   mediaId: string;
@@ -69,15 +268,7 @@ function formatEpisodeBadge(season?: number, episode?: number): string | null {
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
 }
 
-const PosterThumb = memo(function PosterThumb({
-  title,
-  kind,
-  size = "md",
-}: {
-  title: string;
-  kind: PosterMediaKind;
-  size?: "sm" | "md";
-}) {
+function useMediaPosterUrl(title: string, kind: PosterMediaKind): string | null {
   const [url, setUrl] = useState<string | null>(() => {
     const cached = getCachedMediaPoster(title, kind);
     return typeof cached === "string" ? cached : null;
@@ -100,6 +291,66 @@ const PosterThumb = memo(function PosterThumb({
     };
   }, [title, kind]);
 
+  return url;
+}
+
+function useSeriesEpisodeTitles(seriesTitle: string): {
+  titles: Record<string, string> | null;
+  loading: boolean;
+} {
+  const query = cleanPosterQuery(seriesTitle);
+  const [state, setState] = useState<{
+    titles: Record<string, string> | null;
+    loading: boolean;
+  }>(() => {
+    if (!query) return { titles: null, loading: false };
+    const cached = getCachedShowRatings(query);
+    if (cached !== undefined && (cached === null || cached.episodeTitles !== undefined)) {
+      return { titles: cached?.episodeTitles ?? null, loading: false };
+    }
+    return { titles: null, loading: true };
+  });
+
+  useEffect(() => {
+    if (!query) {
+      setState({ titles: null, loading: false });
+      return;
+    }
+    const cached = getCachedShowRatings(query);
+    if (cached !== undefined && (cached === null || cached.episodeTitles !== undefined)) {
+      setState({ titles: cached?.episodeTitles ?? null, loading: false });
+      return;
+    }
+    let cancelled = false;
+    setState((prev) => (prev.loading ? prev : { titles: prev.titles, loading: true }));
+    void fetchShowOfficialRatings(query)
+      .then((res) => {
+        if (!cancelled) {
+          setState({ titles: res?.episodeTitles ?? null, loading: false });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({ titles: null, loading: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [query]);
+
+  return state;
+}
+
+const PosterThumb = memo(function PosterThumb({
+  url,
+  title,
+  size = "md",
+}: {
+  url: string | null;
+  title: string;
+  size?: "sm" | "md";
+}) {
   const dims = size === "sm" ? "w-9 h-[52px] rounded-lg" : "w-11 h-[64px] rounded-[10px]";
   const initial = (title.trim()[0] || "E").toUpperCase();
 
@@ -109,14 +360,14 @@ const PosterThumb = memo(function PosterThumb({
         src={url}
         alt=""
         loading="lazy"
-        className={`${dims} object-cover shrink-0 bg-white/5 ring-1 ring-white/10`}
+        className={`${dims} object-cover shrink-0 bg-white/[0.04] shadow-[0_6px_18px_rgba(0,0,0,0.48)]`}
       />
     );
   }
 
   return (
     <div
-      className={`${dims} shrink-0 bg-white/[0.08] ring-1 ring-white/10 flex items-center justify-center text-white/55 font-semibold ${
+      className={`${dims} shrink-0 bg-white/[0.06] flex items-center justify-center text-white/50 font-semibold ${
         size === "sm" ? "text-xs" : "text-sm"
       }`}
       aria-hidden="true"
@@ -135,7 +386,7 @@ const ScoreBadge = memo(function ScoreBadge({
 }) {
   if (!score || score < 0.75) {
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/8 text-white/50 ring-1 ring-white/10">
+      <span className="inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium text-white/35">
         —
       </span>
     );
@@ -144,20 +395,263 @@ const ScoreBadge = memo(function ScoreBadge({
   return (
     <span
       dir="ltr"
-      className={`inline-flex items-center gap-1 rounded-full font-semibold tabular-nums ring-1 ring-white/15 shrink-0 [unicode-bidi:isolate] ${
-        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-0.5 text-xs"
+      className={`inline-flex items-center gap-1 font-semibold tabular-nums shrink-0 [unicode-bidi:isolate] ${
+        compact ? "text-[12px]" : "text-[13px]"
       }`}
-      style={{
-        backgroundColor: palette.tintBg,
-        color: palette.text,
-        boxShadow: `0 0 12px -4px ${palette.glow}`,
-      }}
+      style={{ color: palette.text }}
     >
+      <TinyStarIcon size={compact ? 10 : 11} color={palette.text} />
       <span>{formatRatingScore(score)}</span>
-      <span className="text-[10px] opacity-60 font-normal">/10</span>
+      {!compact && <span className="text-[10.5px] text-white/30 font-normal">/10</span>}
     </span>
   );
 });
+
+const MovieRatingRow = memo(function MovieRatingRow({
+  item,
+  isEditing,
+  onToggleEdit,
+  onDoneEdit,
+  locale,
+  t,
+}: {
+  item: ResolvedRatingItem;
+  isEditing: boolean;
+  onToggleEdit: () => void;
+  onDoneEdit: () => void;
+  locale: "en" | "ar";
+  t: (k: TranslationKey) => string;
+}) {
+  const posterUrl = useMediaPosterUrl(item.displayTitle, "movie");
+  return (
+    <div className={`rounded-2xl transition-colors duration-200 ${isEditing ? "bg-white/[0.035]" : ""}`}>
+      <button
+        type="button"
+        onClick={onToggleEdit}
+        className={`group relative overflow-hidden w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 text-start cursor-pointer transition-colors duration-200 ${
+          isEditing ? "bg-white/[0.075]" : "hover:bg-white/[0.045]"
+        }`}
+      >
+        {posterUrl && (
+          <img
+            src={posterUrl}
+            alt=""
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 h-full w-full object-cover blur-2xl scale-125 transition-opacity duration-300 ${
+              isEditing ? "opacity-[0.18]" : "opacity-0 group-hover:opacity-[0.10]"
+            }`}
+          />
+        )}
+        <div className="relative z-[1] flex w-full items-center gap-3">
+          <PosterThumb url={posterUrl} title={item.displayTitle} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13.5px] font-semibold text-white truncate">
+                {item.displayTitle}
+              </span>
+              {item.entry.hearted && (
+                <span className="text-rose-400 shrink-0" title={t("ratings.love")}>
+                  <HeartIcon filled size={11} />
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-white/45">
+              <span className="inline-flex items-center gap-1">
+                <TinyFilmIcon size={11} />
+                {item.mediaKind === "episode"
+                  ? formatEpisodeBadge(item.season, item.episode) || t("ratings.episode")
+                  : t("ratings.movie")}
+              </span>
+              {item.entry.updatedAt > 0 && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span>{formatLocaleDate(item.entry.updatedAt, locale, { month: "short", day: "numeric" })}</span>
+                </>
+              )}
+              {item.partyAverage != null && item.partyVotes != null && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span className="tabular-nums text-white/55">
+                    {locale === "ar" ? "الغرفة" : "Party"} {formatRatingScore(item.partyAverage)}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          <ScoreBadge score={item.entry.score} />
+        </div>
+      </button>
+
+      <AnimatedCollapse open={isEditing} variant="liquid" durationMs={380} className="ep-ratings-liquid-collapse">
+        <InlineRatingEditor item={item} onDone={onDoneEdit} />
+      </AnimatedCollapse>
+    </div>
+  );
+});
+
+const SeriesRatingGroup = memo(function SeriesRatingGroup({
+  entry,
+  isExpanded,
+  editingMediaId,
+  onToggleSeries,
+  onToggleEdit,
+  onDoneEdit,
+  locale,
+  t,
+  tPlural,
+}: {
+  entry: SeriesGroup;
+  isExpanded: boolean;
+  editingMediaId: string | null;
+  onToggleSeries: () => void;
+  onToggleEdit: (mediaId: string) => void;
+  onDoneEdit: () => void;
+  locale: "en" | "ar";
+  t: (k: TranslationKey) => string;
+  tPlural: ReturnType<typeof useI18n>["tPlural"];
+}) {
+  const posterUrl = useMediaPosterUrl(entry.seriesTitle, "series");
+  const { titles: episodeTitles, loading: titlesLoading } = useSeriesEpisodeTitles(entry.seriesTitle);
+  return (
+    <div>
+      {/* ONLY the series header receives the active/hovered highlight & subtle poster wash */}
+      <button
+        type="button"
+        onClick={onToggleSeries}
+        aria-expanded={isExpanded}
+        className={`group relative overflow-hidden w-full px-3 py-2.5 rounded-2xl flex items-center gap-3 text-start cursor-pointer transition-colors duration-200 ${
+          isExpanded ? "bg-white/[0.08]" : "hover:bg-white/[0.045]"
+        }`}
+      >
+        {posterUrl && (
+          <img
+            src={posterUrl}
+            alt=""
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 h-full w-full object-cover blur-2xl scale-125 transition-opacity duration-300 ${
+              isExpanded ? "opacity-[0.18]" : "opacity-0 group-hover:opacity-[0.10]"
+            }`}
+          />
+        )}
+        <div className="relative z-[1] flex w-full items-center gap-3">
+          <PosterThumb url={posterUrl} title={entry.seriesTitle} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[14px] font-semibold text-white truncate tracking-[-0.01em]">
+                {entry.seriesTitle}
+              </span>
+              {entry.lovedCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-[11px] text-rose-400 shrink-0">
+                  <HeartIcon filled size={11} />
+                  {entry.lovedCount > 1 && <span>{entry.lovedCount}</span>}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-white/45">
+              <span className="inline-flex items-center gap-1">
+                <TinyLayersIcon size={11} />
+                {tPlural(entry.items.length, {
+                  en: {
+                    one: "{count} episode rated",
+                    other: "{count} episodes rated",
+                  },
+                  ar: {
+                    zero: "لا توجد حلقات مقيّمة",
+                    one: "حلقة واحدة مقيّمة",
+                    two: "حلقتان مقيّمتان",
+                    few: "{count} حلقات مقيّمة",
+                    many: "{count} حلقة مقيّمة",
+                    other: "{count} حلقة مقيّمة",
+                  },
+                })}
+              </span>
+              {entry.latestUpdatedAt > 0 && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span>{formatLocaleDate(entry.latestUpdatedAt, locale, { month: "short", day: "numeric" })}</span>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <ScoreBadge score={entry.average} />
+            <AppChevronIcon
+              size={13}
+              direction="down"
+              className={`text-white/40 transition-transform duration-300 ease-[var(--spring-fluid)] ${
+                isExpanded ? "rotate-180" : "rotate-0"
+              }`}
+            />
+          </div>
+        </div>
+      </button>
+
+      {/* Episodes sit cleanly on the bare sidebar canvas — clearly subordinated under the highlighted series header */}
+      <AnimatedCollapse open={isExpanded} variant="liquid" durationMs={380} className="ep-ratings-liquid-collapse">
+        <div className="pt-1.5 pb-2 space-y-0.5">
+          {entry.items.map((item) => {
+            const isEditing = editingMediaId === item.mediaId;
+            const badge = formatEpisodeBadge(item.season, item.episode);
+            const officialTitle = badge ? episodeTitles?.[badge] : undefined;
+            const epInfo = resolveEpisodeDisplayLabel(
+              item,
+              entry.seriesTitle,
+              locale,
+              t("ratings.episode"),
+              officialTitle,
+            );
+            return (
+              <div
+                key={item.mediaId}
+                className={`rounded-xl transition-colors duration-300 ease-out ${
+                  isEditing ? "bg-white/[0.035]" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onToggleEdit(item.mediaId)}
+                  className={`w-full flex items-center justify-between gap-2 text-start px-3 py-2 rounded-xl transition-colors duration-150 cursor-pointer ${
+                    isEditing ? "" : "hover:bg-white/[0.04]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {badge && (
+                      <span className="font-mono text-[10.5px] font-medium text-white/45 tabular-nums shrink-0 w-[44px]">
+                        {badge}
+                      </span>
+                    )}
+                    {!epInfo.hasNamedTitle && titlesLoading ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-24 h-3 rounded bg-white/[0.06] animate-pulse"
+                      />
+                    ) : (
+                      <span className="text-[12.5px] text-white/85 truncate">
+                        {epInfo.label}
+                      </span>
+                    )}
+                    {item.entry.hearted && (
+                      <span className="text-rose-400 shrink-0">
+                        <HeartIcon filled size={10} />
+                      </span>
+                    )}
+                  </div>
+                  <ScoreBadge score={item.entry.score} compact />
+                </button>
+
+                <AnimatedCollapse open={isEditing} variant="liquid" durationMs={380} className="ep-ratings-liquid-collapse">
+                  <InlineRatingEditor item={item} onDone={onDoneEdit} />
+                </AnimatedCollapse>
+              </div>
+            );
+          })}
+        </div>
+      </AnimatedCollapse>
+    </div>
+  );
+});
+
+const RATING_SCORES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
 function InlineRatingEditor({
   item,
@@ -171,22 +665,81 @@ function InlineRatingEditor({
   const restorePersonalRating = useRatingStore((s) => s.restorePersonalRating);
   const pushNote = useNotificationStore((s) => s.push);
 
-  const [draftScore, setDraftScore] = useState<number>(
-    item.entry.score >= 1 ? item.entry.score : 8,
-  );
+  const currentScore = item.entry.score >= 1 ? Math.round(item.entry.score) : null;
+  const [hoverScore, setHoverScore] = useState<number | null>(null);
+  const [morphing, setMorphing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const scrubbingRef = useRef(false);
+  const scrubScoreRef = useRef<number | null>(null);
+  const prevScoreRef = useRef<number | null>(currentScore);
+  const [indicator, setIndicator] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 0,
+  });
+  const [hoverIndicator, setHoverIndicator] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 0,
+  });
 
-  const palette = getRatingScorePalette(draftScore);
-  const { t } = useI18n();
-  const ratingLabelKey = `rating.${Math.max(1, Math.min(10, Math.floor(draftScore)))}` as TranslationKey;
+  const { locale, t } = useI18n();
+  const isAr = locale === "ar";
 
-  const handleSave = () => {
-    updatePersonalRating(item.mediaId, { score: draftScore });
-    const p = usePlayerStore.getState();
-    playSoundCue("ratingSubmitted", { moviePlaying: p.loaded && !p.paused });
-    pushNote("success", `Updated ${item.displayTitle} to ${formatRatingScore(draftScore)}/10`);
-    onDone();
-  };
+  useLayoutEffect(() => {
+    if (currentScore === null) {
+      setIndicator({ left: 0, width: 0 });
+      return;
+    }
+    const btn = btnRefs.current[currentScore];
+    if (!btn) return;
+    setIndicator({ left: btn.offsetLeft, width: btn.offsetWidth });
+  }, [currentScore]);
+
+  useLayoutEffect(() => {
+    if (hoverScore === null) {
+      setHoverIndicator({ left: 0, width: 0 });
+      return;
+    }
+    const btn = btnRefs.current[hoverScore];
+    if (!btn) return;
+    setHoverIndicator({ left: btn.offsetLeft, width: btn.offsetWidth });
+  }, [hoverScore]);
+
+  useEffect(() => {
+    if (prevScoreRef.current !== null && currentScore !== null && prevScoreRef.current !== currentScore) {
+      setMorphing(true);
+      const timer = window.setTimeout(() => setMorphing(false), 185);
+      prevScoreRef.current = currentScore;
+      return () => window.clearTimeout(timer);
+    }
+    prevScoreRef.current = currentScore;
+  }, [currentScore]);
+
+  const resolveScoreFromClientX = useCallback((clientX: number): number | null => {
+    let bestScore: number | null = null;
+    let bestDist = Infinity;
+    for (const n of RATING_SCORES) {
+      const btn = btnRefs.current[n];
+      if (!btn) continue;
+      const rect = btn.getBoundingClientRect();
+      const center = rect.left + rect.width / 2;
+      const dist = Math.abs(clientX - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestScore = n;
+      }
+    }
+    return bestScore;
+  }, []);
+
+  const commitScore = useCallback(
+    (score: number) => {
+      updatePersonalRating(item.mediaId, { score });
+      const p = usePlayerStore.getState();
+      playSoundCue("ratingSubmitted", { moviePlaying: p.loaded && !p.paused });
+    },
+    [item.mediaId, updatePersonalRating],
+  );
 
   const handleToggleHeart = () => {
     const next = !item.entry.hearted;
@@ -202,82 +755,200 @@ function InlineRatingEditor({
     }
     const removed = deletePersonalRating(item.mediaId);
     if (removed) {
-      pushNote("info", `Removed rating for ${item.displayTitle}`, 5000, "rating-removed", {
-        label: "Undo",
-        onClick: () => {
-          restorePersonalRating(item.mediaId, removed);
+      pushNote(
+        "info",
+        isAr
+          ? `تم حذف تقييم ${item.displayTitle}`
+          : `Removed rating for ${item.displayTitle}`,
+        5000,
+        "rating-removed",
+        {
+          label: isAr ? "تراجع" : "Undo",
+          onClick: () => {
+            restorePersonalRating(item.mediaId, removed);
+          },
         },
-      });
+      );
     }
     onDone();
   };
 
+  const displayScore = hoverScore ?? (item.entry.score >= 1 ? item.entry.score : null);
+  const activePalette = currentScore !== null ? getRatingScorePalette(currentScore) : null;
+  const hoverPalette = hoverScore !== null ? getRatingScorePalette(hoverScore) : null;
+  const displayPalette = displayScore !== null ? getRatingScorePalette(displayScore) : null;
+  const ratingLabelKey =
+    displayScore !== null
+      ? (`rating.${Math.max(1, Math.min(10, Math.floor(displayScore)))}` as TranslationKey)
+      : null;
+
+  const dropletStyle = activePalette
+    ? ({
+        "--rate-top": activePalette.top,
+        "--rate-bot": activePalette.bottom,
+        "--rate-glow": activePalette.glow,
+      } as CSSProperties)
+    : undefined;
+  const hoverLensStyle = hoverPalette
+    ? ({
+        "--hover-top": hoverPalette.top,
+        "--hover-bot": hoverPalette.bottom,
+        "--hover-glow": hoverPalette.glow,
+      } as CSSProperties)
+    : undefined;
+
   return (
-    <div className="mt-2.5 pt-2.5 border-t border-white/8 flex flex-col gap-2.5">
-      <div className="flex items-center gap-3">
-        <div className="flex-1 min-w-0">
-          <Scrubber
-            value={draftScore}
-            min={1}
-            max={10}
-            step={0.5}
-            alwaysShowThumb
-            ariaLabel={`Edit rating for ${item.displayTitle}`}
-            formatTooltip={(v) => `${formatRatingScore(v)}/10 · ${getRatingLabel(v)}`}
-            onChange={(v) => setDraftScore(v)}
-          />
-        </div>
-        <span
-          className="text-xs font-semibold tabular-nums min-w-[92px] text-end shrink-0"
-          style={{ color: palette.text }}
-        >
-          <LtrToken>{formatRatingScore(draftScore)}</LtrToken> · {t(ratingLabelKey)}
-        </span>
+    <div className="px-2.5 pt-1 pb-2.5 flex flex-col gap-1.5">
+      {/* Recessed dark 1..10 liquid-droplet track nested inside the active row */}
+      <div
+        dir="ltr"
+        onMouseLeave={() => {
+          if (!scrubbingRef.current) setHoverScore(null);
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          scrubbingRef.current = true;
+          const hit = resolveScoreFromClientX(e.clientX);
+          if (hit !== null) {
+            scrubScoreRef.current = hit;
+            setHoverScore(hit);
+          }
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore synthetic pointer capture failure
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!scrubbingRef.current) return;
+          const hit = resolveScoreFromClientX(e.clientX);
+          if (hit !== null) {
+            scrubScoreRef.current = hit;
+            setHoverScore(hit);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (!scrubbingRef.current) return;
+          scrubbingRef.current = false;
+          const hit = resolveScoreFromClientX(e.clientX) ?? scrubScoreRef.current;
+          scrubScoreRef.current = null;
+          try {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch {
+            // ignore
+          }
+          if (hit !== null) {
+            commitScore(hit);
+          }
+        }}
+        onPointerCancel={() => {
+          scrubbingRef.current = false;
+          scrubScoreRef.current = null;
+        }}
+        className="bg-black/35 relative flex w-full items-center gap-0.5 p-[3px] rounded-xl select-none touch-none"
+      >
+        {hoverIndicator.width > 0 &&
+          hoverScore !== null &&
+          (currentScore === null || hoverScore !== currentScore) && (
+            <span
+              aria-hidden="true"
+              className="ep-rating-hover-lens pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-lg transition-[transform,width] duration-150 ease-out"
+              style={{
+                width: `${hoverIndicator.width}px`,
+                transform: `translateX(${hoverIndicator.left}px)`,
+                ...hoverLensStyle,
+              }}
+            />
+          )}
+        {indicator.width > 0 && currentScore !== null && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-[3px] bottom-[3px] left-0 transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.22,1.30,0.36,1)]"
+            style={{
+              width: `${indicator.width}px`,
+              transform: `translateX(${indicator.left}px)`,
+            }}
+          >
+            <span
+              data-morphing={morphing ? "true" : undefined}
+              style={dropletStyle}
+              className="ep-rating-droplet-active ep-droplet-core block h-full w-full rounded-lg"
+            />
+          </span>
+        )}
+        {RATING_SCORES.map((n) => {
+          const active = currentScore === n;
+          return (
+            <button
+              key={n}
+              ref={(el) => {
+                btnRefs.current[n] = el;
+              }}
+              type="button"
+              aria-label={isAr ? `تقييم ${n} من 10` : `Rate ${n} out of 10`}
+              aria-pressed={active}
+              onMouseEnter={() => setHoverScore(n)}
+              onFocus={() => setHoverScore(n)}
+              onBlur={() => setHoverScore((cur) => (cur === n ? null : cur))}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
+                commitScore(n);
+              }}
+              className={`ep-press relative z-10 flex-1 h-[26px] rounded-lg num text-[11px] flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                active ? "text-white font-bold" : "text-white/55 font-medium hover:text-white"
+              }`}
+            >
+              {n}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+      {/* Quiet single-line readout + heart/delete */}
+      <div className="px-1 flex items-center justify-between gap-2">
+        <span
+          className="text-[11.5px] font-medium truncate transition-colors duration-150"
+          style={displayPalette ? { color: displayPalette.text } : undefined}
+        >
+          {ratingLabelKey ? t(ratingLabelKey) : "—"}
+        </span>
+
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={handleToggleHeart}
-            className={`ep-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            title={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
+            aria-label={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
+            className={`ep-press w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
               item.entry.hearted
-                ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-400/35"
-                : "bg-white/6 text-white/70 hover:text-white hover:bg-white/10 ring-1 ring-white/10"
+                ? "bg-rose-500/15 text-rose-400"
+                : "text-white/45 hover:text-white/85 hover:bg-white/[0.07]"
             }`}
           >
-            <HeartIcon filled={Boolean(item.entry.hearted)} size={12} />
-            <span>{item.entry.hearted ? t("ratings.loved") : t("ratings.love")}</span>
+            <HeartIcon filled={Boolean(item.entry.hearted)} size={13} />
           </button>
 
-          <button
-            type="button"
-            onClick={handleDelete}
-            className={`ep-press h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center cursor-pointer transition-colors ${
-              confirmDelete
-                ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/45"
-                : "bg-white/5 text-white/55 hover:text-rose-300 hover:bg-rose-500/12 ring-1 ring-white/8"
-            }`}
-          >
-            {confirmDelete ? t("common.confirmRemove") : t("common.remove")}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onDone}
-            className="ep-press h-7 px-2.5 rounded-full text-[11px] font-medium text-white/65 hover:text-white hover:bg-white/8 cursor-pointer"
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
-          >
-            {t("common.save")}
-          </button>
+          {confirmDelete ? (
+            <button
+              type="button"
+              onClick={handleDelete}
+              className="ep-press h-7 px-2.5 rounded-full bg-rose-500/20 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors"
+            >
+              {t("common.confirmRemove")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDelete}
+              title={t("common.remove")}
+              aria-label={t("common.remove")}
+              className="ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
+            >
+              <TrashIcon size={13} />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -291,8 +962,8 @@ export function MyRatingsModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { mounted, exiting } = useAnimatedPresence(open, 200);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const { mounted, exiting } = useAnimatedPresence(open, 310);
+  const dialogRef = useRef<HTMLElement | null>(null);
   useModalFocusTrap(open && !exiting, dialogRef);
 
   const { dir, locale, t, tPlural } = useI18n();
@@ -304,6 +975,7 @@ export function MyRatingsModal({
   const [sort, setSort] = useState<RatingSort>("recent");
   const [expandedSeries, setExpandedSeries] = useState<Record<string, boolean>>({});
   const [editingMediaId, setEditingMediaId] = useState<string | null>(null);
+  const sortMenuOpenRef = useRef(false);
 
   const prevOpenRef = useRef(false);
   useEffect(() => {
@@ -322,6 +994,7 @@ export function MyRatingsModal({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (sortMenuOpenRef.current) return;
         e.preventDefault();
         e.stopPropagation();
         if (editingMediaId) {
@@ -446,11 +1119,14 @@ export function MyRatingsModal({
     return out;
   }, [resolvedItems, query, filter, sort]);
 
-  const handleToggleSeries = useCallback((key: string) => {
-    setExpandedSeries((prev) => ({ ...prev, [key]: !prev[key] }));
-    const p = usePlayerStore.getState();
-    playSoundCue("tabSlide", { moviePlaying: p.loaded && !p.paused });
-  }, []);
+  const handleToggleSeries = useCallback(
+    (key: string, currentExpanded: boolean) => {
+      setExpandedSeries((prev) => ({ ...prev, [key]: !currentExpanded }));
+      const p = usePlayerStore.getState();
+      playSoundCue("tabSlide", { moviePlaying: p.loaded && !p.paused });
+    },
+    [],
+  );
 
   if (!mounted || typeof document === "undefined") return null;
 
@@ -458,36 +1134,56 @@ export function MyRatingsModal({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/55 transition-opacity duration-200 ${
-        exiting ? "opacity-0 pointer-events-none" : "opacity-100"
+      className={`fixed inset-0 z-[100] flex justify-start bg-black/45 backdrop-blur-[2px] ${
+        exiting ? "ep-ratings-backdrop-out pointer-events-none" : "ep-ratings-backdrop-in"
       }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <aside
         ref={dialogRef}
         role="dialog"
         dir={dir}
         aria-modal="true"
         aria-label={t("ratings.title")}
-        className={`ep-glass-sheet w-full max-w-[660px] max-h-[82vh] rounded-[24px] flex flex-col overflow-hidden ${
-          exiting ? "anim-pop-out" : "anim-pop-in"
+        className={`ep-ratings-sidebar h-full w-full max-w-[404px] flex flex-col overflow-hidden border-r border-white/[0.07] shadow-[20px_0_60px_rgba(0,0,0,0.6)] ${
+          exiting ? "ep-ratings-sidebar-out" : "ep-ratings-sidebar-in"
         }`}
       >
-        {/* Header */}
-        <div className="px-5 pt-4 pb-3 border-b border-white/8 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-white/8 ring-1 ring-white/12 flex items-center justify-center text-amber-300 shrink-0">
-              <AppCelebrationStarIcon size={15} />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-white tracking-tight truncate">
+        {/* Spacious Header */}
+        <div className="px-5 pt-7 pb-4 flex items-start justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AppRatingsStarIcon size={17} className="text-amber-300/95 shrink-0" />
+              <h2 className="text-[18px] font-semibold text-white tracking-tight truncate">
                 {t("ratings.title")}
               </h2>
-              <p className="text-[11px] text-white/55 truncate">
-                {t("ratings.subtitle")}
-              </p>
+            </div>
+            <div className="mt-1 text-[12px] text-white/45 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+              <span>{formatRatedCountLabel(stats.total, locale)}</span>
+              {stats.average >= 1 && avgPalette && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    {t("ratings.average")}
+                    <span className="font-medium inline-flex items-center gap-0.5" style={{ color: avgPalette.text }}>
+                      <LtrToken>{formatRatingScore(stats.average)}</LtrToken>
+                    </span>
+                  </span>
+                </>
+              )}
+              {stats.loved > 0 && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="text-rose-400/90 inline-flex">
+                      <HeartIcon filled size={10} />
+                    </span>
+                    <LtrToken>{stats.loved}</LtrToken>
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -495,54 +1191,56 @@ export function MyRatingsModal({
             type="button"
             onClick={onClose}
             aria-label={t("common.close")}
-            className="ep-press w-8 h-8 rounded-full bg-white/6 hover:bg-white/12 ring-1 ring-white/10 flex items-center justify-center text-white/75 hover:text-white cursor-pointer shrink-0"
+            className="ep-press w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-white/60 hover:text-white cursor-pointer shrink-0 transition-colors"
           >
-            <AppCloseIcon size={14} />
+            <AppCloseIcon size={13} />
           </button>
         </div>
 
-        {/* Summary pills + controls */}
-        <div className="px-5 pt-3.5 pb-3 space-y-3 border-b border-white/6">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="ep-glass-well h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px]">
-              <span className="text-white/55">{t("ratings.rated")}</span>
-              <LtrToken className="font-semibold text-white">{stats.total}</LtrToken>
-            </div>
-            {stats.average >= 1 && avgPalette && (
-              <div className="ep-glass-well h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px]">
-                <span className="text-white/55">{t("ratings.average")}</span>
-                <span className="font-semibold tabular-nums" style={{ color: avgPalette.text }}>
-                  <LtrToken>{formatRatingScore(stats.average)}</LtrToken>
-                </span>
-              </div>
+        {/* Always-Visible Native Epilod Search + Sort Row */}
+        <div className="px-5 pb-3 flex items-center gap-2 shrink-0">
+          <div className="relative flex-1 min-w-0">
+            <AppSearchIcon
+              size={14}
+              className="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-white/40"
+            />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("ratings.searchPlaceholder")}
+              aria-label={t("ratings.searchPlaceholder")}
+              className="w-full h-9 ps-9 pe-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] text-[12.5px] text-white placeholder:text-white/38 focus:outline-none transition-[background-color,box-shadow] duration-150"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label={locale === "ar" ? "مسح البحث" : "Clear search"}
+                className="absolute end-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-white/45 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+              >
+                <AppCloseIcon size={10} />
+              </button>
             )}
-            <div className="ep-glass-well h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px]">
-              <span className="text-rose-300/90 inline-flex">
-                <HeartIcon filled={stats.loved > 0} size={11} />
-              </span>
-              <span className="text-white/55">{t("ratings.loved")}</span>
-              <LtrToken className="font-semibold text-white">{stats.loved}</LtrToken>
-            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[230px]">
-              <AppSearchIcon
-                size={13}
-                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-white/45"
-              />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("ratings.searchPlaceholder")}
-                aria-label={t("ratings.searchPlaceholder")}
-                className="w-full h-8 ps-8 pe-3 rounded-full bg-white/[0.06] ring-1 ring-white/10 focus:ring-accent/55 focus:outline-none text-xs text-white placeholder:text-white/40 transition"
-              />
-            </div>
+          <RatingsSortMenu
+            value={sort}
+            onChange={setSort}
+            onOpenChange={(isOpen) => {
+              sortMenuOpenRef.current = isOpen;
+            }}
+            locale={locale}
+            t={t}
+          />
+        </div>
 
+        {/* Editorial Sliding Underline Filter Tabs (distinct from Settings pill tray) */}
+        {stats.total > 0 && (
+          <div className="px-5 pb-3.5 shrink-0">
             <SegmentedTabs<RatingFilter>
-              size="sm"
+              variant="underline"
+              className="gap-5"
               ariaLabel={t("ratings.title")}
               value={filter}
               onChange={(next) => {
@@ -557,218 +1255,67 @@ export function MyRatingsModal({
                 { value: "movies", label: t("ratings.filter.movies") },
               ]}
             />
-
-            <SegmentedTabs<RatingSort>
-              size="sm"
-              ariaLabel={t("ratings.sort.recent")}
-              value={sort}
-              onChange={(next) => {
-                setSort(next);
-                const p = usePlayerStore.getState();
-                playSoundCue("tabSlide", { moviePlaying: p.loaded && !p.paused });
-              }}
-              items={[
-                { value: "recent", label: t("ratings.sort.recent") },
-                { value: "highest", label: t("ratings.sort.highest") },
-                { value: "lowest", label: t("ratings.sort.lowest") },
-              ]}
-            />
           </div>
-        </div>
+        )}
 
-        {/* Content List */}
-        <div className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-5 py-3.5 space-y-2.5">
+        {/* Content List — exact 20px rail matching header, tabs & search */}
+        <div className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-5 pb-5">
           {displayEntries.length === 0 ? (
-            <div className="py-12 flex flex-col items-center text-center gap-2">
-              <div className="w-11 h-11 rounded-full bg-white/[0.05] ring-1 ring-white/10 flex items-center justify-center text-white/40">
-                <AppCelebrationStarIcon size={18} />
+            <div className="py-16 flex flex-col items-center text-center gap-2.5 px-4">
+              <div className="w-11 h-11 rounded-full bg-white/[0.045] flex items-center justify-center text-white/35">
+                <AppRatingsStarIcon size={18} />
               </div>
-              <p className="text-[13px] font-medium text-white/80">
+              <p className="text-[13.5px] font-medium text-white/80">
                 {stats.total === 0 ? t("ratings.emptyTitle") : t("ratings.noMatchesTitle")}
               </p>
-              <p className="text-xs text-white/45 max-w-[260px]">
+              <p className="text-[12px] text-white/40 max-w-[240px] leading-relaxed">
                 {stats.total === 0
                   ? t("ratings.emptyHint")
                   : t("ratings.noMatchesHint")}
               </p>
             </div>
           ) : (
-            displayEntries.map((entry) => {
-              if (entry.kind === "movie") {
-                const { item } = entry;
-                const isEditing = editingMediaId === item.mediaId;
+            <div key={filter} className="space-y-1.5 ep-ratings-list-in">
+              {displayEntries.map((entry) => {
+                if (entry.kind === "movie") {
+                  const { item } = entry;
+                  const isEditing = editingMediaId === item.mediaId;
+                  return (
+                    <MovieRatingRow
+                      key={entry.key}
+                      item={item}
+                      isEditing={isEditing}
+                      onToggleEdit={() => setEditingMediaId(isEditing ? null : item.mediaId)}
+                      onDoneEdit={() => setEditingMediaId(null)}
+                      locale={locale}
+                      t={t}
+                    />
+                  );
+                }
+
+                const isExpanded =
+                  expandedSeries[entry.key] ?? displayEntries.length === 1;
                 return (
-                  <div
+                  <SeriesRatingGroup
                     key={entry.key}
-                    className="ep-glass-well rounded-2xl p-3 transition-colors hover:bg-white/[0.055]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setEditingMediaId(isEditing ? null : item.mediaId)}
-                      className="w-full flex items-center gap-3 text-start cursor-pointer"
-                    >
-                      <PosterThumb title={item.displayTitle} kind="movie" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[13px] font-semibold text-white truncate">
-                            {item.displayTitle}
-                          </span>
-                          {item.entry.hearted && (
-                            <span className="text-rose-400 shrink-0" title={t("ratings.love")}>
-                              <HeartIcon filled size={12} />
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
-                          <span>
-                            {item.mediaKind === "episode"
-                              ? formatEpisodeBadge(item.season, item.episode) || t("ratings.episode")
-                              : t("ratings.movie")}
-                          </span>
-                          {item.entry.updatedAt > 0 && (
-                            <>
-                              <span>·</span>
-                              <span>{formatLocaleDate(item.entry.updatedAt, locale, { month: "short", day: "numeric" })}</span>
-                            </>
-                          )}
-                          {item.partyAverage != null && item.partyVotes != null && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/6 text-white/70 ring-1 ring-white/10">
-                              Party {formatRatingScore(item.partyAverage)} ({item.partyVotes})
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <ScoreBadge score={item.entry.score} />
-                    </button>
-
-                    <AnimatedCollapse open={isEditing}>
-                      {isEditing && (
-                        <InlineRatingEditor item={item} onDone={() => setEditingMediaId(null)} />
-                      )}
-                    </AnimatedCollapse>
-                  </div>
+                    entry={entry}
+                    isExpanded={isExpanded}
+                    editingMediaId={editingMediaId}
+                    onToggleSeries={() => handleToggleSeries(entry.key, isExpanded)}
+                    onToggleEdit={(mediaId) =>
+                      setEditingMediaId(editingMediaId === mediaId ? null : mediaId)
+                    }
+                    onDoneEdit={() => setEditingMediaId(null)}
+                    locale={locale}
+                    t={t}
+                    tPlural={tPlural}
+                  />
                 );
-              }
-
-              const isExpanded = Boolean(expandedSeries[entry.key]);
-              return (
-                <div
-                  key={entry.key}
-                  className="ep-glass-well rounded-2xl p-3 transition-colors hover:bg-white/[0.05]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSeries(entry.key)}
-                    className="w-full flex items-center gap-3 text-start cursor-pointer"
-                    aria-expanded={isExpanded}
-                  >
-                    <PosterThumb title={entry.seriesTitle} kind="series" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[13px] font-semibold text-white truncate">
-                          {entry.seriesTitle}
-                        </span>
-                        {entry.lovedCount > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[11px] text-rose-400 shrink-0">
-                            <HeartIcon filled size={11} />
-                            {entry.lovedCount > 1 && <span>{entry.lovedCount}</span>}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-white/50">
-                        <span>
-                          {tPlural(entry.items.length, {
-                            en: {
-                              one: "{count} episode rated",
-                              other: "{count} episodes rated",
-                            },
-                            ar: {
-                              zero: "لا توجد حلقات مقيّمة",
-                              one: "حلقة واحدة مقيّمة",
-                              two: "حلقتان مقيّمتان",
-                              few: "{count} حلقات مقيّمة",
-                              many: "{count} حلقة مقيّمة",
-                              other: "{count} حلقة مقيّمة",
-                            },
-                          })}
-                        </span>
-                        {entry.latestUpdatedAt > 0 && (
-                          <>
-                            <span>·</span>
-                            <span>{formatLocaleDate(entry.latestUpdatedAt, locale, { month: "short", day: "numeric" })}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <ScoreBadge score={entry.average} />
-                      <AppChevronIcon
-                        size={14}
-                        direction={isExpanded ? "up" : "down"}
-                        className="text-white/50 transition-transform"
-                      />
-                    </div>
-                  </button>
-
-                  <AnimatedCollapse open={isExpanded}>
-                    <div className="mt-2.5 pt-2 border-t border-white/8 space-y-1.5">
-                      {entry.items.map((item) => {
-                        const isEditing = editingMediaId === item.mediaId;
-                        const badge = formatEpisodeBadge(item.season, item.episode);
-                        return (
-                          <div
-                            key={item.mediaId}
-                            className="rounded-xl px-2.5 py-2 bg-white/[0.03] hover:bg-white/[0.06] transition-colors"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setEditingMediaId(isEditing ? null : item.mediaId)}
-                              className="w-full flex items-center justify-between gap-2 text-start cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                {badge && (
-                                  <span className="text-[11px] font-semibold text-white/75 tabular-nums px-1.5 py-0.5 rounded-md bg-white/8 shrink-0">
-                                    {badge}
-                                  </span>
-                                )}
-                                <span className="text-xs text-white/85 truncate">
-                                  {item.entry.title || item.displayTitle}
-                                </span>
-                                {item.entry.hearted && (
-                                  <span className="text-rose-400 shrink-0">
-                                    <HeartIcon filled size={11} />
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                {item.partyAverage != null && item.partyVotes != null && (
-                                  <span className="text-[10px] text-white/45 tabular-nums">
-                                    Party {formatRatingScore(item.partyAverage)}
-                                  </span>
-                                )}
-                                <ScoreBadge score={item.entry.score} compact />
-                              </div>
-                            </button>
-
-                            <AnimatedCollapse open={isEditing}>
-                              {isEditing && (
-                                <InlineRatingEditor
-                                  item={item}
-                                  onDone={() => setEditingMediaId(null)}
-                                />
-                              )}
-                            </AnimatedCollapse>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </AnimatedCollapse>
-                </div>
-              );
-            })
+              })}
+            </div>
           )}
         </div>
-      </div>
+      </aside>
     </div>,
     document.body,
   );

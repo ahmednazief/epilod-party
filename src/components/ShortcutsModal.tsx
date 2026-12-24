@@ -1,38 +1,14 @@
 import { Fragment, useEffect, useRef } from "react";
 import { AppCloseIcon } from "./ui/AppIcons";
-import { PLAYER_SHORTCUTS, SHORTCUT_CATEGORIES } from "../lib/shortcuts";
+import {
+  getShortcutCategoryLabel,
+  getShortcutLabel,
+  PLAYER_SHORTCUTS,
+  SHORTCUT_CATEGORIES,
+} from "../lib/shortcuts";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useI18n } from "../i18n";
-
-const CATEGORY_AR: Record<string, string> = {
-  Playback: "التشغيل",
-  Subtitles: "الترجمة",
-  "Room & Window": "الغرفة والنافذة",
-};
-
-const LABEL_AR: Record<string, string> = {
-  "Play / Pause": "تشغيل / إيقاف مؤقت",
-  "Seek ±5 seconds": "تقديم / تأخير 5 ثوانٍ",
-  "Seek ±10 seconds": "تقديم / تأخير 10 ثوانٍ",
-  "Volume ±5%": "الصوت ±5%",
-  "Mute / Unmute mic (in voice) or audio": "كتم / إلغاء كتم المايك أو الصوت",
-  "Mute / Unmute video audio": "كتم / إلغاء كتم صوت الفيديو",
-  "Skip detected intro": "تخطي المقدمة",
-  "Playback speed ±0.1× (when un-synced)": "سرعة التشغيل ±0.1×",
-  "Audio delay −50ms / +50ms": "تأخير الصوت −50ms / +50ms",
-  "Toggle subtitle visibility": "إظهار / إخفاء الترجمة",
-  "Cycle subtitle track": "تبديل مسار الترجمة",
-  "Subtitle timing −0.1s (Shift + Z for +0.1s)": "توقيت الترجمة −0.1s (Shift + Z للزيادة)",
-  "Toggle fullscreen": "ملء الشاشة",
-  "Exit fullscreen or close dialog": "الخروج من ملء الشاشة أو إغلاق النافذة",
-  "Toggle Ready state in room": "تبديل حالة الجاهزية في الغرفة",
-  "Toggle Party Lounge (in room)": "إظهار / إخفاء الشات",
-  "Toggle live reaction bar (in party)": "إظهار / إخفاء شريط التفاعلات",
-  "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)": "تفاعل سريع (❤️ 😂 😮 😱 😢 🔥 👏)",
-  "Rate 1–10 / Heart (in rating bar)": "تقييم 1–10 / إعجاب",
-  "Open keyboard shortcuts": "فتح اختصارات لوحة المفاتيح",
-};
 
 const MODIFIER_KEYS = new Set(["Shift", "Ctrl", "Control", "Alt", "Meta", "Cmd"]);
 
@@ -67,7 +43,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       className="fixed inset-0 z-[90] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Keyboard Shortcuts"
+      aria-label={isAr ? "اختصارات لوحة المفاتيح" : "Keyboard Shortcuts"}
     >
       {/* Sibling backdrop scrim keeps .ep-glass-sheet outside parent backdrop-filter root. */}
       <div
@@ -112,7 +88,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                 return (
                   <div key={category} className="space-y-1">
                     <h3 className="px-2 text-[11px] font-medium uppercase tracking-wider text-muted">
-                      {isAr ? (CATEGORY_AR[category] ?? category) : category}
+                      {getShortcutCategoryLabel(category, isAr)}
                     </h3>
                     <div className="space-y-0.5">
                       {rows.map((row) => (
@@ -121,7 +97,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                           className="flex items-center justify-between gap-2.5 px-2 py-1.5 text-xs rounded-xl hover:bg-white/[0.04] transition-colors"
                         >
                           <span className="text-secondary leading-snug">
-                            {isAr ? (LABEL_AR[row.label] ?? row.label) : row.label}
+                            {getShortcutLabel(row, isAr)}
                           </span>
                           <div dir="ltr" className="flex items-center gap-1 shrink-0 [unicode-bidi:isolate]">
                             {row.keys.map((key, idx) => {

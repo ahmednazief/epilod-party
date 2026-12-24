@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { getLocale } from "../../lib/localeSafe";
 
 interface AppIconProps {
   size?: number;
@@ -55,6 +56,17 @@ export function AppCheckIcon({ size = 14, className = "" }: AppIconProps) {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+/**
+ * Clean, softly-rounded 5-point cinema star for Ratings.
+ */
+export function AppRatingsStarIcon({ size = 16, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M10.92 3.18a1.2 1.2 0 0 1 2.16 0l2.14 4.34a1.2 1.2 0 0 0 .9.66l4.79.7a1.2 1.2 0 0 1 .67 2.04l-3.47 3.38a1.2 1.2 0 0 0-.34 1.06l.82 4.77a1.2 1.2 0 0 1-1.74 1.27l-4.29-2.25a1.2 1.2 0 0 0-1.12 0l-4.29 2.25a1.2 1.2 0 0 1-1.74-1.27l.82-4.77a1.2 1.2 0 0 0-.34-1.06L2.42 10.92a1.2 1.2 0 0 1 .67-2.04l4.79-.7a1.2 1.2 0 0 0 .9-.66l2.14-4.34Z" />
     </svg>
   );
 }
@@ -3178,7 +3190,7 @@ export function AppQrMatrixSvg({
       height={sizePx}
       viewBox={`0 0 ${size} ${size}`}
       shapeRendering="crispEdges"
-      aria-label="Scannable Friend QR Code"
+      aria-label={getLocale() === "ar" ? "رمز QR للصديق" : "Scannable Friend QR Code"}
     >
       <rect width={size} height={size} fill="#ffffff" />
       {matrix.map((row: boolean[], r: number) =>

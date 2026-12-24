@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { loadJson, saveJson } from "../lib/persist";
 import {
   buildEpisodeRatingId,
@@ -82,7 +83,9 @@ export function humanizeRatingMediaId(mediaId: string): {
   }
   const movieTitle = stripped
     ? stripped.replace(/\b\w/g, (c) => c.toUpperCase())
-    : "Untitled";
+    : getLocale() === "ar"
+      ? "بدون عنوان"
+      : "Untitled";
   return {
     title: movieTitle,
     mediaKind: "movie",
@@ -133,7 +136,7 @@ function loadPartyRatings(): Record<string, PartyEpisodeRatingSummary> {
         continue;
       }
       voters.push({
-        username: e.username.trim() || "Peer",
+        username: e.username.trim() || (getLocale() === "ar" ? "عضو" : "Peer"),
         avatarId: typeof e.avatarId === "string" ? e.avatarId : undefined,
         score: normalizeRatingScore(e.score),
         hearted: Boolean(e.hearted),
@@ -273,7 +276,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
           nextVotes = {
             ...nextVotes,
             [voterKey]: {
-              username: localIdentity.username.trim() || "You",
+              username: localIdentity.username.trim() || (getLocale() === "ar" ? "أنت" : "You"),
               avatarId: localIdentity.avatarId,
               score: savedPersonal.score,
               hearted: Boolean(savedPersonal.hearted),
@@ -331,7 +334,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       const updatedVotes: Record<string, RatingVoteEntry> = {
         ...existing,
         [voterKey]: {
-          username: username.trim() || "You",
+          username: username.trim() || (getLocale() === "ar" ? "أنت" : "You"),
           avatarId,
           score: cleanScore,
           hearted: nextHearted,
@@ -405,7 +408,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       const updatedVotes: Record<string, RatingVoteEntry> = {
         ...existing,
         [voterKey]: {
-          username: username.trim() || "Peer",
+          username: username.trim() || (getLocale() === "ar" ? "عضو" : "Peer"),
           avatarId,
           score: cleanScore,
           hearted: Boolean(hearted),

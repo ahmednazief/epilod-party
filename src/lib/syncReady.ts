@@ -132,7 +132,7 @@ export function formatNotReadyNames(usernames: readonly string[]): string {
   }
   const remaining = clean.length - 2;
   return isAr
-    ? `${clean[0]} و${clean[1]} و${remaining} آخرين`
+    ? `${clean[0]} و${clean[1]} و${remaining === 1 ? "آخر" : remaining === 2 ? "آخران" : `${remaining} آخرين`}`
     : `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
 }
 

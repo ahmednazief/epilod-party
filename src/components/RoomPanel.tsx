@@ -72,7 +72,7 @@ import {
   useRecentRoomsStore,
 } from "../store/useRecentRoomsStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
-import { useI18n } from "../i18n";
+import { getLocale, useI18n } from "../i18n";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -115,20 +115,21 @@ import {
 import { useVoiceStore } from "../store/useVoiceStore";
 
 function voiceTransportLabel(transport: string | undefined): string {
+  const isAr = getLocale() === "ar";
   switch (transport) {
     case "directLan":
-      return "Direct LAN";
+      return isAr ? "شبكة محلية مباشرة" : "Direct LAN";
     case "directIpv6":
-      return "Direct IPv6";
+      return isAr ? "اتصال IPv6 مباشر" : "Direct IPv6";
     case "directWan":
-      return "Direct P2P";
+      return isAr ? "P2P مباشر" : "Direct P2P";
     case "relayed":
-      return "Relayed P2P";
+      return isAr ? "P2P عبر وسيط" : "Relayed P2P";
     case "blocked":
     case "unavailable":
-      return "Strict NAT blocked";
+      return isAr ? "محجوب بسبب NAT" : "Strict NAT blocked";
     default:
-      return "Direct P2P";
+      return isAr ? "P2P مباشر" : "Direct P2P";
   }
 }
 
@@ -180,6 +181,8 @@ const RoomAlignReadout = memo(function RoomAlignReadout({
 }: {
   timelineScale: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const liveRoomPositionSecs = useSyncStore((s) => s.liveRoomPositionSecs);
   const localPositionSecs = usePlayerStore((s) => s.positionSecs);
   const liveAlignDelta = localPositionSecs - timelineScale * liveRoomPositionSecs;
@@ -187,18 +190,27 @@ const RoomAlignReadout = memo(function RoomAlignReadout({
   return (
     <div className="p-2 rounded-xl bg-white/[0.05] border border-white/[0.08] space-y-2">
       <div className="text-[11px] text-secondary leading-snug">
-        Scrub your video to the same moment your friend is on, then click{" "}
-        <span className="text-white font-medium">Match Here</span>.
+        {isAr ? (
+          <>
+            قدّم الفيديو لنفس اللحظة عند صديقك، ثم اضغط{" "}
+            <span className="text-white font-medium">مطابقة هنا</span>.
+          </>
+        ) : (
+          <>
+            Scrub your video to the same moment your friend is on, then click{" "}
+            <span className="text-white font-medium">Match Here</span>.
+          </>
+        )}
       </div>
       <div className="flex items-center justify-between text-[11px] num">
         <span className="text-muted">
-          Friend:{" "}
+          {isAr ? "الصديق:" : "Friend:"}{" "}
           <span className="text-white font-medium">
             {formatClock(liveRoomPositionSecs)}
           </span>
         </span>
         <span className="text-muted">
-          Yours:{" "}
+          {isAr ? "عندك:" : "Yours:"}{" "}
           <span className="text-accent-soft font-medium">
             {formatClock(localPositionSecs)}
           </span>
@@ -211,14 +223,18 @@ const RoomAlignReadout = memo(function RoomAlignReadout({
           className="ep-glass-primary-pill ep-press flex-1 h-7.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-white cursor-pointer"
         >
           <PartyAlignSceneIcon size={12} />
-          <span>Match Here ({formatSignedOffset(liveAlignDelta)})</span>
+          <span>
+            {isAr
+              ? `مطابقة هنا (${formatSignedOffset(liveAlignDelta)})`
+              : `Match Here (${formatSignedOffset(liveAlignDelta)})`}
+          </span>
         </button>
         <button
           type="button"
           onClick={() => void setSceneAlignMode(false)}
           className="ep-bar-icon-btn ep-press h-7.5 px-2.5 rounded-xl text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
         >
-          Cancel
+          {isAr ? "إلغاء" : "Cancel"}
         </button>
       </div>
     </div>
@@ -230,6 +246,8 @@ const SecondAnchorButton = memo(function SecondAnchorButton({
 }: {
   anchorRoomSecs: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const localPositionSecs = usePlayerStore((s) => Math.floor(s.positionSecs));
   if (Math.abs(localPositionSecs - anchorRoomSecs) < 30) {
     return null;
@@ -240,7 +258,9 @@ const SecondAnchorButton = memo(function SecondAnchorButton({
       onClick={() => void captureSecondDriftAnchor()}
       className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-start cursor-pointer"
     >
-      Still drifting? Set 2nd anchor point here to calibrate FPS
+      {isAr
+        ? "ما زال هناك فرق في التوقيت؟ حدّد نقطة ثانية هنا لضبط فرق الإطارات (FPS)"
+        : "Still drifting? Set 2nd anchor point here to calibrate FPS"}
     </button>
   );
 });
@@ -301,7 +321,8 @@ export const RoomPanel = memo(function RoomPanel({
   const [copiedLink, setCopiedLink] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [hostOnlyMidMovie, setHostOnlyMidMovie] = useState(false);
-  const { dir, t } = useI18n();
+  const { locale, dir, t } = useI18n();
+  const isAr = locale === "ar";
   const [busyAdminUser, setBusyAdminUser] = useState<string | null>(null);
   const [confirmKickUser, setConfirmKickUser] = useState<string | null>(null);
   const [busyLock, setBusyLock] = useState(false);
@@ -669,7 +690,7 @@ export const RoomPanel = memo(function RoomPanel({
         setCopied(false);
       }, 1800);
     } else {
-      pushNote("info", `Room code: ${roomCode}`);
+      pushNote("info", isAr ? `رمز الغرفة: ${roomCode}` : `Room code: ${roomCode}`);
     }
   };
 
@@ -693,19 +714,22 @@ export const RoomPanel = memo(function RoomPanel({
         setCopiedLink(false);
       }, 1800);
     } else {
-      pushNote("info", `Room code: ${roomCode}`);
+      pushNote("info", isAr ? `رمز الغرفة: ${roomCode}` : `Room code: ${roomCode}`);
     }
   };
 
   const handleRetryConnect = () => {
     void triggerActiveRoomRetry(roomCode).catch((err) => {
-      pushNote("error", formatUserError(err, "Could not retry connection."));
+      pushNote("error", formatUserError(err, isAr ? "تعذّرت إعادة الاتصال." : "Could not retry connection."));
     });
   };
 
   const handleLeaveParty = () => {
     useAppStore.getState().leaveParty();
-    pushNote("info", "Left Watch Party — continuing solo playback.");
+    pushNote(
+      "info",
+      isAr ? "غادرت جلسة المشاهدة — ستستمر المشاهدة بمفردك." : "Left Watch Party — continuing solo playback.",
+    );
   };
 
   const startAutoVerifyOtp = (sixDigits: string, release: () => void) => {
@@ -742,7 +766,7 @@ export const RoomPanel = memo(function RoomPanel({
           );
           if (cancelled) return;
           if (!check.exists) {
-            pushNote("warn", check.errorMessage ?? "Room not found.");
+            pushNote("warn", check.errorMessage ?? (isAr ? "الغرفة غير موجودة." : "Room not found."));
             return;
           }
           useAppStore.getState().setServerPassword("");
@@ -751,7 +775,7 @@ export const RoomPanel = memo(function RoomPanel({
           setRoomCode(cleaned);
         } catch (err) {
           if (!cancelled) {
-            pushNote("warn", formatUserError(err, "Could not verify room."));
+            pushNote("warn", formatUserError(err, isAr ? "تعذّر التحقق من الغرفة." : "Could not verify room."));
           }
         } finally {
           verifyCancelRef.current = null;
@@ -783,7 +807,10 @@ export const RoomPanel = memo(function RoomPanel({
       }
       const digits = clip.replace(/\D/g, "").slice(0, 6);
       if (!digits) {
-        pushNote("info", "Clipboard does not contain a 6-digit code.");
+        pushNote(
+          "info",
+          isAr ? "النص المنسوخ لا يحتوي على كود من 6 أرقام." : "Clipboard does not contain a 6-digit code.",
+        );
         return;
       }
       setJoinCode(digits);
@@ -816,8 +843,12 @@ export const RoomPanel = memo(function RoomPanel({
       pushNote(
         "success",
         hostOnlyMidMovie
-          ? `Host-only Watch Party started — invite code ${formatRoomCodeDisplay(code)}`
-          : `Watch Party started — invite code ${formatRoomCodeDisplay(code)}`,
+          ? isAr
+            ? `بدأت جلسة بتحكم المضيف — رمز الدعوة ${formatRoomCodeDisplay(code)}`
+            : `Host-only Watch Party started — invite code ${formatRoomCodeDisplay(code)}`
+          : isAr
+            ? `بدأت جلسة المشاهدة — رمز الدعوة ${formatRoomCodeDisplay(code)}`
+            : `Watch Party started — invite code ${formatRoomCodeDisplay(code)}`,
       );
     });
   };
@@ -826,7 +857,7 @@ export const RoomPanel = memo(function RoomPanel({
     e.preventDefault();
     const cleaned = sanitizeRoomCodeInput(joinCode, literalRoom);
     if (cleaned.length < (literalRoom ? 1 : 6)) {
-      pushNote("info", "Enter a valid room code to join.");
+      pushNote("info", isAr ? "أدخل رمز غرفة صحيحاً للانضمام." : "Enter a valid room code to join.");
       return;
     }
     await roomTransitionGuard.run(async () => {
@@ -839,7 +870,7 @@ export const RoomPanel = memo(function RoomPanel({
             false,
           );
           if (!check.exists) {
-            pushNote("warn", check.errorMessage ?? "Room not found.");
+            pushNote("warn", check.errorMessage ?? (isAr ? "الغرفة غير موجودة." : "Room not found."));
             return;
           }
         } finally {
@@ -861,11 +892,18 @@ export const RoomPanel = memo(function RoomPanel({
       pushNote(
         grant ? "success" : "info",
         grant
-          ? `${peerUsername} can now control room playback.`
-          : `Removed admin control from ${peerUsername}.`,
+          ? isAr
+            ? `يمكن لـ ${peerUsername} الآن التحكم في التشغيل.`
+            : `${peerUsername} can now control room playback.`
+          : isAr
+            ? `تمت إزالة صلاحية الإشراف من ${peerUsername}.`
+            : `Removed admin control from ${peerUsername}.`,
       );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not update admin permission."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر تحديث صلاحية المشرف." : "Could not update admin permission."),
+      );
     } finally {
       setBusyAdminUser((prev) => (prev === peerUsername ? null : prev));
     }
@@ -879,7 +917,10 @@ export const RoomPanel = memo(function RoomPanel({
       await syncSetRoomLock(nextLocked);
       useSyncStore.getState().setRoomControl({ ...roomControl, locked: nextLocked });
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not update room lock."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر تحديث قفل الغرفة." : "Could not update room lock."),
+      );
     } finally {
       setBusyLock(false);
     }
@@ -889,18 +930,30 @@ export const RoomPanel = memo(function RoomPanel({
     try {
       await syncHostMutePeer(peerUsername);
       playSoundCue("micMuted");
-      pushNote("info", `Muted ${peerUsername}'s mic.`);
+      pushNote(
+        "info",
+        isAr ? `تم كتم ميكروفون ${peerUsername}.` : `Muted ${peerUsername}'s mic.`,
+      );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not mute participant."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر كتم المشارك." : "Could not mute participant."),
+      );
     }
   };
 
   const handleKickPeer = async (peerUsername: string) => {
     try {
       await syncKickPeer(peerUsername);
-      pushNote("info", `Removed ${peerUsername} from the room.`);
+      pushNote(
+        "info",
+        isAr ? `تم إخراج ${peerUsername} من الغرفة.` : `Removed ${peerUsername} from the room.`,
+      );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not remove participant."));
+      pushNote(
+        "error",
+        formatUserError(err, isAr ? "تعذّر إخراج المشارك." : "Could not remove participant."),
+      );
     } finally {
       setConfirmKickUser(null);
     }
@@ -926,11 +979,19 @@ export const RoomPanel = memo(function RoomPanel({
     p2pStatus?.peers.find((p) => Boolean(p.summary))?.summary ?? null;
   const p2pLinkLabel = hasDirectP2p
     ? directP2pPeers.some((p) => p.transport === "directLan")
-      ? "Direct LAN"
-      : `Direct P2P${directP2pPeers[0]?.rttMs != null ? ` · ${directP2pPeers[0].rttMs}ms` : ""}`
+      ? isAr
+        ? "شبكة محلية مباشرة"
+        : "Direct LAN"
+      : isAr
+        ? `P2P مباشر${directP2pPeers[0]?.rttMs != null ? ` · ${directP2pPeers[0].rttMs}ms` : ""}`
+        : `Direct P2P${directP2pPeers[0]?.rttMs != null ? ` · ${directP2pPeers[0].rttMs}ms` : ""}`
     : p2pStatus?.peers.some((p) => p.transport === "punching")
-      ? "Linking P2P…"
-      : "Relay mode";
+      ? isAr
+        ? "جارٍ ربط P2P…"
+        : "Linking P2P…"
+      : isAr
+        ? "اتصال وسيط"
+        : "Relay mode";
   const otherPeers = participants.filter(
     (p) => p.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase(),
   );
@@ -948,13 +1009,19 @@ export const RoomPanel = memo(function RoomPanel({
   const showTimingControls = syncConnected && localLoaded && otherPeers.length > 0;
   const timingSummaryText =
     timelineSegments.length > 1
-      ? `${timelineSegments.length} cuts synced`
+      ? isAr
+        ? `تمت مزامنة ${timelineSegments.length} مقاطع`
+        : `${timelineSegments.length} cuts synced`
       : hasTimelineAlignment
         ? `${formatSignedOffset(timelineOffsetSecs)}${matchedPreset && matchedPreset.id !== "normal" ? ` · ${matchedPreset.label}` : scaleCalibrated ? ` · ${timelineScale.toFixed(3)}×` : ""}`
         : probingAudio
-          ? "Matching audio…"
+          ? isAr
+            ? "جارٍ مطابقة الصوت…"
+            : "Matching audio…"
           : hasSourceDifference
-            ? "Adjust for source"
+            ? isAr
+              ? "اضبط للمصدر"
+              : "Adjust for source"
             : "0.0s";
   const hostPeer = useMemo(
     () =>
@@ -1047,7 +1114,7 @@ export const RoomPanel = memo(function RoomPanel({
               jitterMs: 0,
               bitrateKbps: 0,
               qualityBars: 0,
-              healthReason: "Connecting voice audio path…",
+              healthReason: isAr ? "جارٍ توصيل مسار الصوت…" : "Connecting voice audio path…",
               healthFix: null,
             }),
             inVoice: true,
@@ -1132,22 +1199,32 @@ export const RoomPanel = memo(function RoomPanel({
       <div className="flex items-center justify-between gap-2 shrink-0 px-2 pt-0.5">
         <div className="flex items-center gap-2 min-w-0">
           <WatchPartyIcon bare size={16} className="shrink-0" />
-          <span className="text-[13px] font-semibold text-white whitespace-nowrap shrink-0">Watch Party</span>
+          <span className="text-[13px] font-semibold text-white whitespace-nowrap shrink-0">
+            {isAr ? "جلسة مشاهدة" : "Watch Party"}
+          </span>
           {roomCode && (
             <GlassHoverTip
               disabled={!syncConnected || !syncHealth}
               label={
                 healthCopied
-                  ? "Copied diagnostics"
+                  ? isAr
+                    ? "تم نسخ التشخيص"
+                    : "Copied diagnostics"
                   : syncHealth
-                    ? `RTT ${syncHealth.rttMs !== null ? `${Math.round(syncHealth.rttMs)}ms` : "—"} · Drift ${syncHealth.driftSecs.toFixed(2)}s`
-                    : "Connected"
+                    ? isAr
+                      ? `RTT ${syncHealth.rttMs !== null ? `${Math.round(syncHealth.rttMs)}ms` : "—"} · انحراف ${syncHealth.driftSecs.toFixed(2)}s`
+                      : `RTT ${syncHealth.rttMs !== null ? `${Math.round(syncHealth.rttMs)}ms` : "—"} · Drift ${syncHealth.driftSecs.toFixed(2)}s`
+                    : isAr
+                      ? "متصل"
+                      : "Connected"
               }
               detail={
                 healthCopied
                   ? undefined
                   : syncHealth
-                    ? `Jitter ${Math.round(syncHealth.jitterMs)}ms · Click to copy`
+                    ? isAr
+                      ? `تذبذب ${Math.round(syncHealth.jitterMs)}ms · انقر للنسخ`
+                      : `Jitter ${Math.round(syncHealth.jitterMs)}ms · Click to copy`
                     : undefined
               }
               accent={syncConnected ? "ok" : "warn"}
@@ -1194,12 +1271,20 @@ export const RoomPanel = memo(function RoomPanel({
                 {(!syncConnected || healthCopied) && (
                   <span>
                     {status.state === "error"
-                      ? "Paused"
+                      ? isAr
+                        ? "متوقف"
+                        : "Paused"
                       : status.state === "reconnecting"
-                        ? "Reconnecting"
+                        ? isAr
+                          ? "إعادة الاتصال"
+                          : "Reconnecting"
                         : healthCopied
-                          ? "Copied"
-                          : "Connecting…"}
+                          ? isAr
+                            ? "تم النسخ"
+                            : "Copied"
+                          : isAr
+                            ? "جارٍ الاتصال…"
+                            : "Connecting…"}
                   </span>
                 )}
               </button>
@@ -1233,14 +1318,14 @@ export const RoomPanel = memo(function RoomPanel({
           )}
           {roomCode && (
             <GlassHoverTip
-              label="Leave Watch Party Room"
-              detail="Keep watching solo"
+              label={isAr ? "مغادرة غرفة المشاهدة" : "Leave Watch Party Room"}
+              detail={isAr ? "متابعة المشاهدة بمفردك" : "Keep watching solo"}
               accent="bad"
               disabled={leaveRoomConfirm && voiceJoined}
             >
               <button
                 type="button"
-                aria-label="Leave Watch Party Room"
+                aria-label={isAr ? "مغادرة غرفة المشاهدة" : "Leave Watch Party Room"}
                 onClick={() => {
                   if (voiceJoined) {
                     setLeaveRoomConfirm((prev) => !prev);
@@ -1248,19 +1333,19 @@ export const RoomPanel = memo(function RoomPanel({
                     handleLeaveParty();
                   }
                 }}
-                className="ep-bar-icon-btn h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium text-secondary hover:text-bad cursor-pointer"
+                className="ep-bar-icon-btn h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium text-secondary hover:text-bad cursor-pointer whitespace-nowrap"
               >
                 <PartyLeaveIcon size={14} className="shrink-0" />
-                <span>Leave</span>
+                <span>{isAr ? "مغادرة" : "Leave"}</span>
               </button>
             </GlassHoverTip>
           )}
           {onClose && (
-            <GlassHoverTip label="Close" detail="Esc">
+            <GlassHoverTip label={isAr ? "إغلاق" : "Close"} detail="Esc">
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Close Watch Party menu"
+                aria-label={isAr ? "إغلاق قائمة جلسة المشاهدة" : "Close Watch Party menu"}
                 className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
               >
                 <AppCloseIcon size={14} />
@@ -1275,11 +1360,13 @@ export const RoomPanel = memo(function RoomPanel({
           <div className="rounded-xl bg-bad/[0.09] ring-1 ring-inset ring-bad/20 px-3 py-2 space-y-2">
             <div className="flex items-start justify-between gap-2">
               <p className="text-[11px] font-medium text-white/90 leading-snug">
-                Leave the entire Watch Party room, or just disconnect from voice chat?
+                {isAr
+                  ? "هل تريد مغادرة غرفة المشاهدة بالكامل، أم فصل المحادثة الصوتية فقط؟"
+                  : "Leave the entire Watch Party room, or just disconnect from voice chat?"}
               </p>
               <button
                 type="button"
-                aria-label="Cancel"
+                aria-label={isAr ? "إلغاء" : "Cancel"}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   setLeaveRoomConfirm(false);
@@ -1297,9 +1384,9 @@ export const RoomPanel = memo(function RoomPanel({
                   setLeaveRoomConfirm(false);
                   handleLeaveParty();
                 }}
-                className="ep-press h-6.5 px-2.5 rounded-full bg-bad/20 hover:bg-bad/30 text-[10.5px] font-semibold text-bad cursor-pointer"
+                className="ep-press h-6.5 px-2.5 rounded-full bg-bad/20 hover:bg-bad/30 text-[10.5px] font-semibold text-bad cursor-pointer whitespace-nowrap"
               >
-                Leave Room
+                {isAr ? "مغادرة الغرفة" : "Leave Room"}
               </button>
               <button
                 type="button"
@@ -1308,9 +1395,9 @@ export const RoomPanel = memo(function RoomPanel({
                   setLeaveRoomConfirm(false);
                   void handleToggleVoice(false);
                 }}
-                className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white cursor-pointer"
+                className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white cursor-pointer whitespace-nowrap"
               >
-                Leave Voice Only
+                {isAr ? "مغادرة الصوت فقط" : "Leave Voice Only"}
               </button>
             </div>
           </div>
@@ -1326,7 +1413,7 @@ export const RoomPanel = memo(function RoomPanel({
               className="ep-glass-primary-pill ep-press w-full h-9.5 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white cursor-pointer"
             >
               <PartyCreateIcon size={15} className="shrink-0" />
-              <span>Create Room</span>
+              <span>{isAr ? "إنشاء غرفة" : "Create Room"}</span>
             </button>
             <button
               type="button"
@@ -1338,7 +1425,7 @@ export const RoomPanel = memo(function RoomPanel({
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <PartyHostIcon size={12} className="shrink-0 text-secondary" />
                 <span className="text-[11.5px] text-secondary truncate">
-                  Only host can control
+                  {isAr ? "التحكم للمضيف فقط" : "Only host can control"}
                 </span>
               </span>
               <GlassSwitchTrack checked={hostOnlyMidMovie} size="sm" />
@@ -1353,19 +1440,25 @@ export const RoomPanel = memo(function RoomPanel({
                 }`}
               >
                 {verifyingJoin
-                  ? "Joining…"
+                  ? isAr
+                    ? "جارٍ الانضمام…"
+                    : "Joining…"
                   : literalRoom
-                    ? "Join Syncplay room"
-                    : "Join with code"}
+                    ? isAr
+                      ? "انضم لغرفة Syncplay"
+                      : "Join Syncplay room"
+                    : isAr
+                      ? "انضم بالرمز"
+                      : "Join with code"}
               </span>
               {!literalRoom && (
                 <button
                   type="button"
                   onClick={() => void handlePasteMidMovie()}
-                  className="ep-bar-icon-btn h-6.5 px-2 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+                  className="ep-bar-icon-btn h-6.5 px-2 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer whitespace-nowrap"
                 >
                   <PartyPasteIcon size={12} className="shrink-0" />
-                  <span>Paste</span>
+                  <span>{isAr ? "لصق" : "Paste"}</span>
                 </button>
               )}
             </div>
@@ -1377,13 +1470,13 @@ export const RoomPanel = memo(function RoomPanel({
                   name="roomPanelJoinName"
                   type="text"
                   value={joinCode}
-                  placeholder="Room name…"
-                  aria-label="Room Name"
+                  placeholder={isAr ? "اسم الغرفة…" : "Room name…"}
+                  aria-label={isAr ? "اسم الغرفة" : "Room Name"}
                   onChange={(e) => setJoinCode(sanitizeRoomCodeInput(e.target.value, true))}
                   className="ep-glass-input flex-1 h-8.5 px-3 rounded-xl text-xs num tracking-wide text-primary placeholder:tracking-normal placeholder:text-muted focus:outline-none min-w-0"
                 />
                 <Button type="submit" variant="secondary" size="sm">
-                  Join
+                  {isAr ? "انضمام" : "Join"}
                 </Button>
               </form>
             ) : (
@@ -1401,15 +1494,17 @@ export const RoomPanel = memo(function RoomPanel({
         <div className="ep-menu-scroll anim-tab-in flex flex-col flex-1 min-h-0 overflow-y-auto overflow-x-hidden gap-2 -mr-2 pr-2 -ml-1 pl-1">
           {hasConnectionIssue && (
             <div className="px-2 py-1 flex items-center justify-between gap-2 text-[11px] text-bad">
-              <span className="truncate">{endpointSummary.detailText || "Connection interrupted"}</span>
+              <span className="truncate">
+                {endpointSummary.detailText || (isAr ? "انقطع الاتصال" : "Connection interrupted")}
+              </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={handleRetryConnect}
-                  className="ep-bar-icon-btn h-6 px-2 rounded-full inline-flex items-center gap-1 font-medium text-white cursor-pointer"
+                  className="ep-bar-icon-btn h-6 px-2 rounded-full inline-flex items-center gap-1 font-medium text-white cursor-pointer whitespace-nowrap"
                 >
                   <PlayerResyncIcon tone="warn" size={12} />
-                  <span>Retry</span>
+                  <span>{isAr ? "إعادة" : "Retry"}</span>
                 </button>
               </div>
             </div>
@@ -1426,33 +1521,57 @@ export const RoomPanel = memo(function RoomPanel({
                 void handleCopyRoom();
               }
             }}
-            title="Copy room code"
+            title={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
             className="group/share ep-menu-row ep-press has-[button:active]:!scale-100 w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-start cursor-pointer"
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-[11px] text-secondary">
-                <span>{literalRoom ? "Syncplay Room" : "Share Code"}</span>
+                <span>
+                  {literalRoom
+                    ? isAr
+                      ? "غرفة Syncplay"
+                      : "Syncplay Room"
+                    : isAr
+                      ? "رمز المشاركة"
+                      : "Share Code"}
+                </span>
                 {ctrlLock.hasControllers && (
                   <GlassHoverTip
                     label={
                       ctrlLock.hostControlActive
                         ? ctrlLock.localIsHost
-                          ? "Host-only control"
+                          ? isAr
+                            ? "تحكم المضيف فقط"
+                            : "Host-only control"
                           : ctrlLock.localIsAdmin
-                            ? "Admin control"
-                            : "Host-only room"
-                        : "Room Host"
+                            ? isAr
+                              ? "تحكم المشرف"
+                              : "Admin control"
+                            : isAr
+                              ? "غرفة بتحكم المضيف"
+                              : "Host-only room"
+                        : isAr
+                          ? "مضيف الغرفة"
+                          : "Room Host"
                     }
                     detail={
                       ctrlLock.hostControlActive
                         ? ctrlLock.localIsHost
-                          ? "Assign Admins via member arrow"
+                          ? isAr
+                            ? "عيّن مشرفين من سهم العضو"
+                            : "Assign Admins via member arrow"
                           : ctrlLock.localIsAdmin
-                            ? "You can control playback"
-                            : `Controlled by ${ctrlLock.hostUsername ?? "the host"}${
-                                ctrlLock.adminUsernames.length > 0 ? " & admins" : ""
-                              }`
-                        : serverOverrideNotice || "Created this room"
+                            ? isAr
+                              ? "يمكنك التحكم في التشغيل"
+                              : "You can control playback"
+                            : isAr
+                              ? `يتحكم بها ${ctrlLock.hostUsername ?? "المضيف"}${
+                                  ctrlLock.adminUsernames.length > 0 ? " والمشرفون" : ""
+                                }`
+                              : `Controlled by ${ctrlLock.hostUsername ?? "the host"}${
+                                  ctrlLock.adminUsernames.length > 0 ? " & admins" : ""
+                                }`
+                        : serverOverrideNotice || (isAr ? "أنشأ هذه الغرفة" : "Created this room")
                     }
                     accent={ctrlLock.localIsAdmin && !ctrlLock.localIsHost ? "admin" : "host"}
                   >
@@ -1461,9 +1580,13 @@ export const RoomPanel = memo(function RoomPanel({
                       <PartyHostIcon size={12} />
                       <span>
                         {ctrlLock.localIsHost
-                          ? "You host"
+                          ? isAr
+                            ? "أنت المضيف"
+                            : "You host"
                           : ctrlLock.localIsAdmin
-                            ? "Admin"
+                            ? isAr
+                              ? "مشرف"
+                              : "Admin"
                             : ctrlLock.hostUsername ?? ctrlLock.controllers[0]}
                       </span>
                     </span>
@@ -1498,16 +1621,16 @@ export const RoomPanel = memo(function RoomPanel({
                   void handleCopyRoom();
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
-                title="Copy room code"
-                aria-label="Copy room code"
-                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+                title={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
+                aria-label={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
+                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
                   copied
                     ? "text-ok"
                     : "text-secondary group-hover/share:text-white hover:text-white"
                 }`}
               >
                 <PartyCopyIcon copied={copied} size={13} />
-                <span>{copied ? "Copied" : "Code"}</span>
+                <span>{copied ? (isAr ? "نُسخ" : "Copied") : isAr ? "رمز" : "Code"}</span>
               </button>
 
               <button
@@ -1517,14 +1640,14 @@ export const RoomPanel = memo(function RoomPanel({
                   void handleCopyLink();
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
-                title="Copy invite link"
-                aria-label="Copy invite link"
-                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+                title={isAr ? "نسخ رابط الدعوة" : "Copy invite link"}
+                aria-label={isAr ? "نسخ رابط الدعوة" : "Copy invite link"}
+                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
                   copiedLink ? "text-ok" : "text-secondary hover:text-white"
                 }`}
               >
                 <PartyLinkIcon copied={copiedLink} size={13} />
-                <span>{copiedLink ? "Copied" : "Link"}</span>
+                <span>{copiedLink ? (isAr ? "نُسخ" : "Copied") : isAr ? "رابط" : "Link"}</span>
               </button>
             </div>
           </div>
@@ -1559,7 +1682,11 @@ export const RoomPanel = memo(function RoomPanel({
                         className="ep-warning-action ep-press h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer"
                       >
                         <PlayerPlayIcon size={10} />
-                        <span>Open {mismatch.matchedPlaylistItem.label}</span>
+                        <span>
+                          {isAr
+                            ? `فتح ${mismatch.matchedPlaylistItem.label}`
+                            : `Open ${mismatch.matchedPlaylistItem.label}`}
+                        </span>
                       </button>
                     )}
                     {!mismatch.matchedPlaylistItem && localMatches.length > 0 && onOpenLocalMatch && (
@@ -1570,7 +1697,11 @@ export const RoomPanel = memo(function RoomPanel({
                         className="ep-warning-action ep-press h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-semibold text-white cursor-pointer max-w-[210px]"
                       >
                         <PlayerPlayIcon size={10} className="shrink-0" />
-                        <span className="truncate">Open &amp; Sync: {localMatches[0].fileName}</span>
+                        <span className="truncate">
+                          {isAr
+                            ? `فتح ومزامنة: ${localMatches[0].fileName}`
+                            : `Open & Sync: ${localMatches[0].fileName}`}
+                        </span>
                       </button>
                     )}
                     {onChooseFile && (
@@ -1581,11 +1712,17 @@ export const RoomPanel = memo(function RoomPanel({
                           mismatch.matchedPlaylistItem || localMatches.length > 0
                             ? "ep-bar-pill text-secondary hover:text-white"
                             : "ep-warning-action ep-press text-white font-semibold"
-                        } h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium cursor-pointer`}
+                        } h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium cursor-pointer whitespace-nowrap`}
                       >
                         <AppFolderIcon size={11} />
                         <span>
-                          {mismatch.kind === "notOpenOnPc" ? "Open Video…" : "Change Video…"}
+                          {mismatch.kind === "notOpenOnPc"
+                            ? isAr
+                              ? "فتح فيديو…"
+                              : "Open Video…"
+                            : isAr
+                              ? "تغيير الفيديو…"
+                              : "Change Video…"}
                         </span>
                       </button>
                     )}
@@ -1596,10 +1733,10 @@ export const RoomPanel = memo(function RoomPanel({
                         <button
                           type="button"
                           onClick={onChooseFolder}
-                          className="ep-bar-pill h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                          className="ep-bar-pill h-6 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer whitespace-nowrap"
                         >
                           <AppSeasonFolderIcon size={11} />
-                          <span>Season Folder…</span>
+                          <span>{isAr ? "مجلد الموسم…" : "Season Folder…"}</span>
                         </button>
                       )}
                   </div>
@@ -1619,23 +1756,35 @@ export const RoomPanel = memo(function RoomPanel({
                     className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-muted hover:text-white cursor-pointer"
                   >
                     <AppVoiceIcon active={false} size={13} />
-                    <span>Voice Disabled</span>
+                    <span>{isAr ? "الصوت معطّل" : "Voice Disabled"}</span>
                   </button>
                 ) : voiceJoined ? (
                   <GlassHoverTip
                     label={
                       voiceDeafened
-                        ? "Voice deafened"
+                        ? isAr
+                          ? "صوت مكتوم كلياً"
+                          : "Voice deafened"
                         : voiceMuted
-                          ? "Mic muted"
+                          ? isAr
+                            ? "الميكروفون مكتوم"
+                            : "Mic muted"
                           : voiceInputMode === "ptt"
-                            ? `PTT · Hold ${formatVoiceHotkey(voicePttVk, voicePttMod)}`
-                            : "Voice connected"
+                            ? isAr
+                              ? `اضغط للتحدث · ${formatVoiceHotkey(voicePttVk, voicePttMod)}`
+                              : `PTT · Hold ${formatVoiceHotkey(voicePttVk, voicePttMod)}`
+                            : isAr
+                              ? "الصوت متصل"
+                              : "Voice connected"
                     }
                     detail={
                       roomVoiceCount > 1
-                        ? `${roomVoiceCount} in voice · Headphones or PTT recommended`
-                        : "Headphones or PTT recommended"
+                        ? isAr
+                          ? `${roomVoiceCount} في المحادثة الصوتية · يُنصح بسماعة رأس أو PTT`
+                          : `${roomVoiceCount} in voice · Headphones or PTT recommended`
+                        : isAr
+                          ? "يُنصح بسماعة رأس أو PTT"
+                          : "Headphones or PTT recommended"
                     }
                     accent={
                       roomActiveSpeakers.length > 0
@@ -1666,44 +1815,68 @@ export const RoomPanel = memo(function RoomPanel({
                         }`}
                       >
                         {voiceJoining
-                          ? "Starting Voice…"
+                          ? isAr
+                            ? "جارٍ تشغيل الصوت…"
+                            : "Starting Voice…"
                           : roomActiveSpeakers.length > 0
                             ? roomActiveSpeakers.length === 1
-                              ? `${roomActiveSpeakers[0]} speaking`
+                              ? isAr
+                                ? `${roomActiveSpeakers[0]} يتحدث`
+                                : `${roomActiveSpeakers[0]} speaking`
                               : roomActiveSpeakers.length === 2
-                                ? `${roomActiveSpeakers[0]}, ${roomActiveSpeakers[1]} speaking`
-                                : `${roomActiveSpeakers[0]}, ${roomActiveSpeakers[1]} +${roomActiveSpeakers.length - 2} speaking`
+                                ? isAr
+                                  ? `${roomActiveSpeakers[0]} و${roomActiveSpeakers[1]} يتحدثان`
+                                  : `${roomActiveSpeakers[0]}, ${roomActiveSpeakers[1]} speaking`
+                                : isAr
+                                  ? `${roomActiveSpeakers[0]} و${roomActiveSpeakers[1]} +${roomActiveSpeakers.length - 2} يتحدثون`
+                                  : `${roomActiveSpeakers[0]}, ${roomActiveSpeakers[1]} +${roomActiveSpeakers.length - 2} speaking`
                             : voiceDeafened
-                              ? "Deafened"
+                              ? isAr
+                                ? "صامت"
+                                : "Deafened"
                               : voiceMuted
-                                ? "Mic muted"
+                                ? isAr
+                                  ? "كتم"
+                                  : "Mic muted"
                                 : voiceInputMode === "ptt"
-                                  ? `PTT · ${formatVoiceHotkey(voicePttVk, voicePttMod)}`
+                                  ? isAr
+                                    ? `اضغط للتحدث · \u2066${formatVoiceHotkey(voicePttVk, voicePttMod)}\u2069`
+                                    : `PTT · ${formatVoiceHotkey(voicePttVk, voicePttMod)}`
                                   : roomVoiceCount > 1
-                                    ? `Voice · ${roomVoiceCount}`
-                                    : "Voice connected"}
+                                    ? isAr
+                                      ? `الصوت · ${roomVoiceCount}`
+                                      : `Voice · ${roomVoiceCount}`
+                                    : isAr
+                                      ? "الصوت متصل"
+                                      : "Voice connected"}
                       </span>
                     </div>
                   </GlassHoverTip>
                 ) : (
                   <GlassHoverTip
-                    label="Join voice"
-                    detail="Talk with peers in this room"
+                    label={isAr ? "انضمام للصوت" : "Join voice"}
+                    detail={isAr ? "تحدث مع الحاضرين في الغرفة" : "Talk with peers in this room"}
                     className="inline-flex items-center min-w-0"
                   >
                     <button
                       type="button"
                       disabled={voiceJoining}
                       onClick={() => void handleToggleVoice(false)}
-                      className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60"
+                      className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60 whitespace-nowrap"
                     >
                       <AppVoiceIcon active={false} size={13} />
                       <span>
                         {voiceJoining
-                          ? "Starting Voice…"
+                          ? isAr
+                            ? "جارٍ التشغيل…"
+                            : "Starting Voice…"
                           : roomVoiceCount > 0
-                            ? `Join Voice (${roomVoiceCount})`
-                            : "Join Voice"}
+                            ? isAr
+                              ? `انضمام (${roomVoiceCount})`
+                              : `Join Voice (${roomVoiceCount})`
+                            : isAr
+                              ? "انضمام للصوت"
+                              : "Join Voice"}
                       </span>
                     </button>
                   </GlassHoverTip>
@@ -1713,14 +1886,18 @@ export const RoomPanel = memo(function RoomPanel({
                   <div className="flex items-center gap-1.5 shrink-0">
                     {!voiceJoined && (
                       <GlassHoverTip
-                        label="Listen Only"
-                        detail="Join muted without capturing mic"
+                        label={isAr ? "استماع فقط" : "Listen Only"}
+                        detail={
+                          isAr
+                            ? "الانضمام مكتوماً دون تشغيل الميكروفون"
+                            : "Join muted without capturing mic"
+                        }
                       >
                         <button
                           type="button"
                           disabled={voiceJoining}
                           onClick={() => void handleToggleVoice(true)}
-                          aria-label="Listen Only"
+                          aria-label={isAr ? "استماع فقط" : "Listen Only"}
                           className="ep-bar-pill ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer disabled:opacity-60"
                         >
                           <AppHeadphonesIcon size={14} />
@@ -1746,14 +1923,18 @@ export const RoomPanel = memo(function RoomPanel({
                     )}
 
                     <GlassHoverTip
-                      label="Audio & Devices"
+                      label={isAr ? "الصوت والأجهزة" : "Audio & Devices"}
                       detail={
                         !voiceCaptureHealthy ||
                         voiceBtHfpDropped ||
                         voiceSpeakerLeak ||
                         blockedVoicePeers.length > 0
-                          ? "Voice alert — inspect audio or Voice Health"
-                          : "Mic, output, mode & ducking"
+                          ? isAr
+                            ? "تنبيه صوتي — افحص الأجهزة أو حالة الصوت"
+                            : "Voice alert — inspect audio or Voice Health"
+                          : isAr
+                            ? "الميكروفون والسماعة والوضع وخفض الصوت"
+                            : "Mic, output, mode & ducking"
                       }
                       accent={
                         !voiceCaptureHealthy || voiceBtHfpDropped || voiceSpeakerLeak
@@ -1765,7 +1946,7 @@ export const RoomPanel = memo(function RoomPanel({
                       <button
                         ref={voiceSetupBtnRef}
                         type="button"
-                        aria-label="Voice & Audio Quick Setup"
+                        aria-label={isAr ? "إعداد سريع للصوت والأجهزة" : "Voice & Audio Quick Setup"}
                         aria-expanded={voiceSetupOpen}
                         data-tone={
                           !voiceCaptureHealthy || voiceBtHfpDropped || voiceSpeakerLeak
@@ -1795,14 +1976,14 @@ export const RoomPanel = memo(function RoomPanel({
                         }`}
                       >
                         <GlassHoverTip
-                          label="Leave Voice"
-                          detail="Disconnect voice chat"
+                          label={isAr ? "مغادرة الصوت" : "Leave Voice"}
+                          detail={isAr ? "فصل المحادثة الصوتية" : "Disconnect voice chat"}
                           accent="bad"
                         >
                           <button
                             type="button"
                             disabled={voiceJoining}
-                            aria-label="Leave Voice"
+                            aria-label={isAr ? "مغادرة الصوت" : "Leave Voice"}
                             data-tone="leave"
                             onClick={() => void handleToggleVoice(false)}
                             className="ep-bar-pill ep-press h-7 w-7 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-60"
@@ -1822,29 +2003,31 @@ export const RoomPanel = memo(function RoomPanel({
                   className="ep-glass-warning-inline rounded-[12px] px-2.5 py-2 space-y-1.5 text-[11px]"
                 >
                   <p className="text-secondary leading-snug">
-                    Bluetooth mic active — Windows hands-free mode cuts movie audio quality. Use a wired mic or Listen Only for full stereo.
+                    {isAr
+                      ? "ميكروفون البلوتوث نشط — وضع الاتصال الحر في Windows يخفض جودة صوت الفيلم. استخدم ميكروفوناً سلكياً أو استماع فقط لصوت ستيريو كامل."
+                      : "Bluetooth mic active — Windows hands-free mode cuts movie audio quality. Use a wired mic or Listen Only for full stereo."}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => void handleToggleVoice(false, true)}
-                      className="ep-warning-action ep-press h-6 px-2.5 rounded-full text-[10.5px] font-semibold text-white cursor-pointer"
+                      className="ep-warning-action ep-press h-6 px-2.5 rounded-full text-[10.5px] font-semibold text-white cursor-pointer whitespace-nowrap"
                     >
-                      Join Anyway
+                      {isAr ? "انضمام على أي حال" : "Join Anyway"}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleToggleVoice(true, true)}
-                      className="ep-bar-pill ep-press h-6 px-2.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                      className="ep-bar-pill ep-press h-6 px-2.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer whitespace-nowrap"
                     >
-                      Listen Only
+                      {isAr ? "استماع فقط" : "Listen Only"}
                     </button>
                     <button
                       type="button"
                       onClick={() => setBtPreJoinConfirm(false)}
-                      className="h-6 px-2 text-[10.5px] text-muted hover:text-white cursor-pointer"
+                      className="h-6 px-2 text-[10.5px] text-muted hover:text-white cursor-pointer whitespace-nowrap"
                     >
-                      Cancel
+                      {isAr ? "إلغاء" : "Cancel"}
                     </button>
                   </div>
                 </div>
@@ -1867,17 +2050,19 @@ export const RoomPanel = memo(function RoomPanel({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-secondary px-0.5 pt-0.5">
                   {voiceStreamStatus === "micBusy" && (
                     <span className="text-bad font-medium">
-                      Mic in exclusive use by another app
+                      {isAr
+                        ? "الميكروفون مستخدم حصرياً بواسطة تطبيق آخر"
+                        : "Mic in exclusive use by another app"}
                     </span>
                   )}
                   {voiceStreamStatus === "reconnecting" && (
                     <span className="text-warn font-medium">
-                      Reconnecting audio device…
+                      {isAr ? "جارٍ إعادة توصيل جهاز الصوت…" : "Reconnecting audio device…"}
                     </span>
                   )}
                   {voiceStreamStatus === "permissionDenied" && (
                     <span className="text-bad font-medium">
-                      Microphone permission denied
+                      {isAr ? "تم رفض إذن الميكروفون" : "Microphone permission denied"}
                     </span>
                   )}
                   {voiceStreamError &&
@@ -1888,33 +2073,45 @@ export const RoomPanel = memo(function RoomPanel({
                     )}
                   {voiceBtHfpDropped && (
                     <span className="text-warn font-medium">
-                      Bluetooth mic dropped — switch mic or Listen Only
+                      {isAr
+                        ? "انقطع ميكروفون البلوتوث — بدّل الميكروفون أو اختر استماع فقط"
+                        : "Bluetooth mic dropped — switch mic or Listen Only"}
                     </span>
                   )}
                   {voiceSpeakerLeak && (
                     <span className="text-warn font-medium">
-                      Speaker echo guard active (headphones recommended)
+                      {isAr
+                        ? "حماية الصدى نشطة (يُنصح بسماعة رأس)"
+                        : "Speaker echo guard active (headphones recommended)"}
                     </span>
                   )}
                   {voiceLowBandwidth && (
                     <span className="text-warn">
-                      Low upload bandwidth — audio quality adapted
+                      {isAr
+                        ? "سرعة الرفع منخفضة — تم تكييف جودة الصوت"
+                        : "Low upload bandwidth — audio quality adapted"}
                     </span>
                   )}
                   {relayedVoicePeers.length > 0 && (
                     <GlassHoverTip
-                      label="Relayed Voice"
-                      detail="1-hop encrypted relay via peer"
+                      label={isAr ? "صوت عبر وسيط" : "Relayed Voice"}
+                      detail={
+                        isAr
+                          ? "ترحيل مشفّر عبر مشارك واحد"
+                          : "1-hop encrypted relay via peer"
+                      }
                       accent="admin"
                     >
                       <span className="text-accent-soft cursor-default">
-                        Relayed via {relayedVoicePeers[0].relayVia}
+                        {isAr
+                          ? `عبر وسيط: ${relayedVoicePeers[0].relayVia}`
+                          : `Relayed via ${relayedVoicePeers[0].relayVia}`}
                       </span>
                     </GlassHoverTip>
                   )}
                   {blockedVoicePeers.length > 0 && (
                     <span className="text-warn">
-                      Voice blocked for{" "}
+                      {isAr ? "الصوت محجوب لـ " : "Voice blocked for "}
                       {blockedVoicePeers
                         .map((b) =>
                           b.healthReason ? `${b.username} (${b.healthReason})` : b.username,
@@ -1931,12 +2128,16 @@ export const RoomPanel = memo(function RoomPanel({
           <div className="px-2 pt-1 flex items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1.5 font-medium text-secondary">
               <PartyViewersIcon size={14} className="shrink-0" />
-              <span>Watching</span>
+              <span>{isAr ? "يشاهدون الآن" : "Watching"}</span>
               <span className="num text-muted">{participants.length}</span>
               {sessionStartedAt !== null && (
                 <GlassHoverTip
-                  label="Session time"
-                  detail={`Room active for ${formatRoomDuration(sessionStartedAt, roomClockMs)}`}
+                  label={isAr ? "مدة الجلسة" : "Session time"}
+                  detail={
+                    isAr
+                      ? `الغرفة نشطة منذ ${formatRoomDuration(sessionStartedAt, roomClockMs)}`
+                      : `Room active for ${formatRoomDuration(sessionStartedAt, roomClockMs)}`
+                  }
                   accent="ok"
                   className="inline-flex items-center shrink-0"
                 >
@@ -1947,8 +2148,14 @@ export const RoomPanel = memo(function RoomPanel({
               )}
             </div>
             {!hideParticipants && participants.length > 0 && (
-              <span className={`font-medium num ${allReady ? "text-ok" : "text-warn"}`}>
-                {allReady ? "All ready" : `${readyCount}/${participants.length} ready`}
+              <span className={`font-medium num whitespace-nowrap ${allReady ? "text-ok" : "text-warn"}`}>
+                {allReady
+                  ? isAr
+                    ? "الجميع جاهز"
+                    : "All ready"
+                  : isAr
+                    ? `${readyCount}/${participants.length} جاهز`
+                    : `${readyCount}/${participants.length} ready`}
               </span>
             )}
           </div>
@@ -1961,23 +2168,33 @@ export const RoomPanel = memo(function RoomPanel({
             >
               <span className="inline-flex items-center gap-2">
                 <PlayerEyeIcon hidden size={14} />
-                <span>Profile icons hidden</span>
+                <span>{isAr ? "صور المشاركين مخفية" : "Profile icons hidden"}</span>
               </span>
-              <span className="text-[11px] font-medium text-accent-soft">Show</span>
+              <span className="text-[11px] font-medium text-accent-soft">
+                {isAr ? "إظهار" : "Show"}
+              </span>
             </button>
           ) : participants.length === 0 ? (
             <div className="px-2 py-2 text-xs text-muted">
               {status.state === "error"
-                ? "Disconnected — roster unavailable"
+                ? isAr
+                  ? "غير متصل — قائمة الحضور غير متاحة"
+                  : "Disconnected — roster unavailable"
                 : syncConnected
-                  ? "Syncing participant list…"
-                  : "Connecting to room…"}
+                  ? isAr
+                    ? "جارٍ مزامنة قائمة المشاركين…"
+                    : "Syncing participant list…"
+                  : isAr
+                    ? "جارٍ الاتصال بالغرفة…"
+                    : "Connecting to room…"}
             </div>
           ) : (
             <div className="flex flex-col gap-0.5">
               {status.state === "reconnecting" && (
                 <div className="px-2 py-1 text-[11px] text-amber-300/90">
-                  Reconnecting — member list may be outdated
+                  {isAr
+                    ? "إعادة الاتصال — قد تكون القائمة غير محدّثة"
+                    : "Reconnecting — member list may be outdated"}
                 </div>
               )}
               {participants.map((p) => {
@@ -2003,14 +2220,18 @@ export const RoomPanel = memo(function RoomPanel({
                 const readablePeer = formatReadableMediaName(p.fileName);
                 const cleanMediaTitle = p.fileName
                   ? readablePeer.isPrivate
-                    ? "Private title"
+                    ? isAr
+                      ? "عنوان خاص"
+                      : "Private title"
                     : formatDisplayMediaTitle(p.fileName).title || readablePeer.label
                   : null;
                 const peerVoiceBlocked =
                   voiceEntry?.transport === "blocked" || voiceEntry?.transport === "unavailable";
                 const baseTransport =
                   voiceEntry?.transport === "relayed" && voiceEntry.relayVia
-                    ? `Relayed via ${voiceEntry.relayVia}`
+                    ? isAr
+                      ? `عبر وسيط: ${voiceEntry.relayVia}`
+                      : `Relayed via ${voiceEntry.relayVia}`
                     : voiceTransportLabel(voiceEntry?.transport);
                 const voiceHealthSuffix = voiceEntry?.healthReason
                   ? ` · ${voiceEntry.healthReason}${voiceEntry.healthFix ? ` (${voiceEntry.healthFix})` : ""}`
@@ -2020,23 +2241,43 @@ export const RoomPanel = memo(function RoomPanel({
                 const voiceTransportDetail = isSelf
                   ? voiceCaptureHealthy
                     ? voiceMuted
-                      ? "Mic muted"
-                      : "Mic ready"
+                      ? isAr
+                        ? "الميكروفون مكتوم"
+                        : "Mic muted"
+                      : isAr
+                        ? "الميكروفون جاهز"
+                        : "Mic ready"
                     : voiceStreamStatus === "micBusy"
-                      ? "Mic busy in another app"
+                      ? isAr
+                        ? "الميكروفون مشغول بتطبيق آخر"
+                        : "Mic busy in another app"
                       : voiceStreamStatus === "permissionDenied"
-                        ? "Microphone access denied"
-                        : "Reconnecting audio…"
+                        ? isAr
+                          ? "تم رفض إذن الميكروفون"
+                          : "Microphone access denied"
+                        : isAr
+                          ? "إعادة توصيل الصوت…"
+                          : "Reconnecting audio…"
                   : `${baseTransport}${voiceHealthSuffix}`;
                 const voiceTipLabel = voiceEntry?.deafened
-                  ? "Deafened"
+                  ? isAr
+                    ? "صامت"
+                    : "Deafened"
                   : peerLocallyMuted
-                    ? "Muted by you"
+                    ? isAr
+                      ? "مكتوم من عندك"
+                      : "Muted by you"
                     : voiceEntry?.muted
-                      ? "Mic muted"
+                      ? isAr
+                        ? "الميكروفون مكتوم"
+                        : "Mic muted"
                       : peerSpeaking && !peerLocallyMuted
-                        ? "Speaking"
-                        : "In voice";
+                        ? isAr
+                          ? "يتحدث"
+                          : "Speaking"
+                        : isAr
+                          ? "في الصوت"
+                          : "In voice";
                 const voiceTipAccent: "speaking" | "bad" | "warn" | "ok" = voiceEntry?.deafened ||
                   voiceEntry?.muted ||
                   peerLocallyMuted
@@ -2075,15 +2316,21 @@ export const RoomPanel = memo(function RoomPanel({
                             </span>
                             <VerifiedBadge username={p.username} size="xs" />
                           </span>
-                          {isSelf && <span className="text-[11px] text-muted shrink-0">you</span>}
+                          {isSelf && (
+                            <span className="text-[11px] text-muted shrink-0">
+                              {isAr ? "أنت" : "you"}
+                            </span>
+                          )}
                           {isRowHost && (
                             <GlassHoverTip
-                              label="Room Host"
-                              detail="Controls room & playback"
+                              label={isAr ? "مضيف الغرفة" : "Room Host"}
+                              detail={
+                                isAr ? "يتحكم بالغرفة والتشغيل" : "Controls room & playback"
+                              }
                               accent="host"
                             >
                               <span
-                                aria-label="Room Host"
+                                aria-label={isAr ? "مضيف الغرفة" : "Room Host"}
                                 className="inline-flex items-center justify-center shrink-0 cursor-default"
                               >
                                 <PartyHostIcon size={14} />
@@ -2092,12 +2339,12 @@ export const RoomPanel = memo(function RoomPanel({
                           )}
                           {!isRowHost && isRowAdmin && (
                             <GlassHoverTip
-                              label="Room Admin"
-                              detail="Can control playback"
+                              label={isAr ? "مشرف الغرفة" : "Room Admin"}
+                              detail={isAr ? "يمكنه التحكم في التشغيل" : "Can control playback"}
                               accent="admin"
                             >
                               <span
-                                aria-label="Room Admin"
+                                aria-label={isAr ? "مشرف الغرفة" : "Room Admin"}
                                 className="inline-flex items-center justify-center shrink-0 cursor-default"
                               >
                                 <PartyAdminIcon size={13} />
@@ -2140,7 +2387,7 @@ export const RoomPanel = memo(function RoomPanel({
                                   />
                                 )}
                                 {!isSelf && voiceEntry?.transport === "relayed" && (
-                                  <span>Relay</span>
+                                  <span>{isAr ? "وسيط" : "Relay"}</span>
                                 )}
                                 {!isSelf && !peerVoiceBlocked && (
                                   <AppSignalBarsIcon
@@ -2158,23 +2405,53 @@ export const RoomPanel = memo(function RoomPanel({
                             <span
                               title={
                                 p.buffering
-                                  ? `${p.username} is buffering`
-                                  : `Behind by ${Math.abs(p.lagSecs ?? 0).toFixed(1)}s`
+                                  ? isAr
+                                    ? `${p.username} يقوم بالتحميل`
+                                    : `${p.username} is buffering`
+                                  : isAr
+                                    ? `متأخر بمقدار ${Math.abs(p.lagSecs ?? 0).toFixed(1)}ث`
+                                    : `Behind by ${Math.abs(p.lagSecs ?? 0).toFixed(1)}s`
                               }
-                              className="px-1.5 py-0.5 rounded-full bg-warn/15 text-warn text-[10px] font-medium num shrink-0"
+                              className="px-1.5 py-0.5 rounded-full bg-warn/15 text-warn text-[10px] font-medium num shrink-0 whitespace-nowrap"
                             >
                               {p.buffering
-                                ? "Buffering"
+                                ? isAr
+                                  ? "تحميل"
+                                  : "Buffering"
                                 : `${(p.lagSecs ?? 0) > 0 ? "-" : "+"}${Math.abs(p.lagSecs ?? 0).toFixed(1)}s`}
                             </span>
                           )}
                           <GlassHoverTip
-                            label={p.isReady ? "Ready" : "Not ready"}
-                            detail={p.isReady ? "Ready to watch" : "Waiting for video"}
+                            label={
+                              p.isReady
+                                ? isAr
+                                  ? "جاهز"
+                                  : "Ready"
+                                : isAr
+                                  ? "غير جاهز"
+                                  : "Not ready"
+                            }
+                            detail={
+                              p.isReady
+                                ? isAr
+                                  ? "جاهز للمشاهدة"
+                                  : "Ready to watch"
+                                : isAr
+                                  ? "بانتظار الفيديو"
+                                  : "Waiting for video"
+                            }
                             accent={p.isReady ? "ok" : "warn"}
                           >
                             <span
-                              aria-label={p.isReady ? "Ready" : "Not ready"}
+                              aria-label={
+                                p.isReady
+                                  ? isAr
+                                    ? "جاهز"
+                                    : "Ready"
+                                  : isAr
+                                    ? "غير جاهز"
+                                    : "Not ready"
+                              }
                               className="inline-flex items-center shrink-0 cursor-default"
                             >
                               <PlayerReadyIcon ready={p.isReady} size={14} />
@@ -2182,8 +2459,8 @@ export const RoomPanel = memo(function RoomPanel({
                           </GlassHoverTip>
                           {hasMemberActions ? (
                             <GlassHoverTip
-                              label="Member actions"
-                              detail="Voice & role"
+                              label={isAr ? "إجراءات العضو" : "Member actions"}
+                              detail={isAr ? "الصوت والدور" : "Voice & role"}
                               disabled={isMenuOpen}
                             >
                               <button
@@ -2191,7 +2468,9 @@ export const RoomPanel = memo(function RoomPanel({
                                   memberAnchorRefs.current[peerKey] = el;
                                 }}
                                 type="button"
-                                aria-label={`Actions for ${p.username}`}
+                                aria-label={
+                                  isAr ? `إجراءات ${p.username}` : `Actions for ${p.username}`
+                                }
                                 aria-expanded={isMenuOpen}
                                 aria-haspopup="menu"
                                 onClick={() => toggleMemberMenu(peerKey)}
@@ -2229,7 +2508,9 @@ export const RoomPanel = memo(function RoomPanel({
 
               {participants.length === 1 && (
                 <div className="px-2 pt-1 pb-0.5 text-[11px] text-muted">
-                  Waiting for friends — share the code above to watch together
+                  {isAr
+                    ? "بانتظار الأصدقاء — شارك الرمز أعلاه للمشاهدة معاً"
+                    : "Waiting for friends — share the code above to watch together"}
                 </div>
               )}
             </div>
@@ -2247,7 +2528,7 @@ export const RoomPanel = memo(function RoomPanel({
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <AppSlidersIcon size={13} className="text-accent-soft shrink-0" />
                     <span className="text-[11.5px] font-medium text-secondary truncate">
-                      Source Timing
+                      {isAr ? "توقيت المصدر" : "Source Timing"}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
@@ -2295,10 +2576,16 @@ export const RoomPanel = memo(function RoomPanel({
                           <PartyAlignSceneIcon size={10} />
                           <span>
                             {probingAudio
-                              ? "Matching…"
+                              ? isAr
+                                ? "جارٍ المطابقة…"
+                                : "Matching…"
                               : hasTimelineAlignment
-                                ? "Re-align Audio"
-                                : "Auto-Align Audio"}
+                                ? isAr
+                                  ? "إعادة المحاذاة"
+                                  : "Re-align Audio"
+                                : isAr
+                                  ? "محاذاة تلقائية"
+                                  : "Auto-Align Audio"}
                           </span>
                         </button>
                       )}
@@ -2319,16 +2606,24 @@ export const RoomPanel = memo(function RoomPanel({
                               offsetSecs: timelineOffsetSecs,
                               scale: suggestedFpsPeer.suggestedFpsScale!,
                             },
-                            `FPS matched (${suggestedFpsPeer.suggestedFpsLabel ?? "calibrated"})`,
+                            isAr
+                              ? `تمت مطابقة FPS (${suggestedFpsPeer.suggestedFpsLabel ?? "معاير"})`
+                              : `FPS matched (${suggestedFpsPeer.suggestedFpsLabel ?? "calibrated"})`,
                           )
                         }
                         className="ep-glass-primary-pill ep-press w-full h-7.5 rounded-xl px-2.5 flex items-center justify-between gap-2 text-[11px] font-medium text-white cursor-pointer"
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <PartyFpsMatchIcon size={12} />
-                          <span>Match {suggestedFpsPeer.suggestedFpsLabel}</span>
+                          <span>
+                            {isAr
+                              ? `مطابقة ${suggestedFpsPeer.suggestedFpsLabel}`
+                              : `Match ${suggestedFpsPeer.suggestedFpsLabel}`}
+                          </span>
                         </span>
-                        <span className="text-[10px] text-white/75">1-click fix</span>
+                        <span className="text-[10px] text-white/75 whitespace-nowrap">
+                          {isAr ? "ضبط سريع" : "1-click fix"}
+                        </span>
                       </button>
                     )}
 
@@ -2342,17 +2637,22 @@ export const RoomPanel = memo(function RoomPanel({
                           className="ep-bar-icon-btn ep-press flex-1 h-7.5 px-2.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-primary hover:text-white cursor-pointer"
                         >
                           <PartyAlignSceneIcon size={12} />
-                          <span>Align to Friend’s Scene…</span>
+                          <span>
+                            {isAr ? "محاذاة لمشهد الصديق…" : "Align to Friend’s Scene…"}
+                          </span>
                         </button>
                         {hasTimelineAlignment && (
-                          <GlassHoverTip label="Reset timing" detail="Clear offset & speed">
+                          <GlassHoverTip
+                            label={isAr ? "إعادة ضبط التوقيت" : "Reset timing"}
+                            detail={isAr ? "مسح الإزاحة والسرعة" : "Clear offset & speed"}
+                          >
                             <button
                               type="button"
                               onClick={() => void resetTimelineAlignment()}
-                              className="ep-bar-icon-btn ep-press h-7.5 px-2 rounded-xl inline-flex items-center gap-1 text-[11px] text-muted hover:text-white cursor-pointer"
+                              className="ep-bar-icon-btn ep-press h-7.5 px-2 rounded-xl inline-flex items-center gap-1 text-[11px] text-muted hover:text-white cursor-pointer whitespace-nowrap"
                             >
                               <AppResetIcon size={12} />
-                              <span>Reset</span>
+                              <span>{isAr ? "ضبط" : "Reset"}</span>
                             </button>
                           </GlassHoverTip>
                         )}
@@ -2365,7 +2665,7 @@ export const RoomPanel = memo(function RoomPanel({
 
                     <div className="space-y-1">
                       <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                        <span>Quick Nudge</span>
+                        <span>{isAr ? "تقديم/تأخير سريع" : "Quick Nudge"}</span>
                         <span className="normal-case font-medium num text-secondary">
                           {formatSignedOffset(timelineOffsetSecs)}
                         </span>
@@ -2386,10 +2686,10 @@ export const RoomPanel = memo(function RoomPanel({
 
                     <div className="space-y-1.5">
                       <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-white/70">
-                        Framerate Ratio
+                        {isAr ? "نسبة FPS" : "Framerate Ratio"}
                       </div>
                       <SegmentedTabs
-                        ariaLabel="Framerate ratio"
+                        ariaLabel={isAr ? "نسبة معدل الإطارات" : "Framerate ratio"}
                         size="sm"
                         fullWidth
                         value={
@@ -2407,8 +2707,12 @@ export const RoomPanel = memo(function RoomPanel({
                           void applyTimelineTransform(
                             { offsetSecs: timelineOffsetSecs, scale: preset.scale },
                             preset.id === "normal"
-                              ? "Playback speed set to 1.0×"
-                              : `FPS ratio: ${preset.shortLabel}`,
+                              ? isAr
+                                ? "تم ضبط سرعة التشغيل على 1.0×"
+                                : "Playback speed set to 1.0×"
+                              : isAr
+                                ? `نسبة FPS: ${preset.shortLabel}`
+                                : `FPS ratio: ${preset.shortLabel}`,
                           );
                         }}
                       />
@@ -2422,10 +2726,10 @@ export const RoomPanel = memo(function RoomPanel({
                 <button
                   type="button"
                   onClick={() => setTimingOpen(true)}
-                  className="ep-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium text-muted hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                  className="ep-press inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium text-muted hover:text-white hover:bg-white/[0.06] cursor-pointer whitespace-nowrap"
                 >
                   <AppSlidersIcon size={11} />
-                  <span>Timing &amp; Sync</span>
+                  <span>{isAr ? "التوقيت والمزامنة" : "Timing & Sync"}</span>
                 </button>
               </div>
             ))}
@@ -2440,19 +2744,27 @@ export const RoomPanel = memo(function RoomPanel({
           const menuMeta = getMemberMeta(menuPeer);
           const adminBusy = busyAdminUser === menuPeer.username;
           const statusLabel = menuMeta.isRowHost
-            ? "Host"
+            ? isAr
+              ? "المضيف"
+              : "Host"
             : menuMeta.isRowAdmin
-              ? "Admin"
+              ? isAr
+                ? "مشرف"
+                : "Admin"
               : menuMeta.peerInVoice
-                ? "In voice"
-                : "Viewer";
+                ? isAr
+                  ? "في الصوت"
+                  : "In voice"
+                : isAr
+                  ? "مشاهد"
+                  : "Viewer";
 
           return createPortal(
             <div
               ref={memberMenuBoxRef}
               dir={dir}
               role="menu"
-              aria-label={`Actions for ${menuPeer.username}`}
+              aria-label={isAr ? `إجراءات ${menuPeer.username}` : `Actions for ${menuPeer.username}`}
               style={{
                 left: `${coords.left}px`,
                 ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
@@ -2509,7 +2821,13 @@ export const RoomPanel = memo(function RoomPanel({
                         size={14}
                       />
                       <span>
-                        {menuMeta.peerLocallyMuted ? "Unmute in Voice" : "Mute in Voice"}
+                        {menuMeta.peerLocallyMuted
+                          ? isAr
+                            ? "إلغاء كتم الصوت"
+                            : "Unmute in Voice"
+                          : isAr
+                            ? "كتم في الصوت"
+                            : "Mute in Voice"}
                       </span>
                     </span>
                   </button>
@@ -2521,14 +2839,18 @@ export const RoomPanel = memo(function RoomPanel({
                           muted={menuMeta.peerLocallyMuted || menuMeta.peerVolOv.volume === 0}
                           size={13}
                         />
-                        <span>Voice Volume</span>
+                        <span>{isAr ? "مستوى الصوت" : "Voice Volume"}</span>
                       </span>
                       <span className="num font-medium text-white/90">
                         {Math.round(menuMeta.peerVolOv.volume * 100)}%
                       </span>
                     </div>
                     <Scrubber
-                      ariaLabel={`${menuPeer.username} voice volume`}
+                      ariaLabel={
+                        isAr
+                          ? `مستوى صوت ${menuPeer.username}`
+                          : `${menuPeer.username} voice volume`
+                      }
                       min={0}
                       max={200}
                       step={5}
@@ -2565,10 +2887,16 @@ export const RoomPanel = memo(function RoomPanel({
                   <PartyAdminIcon size={14} revoke={menuMeta.isRowAdmin} className="shrink-0" />
                   <span>
                     {adminBusy
-                      ? "Updating…"
+                      ? isAr
+                        ? "جارٍ التحديث…"
+                        : "Updating…"
                       : menuMeta.isRowAdmin
-                        ? "Remove Admin"
-                        : "Make Admin"}
+                        ? isAr
+                          ? "إزالة المشرف"
+                          : "Remove Admin"
+                        : isAr
+                          ? "تعيين مشرف"
+                          : "Make Admin"}
                   </span>
                 </button>
               )}
@@ -2625,13 +2953,15 @@ export const RoomPanel = memo(function RoomPanel({
                     setTimingOpen(true);
                     void applyTimelineTransform(
                       { offsetSecs: timelineOffsetSecs, scale: menuPeer.suggestedFpsScale! },
-                      `FPS matched (${menuPeer.suggestedFpsLabel ?? "calibrated"})`,
+                      isAr
+                        ? `تمت مطابقة FPS (${menuPeer.suggestedFpsLabel ?? "معاير"})`
+                        : `FPS matched (${menuPeer.suggestedFpsLabel ?? "calibrated"})`,
                     );
                   }}
                   className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium text-white cursor-pointer"
                 >
                   <PartyFpsMatchIcon size={14} className="shrink-0" />
-                  <span>Fix FPS</span>
+                  <span>{isAr ? "تصحيح FPS" : "Fix FPS"}</span>
                 </button>
               )}
 
@@ -2647,7 +2977,7 @@ export const RoomPanel = memo(function RoomPanel({
                   className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-[11.5px] font-medium text-warn cursor-pointer"
                 >
                   <PartyAlignSceneIcon size={14} className="shrink-0" />
-                  <span>Align Scene</span>
+                  <span>{isAr ? "محاذاة المشهد" : "Align Scene"}</span>
                 </button>
               )}
             </div>,

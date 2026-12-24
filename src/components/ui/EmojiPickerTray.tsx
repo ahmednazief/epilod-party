@@ -29,18 +29,33 @@ export interface EmojiPickerTrayProps {
  */
 export const EmojiPickerTray = memo(function EmojiPickerTray({
   onSelectEmoji,
-  categoryAriaLabel = "Emoji category",
+  categoryAriaLabel,
   searchInputId,
   searchInputName,
   gridMaxHeightClass = "max-h-48",
 }: EmojiPickerTrayProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
+  const resolvedCategoryAriaLabel = categoryAriaLabel ?? (isAr ? "فئة الإيموجي" : "Emoji category");
   const recentEmojis = useAppStore((s) => s.recentEmojis);
   const reactionPresets = useAppStore((s) => s.reactionPresets);
 
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"all" | EmojiCategory>("all");
+
+  const localizedCategoryTabs = useMemo(() => {
+    const arLabels: Record<string, string> = {
+      all: "الكل",
+      faces: "وجوه",
+      hype: "حماس",
+      cinema: "سينما",
+      hands: "إشارات",
+    };
+    return EMOJI_CATEGORY_TABS.map((tab) => ({
+      ...tab,
+      label: isAr ? (arLabels[tab.value] ?? tab.label) : tab.label,
+    }));
+  }, [isAr]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim();
@@ -69,7 +84,7 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
       return merged;
     }
     return catalogHits.map((item) => ({ emoji: item.emoji, name: item.name }));
-  }, [category, query, recentEmojis, reactionPresets]);
+  }, [category, query, recentEmojis, reactionPresets, isAr]);
 
   const customEmoji = useMemo(() => {
     const trimmed = query.trim();
@@ -103,11 +118,11 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
         )}
       </div>
       <SegmentedTabs
-        ariaLabel={categoryAriaLabel}
+        ariaLabel={resolvedCategoryAriaLabel}
         size="xs"
         fullWidth
         value={category}
-        items={EMOJI_CATEGORY_TABS}
+        items={localizedCategoryTabs}
         onChange={setCategory}
       />
       {customEmoji && (

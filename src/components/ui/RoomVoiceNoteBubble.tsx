@@ -135,7 +135,15 @@ export function RoomVoiceNoteBubble({
       <button
         type="button"
         onClick={togglePlay}
-        aria-label={playing ? "Pause voice note" : "Play voice note"}
+        aria-label={
+          playing
+            ? isAr
+              ? "إيقاف الرسالة الصوتية مؤقتاً"
+              : "Pause voice note"
+            : isAr
+              ? "تشغيل الرسالة الصوتية"
+              : "Play voice note"
+        }
         className="ep-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/18 text-white hover:bg-white/28 cursor-pointer"
       >
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
@@ -143,7 +151,7 @@ export function RoomVoiceNoteBubble({
       <div
         onClick={handleSeek}
         className="flex flex-1 items-center gap-[2px] h-6 cursor-pointer"
-        title="Click to seek"
+        title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
       >
         {playErr ? (
           <span className="text-[10.5px] text-rose-300">

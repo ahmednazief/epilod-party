@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import type {
   DetectedIntro,
   IntroDetectionOutcome,
@@ -83,7 +84,7 @@ export function getEffectiveIntroSegments(
         kind: "intro",
         source: "manual",
         confidence: "high",
-        label: "Skip Intro",
+        label: getLocale() === "ar" ? "تخطي المقدمة" : "Skip Intro",
         similarity: null,
         matchedEpisodes: 1,
       },

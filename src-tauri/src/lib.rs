@@ -290,6 +290,7 @@ mod windows_app {
         pub discord_rpc: Arc<crate::discord_rpc::DiscordRpcManager>,
         pub minimize_to_tray: Arc<AtomicBool>,
         pub force_quit: Arc<AtomicBool>,
+        pub start_maximized: Arc<AtomicBool>,
         pub tray: crate::tray::TrayState,
     }
 
@@ -1913,6 +1914,21 @@ mod windows_app {
         enabled: bool,
     ) -> Result<(), String> {
         state.minimize_to_tray.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    #[tauri::command]
+    fn reveal_main_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+        if let Some(win) = app.get_webview_window("main") {
+            let want_max = state.start_maximized.swap(false, Ordering::AcqRel);
+            if want_max {
+                let _ = win.maximize();
+            }
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.show();
+            }
+            let _ = win.set_focus();
+        }
         Ok(())
     }
 
@@ -3797,6 +3813,7 @@ mod windows_app {
             discord_rpc: Arc::new(crate::discord_rpc::DiscordRpcManager::new()),
             minimize_to_tray: Arc::new(AtomicBool::new(false)),
             force_quit: Arc::new(AtomicBool::new(false)),
+            start_maximized: Arc::new(AtomicBool::new(false)),
             tray: crate::tray::TrayState::default(),
         };
 
@@ -3989,7 +4006,9 @@ mod windows_app {
                                 let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
                             }
                             if clamped.maximized {
-                                let _ = win.maximize();
+                                if let Some(state) = app.try_state::<AppState>() {
+                                    state.start_maximized.store(true, Ordering::Release);
+                                }
                             }
                         }
                     }
@@ -4012,6 +4031,11 @@ mod windows_app {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     if let Some(win) = app_for_reveal.get_webview_window("main") {
                         if !win.is_visible().unwrap_or(true) {
+                            if let Some(state) = app_for_reveal.try_state::<AppState>() {
+                                if state.start_maximized.swap(false, Ordering::AcqRel) {
+                                    let _ = win.maximize();
+                                }
+                            }
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
@@ -4189,6 +4213,7 @@ mod windows_app {
                 discord_rpc_status,
                 discord_rpc_set_app_id,
                 set_minimize_to_tray,
+                reveal_main_window,
                 tray_set_locale,
                 set_media_keys_enabled,
                 oauth_await_loopback_callback,

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { shouldShowRoomNotification } from "../lib/notificationPrefs";
+import { useI18n } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore, type ChatPeekItem } from "../store/useChatStore";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
@@ -24,6 +25,8 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   localUsername,
   onOpenChat,
 }: FloatingChatPeeksProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const peeks = useChatStore((s) => s.peeks);
   const chatOpen = useChatStore((s) => s.chatOpen);
   const dismissPeek = useChatStore((s) => s.dismissPeek);
@@ -156,7 +159,10 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
           item.avatarId,
         );
 
-        const safePeekText = item.text.replace(/\|\|[^\n]+?\|\|/g, "••• (spoiler)");
+        const safePeekText = item.text.replace(
+          /\|\|[^\n]+?\|\|/g,
+          isAr ? "••• (حرق)" : "••• (spoiler)",
+        );
 
         return (
           <div
@@ -175,7 +181,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 dismissPeek(item.id);
                 onOpenChat();
               }}
-              title="Open Party Chat"
+              title={isAr ? "فتح دردشة الغرفة" : "Open Party Chat"}
               className="w-full text-start ps-2.5 pe-7 py-2 flex items-center gap-2.5 cursor-pointer"
             >
               {!hideParticipants && (
@@ -188,11 +194,11 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] font-semibold text-white/95 truncate leading-tight">
-                    {hideParticipants ? "Friend" : item.sender}
+                    {hideParticipants ? (isAr ? "صديق" : "Friend") : item.sender}
                   </span>
                   {item.isMention && (
                     <span className="text-[9.5px] font-medium px-1.5 py-0.5 rounded-full bg-accent/65 text-white leading-tight">
-                      @you
+                      {isAr ? "@أنت" : "@you"}
                     </span>
                   )}
                 </div>
@@ -212,7 +218,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 setHoveredPeek(false);
                 dismissPeek(item.id);
               }}
-              aria-label="Dismiss message peek"
+              aria-label={isAr ? "إغلاق معاينة الرسالة" : "Dismiss message peek"}
               className="absolute top-1.5 right-1.5 h-5 w-5 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.12] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
             >
               <AppCloseIcon size={11} />

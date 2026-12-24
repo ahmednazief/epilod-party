@@ -121,7 +121,7 @@ export function OgBetaWelcomeModal() {
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-semibold tracking-wide text-amber-300/90">
-                {isAr ? "عضو تجريبي مبكر (OG)" : "OG Beta Tester"}
+                {isAr ? "مُجرّب مبكر (OG)" : "OG Beta Tester"}
               </div>
               <h2
                 id="ep-og-beta-title"
@@ -146,7 +146,7 @@ export function OgBetaWelcomeModal() {
         <div className="space-y-3 text-[13px] leading-[1.6] text-white/75">
           {isAr ? (
             <>
-              <p>حصلت على شارة المختبِر التجريبي المبكر 💛 شكراً لانضمامك وتجربتك لـ Epilod Party.</p>
+              <p>حصلت على شارة التجربة المبكرة (OG) 💛 شكراً لانضمامك وتجربتك لـ Epilod Party.</p>
               <p>لو لاحظت أي مشكلة أو خلل أثناء المشاهدة، اضغط أيقونة الإبلاغ بالأعلى أو استخدم الاختصار التالي لإرسال بلاغ سريع مع لقطة شاشة.</p>
             </>
           ) : (

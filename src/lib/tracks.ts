@@ -39,25 +39,26 @@ export function formatSubtitleTrackDisplay(
       ? detectedLangCode.toUpperCase()
       : null;
 
+  const isAr = getLocale() === "ar";
   const label =
     cleanTitle ||
     (track.external
-      ? options?.externalFileName || "External Subtitles"
+      ? options?.externalFileName || (isAr ? "ترجمة خارجية" : "External Subtitles")
       : displayLang
-        ? `${displayLang} Subtitles`
+        ? (isAr ? `ترجمة ${displayLang}` : `${displayLang} Subtitles`)
         : isClosedCaptionTrack(track)
-          ? "Closed Captions"
-          : `Subtitle ${track.id}`);
+          ? (isAr ? "ترجمة نصية مصاحبة" : "Closed Captions")
+          : (isAr ? `ترجمة ${track.id}` : `Subtitle ${track.id}`));
 
   const metaTags: string[] = [];
   if (cleanTitle && displayLang) {
     metaTags.push(displayLang);
   }
   if (track.external) {
-    metaTags.push("External");
+    metaTags.push(isAr ? "خارجية" : "External");
   } else {
     if (detectedLangCode) {
-      metaTags.push("Detected");
+      metaTags.push(isAr ? "مكتشفة تلقائياً" : "Detected");
     }
     if (track.codec?.trim()) {
       metaTags.push(track.codec.trim().toUpperCase());
@@ -67,6 +68,7 @@ export function formatSubtitleTrackDisplay(
 }
 
 export function formatTrackLabel(track: MpvTrack, detectedLang?: string | null): string {
+  const isAr = getLocale() === "ar";
   if (track.type === "sub") {
     const { label, metaTags } = formatSubtitleTrackDisplay(track, { detectedLang });
     return metaTags.length > 0 ? `${label} · ${metaTags.join(" · ")}` : label;
@@ -79,10 +81,10 @@ export function formatTrackLabel(track: MpvTrack, detectedLang?: string | null):
     parts.push(track.lang.trim().toUpperCase());
   }
   if (parts.length === 0) {
-    parts.push(`Track ${track.id}`);
+    parts.push(isAr ? `مسار ${track.id}` : `Track ${track.id}`);
   }
   if (track.external) {
-    parts.push("External");
+    parts.push(isAr ? "خارجي" : "External");
   } else if (track.codec && track.codec.trim()) {
     parts.push(track.codec.trim().toUpperCase());
   }
@@ -94,23 +96,35 @@ export function formatTrackAnnouncement(
   kind: "audio" | "sub",
   detectedLang?: string | null,
 ): string {
+  const isAr = getLocale() === "ar";
   if (!track) {
+    if (isAr) {
+      return kind === "sub" ? "الترجمة معطّلة" : "الصوت تلقائي";
+    }
     return kind === "sub" ? "Subtitles off" : "Audio track auto";
   }
-  return `${kind === "sub" ? "Sub" : "Audio"}: ${formatTrackLabel(track, detectedLang)}`;
+  const prefix = isAr
+    ? (kind === "sub" ? "الترجمة" : "الصوت")
+    : (kind === "sub" ? "Sub" : "Audio");
+  return `${prefix}: ${formatTrackLabel(track, detectedLang)}`;
 }
 
 export function formatDelaySigned(delaySecs: number): string {
+  const isAr = getLocale() === "ar";
   const rounded = Math.round(delaySecs * 100) / 100;
   if (Math.abs(rounded) < 0.005) {
-    return "+0.00s";
+    return isAr ? "+0.00 ث" : "+0.00s";
   }
   const sign = rounded > 0 ? "+" : "";
-  return `${sign}${rounded.toFixed(2)}s`;
+  return isAr ? `${sign}${rounded.toFixed(2)} ث` : `${sign}${rounded.toFixed(2)}s`;
 }
 
 export function formatDelayLabel(delaySecs: number): string {
+  const isAr = getLocale() === "ar";
   const formatted = formatDelaySigned(delaySecs);
+  if (isAr) {
+    return formatted === "+0.00 ث" ? "0.00 ث" : formatted;
+  }
   return formatted === "+0.00s" ? "0.00s" : formatted;
 }
 

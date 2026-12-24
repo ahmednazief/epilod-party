@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import {
   clearDmHistory,
   loadDmHistoryPage,
@@ -697,30 +698,41 @@ export function formatMessagePreview(msg: {
   mediaMeta?: DirectMessageEntry["mediaMeta"];
   stickerId?: string | null;
 }): string {
+  const isAr = getLocale() === "ar";
   if (msg.kind === "partyInvite" && msg.invite?.roomName) {
     return msg.invite.mediaTitle
-      ? `Watch Party · ${msg.invite.mediaTitle}`
-      : `Watch Party · Room ${msg.invite.roomName}`;
+      ? isAr
+        ? `جلسة مشاهدة · ${msg.invite.mediaTitle}`
+        : `Watch Party · ${msg.invite.mediaTitle}`
+      : isAr
+        ? `جلسة مشاهدة · غرفة ${msg.invite.roomName}`
+        : `Watch Party · Room ${msg.invite.roomName}`;
   }
   if (msg.kind === "watchTogetherCard" && msg.watchCard) {
-    return `Watched ${formatWatchTogetherDuration(msg.watchCard.totalSeconds)} together`;
+    const dur = formatWatchTogetherDuration(msg.watchCard.totalSeconds);
+    return isAr ? `شاهدتما ${dur} معاً` : `Watched ${dur} together`;
   }
   if (msg.kind === "image") {
-    return msg.mediaMeta?.expired ? "Photo expired" : "Sent a photo";
+    return msg.mediaMeta?.expired
+      ? isAr
+        ? "انتهت صلاحية الصورة"
+        : "Photo expired"
+      : isAr
+        ? "أرسل صورة"
+        : "Sent a photo";
   }
   if (msg.kind === "voice") {
-    return typeof document !== "undefined" && document.documentElement?.lang === "ar"
-      ? "رسالة صوتية"
-      : "Sent a voice note";
+    return isAr ? "رسالة صوتية" : "Sent a voice note";
   }
   if (msg.kind === "sticker") {
     const sticker = findDmSticker(msg.stickerId);
-    return sticker ? `${sticker.emoji} ${sticker.label}` : "Sent a sticker";
+    if (sticker) {
+      return `${sticker.emoji} ${isAr ? (sticker.labelAr ?? sticker.label) : sticker.label}`;
+    }
+    return isAr ? "أرسل ملصقاً" : "Sent a sticker";
   }
   if (isEncryptedDmText(msg.text)) {
-    return typeof document !== "undefined" && document.documentElement?.lang === "ar"
-      ? "رسالة مشفّرة"
-      : "Encrypted message";
+    return isAr ? "رسالة مشفّرة" : "Encrypted message";
   }
   return msg.text.replace(/\s+/g, " ").trim().slice(0, 96);
 }
@@ -1690,8 +1702,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         if (!isMuted && now - lastNotified >= 24 * 3600_000) {
           closeFriendToastAtByPeer.set(wid, now);
           const displayName =
-            state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || "Friend";
-          useNotificationStore.getState().push("info", `${displayName} added you to Close Friends`);
+            state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || (getLocale() === "ar" ? "صديق" : "Friend");
+          useNotificationStore
+            .getState()
+            .push(
+              "info",
+              getLocale() === "ar"
+                ? `أضافك ${displayName} إلى الأصدقاء المقربين`
+                : `${displayName} added you to Close Friends`,
+            );
         }
       }
       return;
@@ -1734,7 +1753,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             .getState()
             .push(
               "info",
-              `Your friend tag updated to ${next} because the previous tag was taken.`,
+              getLocale() === "ar"
+                ? `تم تحديث رمز صديقك إلى ${next} لأن الرمز السابق مستخدم.`
+                : `Your friend tag updated to ${next} because the previous tag was taken.`,
             );
         }
       }
@@ -1778,15 +1799,26 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (useAppStore.getState().roomCode) {
         useAppStore.getState().leaveRoom();
       }
+      const isAr = getLocale() === "ar";
       const base =
         event.status === "banned"
-          ? "Your account has been permanently banned."
+          ? isAr
+            ? "تم حظر حسابك بشكل دائم."
+            : "Your account has been permanently banned."
           : event.expiresAtMs
-            ? `Your account is suspended until ${new Date(event.expiresAtMs).toLocaleString()}.`
-            : "Your account has been temporarily suspended.";
+            ? isAr
+              ? `تم تعليق حسابك حتى ${new Date(event.expiresAtMs).toLocaleString("ar-EG-u-nu-latn")}.`
+              : `Your account is suspended until ${new Date(event.expiresAtMs).toLocaleString()}.`
+            : isAr
+              ? "تم تعليق حسابك مؤقتاً."
+              : "Your account has been temporarily suspended.";
       useNotificationStore.getState().push(
         "error",
-        event.reason ? `${base} Reason: ${event.reason}` : base,
+        event.reason
+          ? isAr
+            ? `${base} السبب: ${event.reason}`
+            : `${base} Reason: ${event.reason}`
+          : base,
         15_000,
         "admin-restriction",
       );
@@ -1797,11 +1829,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (useAppStore.getState().roomCode) {
         useAppStore.getState().leaveRoom();
       }
+      const isAr = getLocale() === "ar";
       useNotificationStore.getState().push(
         "warn",
         event.reason
-          ? `Disconnected by an administrator: ${event.reason}`
-          : "You were disconnected by an administrator.",
+          ? isAr
+            ? `تم قطع اتصالك بواسطة المشرف: ${event.reason}`
+            : `Disconnected by an administrator: ${event.reason}`
+          : isAr
+            ? "تم قطع اتصالك بواسطة المشرف."
+            : "You were disconnected by an administrator.",
         8_000,
         "admin-kick",
       );
@@ -1815,14 +1852,19 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (event.resetAvatar) {
         useAppStore.getState().setAvatarId("snoo-violet");
       }
+      const isAr = getLocale() === "ar";
       const parts: string[] = [];
-      if (event.resetName) parts.push("display name");
-      if (event.resetAvatar) parts.push("avatar");
+      if (event.resetName) parts.push(isAr ? "الاسم الظاهر" : "display name");
+      if (event.resetAvatar) parts.push(isAr ? "الصورة الشخصية" : "avatar");
       useNotificationStore.getState().push(
         "warn",
         parts.length > 0
-          ? `Your ${parts.join(" and ")} was reset by an administrator.`
-          : "Your profile was reset by an administrator.",
+          ? isAr
+            ? `تمت إعادة ضبط ${parts.join(" و ")} بواسطة المشرف.`
+            : `Your ${parts.join(" and ")} was reset by an administrator.`
+          : isAr
+            ? "تمت إعادة ضبط ملفك الشخصي بواسطة المشرف."
+            : "Your profile was reset by an administrator.",
         8_000,
         "admin-profile-reset",
       );
@@ -1891,8 +1933,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         !(state.quietWhilePlaying && isMoviePlayingNow())
       ) {
         playSoundCue("friendOnlineChime", { moviePlaying: isMoviePlayingNow() });
-        const displayName = state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || "Friend";
-        useNotificationStore.getState().push("info", `${displayName} is now online`);
+        const displayName = state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || (getLocale() === "ar" ? "صديق" : "Friend");
+        useNotificationStore
+          .getState()
+          .push(
+            "info",
+            getLocale() === "ar"
+              ? `${displayName} متصل الآن`
+              : `${displayName} is now online`,
+          );
       }
       return;
     }
@@ -1921,7 +1970,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             fromWatcherId: fromId,
             fromUsername: req.fromUsername,
             fromAvatarId: req.fromAvatarId,
-            preview: "Wants to add you as a friend",
+            preview:
+              getLocale() === "ar"
+                ? "أرسل لك طلب صداقة"
+                : "Wants to add you as a friend",
             createdAt: Date.now(),
           });
         }
@@ -2001,12 +2053,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
 
     if (event.type === "keyChanged") {
       const wid = event.watcherId?.trim().toLowerCase();
-      const friendName = state.friends.find((f) => f.watcherId === wid)?.username || "A friend";
+      const isAr = getLocale() === "ar";
+      const friendName =
+        state.friends.find((f) => f.watcherId === wid)?.username || (isAr ? "أحد الأصدقاء" : "A friend");
       useNotificationStore
         .getState()
         .push(
           "warn",
-          `${friendName}'s security key changed (new device or reinstall). Verify with them before sharing private info.`,
+          isAr
+            ? `تغيّر مفتاح أمان ${friendName} (جهاز جديد أو إعادة تثبيت). تحقق معه قبل مشاركة أي معلومات خاصة.`
+            : `${friendName}'s security key changed (new device or reinstall). Verify with them before sharing private info.`,
         );
       return;
     }
@@ -2377,7 +2433,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           fromWatcherId: fromId,
           fromUsername: entry.sender,
           fromAvatarId: entry.avatarId,
-          preview: formatMessagePreview(entry) || "Sent you a message",
+          preview:
+            formatMessagePreview(entry) ||
+            (getLocale() === "ar" ? "أرسل لك رسالة" : "Sent you a message"),
           createdAt: now,
           invite: entry.invite ?? undefined,
           msgId: entry.id,
@@ -2424,7 +2482,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           fromWatcherId: fromId,
           fromUsername: event.fromUsername?.trim() || friend.username,
           fromAvatarId: event.fromAvatarId || friend.avatarId,
-          preview: "Wants to join your Watch Party",
+          preview:
+            getLocale() === "ar"
+              ? "يريد الانضمام إلى جلستك"
+              : "Wants to join your Watch Party",
           createdAt: Date.now(),
         });
       }
@@ -2956,15 +3017,22 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, "failed"),
       }));
       const errMsg = String(err ?? "");
+      const isAr = getLocale() === "ar";
       useNotificationStore
         .getState()
         .push(
           "warn",
           errMsg.includes("E2EE_PEER_KEY_REQUIRED")
-            ? "Waiting for friend's encrypted key exchange (they must come online once)."
+            ? isAr
+              ? "بانتظار تبادل مفتاح التشفير مع صديقك (يجب أن يكون متصلاً مرة واحدة)."
+              : "Waiting for friend's encrypted key exchange (they must come online once)."
             : errMsg.includes("DM_ECDH_KEY_UNLOCK_FAILED")
-              ? "Could not unlock your local DM encryption key."
-              : "Could not encrypt direct message.",
+              ? isAr
+                ? "تعذر فتح مفتاح تشفير الرسائل الخاصة المحلي."
+                : "Could not unlock your local DM encryption key."
+              : isAr
+                ? "تعذر تشفير الرسالة الخاصة."
+                : "Could not encrypt direct message.",
           4500,
           "dm-e2ee-err",
         );
@@ -3424,7 +3492,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const sender = resolveEffectiveUsername(sync.status, app.username);
       const msgId = crypto.randomUUID ? crypto.randomUUID() : `wt-${Date.now()}`;
       const nowMs = serverNowMs();
-      const fallbackText = `Watched ${formatWatchTogetherDuration(watchCard.totalSeconds)} together on Epilod`;
+      const dur = formatWatchTogetherDuration(watchCard.totalSeconds);
+      const fallbackText =
+        getLocale() === "ar"
+          ? `شاهدتما ${dur} معاً على Epilod`
+          : `Watched ${dur} together on Epilod`;
       const friend = get().friends.find((f) => f.watcherId === cleanId);
 
       const entry: DirectMessageEntry = {

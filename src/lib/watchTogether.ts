@@ -1,3 +1,5 @@
+import { getLocale } from "./localeSafe.ts";
+
 export const WATCH_TOGETHER_STORAGE_KEY = "ep.watchTogether.v1";
 export const MAX_WATCH_TOGETHER_ENTRIES = 250;
 export const MAX_RECENT_TITLES = 64;
@@ -49,7 +51,7 @@ export function isValidCoWatcherId(id: string | null | undefined): id is string 
 const MILESTONES_AR: Record<string, string> = {
   "Legendary Co-Watchers": "أساطير السهرات",
   "Cinema Soulmates": "رفقاء السينما",
-  "Midnight Crew": "عشاق سهرات الليل",
+  "Midnight Crew": "نادي منتصف الليل",
   "Binge Buddies": "رفقاء السهرات",
   "Cozy Duo": "ثنائي المشاهدة",
   "First Spark": "أول سهرة",
@@ -57,7 +59,7 @@ const MILESTONES_AR: Record<string, string> = {
 
 export function getWatchTogetherMilestone(totalSeconds: number): WatchTogetherMilestone {
   const safeSecs = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
-  const isAr = typeof document !== "undefined" && document.documentElement?.lang === "ar";
+  const isAr = getLocale() === "ar";
   for (const tier of MILESTONES) {
     if (safeSecs >= tier.minSeconds) {
       return isAr ? { ...tier, label: MILESTONES_AR[tier.label] ?? tier.label } : tier;

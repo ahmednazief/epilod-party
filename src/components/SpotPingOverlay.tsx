@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { syncSendSpotPing } from "../lib/syncplay";
 import { useSyncStore } from "../store/useSyncStore";
+import { useI18n } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 
 import type { AspectMode } from "../lib/mpv";
@@ -50,10 +51,12 @@ export function SpotPingOverlay({
   videoHeight,
   aspectMode = "auto",
 }: SpotPingOverlayProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const spotPings = useSyncStore((s) => s.spotPings);
   const addSpotPing = useSyncStore((s) => s.addSpotPing);
   const pruneSpotPings = useSyncStore((s) => s.pruneSpotPings);
-  const username = useAppStore((s) => s.username) || "You";
+  const username = useAppStore((s) => s.username) || (isAr ? "أنت" : "You");
   const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
 

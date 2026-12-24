@@ -203,8 +203,12 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     Math.ceil((activeDelayMs * (1 - autoProgress)) / 1000),
   );
   const titleText = current.isDetectedOutro
-    ? `Detected ending · Up next: ${current.nextLabel}`
-    : `Up next: ${current.nextLabel}`;
+    ? isAr
+      ? `نهاية مكتشفة · التالي: ${current.nextLabel}`
+      : `Detected ending · Up next: ${current.nextLabel}`
+    : isAr
+      ? `التالي: ${current.nextLabel}`
+      : `Up next: ${current.nextLabel}`;
 
   const handleGoNext = () => {
     markOutroAutoAdvanced(current.outroKey);
@@ -255,8 +259,8 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
                 </span>
               )}
               {shouldAutoAdvance && (
-                <span dir="ltr" className="text-[11px] font-medium text-accent-soft num">
-                  {remainingSecs}s
+                <span dir={isAr ? "rtl" : "ltr"} className="text-[11px] font-medium text-accent-soft num">
+                  {remainingSecs}{isAr ? "ث" : "s"}
                 </span>
               )}
             </span>

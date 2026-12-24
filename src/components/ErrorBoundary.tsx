@@ -31,7 +31,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
-      errorMessage: error?.message || "Unexpected interface error.",
+      errorMessage:
+        error?.message ||
+        (getLocale() === "ar" ? "حدث خطأ غير متوقع في الواجهة." : "Unexpected interface error."),
       copied: false,
     };
   }
@@ -72,7 +74,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       if (snapshots.length === 0) {
         this.setState({
           restoring: false,
-          restoreError: "No automatic snapshots available yet.",
+          restoreError:
+            getLocale() === "ar"
+              ? "لا توجد نسخ احتياطية تلقائية بعد."
+              : "No automatic snapshots available yet.",
         });
         return;
       }
@@ -108,7 +113,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleCloseWindow}
-              aria-label="Close window"
+              aria-label={getLocale() === "ar" ? "إغلاق النافذة" : "Close window"}
               className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
             >
               <AppCloseIcon size={15} />
@@ -144,7 +149,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={() => this.setState({ errorMessage: null, restoreError: null })}
                 >
                   <AppSparkleIcon size={13} active />
-                  <span>{getLocale() === "ar" ? "استعادة العرض" : "Recover View"}</span>
+                  <span>{getLocale() === "ar" ? "إعادة تحميل الواجهة" : "Recover View"}</span>
                 </Button>
                 <Button
                   variant="secondary"

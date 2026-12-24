@@ -34,6 +34,7 @@ import {
 import { playSoundCue } from "../lib/soundEffects";
 import { useRatingStore } from "../store/useRatingStore";
 import { useI18n } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import {
   formatDisplayMediaTitle,
   formatSeasonFolderTitle,
@@ -239,9 +240,16 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           <div className="text-[11px] text-secondary num">
             {currentIndex >= 0 && items.length > 0
               ? (isAr ? `الحلقة ${currentIndex + 1} من ${items.length}` : `Episode ${currentIndex + 1} of ${items.length}`)
-              : (isAr
-                ? `${items.length} ${items.length === 1 ? "حلقة" : "حلقات"}`
-                : `${items.length} ${items.length === 1 ? "Episode" : "Episodes"}`)}
+              : isAr
+                ? formatPlural(locale, items.length, {
+                    zero: "لا توجد حلقات",
+                    one: "حلقة واحدة",
+                    two: "حلقتان",
+                    few: "{count} حلقات",
+                    many: "{count} حلقة",
+                    other: "{count} حلقة",
+                  })
+                : `${items.length} ${items.length === 1 ? "Episode" : "Episodes"}`}
           </div>
         </div>
 
@@ -249,8 +257,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close episodes list"
-            title="Close episodes (Esc)"
+            aria-label={isAr ? "إغلاق قائمة الحلقات" : "Close episodes list"}
+            title={isAr ? "إغلاق الحلقات (Esc)" : "Close episodes (Esc)"}
             className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
           >
             <AppCloseIcon size={14} />
@@ -265,7 +273,11 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           onClick={() => setAutoPlayNext(!autoPlayNext)}
           aria-pressed={autoPlayNext}
           data-active={autoPlayNext ? "true" : "false"}
-          title="Automatically advance to the next episode when the current one finishes"
+          title={
+            isAr
+              ? "الانتقال تلقائياً إلى الحلقة التالية عند انتهاء الحلقة الحالية"
+              : "Automatically advance to the next episode when the current one finishes"
+          }
           className={`ep-toggle-pill ep-press h-6.5 pl-2 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${
             autoPlayNext ? "text-white" : "text-secondary hover:text-white"
           }`}
@@ -284,7 +296,11 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             onClick={() => setFollowPartyEpisode(!followPartyEpisode)}
             aria-pressed={followPartyEpisode}
             data-active={followPartyEpisode ? "true" : "false"}
-            title="Automatically follow when the Watch Party switches episodes"
+            title={
+              isAr
+                ? "متابعة الحلقة تلقائياً عند تغييرها في غرفة المشاهدة"
+                : "Automatically follow when the Watch Party switches episodes"
+            }
             className={`ep-toggle-pill ep-press h-6.5 pl-2 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${
               followPartyEpisode ? "text-white" : "text-secondary hover:text-white"
             }`}
@@ -302,8 +318,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           <button
             type="button"
             onClick={onOpenSeasonFolder}
-            title="Change season folder"
-            aria-label="Change season folder"
+            title={isAr ? "تغيير مجلد الموسم" : "Change season folder"}
+            aria-label={isAr ? "تغيير مجلد الموسم" : "Change season folder"}
             className="ep-bar-icon-btn h-6.5 w-6.5 rounded-full text-secondary hover:text-white flex items-center justify-center cursor-pointer"
           >
             <AppFolderIcon size={14} />
@@ -311,8 +327,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
           <button
             type="button"
             onClick={onAddEpisodes}
-            title="Add episode files"
-            aria-label="Add episode files"
+            title={isAr ? "إضافة ملفات حلقات" : "Add episode files"}
+            aria-label={isAr ? "إضافة ملفات حلقات" : "Add episode files"}
             className="ep-bar-icon-btn h-6.5 w-6.5 rounded-full text-secondary hover:text-white flex items-center justify-center cursor-pointer"
           >
             <AppPlusIcon size={14} />
@@ -370,7 +386,13 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   setEpContextMenu({ x: e.clientX, y: e.clientY, index: idx });
                 }}
                 data-droplet={active && indicator.visible ? "true" : undefined}
-                title={`${item.cleanTitle}${item.subtitlePath ? " (Paired subtitle ready)" : ""}`}
+                title={`${item.cleanTitle}${
+                  item.subtitlePath
+                    ? isAr
+                      ? " (ترجمة مرفقة جاهزة)"
+                      : " (Paired subtitle ready)"
+                    : ""
+                }`}
                 className={`group relative z-10 w-full rounded-[14px] px-2.5 py-2 text-start flex items-center gap-3 ep-menu-row overflow-hidden ${
                   active
                     ? "ep-episode-active text-white"
@@ -438,7 +460,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         )}
                         {progressPct > 0 && (
                           <span
-                            title={`${progressPct}% watched`}
+                            title={isAr ? `تمت مشاهدة ${progressPct}%` : `${progressPct}% watched`}
                             className="inline-flex items-center w-8 shrink-0"
                           >
                             <span
@@ -527,12 +549,28 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       <>
                         {hasPartyVotes && partySummary && (
                           <GlassHoverTip
-                            label={`Room avg ${partySummary.average.toFixed(1)}/10`}
+                            label={
+                              isAr
+                                ? `متوسط الغرفة ${partySummary.average.toFixed(1)}/10`
+                                : `Room avg ${partySummary.average.toFixed(1)}/10`
+                            }
                             detail={[
                               personalScore !== null
-                                ? `Your vote: ${formatRatingScore(personalScore)}`
-                                : "Click to rate or view votes",
-                              `${partySummary.totalVotes} ${partySummary.totalVotes === 1 ? "vote" : "votes"}`,
+                                ? isAr
+                                  ? `تقييمك: ${formatRatingScore(personalScore)}`
+                                  : `Your vote: ${formatRatingScore(personalScore)}`
+                                : isAr
+                                  ? "اضغط للتقييم أو عرض الأصوات"
+                                  : "Click to rate or view votes",
+                              isAr
+                                ? formatPlural(locale, partySummary.totalVotes, {
+                                    one: "تصويت واحد",
+                                    two: "تصويتان",
+                                    few: "{count} تصويتات",
+                                    many: "{count} تصويتاً",
+                                    other: "{count} تصويت",
+                                  })
+                                : `${partySummary.totalVotes} ${partySummary.totalVotes === 1 ? "vote" : "votes"}`,
                             ].join(" · ")}
                             accent="host"
                             className="inline-flex items-center shrink-0"
@@ -558,10 +596,14 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           <GlassHoverTip
                             label={
                               personalScore !== null
-                                ? `Your rating: ${formatRatingScore(personalScore)}/10`
-                                : "Hearted by you"
+                                ? isAr
+                                  ? `تقييمك: ${formatRatingScore(personalScore)}/10`
+                                  : `Your rating: ${formatRatingScore(personalScore)}/10`
+                                : isAr
+                                  ? "أعجبتك بالقلب"
+                                  : "Hearted by you"
                             }
-                            detail="Click to edit rating"
+                            detail={isAr ? "اضغط لتعديل التقييم" : "Click to edit rating"}
                             accent="admin"
                             className="inline-flex items-center shrink-0"
                           >
@@ -584,8 +626,20 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         )}
                         {officialScore !== null && (
                           <GlassHoverTip
-                            label={`Official ${officialScore.toFixed(1)}/10`}
-                            detail={hasUserOrPartyRating ? "Overridden by your rating" : "Click to add your rating"}
+                            label={
+                              isAr
+                                ? `رسمي ${officialScore.toFixed(1)}/10`
+                                : `Official ${officialScore.toFixed(1)}/10`
+                            }
+                            detail={
+                              hasUserOrPartyRating
+                                ? isAr
+                                  ? "تم استبداله بتقييمك"
+                                  : "Overridden by your rating"
+                                : isAr
+                                  ? "اضغط لإضافة تقييمك"
+                                  : "Click to add your rating"
+                            }
                             accent="host"
                             className="inline-flex items-center shrink-0"
                           >
@@ -640,10 +694,29 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     </span>
                   )}
                   {trackWatchedEpisodes && seriesKey && (
-                    <GlassHoverTip label={isWatched ? "Watched" : "Mark as watched"} detail={isWatched ? "Click to unmark" : undefined}>
+                    <GlassHoverTip
+                      label={
+                        isWatched
+                          ? isAr
+                            ? "تمت المشاهدة"
+                            : "Watched"
+                          : isAr
+                            ? "تعيين كمُشاهد"
+                            : "Mark as watched"
+                      }
+                      detail={isWatched ? (isAr ? "اضغط لإلغاء التحديد" : "Click to unmark") : undefined}
+                    >
                       <button
                         type="button"
-                        aria-label={isWatched ? "Mark unwatched" : "Mark watched"}
+                        aria-label={
+                          isWatched
+                            ? isAr
+                              ? "تعيين كغير مُشاهد"
+                              : "Mark unwatched"
+                            : isAr
+                              ? "تعيين كمُشاهد"
+                              : "Mark watched"
+                        }
                         onClick={(e) => {
                           e.stopPropagation();
                           upsertSeries({
@@ -691,7 +764,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     onClick={clearQueue}
                     className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] font-medium text-muted hover:text-bad cursor-pointer"
                   >
-                    Clear
+                    {isAr ? "مسح" : "Clear"}
                   </button>
                 )}
               </div>
@@ -708,7 +781,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       <button
                         type="button"
                         onClick={() => onPlayQueueItem?.(qItem.id)}
-                        title={`Play ${qItem.fileName}`}
+                        title={isAr ? `تشغيل ${qItem.fileName}` : `Play ${qItem.fileName}`}
                         className="flex-1 min-w-0 text-start truncate text-[11.5px] font-medium text-primary/90 hover:text-white cursor-pointer"
                       >
                         {qTitle}
@@ -718,8 +791,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           type="button"
                           disabled={qIdx === 0}
                           onClick={() => moveQueueItem(qItem.id, -1)}
-                          aria-label={`Move ${qTitle} up`}
-                          title="Move up"
+                          aria-label={isAr ? `تحريك ${qTitle} للأعلى` : `Move ${qTitle} up`}
+                          title={isAr ? "تحريك للأعلى" : "Move up"}
                           className="ep-press p-1 rounded-md text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
                         >
                           <AppChevronIcon direction="up" size={12} />
@@ -728,8 +801,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                           type="button"
                           disabled={qIdx === queue.length - 1}
                           onClick={() => moveQueueItem(qItem.id, 1)}
-                          aria-label={`Move ${qTitle} down`}
-                          title="Move down"
+                          aria-label={isAr ? `تحريك ${qTitle} للأسفل` : `Move ${qTitle} down`}
+                          title={isAr ? "تحريك للأسفل" : "Move down"}
                           className="ep-press p-1 rounded-md text-muted hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer"
                         >
                           <AppChevronIcon direction="down" size={12} />
@@ -737,8 +810,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         <button
                           type="button"
                           onClick={() => removeFromQueue(qItem.id)}
-                          aria-label={`Remove ${qTitle} from queue`}
-                          title="Remove from queue"
+                          aria-label={isAr ? `إزالة ${qTitle} من قائمة الانتظار` : `Remove ${qTitle} from queue`}
+                          title={isAr ? "إزالة من قائمة الانتظار" : "Remove from queue"}
                           className="ep-press p-1 rounded-md text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer"
                         >
                           <AppCloseIcon size={11} />
@@ -779,8 +852,12 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 id: "rate-episode",
                 label:
                   targetPersonalScore !== null || targetPersonalHearted
-                    ? "Edit Episode Rating…"
-                    : "Rate Episode…",
+                    ? isAr
+                      ? "تعديل تقييم الحلقة…"
+                      : "Edit Episode Rating…"
+                    : isAr
+                      ? "تقييم الحلقة…"
+                      : "Rate Episode…",
                 badge:
                   targetPersonalScore !== null
                     ? `${targetPersonalHearted ? "♥" : "★"} ${targetPersonalScore}`
@@ -815,7 +892,13 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 ? [
                     {
                       id: "toggle-watched",
-                      label: targetWatched ? "Mark as unwatched" : "Mark as watched",
+                      label: targetWatched
+                        ? isAr
+                          ? "تعيين كغير مُشاهدة"
+                          : "Mark as unwatched"
+                        : isAr
+                          ? "تعيين كمُشاهدة"
+                          : "Mark as watched",
                       icon: <PlayerWatchedCheckIcon watched={!targetWatched} size={14} />,
                       onSelect: () => {
                         const key = upsertSeries({
@@ -830,7 +913,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       ? [
                           {
                             id: "mark-above-watched",
-                            label: "Mark all above as watched",
+                            label: isAr
+                              ? "تعيين كل ما سبق كمُشاهد"
+                              : "Mark all above as watched",
                             icon: <PlayerWatchedCheckIcon watched size={14} />,
                             onSelect: () => {
                               const key = upsertSeries({
@@ -886,7 +971,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               <div
                 ref={breakdownRef}
                 role="dialog"
-                aria-label="Party rating breakdown"
+                aria-label={isAr ? "تفاصيل تقييم الغرفة" : "Party rating breakdown"}
                 style={{
                   left: `${left}px`,
                   top: `${top}px`,
@@ -921,7 +1006,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   <button
                     type="button"
                     onClick={() => setBreakdownPopover(null)}
-                    aria-label="Close rating breakdown"
+                    aria-label={isAr ? "إغلاق تفاصيل التقييم" : "Close rating breakdown"}
                     className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] shrink-0 cursor-pointer"
                   >
                     <AppCloseIcon size={11} />
@@ -931,7 +1016,9 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1 pr-0.5">
                   {breakdownPopover.summary.voters.map((voter, vIdx) => {
                     const displayName = hideParticipants
-                      ? `Member ${vIdx + 1}`
+                      ? isAr
+                        ? `عضو ${vIdx + 1}`
+                        : `Member ${vIdx + 1}`
                       : voter.username;
                     const resolvedAvatar = resolvePeerAvatarId(
                       hideParticipants ? `Member ${vIdx + 1}` : voter.username,
@@ -969,12 +1056,18 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     className="text-accent-soft hover:text-white font-medium transition-colors cursor-pointer"
                   >
                     {breakdownPopover.personalScore !== null
-                      ? `Edit yours (★ ${breakdownPopover.personalScore})`
-                      : "Add your rating"}
+                      ? isAr
+                        ? `تعديل تقييمك (★ ${breakdownPopover.personalScore})`
+                        : `Edit yours (★ ${breakdownPopover.personalScore})`
+                      : isAr
+                        ? "أضف تقييمك"
+                        : "Add your rating"}
                   </button>
                   {breakdownPopover.officialScore !== null && (
                     <span className={breakdownPopover.personalScore !== null ? "line-through text-white/35" : undefined}>
-                      Official {breakdownPopover.officialScore.toFixed(1)}
+                      {isAr
+                        ? `رسمي ${breakdownPopover.officialScore.toFixed(1)}`
+                        : `Official ${breakdownPopover.officialScore.toFixed(1)}`}
                     </span>
                   )}
                 </div>

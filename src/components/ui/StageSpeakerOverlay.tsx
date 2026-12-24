@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 import { AppHeadphonesIcon, AppMicIcon, AppVoiceWaveIcon } from "./AppIcons";
 import { ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ProfileAvatar";
 
@@ -41,6 +42,8 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
   localCaptureHealthy = true,
   offsetBelowTitleCard = false,
 }: StageSpeakerOverlayProps) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [rendered, setRendered] = useState<AnimatedSpeaker[]>([]);
   const holdTimersRef = useRef<Record<string, number>>({});
   const exitTimersRef = useRef<Record<string, number>>({});
@@ -133,15 +136,16 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
 
   return (
     <div
+      dir={dir}
       aria-live="polite"
-      className={`pointer-events-none absolute left-4 z-[38] flex flex-wrap items-center gap-1.5 transition-[top] duration-200 ${
+      className={`pointer-events-none absolute start-4 z-[38] flex flex-wrap items-center gap-1.5 transition-[top] duration-200 ${
         offsetBelowTitleCard ? "top-[104px]" : "top-4"
       }`}
     >
       {selfPresence.mounted && (
         <div
           data-glass-region="true"
-          className={`ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium ${
+          className={`ep-glass-liquid-pill h-8 ps-[5px] pe-3 rounded-full inline-flex items-center gap-2 text-xs font-medium ${
             selfPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
           } ${
             !localCaptureHealthy
@@ -154,12 +158,20 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
           <ProfileAvatar avatarId={localAvatarId} size={22} className="shrink-0" />
           <span className="truncate max-w-[100px]">
             {!localCaptureHealthy
-              ? "Mic Alert"
+              ? isAr
+                ? "تنبيه الميكروفون"
+                : "Mic Alert"
               : localDeafened
-                ? "Deafened"
+                ? isAr
+                  ? "مكتوم"
+                  : "Deafened"
                 : localMuted
-                  ? "Muted"
-                  : "You"}
+                  ? isAr
+                    ? "صامت"
+                    : "Muted"
+                  : isAr
+                    ? "أنت"
+                    : "You"}
           </span>
           {!localCaptureHealthy ? (
             <AppMicIcon muted={localMuted} speaking={false} size={12} className="shrink-0 text-warn" />

@@ -1,6 +1,7 @@
 import { AppHeadphonesIcon, AppMicIcon } from "./AppIcons";
 import { GlassHoverTip } from "./GlassHoverTip";
 import { toggleVoiceDeafen, toggleVoiceMute } from "../../lib/voiceActions";
+import { useI18n } from "../../i18n";
 
 interface VoiceMicDeafenPillsProps {
   muted: boolean;
@@ -26,6 +27,8 @@ export function VoiceMicDeafenPills({
   variant = "pill",
   showDeafen = true,
 }: VoiceMicDeafenPillsProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const isFlat = variant === "flat";
   const isBare = variant === "bare";
   const pillDim = isFlat
@@ -82,12 +85,24 @@ export function VoiceMicDeafenPills({
       <GlassHoverTip
         label={
           !captureHealthy
-            ? "Mic alert"
+            ? isAr
+              ? "تنبيه الميكروفون"
+              : "Mic alert"
             : muted
-              ? "Unmute"
-              : "Mute"
+              ? isAr
+                ? "تشغيل"
+                : "Unmute"
+              : isAr
+                ? "كتم"
+                : "Mute"
         }
-        detail={!captureHealthy ? "Check audio device" : undefined}
+        detail={
+          !captureHealthy
+            ? isAr
+              ? "تحقق من جهاز الصوت"
+              : "Check audio device"
+            : undefined
+        }
         accent={
           !captureHealthy
             ? "warn"
@@ -100,7 +115,15 @@ export function VoiceMicDeafenPills({
       >
         <button
           type="button"
-          aria-label={muted ? "Unmute microphone" : "Mute microphone"}
+          aria-label={
+            muted
+              ? isAr
+                ? "تشغيل الميكروفون"
+                : "Unmute microphone"
+              : isAr
+                ? "كتم الميكروفون"
+                : "Mute microphone"
+          }
           aria-pressed={muted}
           data-tone={isFlat || isBare ? undefined : micTone}
           onPointerDown={(e) => e.stopPropagation()}
@@ -138,12 +161,28 @@ export function VoiceMicDeafenPills({
 
       {showDeafen && (
         <GlassHoverTip
-          label={deafened ? "Undeafen" : "Deafen"}
+          label={
+            deafened
+              ? isAr
+                ? "تشغيل السماعات"
+                : "Undeafen"
+              : isAr
+                ? "كتم السماعات"
+                : "Deafen"
+          }
           accent={deafened ? "bad" : "default"}
         >
           <button
             type="button"
-            aria-label={deafened ? "Undeafen" : "Deafen"}
+            aria-label={
+              deafened
+                ? isAr
+                  ? "تشغيل السماعات"
+                  : "Undeafen"
+                : isAr
+                  ? "كتم السماعات"
+                  : "Deafen"
+            }
             aria-pressed={deafened}
             data-tone={isFlat || isBare ? undefined : deafened ? "bad" : undefined}
             onPointerDown={(e) => e.stopPropagation()}

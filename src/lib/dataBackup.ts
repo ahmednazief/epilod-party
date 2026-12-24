@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
 import { runTransactionalRestore } from "./backupTransactional";
@@ -292,23 +293,39 @@ export function parseAndValidateBackup(rawJson: string): BackupPreviewSummary {
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    throw new Error("This file is not valid JSON.");
+    throw new Error(
+      getLocale() === "ar" ? "هذا الملف ليس بتنسيق JSON صالح." : "This file is not valid JSON.",
+    );
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid backup structure.");
+    throw new Error(
+      getLocale() === "ar" ? "بنية النسخة الاحتياطية غير صالحة." : "Invalid backup structure.",
+    );
   }
   const env = parsed as Partial<EpilodBackupEnvelope>;
   if (env.format !== BACKUP_FORMAT || typeof env.schema !== "number" || !env.data) {
-    throw new Error("This is not a valid Epilod Party backup file.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "هذا الملف ليس نسخة احتياطية صالحة من Epilod Party."
+        : "This is not a valid Epilod Party backup file.",
+    );
   }
   if (env.schema > BACKUP_SCHEMA_VERSION) {
-    throw new Error(`Backup schema v${env.schema} is newer than this version of Epilod Party.`);
+    throw new Error(
+      getLocale() === "ar"
+        ? `إصدار بنية النسخة الاحتياطية (v${env.schema}) أحدث من هذا الإصدار من Epilod Party.`
+        : `Backup schema v${env.schema} is newer than this version of Epilod Party.`,
+    );
   }
 
   const expected = computeBackupChecksum(env.data);
   if (typeof env.checksum !== "string" || !env.checksum || env.checksum !== expected) {
-    throw new Error("Backup checksum mismatch — the file may be corrupted or edited.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "تحقّق السلامة غير مطابق — قد يكون الملف تالفاً أو تم تعديله."
+        : "Backup checksum mismatch — the file may be corrupted or edited.",
+    );
   }
 
   const data = env.data;
@@ -482,10 +499,16 @@ export async function applyBackupEnvelope(
     !envelope.data ||
     typeof envelope.data !== "object"
   ) {
-    throw new Error("Invalid backup envelope.");
+    throw new Error(
+      getLocale() === "ar" ? "ملف النسخة الاحتياطية غير صالح." : "Invalid backup envelope.",
+    );
   }
   if (typeof envelope.checksum !== "string" || envelope.checksum !== computeBackupChecksum(envelope.data)) {
-    throw new Error("Backup checksum mismatch — restore aborted.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "تحقّق السلامة غير مطابق — تم إلغاء الاستعادة."
+        : "Backup checksum mismatch — restore aborted.",
+    );
   }
 
   const { data } = envelope;

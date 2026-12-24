@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { useSyncStore } from "./useSyncStore";
 
 export interface ActivePoll {
@@ -42,7 +43,7 @@ export const usePollStore = create<PollState>((set) => ({
         id: cleanId,
         question: cleanQuestion,
         options: cleanOptions,
-        creator: creator.trim() || "Someone",
+        creator: creator.trim() || (getLocale() === "ar" ? "أحد الأعضاء" : "Someone"),
         createdAtMs: now,
         expiresAtMs: now + ttl * 1000,
         closed: false,

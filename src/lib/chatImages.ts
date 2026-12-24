@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { getLocale } from "./localeSafe.ts";
 import { isDesktop } from "./bridge.ts";
 import { isFreezeFrameBitmapValid } from "./freezeFrameLifecycle.ts";
 import type { MpvBackdropFrame } from "./mpv";
@@ -78,7 +79,11 @@ export function base64ToObjectUrl(
   try {
     binary = atob(dataB64);
   } catch {
-    throw new Error("Invalid base64 image payload.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "بيانات الصورة بصيغة Base64 غير صالحة."
+        : "Invalid base64 image payload.",
+    );
   }
   const len = binary.length;
   const bytes = new Uint8Array(len);
@@ -106,10 +111,18 @@ export async function compressImageToWebP(
   let bitmap: ImageBitmap | null = null;
   let syncSnapshotCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
   let shouldCloseBitmap = false;
+  const canvasUnavailableMsg = () =>
+    getLocale() === "ar"
+      ? "واجهة الرسم ثنائي الأبعاد غير متاحة."
+      : "Canvas 2D context unavailable.";
   if (typeof source === "object" && !(source instanceof Blob)) {
     if (source.bitmap) {
       if (!isFreezeFrameBitmapValid(source)) {
-        throw new Error("Video frame is no longer available.");
+        throw new Error(
+          getLocale() === "ar"
+            ? "إطار الفيديو لم يعد متاحاً."
+            : "Video frame is no longer available.",
+        );
       }
       // Snapshot the bitmap synchronously before any async yield so concurrent
       // seeks/loads closing the cached bitmap cannot cause InvalidStateError.
@@ -118,11 +131,12 @@ export async function compressImageToWebP(
       const snapScale = Math.min(1, maxDim / Math.max(snapW, snapH));
       const drawW = Math.max(1, Math.round(snapW * snapScale));
       const drawH = Math.max(1, Math.round(snapH * snapScale));
+      const ctxErr = canvasUnavailableMsg();
       try {
         if (typeof OffscreenCanvas !== "undefined") {
           const c = new OffscreenCanvas(drawW, drawH);
           const ctx = c.getContext("2d");
-          if (!ctx) throw new Error("Canvas 2D context unavailable.");
+          if (!ctx) throw new Error(ctxErr);
           ctx.drawImage(source.bitmap, 0, 0, drawW, drawH);
           syncSnapshotCanvas = c;
         } else {
@@ -130,15 +144,19 @@ export async function compressImageToWebP(
           c.width = drawW;
           c.height = drawH;
           const ctx = c.getContext("2d");
-          if (!ctx) throw new Error("Canvas 2D context unavailable.");
+          if (!ctx) throw new Error(ctxErr);
           ctx.drawImage(source.bitmap, 0, 0, drawW, drawH);
           syncSnapshotCanvas = c;
         }
       } catch (err) {
-        if (err instanceof Error && err.message === "Canvas 2D context unavailable.") {
+        if (err instanceof Error && err.message === ctxErr) {
           throw err;
         }
-        throw new Error("Video frame was invalidated before capture completed.");
+        throw new Error(
+          getLocale() === "ar"
+            ? "تغيّر إطار الفيديو قبل اكتمال الالتقاط."
+            : "Video frame was invalidated before capture completed.",
+        );
       }
     } else if (source.rgba) {
       const imgData = new ImageData(
@@ -149,14 +167,18 @@ export async function compressImageToWebP(
       bitmap = await createImageBitmap(imgData);
       shouldCloseBitmap = true;
     } else {
-      throw new Error("Empty video frame.");
+      throw new Error(getLocale() === "ar" ? "إطار الفيديو فارغ." : "Empty video frame.");
     }
   } else {
     let inputBlob: Blob;
     if (typeof source === "string") {
       const res = await fetch(source);
       if (!res.ok) {
-        throw new Error(`Failed loading image (${res.status}).`);
+        throw new Error(
+          getLocale() === "ar"
+            ? `تعذّر تحميل الصورة (${res.status}).`
+            : `Failed loading image (${res.status}).`,
+        );
       }
       inputBlob = await res.blob();
     } else {
@@ -182,7 +204,7 @@ export async function compressImageToWebP(
       if (typeof OffscreenCanvas !== "undefined") {
         const canvas = new OffscreenCanvas(targetW, targetH);
         const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Canvas 2D context unavailable.");
+        if (!ctx) throw new Error(canvasUnavailableMsg());
         ctx.drawImage(drawSource, 0, 0, targetW, targetH);
         outBlob = await canvas.convertToBlob({ type: "image/webp", quality });
       } else {
@@ -190,17 +212,27 @@ export async function compressImageToWebP(
         canvas.width = targetW;
         canvas.height = targetH;
         const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Canvas 2D context unavailable.");
+        if (!ctx) throw new Error(canvasUnavailableMsg());
         ctx.drawImage(drawSource, 0, 0, targetW, targetH);
         outBlob = await new Promise<Blob | null>((resolve) =>
           canvas.toBlob(resolve, "image/webp", quality),
         );
       }
 
-      if (!outBlob) throw new Error("Failed to encode WebP image.");
+      if (!outBlob) {
+        throw new Error(
+          getLocale() === "ar"
+            ? "تعذّر ترميز الصورة بصيغة WebP."
+            : "Failed to encode WebP image.",
+        );
+      }
       if (outBlob.size <= maxBytes || attempt === qualities.length - 1) {
         if (outBlob.size > 148 * 1024) {
-          throw new Error("Image is too complex to fit within the 200 KB P2P limit.");
+          throw new Error(
+            getLocale() === "ar"
+              ? "تفاصيل الصورة كبيرة جداً لتتناسب مع حد الإرسال المباشر (200 KB)."
+              : "Image is too complex to fit within the 200 KB P2P limit.",
+          );
         }
         const buf = await outBlob.arrayBuffer();
         const bytes = new Uint8Array(buf);
@@ -217,7 +249,7 @@ export async function compressImageToWebP(
       // Step down dimensions slightly if still over budget
       scale *= 0.82;
     }
-    throw new Error("Unable to compress image.");
+    throw new Error(getLocale() === "ar" ? "تعذّر ضغط الصورة." : "Unable to compress image.");
   } finally {
     if (shouldCloseBitmap && bitmap) {
       bitmap.close();
@@ -249,14 +281,20 @@ export async function saveChatImageToDisk(objectUrl: string, mime?: string): Pro
   } else if (objectUrl.startsWith("data:")) {
     const decoded = decodeDataUrlBytes(objectUrl);
     if (!decoded) {
-      throw new Error("Could not decode image data.");
+      throw new Error(
+        getLocale() === "ar" ? "تعذّرت قراءة بيانات الصورة." : "Could not decode image data.",
+      );
     }
     bytes = decoded.bytes;
     detectedMime = decoded.mime;
   } else {
     const response = await fetch(objectUrl);
     if (!response.ok) {
-      throw new Error(`Could not read image (${response.status}).`);
+      throw new Error(
+        getLocale() === "ar"
+          ? `تعذّرت قراءة الصورة (${response.status}).`
+          : `Could not read image (${response.status}).`,
+      );
     }
     const blob = await response.blob();
     bytes = new Uint8Array(await blob.arrayBuffer());
@@ -269,10 +307,11 @@ export async function saveChatImageToDisk(objectUrl: string, mime?: string): Pro
 
   if (isDesktop()) {
     const filterExts = Array.from(new Set([ext, "webp", "png", "jpg", "jpeg", "gif"]));
+    const isAr = getLocale() === "ar";
     const chosenPath = await saveDialog({
-      title: "Save Image",
+      title: isAr ? "حفظ الصورة" : "Save Image",
       defaultPath: defaultName,
-      filters: [{ name: "Image", extensions: filterExts }],
+      filters: [{ name: isAr ? "صورة" : "Image", extensions: filterExts }],
     });
     if (!chosenPath) return false;
     await invoke("save_chat_image_file", {

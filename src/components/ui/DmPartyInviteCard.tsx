@@ -127,7 +127,7 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
               onClick={onJoin}
               className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
             >
-              {inAnotherRoom ? (isAr ? "تبديل" : "Switch") : (isAr ? "انضمام" : "Join")}
+              {inAnotherRoom ? (isAr ? "انتقال" : "Switch") : (isAr ? "انضمام" : "Join")}
             </button>
           )}
         </div>

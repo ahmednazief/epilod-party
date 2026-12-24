@@ -125,7 +125,12 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const handleSpeedClick = (nextSpeed: number) => {
     if (syncConnected) {
       if (!canControlPartySpeed) {
-        pushNote("info", `Only the host or an admin can change Party Speed (${partySpeed.toFixed(2)}×).`);
+        pushNote(
+          "info",
+          isAr
+            ? `المضيف أو المشرف فقط يمكنه تغيير سرعة الغرفة (${partySpeed.toFixed(2)}×).`
+            : `Only the host or an admin can change Party Speed (${partySpeed.toFixed(2)}×).`,
+        );
         return;
       }
       useSyncStore.getState().setPartySpeed(nextSpeed);
@@ -135,7 +140,12 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
       return;
     }
     if (!canChangePlaybackSpeed(syncConnected, nextSpeed, timelineScale)) {
-      pushNote("info", `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`);
+      pushNote(
+        "info",
+        isAr
+          ? `تبقى سرعة التشغيل متزامنة على ${syncedSpeedLabel} أثناء المشاهدة مع الآخرين.`
+          : `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`,
+      );
       return;
     }
     setSpeed(nextSpeed);
@@ -166,7 +176,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
         </span>
         <Scrubber
           className="flex-1"
-          ariaLabel="Playback volume"
+          ariaLabel={isAr ? "مستوى الصوت" : "Playback volume"}
           value={muted ? 0 : volume}
           min={0}
           max={130}
@@ -195,8 +205,12 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
       </div>
 
       <GlassHoverTip
-        label="Dialogue Boost · Night Mode"
-        detail="Balances quiet speech and loud action (dynaudnorm)"
+        label={isAr ? "تعزيز الحوار · الوضع الليلي" : "Dialogue Boost · Night Mode"}
+        detail={
+          isAr
+            ? "يوازن بين الحوار الهادئ ومشاهد الحركة العالية (dynaudnorm)"
+            : "Balances quiet speech and loud action (dynaudnorm)"
+        }
       >
         <button
           type="button"
@@ -220,7 +234,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           <span>{isAr ? "مسار الصوت" : "Audio Track"}</span>
           {loaded && (
             <span className="num text-white/40">
-              {muted ? "Muted" : audioCount}
+              {muted ? (isAr ? "مكتوم" : "Muted") : audioCount}
             </span>
           )}
         </div>
@@ -236,7 +250,13 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               const t = opt.track;
               const primaryLabel = t
                 ? t.title?.trim() ||
-                  (t.lang ? `${t.lang.trim().toUpperCase()} Audio` : `Audio Track ${t.id}`)
+                  (t.lang
+                    ? isAr
+                      ? `صوت ${t.lang.trim().toUpperCase()}`
+                      : `${t.lang.trim().toUpperCase()} Audio`
+                    : isAr
+                      ? `مسار صوت ${t.id}`
+                      : `Audio Track ${t.id}`)
                 : (isAr ? "مكتوم / إيقاف" : "Mute / Off");
               const metaTags: string[] = [];
               if (t?.title?.trim() && t.lang?.trim()) {
@@ -293,18 +313,40 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           </span>
           {syncConnected && (
             <GlassHoverTip
-              label={canControlPartySpeed ? "Synced Party Speed" : "Speed locked to host"}
-              detail={canControlPartySpeed ? "Changes playback speed for everyone in the room" : "Only the host or an admin can change Party Speed"}
+              label={
+                canControlPartySpeed
+                  ? isAr
+                    ? "سرعة غرفة متزامنة"
+                    : "Synced Party Speed"
+                  : isAr
+                    ? "السرعة مقفلة على المضيف"
+                    : "Speed locked to host"
+              }
+              detail={
+                canControlPartySpeed
+                  ? isAr
+                    ? "يغيّر سرعة التشغيل لجميع أعضاء الغرفة"
+                    : "Changes playback speed for everyone in the room"
+                  : isAr
+                    ? "المضيف أو المشرف فقط يمكنه تغيير سرعة الغرفة"
+                    : "Only the host or an admin can change Party Speed"
+              }
             >
               <span className="inline-flex items-center gap-1 text-accent-soft normal-case tracking-normal font-medium cursor-default">
                 {!canControlPartySpeed && <AppLockIcon size={11} />}
-                {partySpeed === 1 ? "1× Synced" : `${partySpeed}× Synced`}
+                {isAr
+                  ? partySpeed === 1
+                    ? "1× متزامنة"
+                    : `${partySpeed}× متزامنة`
+                  : partySpeed === 1
+                    ? "1× Synced"
+                    : `${partySpeed}× Synced`}
               </span>
             </GlassHoverTip>
           )}
         </div>
         <SegmentedTabs
-          ariaLabel="Playback speed"
+          ariaLabel={isAr ? "سرعة التشغيل" : "Playback speed"}
           size="sm"
           fullWidth
           value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs((syncConnected ? partySpeed : speed) - p) < 0.01) ?? 1) : null}
@@ -359,8 +401,12 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
       <div className="space-y-2 px-3">
         <div className="flex items-center justify-between gap-2">
           <GlassHoverTip
-            label="Local audio offset"
-            detail="Only affects your audio (Ctrl+[ / Ctrl+])"
+            label={isAr ? "إزاحة الصوت المحلية" : "Local audio offset"}
+            detail={
+              isAr
+                ? "يؤثر على صوتك أنت فقط (Ctrl+[ / Ctrl+])"
+                : "Only affects your audio (Ctrl+[ / Ctrl+])"
+            }
           >
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45 cursor-default">
               {isAr ? "تأخير الصوت" : "Audio Delay"}
@@ -379,14 +425,14 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             type="button"
             disabled={!loaded || audioDelaySecs <= AUDIO_DELAY_MIN_SECS}
             onClick={() => applyAudioDelay(audioDelaySecs - AUDIO_DELAY_STEP_SECS)}
-            aria-label="Audio earlier by 50ms"
+            aria-label={isAr ? "تقديم الصوت بمقدار 50 مللي ثانية" : "Audio earlier by 50ms"}
             className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
           >
             -50ms
           </button>
           <Scrubber
             className="flex-1"
-            ariaLabel="Audio delay"
+            ariaLabel={isAr ? "تأخير الصوت" : "Audio delay"}
             value={audioDelaySecs}
             min={AUDIO_DELAY_MIN_SECS}
             max={AUDIO_DELAY_MAX_SECS}
@@ -401,7 +447,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             type="button"
             disabled={!loaded || audioDelaySecs >= AUDIO_DELAY_MAX_SECS}
             onClick={() => applyAudioDelay(audioDelaySecs + AUDIO_DELAY_STEP_SECS)}
-            aria-label="Audio later by 50ms"
+            aria-label={isAr ? "تأخير الصوت بمقدار 50 مللي ثانية" : "Audio later by 50ms"}
             className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
           >
             +50ms
@@ -411,7 +457,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               type="button"
               disabled={!loaded}
               onClick={() => applyAudioDelay(0)}
-              aria-label="Reset audio delay"
+              aria-label={isAr ? "تصفير تأخير الصوت" : "Reset audio delay"}
               className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
             >
               {isAr ? "تصفير" : "Reset"}
@@ -425,7 +471,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           <span>{isAr ? "إطار الصورة" : "Picture Frame"}</span>
         </div>
         <SegmentedTabs
-          ariaLabel="Picture frame aspect mode"
+          ariaLabel={isAr ? "نسبة أبعاد الصورة" : "Picture frame aspect mode"}
           size="sm"
           fullWidth
           value={loaded ? aspectMode : null}

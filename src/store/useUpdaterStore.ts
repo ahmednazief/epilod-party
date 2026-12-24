@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { isDesktop } from "../lib/bridge";
 import { buildBackupEnvelopeJson } from "../lib/dataBackup";
 import { storageCreateSnapshot } from "../lib/storageBridge";
@@ -155,7 +156,10 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
         totalBytes: manifest.sizeBytes,
         percent: current.progress?.percent ?? 0,
         speedBps: 0,
-        message: `Starting verified download for v${manifest.version}...`,
+        message:
+          getLocale() === "ar"
+            ? `بدء التحميل الآمن للإصدار v${manifest.version}…`
+            : `Starting verified download for v${manifest.version}...`,
       },
     });
 

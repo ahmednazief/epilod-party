@@ -10,6 +10,46 @@ export const SHORTCUT_CATEGORIES: ShortcutSpec["category"][] = [
   "Room & Window",
 ];
 
+const SHORTCUT_CATEGORY_LABELS_AR: Record<ShortcutSpec["category"], string> = {
+  Playback: "التشغيل",
+  Subtitles: "الترجمة",
+  "Room & Window": "الغرفة والنافذة",
+};
+
+const SHORTCUT_LABELS_AR: Record<string, string> = {
+  "Play / Pause": "تشغيل / إيقاف مؤقت",
+  "Seek ±5 seconds": "تقديم / ترجيع 5 ثوانٍ",
+  "Seek ±10 seconds": "تقديم / ترجيع 10 ثوانٍ",
+  "Volume ±5%": "رفع / خفض الصوت \u2066±5%\u2069",
+  "Mute / Unmute mic (in voice) or audio": "كتم / إلغاء كتم الميكروفون أو الصوت",
+  "Mute / Unmute video audio": "كتم / إلغاء كتم صوت الفيديو",
+  "Skip detected intro": "تخطي المقدمة",
+  "Playback speed ±0.1× (when un-synced)": "سرعة التشغيل (\u2066±0.1×\u2069 عند عدم المزامنة)",
+  "Audio delay −50ms / +50ms": "تأخير الصوت (\u2066-50ms\u2069 / \u2066+50ms\u2069)",
+  "Toggle subtitle visibility": "إظهار / إخفاء الترجمة",
+  "Cycle subtitle track": "تغيير مسار الترجمة",
+  "Subtitle timing −0.1s (Shift + Z for +0.1s)": "توقيت الترجمة (\u2066-0.1s\u2069، و\u2066Shift + Z\u2069 للزيادة)",
+  "Toggle fullscreen": "ملء الشاشة",
+  "Exit fullscreen or close dialog": "الخروج من ملء الشاشة أو إغلاق النافذة",
+  "Toggle Ready state in room": "تغيير حالة الجاهزية في الغرفة",
+  "Toggle Party Lounge (in room)": "إظهار / إخفاء الدردشة",
+  "Toggle live reaction bar (in party)": "إظهار / إخفاء شريط التفاعلات",
+  "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)": "تفاعل سريع (❤️ 😂 😮 😱 😢 🔥 👏)",
+  "Rate 1–10 / Heart (in rating bar)": "تقييم \u20661–10\u2069 / إعجاب",
+  "Open keyboard shortcuts": "فتح اختصارات لوحة المفاتيح",
+};
+
+export function getShortcutCategoryLabel(
+  category: ShortcutSpec["category"],
+  isAr: boolean,
+): string {
+  return isAr ? SHORTCUT_CATEGORY_LABELS_AR[category] ?? category : category;
+}
+
+export function getShortcutLabel(item: ShortcutSpec, isAr: boolean): string {
+  return isAr ? SHORTCUT_LABELS_AR[item.label] ?? item.label : item.label;
+}
+
 export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["Space", "K"], label: "Play / Pause", category: "Playback" },
   { keys: ["←", "→"], label: "Seek ±5 seconds", category: "Playback" },

@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 import { getFileDisplayName } from "./fileDrop";
 import { scanMediaPaths } from "./playlist";
@@ -43,7 +44,12 @@ export async function applyOpenedFile(path: string): Promise<void> {
     }
     app.enterRoom("", false, false);
   } catch {
-    useNotificationStore.getState().push("warn", "Could not open that video file.");
+    useNotificationStore
+      .getState()
+      .push(
+        "warn",
+        getLocale() === "ar" ? "تعذّر فتح ملف الفيديو هذا." : "Could not open that video file.",
+      );
   }
 }
 

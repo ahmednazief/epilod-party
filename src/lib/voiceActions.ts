@@ -1,4 +1,5 @@
 import { formatUserError } from "./errors";
+import { getLocale } from "../i18n";
 import { playSoundCue } from "./soundEffects";
 import { resolvePeerVoiceOverride } from "./voicePeerOverrides";
 import {
@@ -208,7 +209,15 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
     useVoiceStore.getState().setJoining(false);
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not start voice chat."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar"
+            ? "تعذر بدء المحادثة الصوتية."
+            : "Could not start voice chat.",
+        ),
+      );
     return "failed";
   }
 }

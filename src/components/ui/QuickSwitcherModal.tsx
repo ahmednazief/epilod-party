@@ -98,8 +98,17 @@ export function QuickSwitcherModal({
         title: f.username,
         subtitle:
           f.online && f.inRoom && f.mediaLabel
-            ? `Watching ${f.mediaLabel}`
-            : f.lastMessagePreview || (f.online ? "Online" : "Offline"),
+            ? locale === "ar"
+              ? `يشاهد ${f.mediaLabel}`
+              : `Watching ${f.mediaLabel}`
+            : f.lastMessagePreview ||
+              (f.online
+                ? locale === "ar"
+                  ? "متصل"
+                  : "Online"
+                : locale === "ar"
+                  ? "غير متصل"
+                  : "Offline"),
         unreadCount: f.unreadCount,
         friend: f,
       });
@@ -116,7 +125,7 @@ export function QuickSwitcherModal({
         kind: "room",
         id: `rm-${r.id}`,
         title: label,
-        subtitle: `Room ${code}`,
+        subtitle: locale === "ar" ? `غرفة ${code}` : `Room ${code}`,
         room: r,
       });
     }
@@ -129,7 +138,13 @@ export function QuickSwitcherModal({
         kind: "media",
         id: `md-${item.path}`,
         title,
-        subtitle: item.episodeBadge ? `Local Library · ${item.episodeBadge}` : "Local Library",
+        subtitle: item.episodeBadge
+          ? locale === "ar"
+            ? `المكتبة المحلية · ${item.episodeBadge}`
+            : `Local Library · ${item.episodeBadge}`
+          : locale === "ar"
+            ? "المكتبة المحلية"
+            : "Local Library",
         index: i,
         path: item.path,
         fileName: item.fileName,
@@ -177,7 +192,7 @@ export function QuickSwitcherModal({
     }
 
     return out.slice(0, 14);
-  }, [friends, pinnedRooms, recentRooms, playlistItems, query]);
+  }, [friends, pinnedRooms, recentRooms, playlistItems, query, locale, t]);
 
   useEffect(() => {
     setSelectedIdx((i) => Math.min(i, Math.max(0, results.length - 1)));

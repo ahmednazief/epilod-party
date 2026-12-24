@@ -43,21 +43,22 @@ import { Scrubber } from "./ui/Scrubber";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
 
 export function voiceTransportLabel(transport: string | undefined): string {
+  const isAr = getLocale() === "ar";
   switch (transport) {
     case "directLan":
-      return "Direct LAN";
+      return isAr ? "شبكة محلية" : "Direct LAN";
     case "directIpv6":
-      return "Direct IPv6";
+      return isAr ? "IPv6 مباشر" : "Direct IPv6";
     case "directWan":
-      return "Direct P2P";
+      return isAr ? "P2P مباشر" : "Direct P2P";
     case "relayed":
-      return "Relayed P2P";
+      return isAr ? "اتصال وسيط (Relay)" : "Relayed P2P";
     case "blocked":
-      return "Voice blocked";
+      return isAr ? "الصوت محجوب" : "Voice blocked";
     case "unavailable":
-      return "Reconnecting";
+      return isAr ? "إعادة اتصال" : "Reconnecting";
     default:
-      return "Direct P2P";
+      return isAr ? "P2P مباشر" : "Direct P2P";
   }
 }
 
@@ -95,16 +96,38 @@ export function resolvePeerPingInfo(
     }
   }
 
+  const isAr = getLocale() === "ar";
   const isPoor = tier === "poor";
-  const label = rttMs !== null ? `${rttMs} ms` : "No signal";
-  let detail = "Measuring connection...";
+  const label = rttMs !== null ? `${rttMs} ms` : isAr ? "لا توجد إشارة" : "No signal";
+  let detail = isAr ? "جارٍ قياس الاتصال…" : "Measuring connection...";
   if (rttMs !== null) {
     if (tier === "poor") {
-      detail = lossPct >= 1 ? `High ping · ${lossPct.toFixed(0)}% loss` : "High ping";
+      detail =
+        lossPct >= 1
+          ? isAr
+            ? `استجابة مرتفعة · فقدان ${lossPct.toFixed(0)}%`
+            : `High ping · ${lossPct.toFixed(0)}% loss`
+          : isAr
+            ? "استجابة مرتفعة"
+            : "High ping";
     } else if (tier === "fair") {
-      detail = lossPct >= 1 ? `Fair · ${lossPct.toFixed(0)}% loss` : "Fair connection";
+      detail =
+        lossPct >= 1
+          ? isAr
+            ? `متوسط · فقدان ${lossPct.toFixed(0)}%`
+            : `Fair · ${lossPct.toFixed(0)}% loss`
+          : isAr
+            ? "اتصال متوسط"
+            : "Fair connection";
     } else {
-      detail = lossPct >= 1 ? `Good · ${lossPct.toFixed(0)}% loss` : "Low latency";
+      detail =
+        lossPct >= 1
+          ? isAr
+            ? `جيد · فقدان ${lossPct.toFixed(0)}%`
+            : `Good · ${lossPct.toFixed(0)}% loss`
+          : isAr
+            ? "اتصال سريع"
+            : "Low latency";
     }
   }
 
@@ -196,6 +219,8 @@ export const RoomAlignReadout = memo(function RoomAlignReadout({
 }: {
   timelineScale: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const liveRoomPositionSecs = useSyncStore((s) => s.liveRoomPositionSecs);
   const localPositionSecs = usePlayerStore((s) => s.positionSecs);
   const liveAlignDelta = localPositionSecs - timelineScale * liveRoomPositionSecs;
@@ -203,18 +228,27 @@ export const RoomAlignReadout = memo(function RoomAlignReadout({
   return (
     <div className="p-2 rounded-xl bg-white/[0.05] space-y-2">
       <div className="text-[11px] text-secondary leading-snug">
-        Scrub your video to the same moment your friend is on, then click{" "}
-        <span className="text-white font-medium">Match Here</span>.
+        {isAr ? (
+          <>
+            انتقل بالفيديو إلى نفس اللحظة الظاهرة لدى صديقك، ثم اضغط{" "}
+            <span className="text-white font-medium">مطابقة هنا</span>.
+          </>
+        ) : (
+          <>
+            Scrub your video to the same moment your friend is on, then click{" "}
+            <span className="text-white font-medium">Match Here</span>.
+          </>
+        )}
       </div>
       <div className="flex items-center justify-between text-[11px] num">
         <span className="text-muted">
-          Friend:{" "}
+          {isAr ? "صديقك: " : "Friend: "}
           <span className="text-white font-medium">
             {formatClock(liveRoomPositionSecs)}
           </span>
         </span>
         <span className="text-muted">
-          Yours:{" "}
+          {isAr ? "عندك: " : "Yours: "}
           <span className="text-accent-soft font-medium">
             {formatClock(localPositionSecs)}
           </span>
@@ -227,14 +261,20 @@ export const RoomAlignReadout = memo(function RoomAlignReadout({
           className="ep-glass-primary-pill ep-press flex-1 h-7.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-white cursor-pointer"
         >
           <PartyAlignSceneIcon size={12} />
-          <span>Match Here ({formatSignedOffset(liveAlignDelta)})</span>
+          <span>
+            {isAr ? "مطابقة هنا " : "Match Here "}(
+            <span dir="ltr" className="inline-block">
+              {formatSignedOffset(liveAlignDelta)}
+            </span>
+            )
+          </span>
         </button>
         <button
           type="button"
           onClick={() => void setSceneAlignMode(false)}
           className="ep-bar-icon-btn ep-press h-7.5 px-2.5 rounded-xl text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
         >
-          Cancel
+          {isAr ? "إلغاء" : "Cancel"}
         </button>
       </div>
     </div>
@@ -246,6 +286,8 @@ export const SecondAnchorButton = memo(function SecondAnchorButton({
 }: {
   anchorRoomSecs: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const localPositionSecs = usePlayerStore((s) => Math.floor(s.positionSecs));
   if (Math.abs(localPositionSecs - anchorRoomSecs) < 30) {
     return null;
@@ -256,7 +298,9 @@ export const SecondAnchorButton = memo(function SecondAnchorButton({
       onClick={() => void captureSecondDriftAnchor()}
       className="ep-menu-row ep-press w-full px-2 py-1 rounded-lg text-[10.5px] text-accent-soft hover:text-white text-start cursor-pointer"
     >
-      Still drifting? Set 2nd anchor point here to calibrate FPS
+      {isAr
+        ? "ما زال هناك فرق في التوقيت؟ حدّد نقطة ثانية هنا لضبط فرق الإطارات (FPS)"
+        : "Still drifting? Set 2nd anchor point here to calibrate FPS"}
     </button>
   );
 });
@@ -633,7 +677,7 @@ export function MemberActionMenuPortal({
     : menuMeta.isRowAdmin
       ? (isAr ? "مشرف" : "Admin")
       : menuMeta.peerInVoice
-        ? (isAr ? "في الفويس" : "In Voice")
+        ? (isAr ? "في الصوت" : "In Voice")
         : menuMeta.isSelf
           ? (isAr ? "أنت" : "You")
           : (isAr ? "مشاهد" : "Viewer");
@@ -806,13 +850,27 @@ export function MemberActionMenuPortal({
 
             {hasSelfReadyAction && onToggleReady ? (
               <span
-                title={!localHasFile ? "Open a video first to mark yourself ready" : undefined}
+                title={
+                  !localHasFile
+                    ? isAr
+                      ? "افتح فيديو أولاً لتحديد أنك جاهز"
+                      : "Open a video first to mark yourself ready"
+                    : undefined
+                }
                 className="inline-flex items-center shrink-0"
               >
                 <GlassSwitch
                   checked={selfReadyActive}
                   disabled={!localHasFile}
-                  ariaLabel={selfReadyActive ? "Mark Not Ready" : "Mark Ready"}
+                  ariaLabel={
+                    selfReadyActive
+                      ? isAr
+                        ? "تحديد كغير جاهز"
+                        : "Mark Not Ready"
+                      : isAr
+                        ? "تحديد كجاهز"
+                        : "Mark Ready"
+                  }
                   onChange={onToggleReady}
                 />
               </span>
@@ -890,7 +948,7 @@ export function MemberActionMenuPortal({
                   <AppAlertIcon size={12} />
                 </span>
                 <span className="truncate">
-                  {isAr ? "مشكلة في المايك — تحقق من الصوت" : "Mic input issue — check audio"}
+                  {isAr ? "مشكلة في الميكروفون — تحقق من الصوت" : "Mic input issue — check audio"}
                 </span>
               </div>
             ) : (
@@ -905,17 +963,33 @@ export function MemberActionMenuPortal({
                   </span>
                   <span className="truncate">
                     {voiceDeafened
-                      ? (isAr ? "السماعات مكتومة" : "Deafened")
+                      ? (isAr ? "صامت" : "Deafened")
                       : voiceMuted
-                        ? (isAr ? "المايك مكتوم" : "Mic muted")
-                        : (isAr ? "المايك نشط" : "Mic active")}
+                        ? (isAr ? "الميكروفون مكتوم" : "Mic muted")
+                        : (isAr ? "الميكروفون نشط" : "Mic active")}
                   </span>
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    aria-label={voiceMuted || voiceDeafened ? "Unmute mic" : "Mute mic"}
-                    title={voiceMuted || voiceDeafened ? "Unmute mic" : "Mute mic"}
+                    aria-label={
+                      voiceMuted || voiceDeafened
+                        ? isAr
+                          ? "إلغاء كتم الميكروفون"
+                          : "Unmute mic"
+                        : isAr
+                          ? "كتم الميكروفون"
+                          : "Mute mic"
+                    }
+                    title={
+                      voiceMuted || voiceDeafened
+                        ? isAr
+                          ? "إلغاء كتم الميكروفون"
+                          : "Unmute mic"
+                        : isAr
+                          ? "كتم الميكروفون"
+                          : "Mute mic"
+                    }
                     onClick={() => {
                       toggleVoiceMute();
                     }}
@@ -929,8 +1003,24 @@ export function MemberActionMenuPortal({
                   </button>
                   <button
                     type="button"
-                    aria-label={voiceDeafened ? "Undeafen" : "Deafen"}
-                    title={voiceDeafened ? "Undeafen" : "Deafen"}
+                    aria-label={
+                      voiceDeafened
+                        ? isAr
+                          ? "تشغيل السماعات"
+                          : "Undeafen"
+                        : isAr
+                          ? "كتم السماعات"
+                          : "Deafen"
+                    }
+                    title={
+                      voiceDeafened
+                        ? isAr
+                          ? "تشغيل السماعات"
+                          : "Undeafen"
+                        : isAr
+                          ? "كتم السماعات"
+                          : "Deafen"
+                    }
                     onClick={() => {
                       toggleVoiceDeafen();
                     }}
@@ -950,7 +1040,9 @@ export function MemberActionMenuPortal({
               <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
                 <AppAlertIcon size={12} />
               </span>
-              <span className="truncate">Voice blocked · Check network</span>
+              <span className="truncate">
+                {isAr ? "الصوت محجوب · تحقق من الشبكة" : "Voice blocked · Check network"}
+              </span>
             </div>
           ) : (
             <div className="mt-1.5 rounded-[10px] bg-white/[0.045] px-2.5 py-2 space-y-1.5">
@@ -963,7 +1055,15 @@ export function MemberActionMenuPortal({
                       <AppMicIcon muted size={11} />
                     )}
                   </span>
-                  <span>{menuMeta.voiceEntry.deafened ? "Deafened" : "Muted their mic"}</span>
+                  <span>
+                    {menuMeta.voiceEntry.deafened
+                      ? isAr
+                        ? "صامت"
+                        : "Deafened"
+                      : isAr
+                        ? "الميكروفون مكتوم"
+                        : "Muted their mic"}
+                  </span>
                 </div>
               )}
               <div className="flex items-center gap-2.5">
@@ -1005,7 +1105,11 @@ export function MemberActionMenuPortal({
                   }`}
                 >
                   <Scrubber
-                    ariaLabel={`${menuPeer.username} voice volume`}
+                    ariaLabel={
+                      isAr
+                        ? `مستوى صوت ${menuPeer.username}`
+                        : `${menuPeer.username} voice volume`
+                    }
                     min={0}
                     max={200}
                     step={5}
@@ -1025,7 +1129,9 @@ export function MemberActionMenuPortal({
                 <span
                   title={
                     Math.round(menuMeta.peerVolOv.volume * 100) !== 100
-                      ? "Double-click to reset to 100%"
+                      ? isAr
+                        ? "انقر مرتين للإعادة إلى 100%"
+                        : "Double-click to reset to 100%"
                       : undefined
                   }
                   onDoubleClick={() => {
@@ -1131,7 +1237,15 @@ export function MemberActionMenuPortal({
                 <span className="w-4 h-4 inline-flex items-center justify-center shrink-0">
                   <AppUserAddIcon size={13.5} />
                 </span>
-                <span>{isFriendReqPending ? "Friend Request Sent" : "Add Friend"}</span>
+                <span>
+                  {isFriendReqPending
+                    ? isAr
+                      ? "تم إرسال الطلب"
+                      : "Friend Request Sent"
+                    : isAr
+                      ? "إضافة صديق"
+                      : "Add Friend"}
+                </span>
               </button>
             )}
           </div>

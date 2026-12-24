@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { mpvStop } from "../lib/mpv";
 import {
   getOrCreateWatcherIdentity,
@@ -167,7 +168,14 @@ export async function joinRoomFromInviteDetails(invite: {
         : null;
 
     if (currentId && currentId === targetId) {
-      useNotificationStore.getState().push("info", "Already in this Watch Party room.");
+      useNotificationStore
+        .getState()
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? "أنت موجود بالفعل في هذه الغرفة."
+            : "Already in this Watch Party room.",
+        );
       return false;
     }
 
@@ -193,7 +201,12 @@ export async function joinRoomFromInviteDetails(invite: {
         useAppStore.getState().setPendingDeepLinkPasswordRoomId(recent.id);
         useNotificationStore
           .getState()
-          .push("info", "Enter the room password to join this Watch Party.");
+          .push(
+            "info",
+            getLocale() === "ar"
+              ? "أدخل كلمة مرور الغرفة للانضمام إلى السهرة."
+              : "Enter the room password to join this Watch Party.",
+          );
         return false;
       }
     } else {
@@ -430,7 +443,7 @@ export const useRecentWatchersStore = create<RecentWatchersState>((set, get) => 
     const entry: IncomingPartyInvite = {
       ...raw,
       fromWatcherId,
-      fromUsername: raw.fromUsername?.trim() || "A friend",
+      fromUsername: raw.fromUsername?.trim() || (getLocale() === "ar" ? "صديق" : "A friend"),
       roomName,
       literalRoom: Boolean(raw.literalRoom),
       receivedAt: now,

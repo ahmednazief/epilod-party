@@ -19,7 +19,8 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   glassControls = false,
   onBeforeToggle,
 }: TopFriendsPillProps) {
-  const { dir, t } = useI18n();
+  const { dir, locale, t } = useI18n();
+  const isAr = locale === "ar";
   const friends = useFriendsStore((s) => s.friends);
   const incomingRequestsCount = useFriendsStore((s) => s.incomingRequests.length);
   const presenceState = useFriendsStore((s) => s.presenceConnectionState);
@@ -131,7 +132,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
         dir={dir}
         aria-label={t("friends.tooltip")}
         title={isOffline ? t("friends.offlineTip") : `${t("friends.title")} (Alt+F)`}
-        className={`ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
+        className={`ep-vt-topbar-friends ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
           hasUnread
             ? "px-2.5 gap-1.5 text-white"
             : showHomeAvatarStack
@@ -209,6 +210,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
       {previewPresence.mounted && previewPresence.value && (
         createPortal(
           <div
+            dir={dir}
             onMouseEnter={() => {
               if (closeTimerRef.current !== null) {
                 window.clearTimeout(closeTimerRef.current);
@@ -227,7 +229,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
             }`}
           >
             <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[10.5px] font-medium text-muted">
-              <span>Online Friends</span>
+              <span>{isAr ? "الأصدقاء المتصلون" : "Online Friends"}</span>
               <span className="num text-ok">{onlineCount}</span>
             </div>
             {previewFriends.map((f) => {
@@ -240,9 +242,15 @@ export const TopFriendsPill = memo(function TopFriendsPill({
               );
               const activity = f.inRoom
                 ? f.mediaLabel
-                  ? `Watching ${f.mediaLabel}`
-                  : "In a Watch Party"
-                : "Online";
+                  ? isAr
+                    ? `يشاهد ${f.mediaLabel}`
+                    : `Watching ${f.mediaLabel}`
+                  : isAr
+                    ? "في جلسة مشاهدة"
+                    : "In a Watch Party"
+                : isAr
+                  ? "متصل"
+                  : "Online";
               return (
                 <button
                   key={f.watcherId}
@@ -290,7 +298,9 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                 }}
                 className="w-full py-1 text-center text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
               >
-                +{onlineCount - previewFriends.length} more online
+                {isAr
+                  ? `+${onlineCount - previewFriends.length} متصلون آخرون`
+                  : `+${onlineCount - previewFriends.length} more online`}
               </button>
             )}
           </div>,

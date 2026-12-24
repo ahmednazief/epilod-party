@@ -82,8 +82,8 @@ export function PollCardSurface({
             <button
               type="button"
               onClick={onOpenChat}
-              aria-label={isAr ? "فتح في شات الغرفة" : "Open in Party Chat"}
-              title={isAr ? "فتح في شات الغرفة" : "Open in Party Chat"}
+              aria-label={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}
+              title={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}
               className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.1] cursor-pointer"
             >
               <PlayerChatIcon size={13} />
@@ -95,7 +95,7 @@ export function PollCardSurface({
               onClick={onClosePoll}
               className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
             >
-              {isAr ? "إغلاق" : "Close"}
+              {isAr ? "إنهاء" : "Close"}
             </button>
           )}
           <button
@@ -135,8 +135,8 @@ export function PollCardSurface({
                 aria-hidden="true"
                 className={`absolute inset-y-0 start-0 pointer-events-none transition-[width] duration-500 ease-[var(--spring-soft)] ${
                   isWinner
-                    ? "bg-gradient-to-r from-emerald-400/28 to-emerald-500/10"
-                    : "bg-gradient-to-r from-violet-500/32 via-purple-500/20 to-fuchsia-500/12"
+                    ? "bg-gradient-to-r rtl:bg-gradient-to-l from-emerald-400/28 to-emerald-500/10"
+                    : "bg-gradient-to-r rtl:bg-gradient-to-l from-violet-500/32 via-purple-500/20 to-fuchsia-500/12"
                 }`}
                 style={{ width: `${pct}%` }}
               />

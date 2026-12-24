@@ -248,6 +248,8 @@ function PlaybackScrubber({
   locked: boolean;
   compact?: boolean;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const currentPosSecs = usePlayerStore((s) => s.positionSecs);
   const durationSecs = usePlayerStore((s) => s.durationSecs);
   const loaded = usePlayerStore((s) => s.loaded);
@@ -372,7 +374,7 @@ function PlaybackScrubber({
       </span>
       <Scrubber
         className="flex-1"
-        ariaLabel="Playback position"
+        ariaLabel={isAr ? "موضع التشغيل" : "Playback position"}
         value={displayedPos}
         min={0}
         max={Math.max(1, durationSecs)}
@@ -381,7 +383,15 @@ function PlaybackScrubber({
         timelineHighlights={timelineHighlights}
         formatTooltip={(val) =>
           introHighlight && val >= introHighlight.start && val <= introHighlight.end
-            ? `${formatClock(val)} · ${introHighlight.kind === "recap" ? "Recap" : "Intro"}`
+            ? `${formatClock(val)} · ${
+                introHighlight.kind === "recap"
+                  ? isAr
+                    ? "ملخص"
+                    : "Recap"
+                  : isAr
+                    ? "مقدمة"
+                    : "Intro"
+              }`
             : formatClock(val)
         }
         renderPreview={
@@ -408,7 +418,15 @@ function PlaybackScrubber({
                       )}
                       <span className="text-[11px] font-semibold num text-white/95 tracking-tight drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
                         {inIntro
-                          ? `${formatClock(val)} · ${introHighlight?.kind === "recap" ? "Recap" : "Intro"}`
+                          ? `${formatClock(val)} · ${
+                              introHighlight?.kind === "recap"
+                                ? isAr
+                                  ? "ملخص"
+                                  : "Recap"
+                                : isAr
+                                  ? "مقدمة"
+                                  : "Intro"
+                            }`
                           : formatClock(val)}
                       </span>
                     </div>
@@ -459,14 +477,22 @@ function PlaybackScrubber({
         onClick={() => setShowRemaining((prev) => !prev)}
         aria-label={
           showRemaining
-            ? "Showing remaining time, click for total duration"
-            : "Showing total duration, click for remaining time"
+            ? isAr
+              ? "يعرض الوقت المتبقي، اضغط لعرض المدة الكلية"
+              : "Showing remaining time, click for total duration"
+            : isAr
+              ? "يعرض المدة الكلية، اضغط لعرض الوقت المتبقي"
+              : "Showing total duration, click for remaining time"
         }
         title={
           durationSecs > 0
             ? showRemaining
-              ? "Click to show total duration"
-              : "Click to show remaining time"
+              ? isAr
+                ? "اضغط لعرض المدة الكلية"
+                : "Click to show total duration"
+              : isAr
+                ? "اضغط لعرض الوقت المتبقي"
+                : "Click to show remaining time"
             : undefined
         }
         className={`${clockClass} text-white/60 enabled:hover:text-white/90 text-right enabled:cursor-pointer disabled:cursor-default transition-colors`}
@@ -557,13 +583,19 @@ const ResyncButton = memo(function ResyncButton({
       type="button"
       disabled={busy || !loaded}
       onClick={() => void handleResync()}
-      aria-label="Resync with room"
+      aria-label={isAr ? "إعادة المزامنة مع الغرفة" : "Resync with room"}
       title={
         !loaded
-          ? "Load a video file first"
+          ? isAr
+            ? "افتح ملف فيديو أولاً"
+            : "Load a video file first"
           : health.needsResync
-            ? `Resync now (${health.statusLabel}${health.maxDriftSecs >= 2.0 ? ` · ${health.maxDriftSecs.toFixed(1)}s drift` : ""}) — snaps playback back in sync`
-            : "Force instant resync with party timestamp"
+            ? isAr
+              ? `إعادة المزامنة الآن (${health.statusLabel}${health.maxDriftSecs >= 2.0 ? ` · فرق ${health.maxDriftSecs.toFixed(1)}ث` : ""}) — يطابق التشغيل مع الغرفة`
+              : `Resync now (${health.statusLabel}${health.maxDriftSecs >= 2.0 ? ` · ${health.maxDriftSecs.toFixed(1)}s drift` : ""}) — snaps playback back in sync`
+            : isAr
+              ? "إجبار المزامنة الفورية مع توقيت الغرفة"
+              : "Force instant resync with party timestamp"
       }
       className={`ep-bar-icon-btn relative ${sizeClass} rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
         health.needsResync
@@ -1065,7 +1097,9 @@ export const TransportBar = memo(function TransportBar({
 
   const handleSeekRelative = (delta: number) => {
     seekPlaybackRelative(delta, {
-      lockReasonText: "Seeking is restricted to the room controller.",
+      lockReasonText: isAr
+        ? "تغيير التوقيت مقيّد بمتحكم الغرفة فقط."
+        : "Seeking is restricted to the room controller.",
     });
   };
 
@@ -1131,7 +1165,15 @@ export const TransportBar = memo(function TransportBar({
         type="button"
         disabled={!canToggleReady(loaded)}
         onClick={handleToggleReady}
-        title={loaded ? "Toggle Ready status (R)" : "Load a local video first"}
+        title={
+          loaded
+            ? isAr
+              ? "تغيير حالة الجاهزية (R)"
+              : "Toggle Ready status (R)"
+            : isAr
+              ? "افتح فيديو محلي أولاً"
+              : "Load a local video first"
+        }
         className={`ep-bar-icon-btn ${
           barLayout.showTextLabels ? "h-7.5 w-auto pl-[7.5px] pr-2.5" : iconBtnSize
         } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
@@ -1203,15 +1245,23 @@ export const TransportBar = memo(function TransportBar({
                 onClick={() => onToggleChat?.()}
                 onMouseEnter={() => setSocialHover("chat")}
                 onMouseLeave={() => setSocialHover((cur) => (cur === "chat" ? null : cur))}
-                aria-label="Party Lounge"
+                aria-label={isAr ? "ساحة الغرفة" : "Party Lounge"}
                 title={
                   chatOpen
-                    ? "Hide Party Lounge (C)"
+                    ? isAr
+                      ? "إخفاء ساحة الغرفة (C)"
+                      : "Hide Party Lounge (C)"
                     : mismatch
-                      ? `${mismatch.title} — Open Party Lounge (C)`
+                      ? isAr
+                        ? `${mismatch.title} — فتح ساحة الغرفة (C)`
+                        : `${mismatch.title} — Open Party Lounge (C)`
                       : !voiceJoined && voicePeersInCall.length > 0
-                        ? `${voicePeersInCall.length} in voice chat — Open Party Lounge (C)`
-                        : "Open Party Lounge (C)"
+                        ? isAr
+                          ? `${voicePeersInCall.length} في المحادثة الصوتية — فتح ساحة الغرفة (C)`
+                          : `${voicePeersInCall.length} in voice chat — Open Party Lounge (C)`
+                        : isAr
+                          ? "فتح ساحة الغرفة (C)"
+                          : "Open Party Lounge (C)"
                 }
                 className={`ep-bar-pill ep-party-pill relative ${
                   isMini ? "h-7" : "h-7.5"
@@ -1280,9 +1330,19 @@ export const TransportBar = memo(function TransportBar({
                               size={18}
                               speaking={peerSpeaking}
                               status={presenceStatus}
-                              title={`${p.username}${peerSpeaking ? " · Speaking" : p.isReady ? " · Ready" : " · Not Ready"}${
-                                badge.isMismatch ? ` · ${badge.text}` : ""
-                              }`}
+                              title={`${p.username}${
+                                peerSpeaking
+                                  ? isAr
+                                    ? " · يتحدث"
+                                    : " · Speaking"
+                                  : p.isReady
+                                    ? isAr
+                                      ? " · جاهز"
+                                      : " · Ready"
+                                    : isAr
+                                      ? " · غير جاهز"
+                                      : " · Not Ready"
+                              }${badge.isMismatch ? ` · ${badge.text}` : ""}`}
                             />
                           );
                         })}
@@ -1385,8 +1445,8 @@ export const TransportBar = memo(function TransportBar({
                 onClick={() => onToggleTab("reactions")}
                 onMouseEnter={() => setSocialHover("reactions")}
                 onMouseLeave={() => setSocialHover((cur) => (cur === "reactions" ? null : cur))}
-                aria-label="Live party reactions"
-                title="Live party reactions (E, or keys 1–7)"
+                aria-label={isAr ? "التفاعلات المباشرة" : "Live party reactions"}
+                title={isAr ? "التفاعلات المباشرة (E أو مفاتيح 1–7)" : "Live party reactions (E, or keys 1–7)"}
                 className={`ep-bar-icon-btn ep-press ep-reaction-icon-btn ${circleDim} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
               >
                 <PlayerReactionsIcon
@@ -1405,9 +1465,9 @@ export const TransportBar = memo(function TransportBar({
       type="button"
       data-capsule-anchor="room"
       onClick={() => onToggleTab("room")}
-      aria-label="Open party lounge"
+      aria-label={isAr ? "فتح ساحة الغرفة" : "Open party lounge"}
       aria-pressed={activeTab === "room"}
-      title="Start or join a Watch Party"
+      title={isAr ? "بدء أو انضمام إلى غرفة مشاهدة" : "Start or join a Watch Party"}
       className={`ep-bar-pill ep-party-pill ${
         barLayout.showTextLabels ? "h-7.5 w-auto pl-[7px] pr-3" : iconBtnSize
       } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 ${
@@ -1417,7 +1477,9 @@ export const TransportBar = memo(function TransportBar({
       }`}
     >
       <WatchPartyIcon bare size={isMini ? 14 : 16} className="shrink-0" />
-      {barLayout.showTextLabels && <span className="whitespace-nowrap">Watch Party</span>}
+      {barLayout.showTextLabels && (
+        <span className="whitespace-nowrap">{isAr ? "غرفة مشاهدة" : "Watch Party"}</span>
+      )}
     </button>
   );
 
@@ -1437,7 +1499,7 @@ export const TransportBar = memo(function TransportBar({
           <div className="ep-glass-submenu rounded-full px-3 py-2 flex items-center gap-2 shadow-lg">
             <div className="w-24 shrink-0">
               <Scrubber
-                ariaLabel="Volume"
+                ariaLabel={isAr ? "مستوى الصوت" : "Volume"}
                 value={muted ? 0 : volume}
                 min={0}
                 max={130}
@@ -1468,23 +1530,35 @@ export const TransportBar = memo(function TransportBar({
         </div>
       )}
       <GlassHoverTip
-        label="Auto-ducking movie"
-        detail="Lowering volume while friends speak"
+        label={isAr ? "خفض تلقائي لصوت الفيلم" : "Auto-ducking movie"}
+        detail={isAr ? "يخفض الصوت أثناء حديث الأصدقاء" : "Lowering volume while friends speak"}
         accent="admin"
         disabled={!duckingActive}
       >
         <button
           type="button"
           onClick={() => toggleMutePlayback()}
-          aria-label={muted ? "Unmute" : "Mute"}
+          aria-label={
+            muted
+              ? isAr
+                ? "إلغاء كتم الصوت"
+                : "Unmute"
+              : isAr
+                ? "كتم الصوت"
+                : "Mute"
+          }
           data-muted={muted || volume === 0 ? "true" : "false"}
           className={`ep-bar-icon-btn ep-vol-btn relative ${iconBtnSize} rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0`}
           title={
             duckingActive
               ? undefined
               : barLayout.volumeSliderWidth === "none"
-                ? `Mute (M) · Volume ${muted ? 0 : Math.round(volume)}% (scroll wheel or open Audio menu to adjust)`
-                : "Mute (M)"
+                ? isAr
+                  ? `كتم الصوت (M) · المستوى ${muted ? 0 : Math.round(volume)}% (مرر العجلة أو افتح قائمة الصوت)`
+                  : `Mute (M) · Volume ${muted ? 0 : Math.round(volume)}% (scroll wheel or open Audio menu to adjust)`
+                : isAr
+                  ? "كتم الصوت (M)"
+                  : "Mute (M)"
           }
         >
           <PlayerVolumeIcon
@@ -1517,7 +1591,7 @@ export const TransportBar = memo(function TransportBar({
           className={`${VOLUME_WIDTH_CLASSES[barLayout.volumeSliderWidth]} shrink-0 transition-[width] duration-200 ease-[var(--ease-glass)]`}
         >
           <Scrubber
-            ariaLabel="Volume"
+            ariaLabel={isAr ? "مستوى الصوت" : "Volume"}
             value={muted ? 0 : volume}
             min={0}
             max={130}
@@ -1604,11 +1678,15 @@ export const TransportBar = memo(function TransportBar({
             if (hasPrevEpisode && !ctrlLock.lockedForLocalUser) setTransportPressed(true);
           }}
           onClick={onPrevEpisode}
-          aria-label="Previous episode"
+          aria-label={isAr ? "الحلقة السابقة" : "Previous episode"}
           title={
             hasPrevEpisode
-              ? `Previous: ${playlistItems[playlistIndex - 1]?.episodeBadge || playlistItems[playlistIndex - 1]?.cleanTitle || "Episode"}`
-              : "No previous episode"
+              ? isAr
+                ? `السابقة: ${playlistItems[playlistIndex - 1]?.episodeBadge || playlistItems[playlistIndex - 1]?.cleanTitle || "حلقة"}`
+                : `Previous: ${playlistItems[playlistIndex - 1]?.episodeBadge || playlistItems[playlistIndex - 1]?.cleanTitle || "Episode"}`
+              : isAr
+                ? "لا توجد حلقة سابقة"
+                : "No previous episode"
           }
           className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${skipEpSize} ${
             isMini ? "" : "mr-0.5"
@@ -1635,8 +1713,8 @@ export const TransportBar = memo(function TransportBar({
           if (loaded && !ctrlLock.lockedForLocalUser) setTransportPressed(true);
         }}
         onClick={() => handleSeekRelative(-10)}
-        aria-label="Seek back 10 seconds"
-        title="Seek -10s (J)"
+        aria-label={isAr ? "تراجع 10 ثوانٍ" : "Seek back 10 seconds"}
+        title={isAr ? "تراجع 10ث (J)" : "Seek -10s (J)"}
         className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer`}
       >
         <PlayerSeekIcon direction="back" size={isMini ? 21 : 24} />
@@ -1650,17 +1728,23 @@ export const TransportBar = memo(function TransportBar({
           setTransportPressed(false);
         }}
         onClick={handlePlayPause}
-        aria-label={paused ? "Play" : "Pause"}
+        aria-label={paused ? (isAr ? "تشغيل" : "Play") : (isAr ? "إيقاف مؤقت" : "Pause")}
         title={
           !loaded
-            ? "Choose a video file to start"
+            ? isAr
+              ? "اختر ملف فيديو للبدء"
+              : "Choose a video file to start"
             : ctrlLock.lockedForLocalUser
               ? formatControllerLockReason(ctrlLock)
               : paused && playBlock.message
                 ? playBlock.message
                 : paused
-                  ? "Play (Space)"
-                  : "Pause (Space)"
+                  ? isAr
+                    ? "تشغيل (Space)"
+                    : "Play (Space)"
+                  : isAr
+                    ? "إيقاف مؤقت (Space)"
+                    : "Pause (Space)"
         }
         className={`ep-orb-play relative z-10 ${playOrbSize} rounded-full flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer`}
       >
@@ -1688,8 +1772,8 @@ export const TransportBar = memo(function TransportBar({
           if (loaded && !ctrlLock.lockedForLocalUser) setTransportPressed(true);
         }}
         onClick={() => handleSeekRelative(10)}
-        aria-label="Seek forward 10 seconds"
-        title="Seek +10s (L)"
+        aria-label={isAr ? "تقديم 10 ثوانٍ" : "Seek forward 10 seconds"}
+        title={isAr ? "تقديم 10ث (L)" : "Seek +10s (L)"}
         className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${seekBtnSize} rounded-full flex items-center justify-center text-white/84 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer`}
       >
         <PlayerSeekIcon direction="forward" size={isMini ? 21 : 24} />
@@ -1713,11 +1797,15 @@ export const TransportBar = memo(function TransportBar({
             if (hasNextEpisode && !ctrlLock.lockedForLocalUser) setTransportPressed(true);
           }}
           onClick={onNextEpisode}
-          aria-label="Next episode"
+          aria-label={isAr ? "الحلقة التالية" : "Next episode"}
           title={
             hasNextEpisode
-              ? `Next: ${playlistItems[playlistIndex + 1]?.episodeBadge || playlistItems[playlistIndex + 1]?.cleanTitle || "Episode"}`
-              : "No next episode"
+              ? isAr
+                ? `التالية: ${playlistItems[playlistIndex + 1]?.episodeBadge || playlistItems[playlistIndex + 1]?.cleanTitle || "حلقة"}`
+                : `Next: ${playlistItems[playlistIndex + 1]?.episodeBadge || playlistItems[playlistIndex + 1]?.cleanTitle || "Episode"}`
+              : isAr
+                ? "لا توجد حلقة تالية"
+                : "No next episode"
           }
           className={`ep-bar-icon-btn ep-transport-btn ep-transport-bubble relative z-10 ${skipEpSize} ${
             isMini ? "" : "ml-0.5"
@@ -1747,8 +1835,12 @@ export const TransportBar = memo(function TransportBar({
               }}
               title={
                 ctrlLock.lockedForLocalUser
-                  ? "Party speed controlled by host"
-                  : "Reset party speed to 1.0×"
+                  ? isAr
+                    ? "سرعة الغرفة يتحكم بها المضيف"
+                    : "Party speed controlled by host"
+                  : isAr
+                    ? "إعادة سرعة الغرفة إلى 1.0×"
+                    : "Reset party speed to 1.0×"
               }
               className="ep-bar-pill ep-press h-7 px-2 rounded-full inline-flex items-center justify-center text-[10.5px] font-semibold text-accent-soft hover:text-white disabled:opacity-60 disabled:cursor-default shrink-0 cursor-pointer num"
             >
@@ -1760,8 +1852,8 @@ export const TransportBar = memo(function TransportBar({
       <button
         type="button"
         onClick={onChooseFile}
-        aria-label="Open video file"
-        title="Open video file(s)"
+        aria-label={isAr ? "فتح ملف فيديو" : "Open video file"}
+        title={isAr ? "فتح ملف فيديو" : "Open video file(s)"}
         className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center text-xs text-secondary hover:text-white shrink-0 cursor-pointer`}
       >
         <OpenMediaIcon bare size={isMini ? 14 : 16} className="shrink-0" />
@@ -1801,8 +1893,8 @@ export const TransportBar = memo(function TransportBar({
             data-capsule-anchor="episodes"
             aria-pressed={activeTab === "episodes"}
             onClick={() => onToggleTab("episodes")}
-            aria-label="Episodes drawer"
-            title="Season folder & episodes queue"
+            aria-label={isAr ? "قائمة الحلقات" : "Episodes drawer"}
+            title={isAr ? "مجلد الموسم وقائمة الحلقات" : "Season folder & episodes queue"}
             className={`relative z-10 ${
               barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5 max-w-[140px]" : iconBtnSize
             } rounded-full inline-flex items-center justify-center gap-1.5 text-xs min-w-0 shrink-0 cursor-pointer ${
@@ -1819,7 +1911,13 @@ export const TransportBar = memo(function TransportBar({
             {barLayout.showTextLabels && (
               <span className="truncate num">
                 {activePlaylistItem?.episodeBadge ||
-                  (playlistItems.length > 1 ? `Episodes (${playlistItems.length})` : "Episodes")}
+                  (playlistItems.length > 1
+                    ? isAr
+                      ? `الحلقات (${playlistItems.length})`
+                      : `Episodes (${playlistItems.length})`
+                    : isAr
+                      ? "الحلقات"
+                      : "Episodes")}
               </span>
             )}
           </button>
@@ -1833,8 +1931,8 @@ export const TransportBar = memo(function TransportBar({
           data-capsule-anchor="subtitles"
           aria-pressed={activeTab === "subtitles"}
           onClick={() => onToggleTab("subtitles")}
-          aria-label="Subtitles popover"
-          title="Subtitles & Magic Sync"
+          aria-label={isAr ? "قائمة الترجمة" : "Subtitles popover"}
+          title={isAr ? "الترجمة و Magic Sync" : "Subtitles & Magic Sync"}
           className={`relative z-10 ${
             barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5" : iconBtnSize
           } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
@@ -1859,8 +1957,8 @@ export const TransportBar = memo(function TransportBar({
           data-capsule-anchor="playback"
           aria-pressed={activeTab === "playback"}
           onClick={() => onToggleTab("playback")}
-          aria-label="Audio & playback popover"
-          title="Audio & Playback"
+          aria-label={isAr ? "الصوت والتشغيل" : "Audio & playback popover"}
+          title={isAr ? "الصوت والتشغيل" : "Audio & Playback"}
           className={`relative z-10 ${
             barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5" : iconBtnSize
           } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
@@ -1881,8 +1979,8 @@ export const TransportBar = memo(function TransportBar({
       <button
         type="button"
         onClick={() => openSettings("prefs")}
-        aria-label="Preferences"
-        title="Preferences"
+        aria-label={isAr ? "التفضيلات" : "Preferences"}
+        title={isAr ? "التفضيلات" : "Preferences"}
         className={`ep-bar-icon-btn ${iconBtnSize} rounded-full flex items-center justify-center shrink-0 text-muted hover:text-white cursor-pointer`}
       >
         <PlayerSettingsIcon size={isMini ? 16 : 18} />
@@ -1891,8 +1989,16 @@ export const TransportBar = memo(function TransportBar({
       <button
         type="button"
         onClick={onToggleFullscreen}
-        aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-        title="Fullscreen (F / Enter)"
+        aria-label={
+          isFullscreen
+            ? isAr
+              ? "الخروج من ملء الشاشة"
+              : "Exit fullscreen"
+            : isAr
+              ? "ملء الشاشة"
+              : "Fullscreen"
+        }
+        title={isAr ? "ملء الشاشة (F / Enter)" : "Fullscreen (F / Enter)"}
         className={`ep-bar-icon-btn ${iconBtnSize} rounded-full flex items-center justify-center shrink-0 text-secondary hover:text-white cursor-pointer`}
       >
         <PlayerFullscreenIcon
@@ -1951,8 +2057,8 @@ export const TransportBar = memo(function TransportBar({
                 <button
                   type="button"
                   onClick={onCloseDrawer}
-                  aria-label="Close popover"
-                  title="Collapse extended deck (Esc)"
+                  aria-label={isAr ? "إغلاق القائمة" : "Close popover"}
+                  title={isAr ? "طي اللوحة (Esc)" : "Collapse extended deck (Esc)"}
                   className="ep-bar-icon-btn h-7.5 w-7.5 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
                 >
                   <AppCloseIcon size={14} />

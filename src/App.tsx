@@ -23,11 +23,11 @@ function lazyWithRetry<T extends ComponentType<any>>(
 
 const loadWatchRoom = () =>
   import("./components/WatchRoom").then((m) => ({ default: m.WatchRoom }));
+const loadSettingsModal = () =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }));
 
 const WatchRoom = lazyWithRetry(loadWatchRoom);
-const SettingsModal = lazyWithRetry(() =>
-  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
-);
+const SettingsModal = lazyWithRetry(loadSettingsModal);
 const ShortcutsModal = lazyWithRetry(() =>
   import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
 );
@@ -67,7 +67,7 @@ import { isTextEntryElement } from "./lib/shortcuts";
 import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { CLOUD_ENDPOINT } from "./lib/syncStatusDisplay";
 import { useAppStore } from "./store/useAppStore";
-import { syncDocumentLocale } from "./i18n";
+import { getLocale, syncDocumentLocale } from "./i18n";
 import { useFriendsStore } from "./store/useFriendsStore";
 import { useNotificationPrefsStore } from "./store/useNotificationPrefsStore";
 import { useNotificationStore } from "./store/useNotificationStore";
@@ -150,15 +150,17 @@ export function App() {
     raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
         if (cancelled) return;
-        try {
-          const win = getCurrentWindow();
-          void win
-            .show()
-            .then(() => win.setFocus())
-            .catch(() => undefined);
-        } catch {
-          // Ignore outside Tauri runtime
-        }
+        void safeInvoke("reveal_main_window").catch(() => {
+          try {
+            const win = getCurrentWindow();
+            void win
+              .show()
+              .then(() => win.setFocus())
+              .catch(() => undefined);
+          } catch {
+            // Ignore outside Tauri runtime
+          }
+        });
       });
     });
     return () => {
@@ -187,11 +189,13 @@ export function App() {
     if (typeof win.requestIdleCallback === "function") {
       const id = win.requestIdleCallback(() => {
         void loadWatchRoom().catch(() => undefined);
+        void loadSettingsModal().catch(() => undefined);
       }, { timeout: 2500 });
       return () => win.cancelIdleCallback?.(id);
     }
     const timer = window.setTimeout(() => {
       void loadWatchRoom().catch(() => undefined);
+      void loadSettingsModal().catch(() => undefined);
     }, 1500);
     return () => window.clearTimeout(timer);
   }, []);
@@ -629,6 +633,10 @@ export function App() {
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
   const closeMyRatings = useAppStore((s) => s.closeMyRatings);
+  const [myRatingsEverOpened, setMyRatingsEverOpened] = useState(myRatingsOpen);
+  useEffect(() => {
+    if (myRatingsOpen) setMyRatingsEverOpened(true);
+  }, [myRatingsOpen]);
   const minimizeToTrayOnClose = useAppStore((s) => s.minimizeToTrayOnClose);
   const locale = useAppStore((s) => s.locale);
 
@@ -757,7 +765,9 @@ export function App() {
                 .getState()
                 .push(
                   "info",
-                  "This looks like a fresh install, so you have a new profile. Link Discord in Settings to keep your friends next time.",
+                  getLocale() === "ar"
+                    ? "يبدو أن هذا تثبيت جديد، لذا تم إنشاء ملف شخصي جديد لك. اربط Discord في الإعدادات للاحتفاظ بأصدقائك في المرة القادمة."
+                    : "This looks like a fresh install, so you have a new profile. Link Discord in Settings to keep your friends next time.",
                   7500,
                   "identity:fresh-install",
                 );
@@ -792,7 +802,9 @@ export function App() {
             .getState()
             .push(
               "warn",
-              "Could not unlock your saved profile vault — link Discord or restore a backup in Settings.",
+              getLocale() === "ar"
+                ? "تعذّر فتح خزنة ملفك الشخصي المحفوظ — اربط Discord أو استعِد نسخة احتياطية من الإعدادات."
+                : "Could not unlock your saved profile vault — link Discord or restore a backup in Settings.",
               8000,
               "identity:vault-error",
             );
@@ -840,7 +852,7 @@ export function App() {
             <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
           </Suspense>
         )}
-        {myRatingsOpen && (
+        {(myRatingsOpen || myRatingsEverOpened) && (
           <Suspense fallback={null}>
             <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
           </Suspense>
@@ -871,7 +883,7 @@ export function App() {
           <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
         </Suspense>
       )}
-      {myRatingsOpen && (
+      {(myRatingsOpen || myRatingsEverOpened) && (
         <Suspense fallback={null}>
           <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
         </Suspense>

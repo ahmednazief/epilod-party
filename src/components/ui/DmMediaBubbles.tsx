@@ -18,7 +18,7 @@ import {
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
-import { getLocale } from "../../i18n";
+import { useI18n } from "../../i18n";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
   dataUrl: string | null;
@@ -71,6 +71,8 @@ export function DmImageBubble({
   mediaMeta: DmMediaMeta;
   onOpenLightbox?: (url: string) => void;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const [revealed, setRevealed] = useState(!mediaMeta.spoiler);
   const [saving, setSaving] = useState(false);
@@ -78,7 +80,7 @@ export function DmImageBubble({
   if (loading) {
     return (
       <div className="w-48 h-32 rounded-xl bg-white/[0.06] animate-pulse flex items-center justify-center text-[11px] text-muted">
-        {getLocale() === "ar" ? "جارٍ تحميل الصورة…" : "Loading photo..."}
+        {isAr ? "جارٍ تحميل الصورة…" : "Loading photo..."}
       </div>
     );
   }
@@ -87,7 +89,7 @@ export function DmImageBubble({
     return (
       <div className="w-52 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2.5 flex items-center gap-2 text-[11px] text-muted">
         <AppPhotoExpiredIcon size={15} className="shrink-0 opacity-75" />
-        <span>{getLocale() === "ar" ? "انتهت صلاحية الصورة لتوفير المساحة" : "Photo expired to save space"}</span>
+        <span>{isAr ? "انتهت صلاحية الصورة لتوفير المساحة" : "Photo expired to save space"}</span>
       </div>
     );
   }
@@ -107,7 +109,7 @@ export function DmImageBubble({
     <div className="relative group/img max-w-[240px] rounded-xl overflow-hidden border border-white/[0.12] bg-black/40">
       <img
         src={dataUrl}
-        alt="Shared photo"
+        alt={isAr ? "صورة مشتركة" : "Shared photo"}
         loading="lazy"
         onClick={() => {
           if (!revealed) {
@@ -127,7 +129,7 @@ export function DmImageBubble({
           className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 text-white text-[11px] font-medium cursor-pointer"
         >
           <AppSpoilerBlurIcon size={18} />
-          <span>Spoiler · Click to reveal</span>
+          <span>{isAr ? "حرق · اضغط للعرض" : "Spoiler · Click to reveal"}</span>
         </button>
       )}
       {revealed && (
@@ -135,10 +137,10 @@ export function DmImageBubble({
           type="button"
           onClick={handleSave}
           disabled={saving}
-          title="Save photo to PC"
-          className="ep-press absolute bottom-1.5 right-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 transition-opacity cursor-pointer"
+          title={isAr ? "حفظ الصورة على الجهاز" : "Save photo to PC"}
+          className="ep-press absolute bottom-1.5 end-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 transition-opacity cursor-pointer"
         >
-          {saving ? "Saving..." : "Save"}
+          {saving ? (isAr ? "جارٍ الحفظ…" : "Saving...") : (isAr ? "حفظ" : "Save")}
         </button>
       )}
     </div>
@@ -171,6 +173,8 @@ export function DmVoiceNoteBubble({
   mediaMeta: DmMediaMeta;
   timestampMs?: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -227,7 +231,7 @@ export function DmVoiceNoteBubble({
   if (loading && !ttlExpired) {
     return (
       <div className="w-44 h-9 rounded-xl bg-white/[0.06] animate-pulse flex items-center px-3 text-[11px] text-muted">
-        {getLocale() === "ar" ? "جارٍ تحميل الرسالة الصوتية…" : "Loading voice..."}
+        {isAr ? "جارٍ تحميل الرسالة الصوتية…" : "Loading voice..."}
       </div>
     );
   }
@@ -236,7 +240,7 @@ export function DmVoiceNoteBubble({
     return (
       <div className="w-48 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 flex items-center gap-2 text-[11px] text-muted">
         <AppVoiceNoteMicIcon size={14} className="shrink-0 opacity-70" />
-        <span>{getLocale() === "ar" ? "انتهت صلاحية الرسالة الصوتية" : "Voice note expired"}</span>
+        <span>{isAr ? "انتهت صلاحية الرسالة الصوتية" : "Voice note expired"}</span>
       </div>
     );
   }
@@ -313,7 +317,15 @@ export function DmVoiceNoteBubble({
       <button
         type="button"
         onClick={togglePlay}
-        aria-label={playing ? "Pause voice note" : "Play voice note"}
+        aria-label={
+          playing
+            ? isAr
+              ? "إيقاف الرسالة الصوتية مؤقتاً"
+              : "Pause voice note"
+            : isAr
+              ? "تشغيل الرسالة الصوتية"
+              : "Play voice note"
+        }
         className="ep-press h-7 w-7 rounded-full bg-white/[0.14] hover:bg-white/[0.22] flex items-center justify-center text-white shrink-0 cursor-pointer"
       >
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
@@ -321,10 +333,10 @@ export function DmVoiceNoteBubble({
       <div
         onClick={handleSeek}
         className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer"
-        title="Click to seek"
+        title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
       >
         {playErr ? (
-          <span className="text-[10.5px] text-bad">{getLocale() === "ar" ? "فشل التشغيل" : "Playback failed"}</span>
+          <span className="text-[10.5px] text-bad">{isAr ? "فشل التشغيل" : "Playback failed"}</span>
         ) : (
           bars.map((v, i) => {
             const active = i / bars.length <= progress;
@@ -346,9 +358,11 @@ export function DmVoiceNoteBubble({
 }
 
 export function DmStickerBubble({ stickerId }: { stickerId: string }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const sticker = findDmSticker(stickerId);
   if (!sticker) {
-    return <span className="text-xs text-muted">[Sticker]</span>;
+    return <span className="text-xs text-muted">{isAr ? "[ملصق]" : "[Sticker]"}</span>;
   }
   return (
     <div
@@ -357,8 +371,12 @@ export function DmStickerBubble({ stickerId }: { stickerId: string }) {
     >
       <span className="text-3xl leading-none select-none">{sticker.emoji}</span>
       <div className="min-w-0">
-        <div className="text-xs font-semibold text-white">{sticker.label}</div>
-        <div className="text-[10px] text-secondary">{sticker.caption}</div>
+        <div className="text-xs font-semibold text-white">
+          {isAr ? (sticker.labelAr ?? sticker.label) : sticker.label}
+        </div>
+        <div className="text-[10px] text-secondary">
+          {isAr ? (sticker.captionAr ?? sticker.caption) : sticker.caption}
+        </div>
       </div>
     </div>
   );
