@@ -93,6 +93,7 @@ import {
   AppShieldBlockIcon,
   AppSpoilerBlurIcon,
   AppSquadGroupIcon,
+  AppStatusCircleIcon,
   AppStickerSparkIcon,
   AppTrashIcon,
   AppUndoArrowIcon,
@@ -4172,9 +4173,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           onClick={() => setPrivacyMenuOpen((v) => !v)}
           className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
         >
-          <svg width={7} height={7} viewBox="0 0 10 10" aria-hidden="true" className={`shrink-0 block ${privacyMeta.dotText}`}>
-            <circle cx="5" cy="5" r="4.5" fill="currentColor" />
-          </svg>
+          <AppStatusCircleIcon size={7} className={privacyMeta.dotText} />
           <AppEyePrivacyIcon size={12} mode={presencePrivacy} className="text-secondary shrink-0" />
           <span>{isAr ? privacyMeta.labelAr : privacyMeta.label}</span>
         </button>
@@ -4212,9 +4211,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-[12px] font-medium text-white">
-                        <svg width={8} height={8} viewBox="0 0 10 10" aria-hidden="true" className={`shrink-0 block ${info.dotText}`}>
-                          <circle cx="5" cy="5" r="4.5" fill="currentColor" />
-                        </svg>
+                        <AppStatusCircleIcon size={8} className={info.dotText} />
                         <span>{isAr ? info.labelAr : info.label}</span>
                       </div>
                       <div className="mt-0.5 ps-4 text-[11px] text-white/45 leading-snug">

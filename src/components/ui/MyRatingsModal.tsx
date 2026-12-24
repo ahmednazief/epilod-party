@@ -28,6 +28,11 @@ import {
   AppHeartIcon as HeartIcon,
   AppRatingsStarIcon,
   AppSearchIcon,
+  AppSortArrowsIcon as SortArrowsIcon,
+  AppTinyFilmIcon as TinyFilmIcon,
+  AppTinyLayersIcon as TinyLayersIcon,
+  AppTinyStarIcon as TinyStarIcon,
+  AppTrashIcon as TrashIcon,
 } from "./AppIcons";
 import { SegmentedTabs } from "./SegmentedTabs";
 
@@ -35,22 +40,6 @@ type RatingFilter = "all" | "loved" | "series" | "movies";
 type RatingSort = "recent" | "highest" | "lowest";
 
 const SORT_CYCLE: RatingSort[] = ["recent", "highest", "lowest"];
-
-function TrashIcon({ size = 13 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M4 7H20M10 11V17M14 11V17M6 7L7 19A2 2 0 0 0 9 20.8H15A2 2 0 0 0 17 19L18 7M9 7V4.8A1 1 0 0 1 10 3.8H14A1 1 0 0 1 15 4.8V7" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function SortArrowsIcon({ size = 12 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M8 7L12 3L16 7M8 17L12 21L16 17" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
 
 function RatingsSortMenu({
   value,
@@ -152,7 +141,7 @@ function RatingsSortMenu({
                   playSoundCue("tabSlide", { moviePlaying: p.loaded && !p.paused });
                   setOpen(false);
                 }}
-                className={`ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start text-[12px] cursor-pointer transition-colors duration-150 hover:bg-white/[0.06] ${
+                className={`ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-start text-[12px] cursor-pointer hover:bg-white/[0.06] ${
                   active
                     ? "text-white font-medium"
                     : "text-white/60 hover:text-white"
@@ -166,32 +155,6 @@ function RatingsSortMenu({
         </div>
       )}
     </div>
-  );
-}
-
-function TinyStarIcon({ size = 11, color }: { size?: number; color: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill={color} aria-hidden="true" className="shrink-0">
-      <path d="M12 2.8L14.7 8.4L20.9 9.2L16.3 13.5L17.5 19.7L12 16.7L6.5 19.7L7.7 13.5L3.1 9.2L9.3 8.4L12 2.8Z" />
-    </svg>
-  );
-}
-
-function TinyFilmIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0 opacity-75">
-      <rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" strokeWidth="1.9" />
-      <path d="M8 5V19M16 5V19M3 10H8M16 10H21M3 14H8M16 14H21" stroke="currentColor" strokeWidth="1.6" />
-    </svg>
-  );
-}
-
-function TinyLayersIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0 opacity-75">
-      <path d="M4 9.5L12 5L20 9.5L12 14L4 9.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-      <path d="M4.5 14L12 18.2L19.5 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 
@@ -896,7 +859,7 @@ function InlineRatingEditor({
                 if (e.detail !== 0) return;
                 commitScore(n);
               }}
-              className={`ep-press relative z-10 flex-1 h-[26px] rounded-lg num text-[11px] flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+              className={`ep-press relative z-10 flex-1 h-[26px] rounded-lg num text-[11px] flex items-center justify-center cursor-pointer ${
                 active ? "text-white font-bold" : "text-white/55 font-medium hover:text-white"
               }`}
             >
@@ -921,7 +884,7 @@ function InlineRatingEditor({
             onClick={handleToggleHeart}
             title={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
             aria-label={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
-            className={`ep-press w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+            className={`ep-press w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
               item.entry.hearted
                 ? "bg-rose-500/15 text-rose-400"
                 : "text-white/45 hover:text-white/85 hover:bg-white/[0.07]"
@@ -934,7 +897,7 @@ function InlineRatingEditor({
             <button
               type="button"
               onClick={handleDelete}
-              className="ep-press h-7 px-2.5 rounded-full bg-rose-500/20 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors"
+              className="ep-press h-7 px-2.5 rounded-full bg-rose-500/20 text-rose-300 text-[11px] font-medium cursor-pointer"
             >
               {t("common.confirmRemove")}
             </button>
@@ -944,7 +907,7 @@ function InlineRatingEditor({
               onClick={handleDelete}
               title={t("common.remove")}
               aria-label={t("common.remove")}
-              className="ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition-colors"
+              className="ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
             >
               <TrashIcon size={13} />
             </button>
@@ -1134,7 +1097,7 @@ export function MyRatingsModal({
 
   return createPortal(
     <div
-      className={`fixed inset-0 z-[100] flex justify-start bg-black/45 backdrop-blur-[2px] ${
+      className={`fixed inset-0 z-[100] flex justify-start bg-black/50 ${
         exiting ? "ep-ratings-backdrop-out pointer-events-none" : "ep-ratings-backdrop-in"
       }`}
       onMouseDown={(e) => {
@@ -1191,7 +1154,7 @@ export function MyRatingsModal({
             type="button"
             onClick={onClose}
             aria-label={t("common.close")}
-            className="ep-press w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-white/60 hover:text-white cursor-pointer shrink-0 transition-colors"
+            className="ep-press w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-white/60 hover:text-white cursor-pointer shrink-0"
           >
             <AppCloseIcon size={13} />
           </button>

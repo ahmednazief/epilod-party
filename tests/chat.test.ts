@@ -788,7 +788,7 @@ test("chat image cache populates on base64ToObjectUrl, cleans up on unregister, 
     path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"),
     "utf8",
   );
-  assert.match(chatSidebarSrc, /aria-label="Download image"/);
+  assert.match(chatSidebarSrc, /aria-label=(?:"Download image"|\{[^}]*"Download image"[^}]*\})/);
   assert.match(chatSidebarSrc, /handleSaveChatImage\(lightboxImage\.objectUrl\)/);
 });
 

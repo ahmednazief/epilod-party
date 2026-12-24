@@ -3406,7 +3406,7 @@ export function HomeScreen() {
                       setAvatarStudioOpen(false);
                       window.dispatchEvent(new CustomEvent("epilod:open-ratings"));
                     }}
-                    className="ep-press w-full h-9 px-3 rounded-xl bg-white/[0.055] hover:bg-white/[0.1] transition-colors flex items-center justify-between gap-2 text-xs font-medium text-white/90 hover:text-white cursor-pointer"
+                    className="ep-press w-full h-9 px-3 rounded-xl bg-white/[0.055] hover:bg-white/[0.1] flex items-center justify-between gap-2 text-xs font-medium text-white/90 hover:text-white cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2">
                       <AppRatingsStarIcon size={14} className="text-amber-300 shrink-0" />

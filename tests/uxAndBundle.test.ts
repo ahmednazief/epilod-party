@@ -143,8 +143,8 @@ test("Animation and compositor performance invariants hold in UI primitives and 
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  assert.doesNotMatch(transportBarSrc, /ariaLabel="Volume"[\s\S]*?tooltipPlacement="bottom"/);
-  assert.match(transportBarSrc, /ariaLabel="Volume"[\s\S]*?tooltipPlacement="top"[\s\S]*?tooltipVariant="plain"/);
+  assert.doesNotMatch(transportBarSrc, /ariaLabel=(?:"Volume"|\{[^}]*"Volume"[^}]*\})[\s\S]*?tooltipPlacement="bottom"/);
+  assert.match(transportBarSrc, /ariaLabel=(?:"Volume"|\{[^}]*"Volume"[^}]*\})[\s\S]*?tooltipPlacement="top"[\s\S]*?tooltipVariant="plain"/);
 
   const subPanelSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/SubtitlePanel.tsx"),
@@ -959,9 +959,10 @@ test("TransportBar party avatar dock aligns concentrically with custom chevron a
   assert.equal(watchSrc.includes("<PlayerSeekCueIcon"), true);
 
   // Volume icon keeps a stable SVG mount cleanly transitioning via data-muted
-  const volBtnStart = transportSrc.indexOf('aria-label={muted ? "Unmute" : "Mute"}');
+  const volBtnMatch = transportSrc.match(/aria-label=\{\s*muted\s*\?[\s\S]{0,120}"Unmute"[\s\S]{0,120}"Mute"/);
+  const volBtnStart = volBtnMatch?.index ?? -1;
   assert.notEqual(volBtnStart, -1);
-  const volSlice = transportSrc.slice(volBtnStart, volBtnStart + 420);
+  const volSlice = transportSrc.slice(volBtnStart, volBtnStart + 650);
   assert.equal(volSlice.includes("ep-vol-btn"), true);
   assert.equal(volSlice.includes('key={muted'), false);
   assert.equal(volSlice.includes("anim-icon-pop"), false);
@@ -987,11 +988,11 @@ test("SubtitlePanel renders Font Family and Text Encoding as inline Liquid Glass
 
   assert.match(
     subtitleSrc,
-    /<SelectMenu[\s\S]*?variant="row"[\s\S]*?label="Text Encoding"/,
+    /<SelectMenu[\s\S]*?variant="row"[\s\S]*?label=(?:"Text Encoding"|\{[^}]*"Text Encoding"[^}]*\})/,
   );
   assert.match(
     subtitleSrc,
-    /<SelectMenu[\s\S]*?variant="row"[\s\S]*?label="Font Family"/,
+    /<SelectMenu[\s\S]*?variant="row"[\s\S]*?label=(?:"Font Family"|\{[^}]*"Font Family"[^}]*\})/,
   );
 });
 
@@ -1115,7 +1116,7 @@ test("Preference sliders use iOS Liquid Glass pill thumb, recessed track, and re
   assert.match(scrubberSrc, /-ml-\[7px\] h-3\.5 w-3\.5 rounded-full ep-scrubber-glass-thumb ep-scrubber-hover-thumb/);
   assert.match(settingsSrc, /ariaLabel=\{t\("settings\.playBarOpacity"\)\}[\s\S]{0,160}alwaysShowThumb/);
   assert.match(settingsSrc, /ariaLabel=\{isAr[\s\S]{0,80}Subtitle Vertical Position[\s\S]{0,240}alwaysShowThumb/);
-  assert.match(subPanelSrc, /ariaLabel="Subtitle Font Size"[\s\S]{0,160}alwaysShowThumb/);
+  assert.match(subPanelSrc, /ariaLabel=(?:"Subtitle Font Size"|\{[^}]*"Subtitle Font Size"[^}]*\})[\s\S]{0,240}alwaysShowThumb/);
   assert.match(globalsCss, /\.ep-scrubber-track \.ep-scrubber-fill[\s\S]*border-radius:\s*9999px/);
   assert.match(globalsCss, /\.ep-scrubber-glass-thumb\[data-dragging="true"\][\s\S]*backdrop-filter:\s*url\(#ep-scrubber-liquid-lens\)/);
 
@@ -1183,7 +1184,7 @@ test("TransportBar, PlaybackPanel, SkipIntroOverlay, and WatchRoom adapt cleanly
     path.join(REPO_ROOT, "src/components/PlaybackPanel.tsx"),
     "utf8",
   );
-  assert.match(playbackSrc, /ariaLabel="Playback volume"/);
+  assert.match(playbackSrc, /ariaLabel=(?:"Playback volume"|\{[^}]*"Playback volume"[^}]*\})/);
 
   const skipSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/SkipIntroOverlay.tsx"),

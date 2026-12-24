@@ -72,6 +72,51 @@ export function AppRatingsStarIcon({ size = 16, className = "" }: AppIconProps) 
 }
 
 /**
+ * Crisp anti-aliased status circle dot for arbitrary Windows DPI scales.
+ */
+export function AppStatusCircleIcon({ size = 8, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 10 10" aria-hidden="true" className={`shrink-0 block ${className}`}>
+      <circle cx="5" cy="5" r="4.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function AppSortArrowsIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path d="M8 7L12 3L16 7M8 17L12 21L16 17" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function AppTinyStarIcon({ size = 11, color, className = "" }: { size?: number; color: string; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={color} aria-hidden="true" className={`shrink-0 ${className}`}>
+      <path d="M12 2.8L14.7 8.4L20.9 9.2L16.3 13.5L17.5 19.7L12 16.7L6.5 19.7L7.7 13.5L3.1 9.2L9.3 8.4L12 2.8Z" />
+    </svg>
+  );
+}
+
+export function AppTinyFilmIcon({ size = 11, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 opacity-75 ${className}`}>
+      <rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" strokeWidth="1.9" />
+      <path d="M8 5V19M16 5V19M3 10H8M16 10H21M3 14H8M16 14H21" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+export function AppTinyLayersIcon({ size = 11, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 opacity-75 ${className}`}>
+      <path d="M4 9.5L12 5L20 9.5L12 14L4 9.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="M4.5 14L12 18.2L19.5 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
  * Custom crystal directional chevron.
  */
 export function AppChevronIcon({

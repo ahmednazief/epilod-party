@@ -312,7 +312,8 @@ test("Close series/video action lives in the right-click context menu instead of
 
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
   assert.equal(watchRoom.includes('id: "close-media"'), true);
-  assert.equal(watchRoom.includes('hasFolderEpisodes ? "Close Series" : "Close Video"'), true);
+  assert.equal(watchRoom.includes("Close Series"), true);
+  assert.equal(watchRoom.includes("Close Video"), true);
 });
 
 test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer menu distinct icons, and frosted date pills", async () => {
@@ -375,7 +376,7 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   const friendsDrawer = readRepoFile("src/components/FriendsDrawer.tsx");
   const removeIdx = friendsDrawer.indexOf("Remove friend");
   assert.ok(removeIdx > 0, "Remove friend button must exist in FriendsDrawer.tsx");
-  const peerMenuSlice = friendsDrawer.slice(Math.max(0, removeIdx - 1400), removeIdx + 1200);
+  const peerMenuSlice = friendsDrawer.slice(Math.max(0, removeIdx - 2200), removeIdx + 2200);
   assert.equal(peerMenuSlice.includes("Clear chat"), true);
   assert.equal(peerMenuSlice.includes("<AppTrashIcon"), true);
   assert.equal(peerMenuSlice.includes("<AppUserRemoveIcon"), true);

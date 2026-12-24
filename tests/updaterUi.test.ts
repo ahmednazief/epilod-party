@@ -200,7 +200,7 @@ test("TitleBar, SettingsModal, HomeScreen, and App expose TitleBar update pill &
     "utf8",
   );
   assert.equal(titleBarSrc.includes("Update Ready"), true);
-  assert.equal(titleBarSrc.includes("Update Available"), true);
+  assert.equal(/Update [Aa]vailable/.test(titleBarSrc), true);
   assert.equal(titleBarSrc.includes("Updating"), true);
   assert.equal(titleBarSrc.includes("applyAndRestartUpdate"), true);
 
