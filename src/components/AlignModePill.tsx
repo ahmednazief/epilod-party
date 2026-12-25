@@ -23,10 +23,21 @@ export const AlignModePill = memo(function AlignModePill({
     <div
       dir={dir}
       data-glass-region="true"
-      className={`ep-glass-liquid-pill px-3 py-1.5 rounded-full flex items-center gap-2.5 text-[11.5px] ${
+      className={`ep-glass-liquid-pill h-10 ps-1 pe-2.5 rounded-full flex items-center gap-3 text-[12px] ${
         exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in pointer-events-auto"
       }`}
     >
+      <button
+        type="button"
+        onClick={() => void captureSceneAnchor()}
+        className="ep-glass-primary-pill ep-press h-[30px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 leading-none text-[11.5px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+      >
+        <PartyAlignSceneIcon size={12} />
+        <span>
+          {isAr ? "مطابقة هنا" : "Match Here"}{" "}
+          <span dir="ltr">({formatSignedOffset(positionSecs - timelineScale * liveRoomPositionSecs)})</span>
+        </span>
+      </button>
       <span className="text-secondary whitespace-nowrap">
         {isAr ? "مزامنة محلية · صديقك" : "Aligning locally · Friend"}{" "}
         <span dir="ltr" className="num text-white font-medium">{formatClock(liveRoomPositionSecs)}</span>{" "}
@@ -35,19 +46,8 @@ export const AlignModePill = memo(function AlignModePill({
       </span>
       <button
         type="button"
-        onClick={() => void captureSceneAnchor()}
-        className="ep-glass-primary-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white cursor-pointer whitespace-nowrap"
-      >
-        <PartyAlignSceneIcon size={12} />
-        <span>
-          {isAr ? "مطابقة هنا" : "Match Here"}{" "}
-          <span dir="ltr">({formatSignedOffset(positionSecs - timelineScale * liveRoomPositionSecs)})</span>
-        </span>
-      </button>
-      <button
-        type="button"
         onClick={() => void setSceneAlignMode(false)}
-        className="ep-bar-icon-btn ep-press h-6.5 px-2 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
+        className="ep-bar-icon-btn ep-press h-7 px-2.5 rounded-full inline-flex items-center justify-center text-[11.5px] text-secondary hover:text-white cursor-pointer shrink-0"
       >
         {isAr ? "إلغاء" : "Cancel"}
       </button>

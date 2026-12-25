@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useAppStore } from "../../store/useAppStore";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 export interface SegmentedTabItem<T extends string> {
   value: T;
   label: string;
+  icon?: ReactNode;
   badge?: number | string;
   muted?: boolean;
   disabled?: boolean;
   title?: string;
+  tipLabel?: string;
+  tipDetail?: string;
 }
 
 interface SegmentedTabsProps<T extends string> {
@@ -17,9 +21,11 @@ interface SegmentedTabsProps<T extends string> {
   ariaLabel: string;
   size?: "xs" | "sm" | "md";
   variant?: "tray" | "subtle" | "underline";
+  shape?: "pill" | "rounded";
   fullWidth?: boolean;
   trailing?: ReactNode;
   className?: string;
+  onHoverItem?: (value: T | null) => void;
 }
 
 export function SegmentedTabs<T extends string>({
@@ -29,9 +35,11 @@ export function SegmentedTabs<T extends string>({
   ariaLabel,
   size = "md",
   variant = "tray",
+  shape = "pill",
   fullWidth = false,
   trailing,
   className = "",
+  onHoverItem,
 }: SegmentedTabsProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -102,6 +110,8 @@ export function SegmentedTabs<T extends string>({
 
   const isSubtle = variant === "subtle";
   const isUnderline = variant === "underline";
+  const trackRadius = shape === "rounded" ? "rounded-[11px]" : "rounded-full";
+  const itemRadius = shape === "rounded" ? "rounded-[8px]" : "rounded-full";
   const padClass = isUnderline ? "px-0.5" : isSubtle ? "p-[2px]" : size === "xs" ? "p-[3px]" : "p-1";
   const insetClass = isSubtle ? "top-[2px] bottom-[2px]" : size === "xs" ? "top-[3px] bottom-[3px]" : "top-1 bottom-1";
   const btnSizeClass =
@@ -120,6 +130,7 @@ export function SegmentedTabs<T extends string>({
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
+      onMouseLeave={onHoverItem ? () => onHoverItem(null) : undefined}
       className={`${
         isUnderline
           ? "flex w-full items-center gap-4"
@@ -127,7 +138,7 @@ export function SegmentedTabs<T extends string>({
               isSubtle
                 ? "bg-white/[0.035] border border-white/[0.06] gap-0.5"
                 : "ep-glass-tray gap-1"
-            } ${fullWidth ? "flex w-full" : "inline-flex"} items-center rounded-full`
+            } ${fullWidth ? "flex w-full" : "inline-flex"} items-center ${trackRadius}`
       } relative ${padClass} ${className}`}
     >
       {indicator.width > 0 && (
@@ -153,8 +164,8 @@ export function SegmentedTabs<T extends string>({
               data-pressed={pressed ? "true" : undefined}
               className={
                 isSubtle
-                  ? "block h-full w-full rounded-full bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
-                  : "ep-droplet-indicator ep-droplet-core block h-full w-full rounded-full"
+                  ? `block h-full w-full ${itemRadius} bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]`
+                  : `ep-droplet-indicator ep-droplet-core block h-full w-full ${itemRadius}`
               }
             />
           )}
@@ -162,9 +173,10 @@ export function SegmentedTabs<T extends string>({
       )}
       {items.map((item) => {
         const active = value !== null && item.value === value;
-        return (
+        const hasTip = Boolean(item.tipLabel);
+        const btn = (
           <button
-            key={item.value}
+            key={hasTip ? undefined : item.value}
             ref={(el) => {
               buttonRefs.current[item.value] = el;
             }}
@@ -172,17 +184,22 @@ export function SegmentedTabs<T extends string>({
             role="tab"
             aria-selected={active}
             disabled={item.disabled}
-            title={item.title}
+            title={hasTip ? undefined : item.title}
             onPointerDown={() => {
               if (!item.disabled && active) setPressed(true);
             }}
             onPointerUp={() => setPressed(false)}
             onPointerCancel={() => setPressed(false)}
             onPointerLeave={() => setPressed(false)}
+            onMouseEnter={onHoverItem ? () => onHoverItem(item.value) : undefined}
+            onFocus={onHoverItem ? () => onHoverItem(item.value) : undefined}
+            onBlur={onHoverItem ? () => onHoverItem(null) : undefined}
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
-            className={`ep-press relative z-10 inline-flex items-center justify-center gap-1 ${isUnderline ? "" : "flex-1 rounded-full"} ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+            className={`ep-press relative z-10 inline-flex items-center justify-center gap-1.5 ${
+              isUnderline ? "" : hasTip ? `w-full flex-1 ${itemRadius}` : `flex-1 ${itemRadius}`
+            } ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
               active
                 ? "text-white font-semibold"
                 : item.muted
@@ -192,12 +209,27 @@ export function SegmentedTabs<T extends string>({
                     : "ep-tray-option text-secondary hover:text-white"
             }`}
           >
+            {item.icon && <span className="shrink-0 inline-flex items-center">{item.icon}</span>}
             <span>{item.label}</span>
             {item.badge !== undefined && (
               <span className="num text-[10px] font-semibold opacity-70">{item.badge}</span>
             )}
           </button>
         );
+        if (hasTip && item.tipLabel) {
+          return (
+            <GlassHoverTip
+              key={item.value}
+              placement="top"
+              className={isUnderline ? "inline-flex" : "flex-1 flex min-w-0"}
+              label={item.tipLabel}
+              detail={item.tipDetail}
+            >
+              {btn}
+            </GlassHoverTip>
+          );
+        }
+        return btn;
       })}
       {isUnderline && trailing && (
         <div className="ml-auto pl-2 pb-1.5 min-w-0 flex items-center justify-end">

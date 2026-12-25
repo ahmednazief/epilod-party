@@ -3465,54 +3465,49 @@ export function AppStreamAudioSubIcon({ size = 14, className = "" }: AppIconProp
 }
 
 /**
- * Custom live broadcast wave icon replacing heavy pulsing dots.
+ * Signature Epilod Live Stream icon: sculpted crystal play gem with twin emerald cinema waves.
  */
 export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconProps) {
   const uid = useId().replace(/:/g, "");
-  const fillGradId = `ep-stream-fill-${uid}`;
-  const strokeGradId = `ep-stream-stroke-${uid}`;
-  const cutMaskId = `ep-stream-cut-${uid}`;
+  const gemGradId = `ep-stream-gem-${uid}`;
+  const waveInnerId = `ep-stream-wave-in-${uid}`;
+  const waveOuterId = `ep-stream-wave-out-${uid}`;
 
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={fillGradId} x1="3" y1="4.5" x2="21" y2="17.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
-          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.12" />
+        <linearGradient id={gemGradId} x1="4.6" y1="6.8" x2="13.6" y2="17.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.98" />
+          <stop offset="100%" stopColor="#D1FAE5" stopOpacity="0.92" />
         </linearGradient>
-        <linearGradient id={strokeGradId} x1="3" y1="4.5" x2="21" y2="18" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-          <stop offset="100%" stopColor="#A7F3D0" stopOpacity="0.88" />
+        <linearGradient id={waveInnerId} x1="14.7" y1="8.3" x2="14.7" y2="15.7" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A7F3D0" stopOpacity="1" />
+          <stop offset="100%" stopColor="#34D399" stopOpacity="0.92" />
         </linearGradient>
-        <mask id={cutMaskId}>
-          <rect x="0" y="0" width="24" height="24" fill="#FFFFFF" />
-          <circle cx="19.5" cy="5.5" r="3.6" fill="#000000" />
-        </mask>
+        <linearGradient id={waveOuterId} x1="17.2" y1="5.7" x2="17.2" y2="18.3" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#D1FAE5" stopOpacity="0.78" />
+          <stop offset="100%" stopColor="#10B981" stopOpacity="0.55" />
+        </linearGradient>
       </defs>
-      <rect
-        x="2.5"
-        y="4.8"
-        width="19"
-        height="12.8"
-        rx="3.3"
-        fill={`url(#${fillGradId})`}
-        stroke={`url(#${strokeGradId})`}
-        strokeWidth="1.65"
-        mask={`url(#${cutMaskId})`}
+      <path
+        d="M4.6 8.55C4.6 7.35 5.9 6.62 6.94 7.24L12.66 10.68C13.66 11.28 13.66 12.72 12.66 13.32L6.94 16.76C5.9 17.38 4.6 16.65 4.6 15.45V8.55Z"
+        fill={`url(#${gemGradId})`}
+        stroke="#FFFFFF"
+        strokeOpacity="0.32"
+        strokeWidth="0.6"
       />
       <path
-        d="M10.45 8.65C10.05 8.43 9.55 8.72 9.55 9.18V13.22C9.55 13.68 10.05 13.97 10.45 13.75L14.2 11.73C14.62 11.5 14.62 10.9 14.2 10.67L10.45 8.65Z"
-        fill="currentColor"
-      />
-      <path
-        d="M8.5 20.4H15.5"
-        stroke="currentColor"
-        strokeOpacity="0.72"
-        strokeWidth="1.65"
+        d="M14.7 8.3A5.6 5.6 0 0 1 14.7 15.7"
+        stroke={`url(#${waveInnerId})`}
+        strokeWidth="1.85"
         strokeLinecap="round"
       />
-      <circle cx="19.5" cy="5.5" r="2.2" fill="#34D399" />
-      <circle cx="19" cy="5" r="0.65" fill="#ECFDF5" fillOpacity="0.9" />
+      <path
+        d="M17.2 5.7A9.2 9.2 0 0 1 17.2 18.3"
+        stroke={`url(#${waveOuterId})`}
+        strokeWidth="1.85"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -3628,6 +3623,110 @@ export function AppStreamStopIcon({ size = 14, className = "" }: AppIconProps) {
         strokeWidth="1.65"
       />
       <rect x="9.1" y="9.1" width="5.8" height="5.8" rx="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * Bespoke crystal orb flanked by symmetrical glass arcs for Balanced network mode.
+ */
+export function AppStreamModeBalancedIcon({ size = 16, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const orbGradId = `ep-stream-bal-orb-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={orbGradId} x1="9.4" y1="9.4" x2="14.6" y2="14.6" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.46" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.16" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M6.8 8.2A6.5 6.5 0 0 0 6.8 15.8M17.2 8.2A6.5 6.5 0 0 1 17.2 15.8"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r="2.6"
+        fill={`url(#${orbGradId})`}
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Sculpted crystal eco-droplet icon for Data Saver network mode.
+ */
+export function AppStreamModeSaverIcon({ size = 16, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const dropGradId = `ep-stream-save-drop-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={dropGradId} x1="6.5" y1="4.2" x2="17.5" y2="19.6" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.30" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.10" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 4.2C12 4.2 6.5 9.8 6.5 14.1C6.5 17.2 8.95 19.6 12 19.6C15.05 19.6 17.5 17.2 17.5 14.1C17.5 9.8 12 4.2 12 4.2Z"
+        fill={`url(#${dropGradId})`}
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 10.5V16.2"
+        stroke="currentColor"
+        strokeOpacity="0.7"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Twin ascending crystal surge chevrons for Full Relay network mode.
+ */
+export function AppStreamModeFullIcon({ size = 16, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const glowGradId = `ep-stream-full-glow-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={glowGradId} x1="12" y1="7.1" x2="12" y2="18.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M6.2 16.4L12 10.8L17.8 16.4V18.2H6.2V16.4Z"
+        fill={`url(#${glowGradId})`}
+      />
+      <path
+        d="M6.2 16.4L12 10.8L17.8 16.4"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7.6 11.4L12 7.1L16.4 11.4"
+        stroke="currentColor"
+        strokeOpacity="0.88"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

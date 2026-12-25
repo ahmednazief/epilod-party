@@ -608,7 +608,7 @@ mod windows_app {
         is_epoch_reload: bool,
         frontend_gen: Option<u64>,
     ) -> Result<u64, String> {
-        check_rate(&state, "p2p_stream", 16, Duration::from_secs(4))?;
+        check_rate(&state, "p2p_stream_load", 16, Duration::from_secs(4))?;
         let Some((port, token, _cur_url, epoch_start_secs)) =
             state.stream_viewer.active_session_info(&session_id).await
         else {
@@ -661,7 +661,7 @@ mod windows_app {
         app: AppHandle,
         state: State<'_, AppState>,
     ) -> Result<crate::stream_host::EncoderProbeResult, String> {
-        check_rate(&state, "p2p_stream", 8, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_probe_enc", 8, Duration::from_secs(10))?;
         let ffmpeg = crate::mpv::process::resolve_ffmpeg_exe(&app)
             .ok_or_else(|| "ffmpeg.exe not found in bundled resources.".to_string())?;
         Ok(crate::stream_host::probe_encoders_cached(&ffmpeg).await)
@@ -684,7 +684,7 @@ mod windows_app {
         max_height: u32,
         audio_ff_index: Option<u32>,
     ) -> Result<LocalLoopbackStreamInfo, String> {
-        check_rate(&state, "p2p_stream", 6, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_loopback", 8, Duration::from_secs(10))?;
         let opts = state.network_policy.options();
         let valid_path = tokio::task::spawn_blocking(move || {
             validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())
@@ -716,7 +716,12 @@ mod windows_app {
         state: State<'_, AppState>,
         target_secs: f64,
     ) -> Result<(u16, f64), String> {
-        check_rate(&state, "p2p_stream", 12, Duration::from_secs(5))?;
+        check_rate(
+            &state,
+            "p2p_stream_loopback_seek",
+            12,
+            Duration::from_secs(5),
+        )?;
         state
             .stream_host
             .seek_local_loopback(target_secs, Arc::clone(&state.stream_viewer))
@@ -725,7 +730,12 @@ mod windows_app {
 
     #[tauri::command]
     async fn stream_local_loopback_stop(state: State<'_, AppState>) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 12, Duration::from_secs(5))?;
+        check_rate(
+            &state,
+            "p2p_stream_loopback_stop",
+            12,
+            Duration::from_secs(5),
+        )?;
         state.stream_host.stop().await;
         state.stream_viewer.stop().await;
         reset_p2p_stream_props(&state.mpv);
@@ -757,7 +767,7 @@ mod windows_app {
         replace: Option<bool>,
         start_secs: Option<f64>,
     ) -> Result<StreamHostStartDto, String> {
-        check_rate(&state, "p2p_stream", 6, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_host_start", 16, Duration::from_secs(10))?;
         let validated =
             validate_existing_local_file_with_options(&file_path, state.network_policy.options())
                 .map_err(|e| e.to_string())?;
@@ -813,7 +823,7 @@ mod windows_app {
 
     #[tauri::command]
     async fn stream_host_stop(state: State<'_, AppState>) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 12, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_host_stop", 16, Duration::from_secs(10))?;
         if let Some(sid) = state.stream_host.active_session_id().await {
             state.sync.stream_stop(sid);
         }
@@ -847,7 +857,12 @@ mod windows_app {
         seg_duration_ms: Option<u32>,
         start_secs: Option<f64>,
     ) -> Result<StreamViewerJoinDto, String> {
-        check_rate(&state, "p2p_stream", 8, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_viewer_join",
+            12,
+            Duration::from_secs(10),
+        )?;
         let clean_sid = session_id.trim().to_ascii_lowercase();
         if clean_sid.len() < 16 || !clean_sid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid stream session ID".to_string());
@@ -882,7 +897,12 @@ mod windows_app {
 
     #[tauri::command]
     async fn stream_viewer_leave(state: State<'_, AppState>) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 12, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_viewer_leave",
+            16,
+            Duration::from_secs(10),
+        )?;
         state.stream_viewer.stop().await;
         state.sync.set_local_file(None);
         reset_p2p_stream_props(&state.mpv);
@@ -898,7 +918,7 @@ mod windows_app {
 
     #[tauri::command]
     async fn stream_set_data_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 16, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_data_mode", 24, Duration::from_secs(10))?;
         let parsed = epilod_core::p2p_stream::SwarmDataMode::from_wire(&mode);
         state.stream_host.set_data_mode_and_adapt(parsed).await;
         state.stream_viewer.set_data_mode(parsed);
@@ -921,7 +941,12 @@ mod windows_app {
         state: State<'_, AppState>,
         data_saver: Option<bool>,
     ) -> Result<crate::stream_host::StreamUploadProbeDto, String> {
-        check_rate(&state, "p2p_stream", 4, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_probe_upload",
+            16,
+            Duration::from_secs(10),
+        )?;
         Ok(state
             .stream_host
             .probe_upload(data_saver.unwrap_or(false))
@@ -934,7 +959,7 @@ mod windows_app {
         cas_fsr: bool,
         anime4k: bool,
     ) -> Result<Vec<String>, String> {
-        check_rate(&state, "p2p_stream", 16, Duration::from_secs(4))?;
+        check_rate(&state, "p2p_stream_shaders", 20, Duration::from_secs(4))?;
         let paths = crate::stream_shaders::ensure_stream_shader_paths(cas_fsr, anime4k)?;
         let req = state.mpv.next_request_id();
         state
@@ -945,7 +970,7 @@ mod windows_app {
 
     #[tauri::command]
     async fn mpv_set_hwdec(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 16, Duration::from_secs(4))?;
+        check_rate(&state, "p2p_stream_hwdec", 20, Duration::from_secs(4))?;
         let safe_mode = match mode.as_str() {
             "auto" | "auto-safe" | "d3d11va" | "no" => mode.as_str(),
             _ => return Err("Unsupported hwdec mode.".to_string()),
@@ -961,7 +986,7 @@ mod windows_app {
         state: State<'_, AppState>,
         enabled: bool,
     ) -> Result<(), String> {
-        check_rate(&state, "p2p_stream", 8, Duration::from_secs(10))?;
+        check_rate(&state, "p2p_stream_audio_only", 12, Duration::from_secs(10))?;
         state.stream_viewer.set_audio_only_mode(enabled).await
     }
 
@@ -970,7 +995,12 @@ mod windows_app {
         state: State<'_, AppState>,
         enabled: bool,
     ) -> Result<bool, String> {
-        check_rate(&state, "p2p_stream", 8, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_audio_branch",
+            12,
+            Duration::from_secs(10),
+        )?;
         state.stream_host.set_audio_only_branch(enabled, None).await
     }
 
@@ -980,7 +1010,7 @@ mod windows_app {
         state: State<'_, AppState>,
         file_path: String,
     ) -> Result<Vec<crate::stream_subtitles::ExtractedSubtitleDto>, String> {
-        check_rate(&state, "p2p_stream", 4, Duration::from_secs(15))?;
+        check_rate(&state, "p2p_stream_subs", 8, Duration::from_secs(15))?;
         let opts = state.network_policy.options();
         let valid_path = tokio::task::spawn_blocking(move || {
             validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())
@@ -1007,7 +1037,7 @@ mod windows_app {
         file_path: String,
         target_kbps: Option<u32>,
     ) -> Result<crate::stream_host::StreamPrewarmDto, String> {
-        check_rate(&state, "p2p_stream", 6, Duration::from_secs(15))?;
+        check_rate(&state, "p2p_stream_prewarm", 8, Duration::from_secs(15))?;
         let opts = state.network_policy.options();
         let valid_path = tokio::task::spawn_blocking(move || {
             validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())

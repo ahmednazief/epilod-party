@@ -1250,28 +1250,49 @@ export function WatchRoom() {
       onStreamStarted((info) => {
         if (!active) return;
         const prev = useStreamStore.getState();
+        const effectiveLocalUser = resolveEffectiveUsername(
+          useSyncStore.getState().status,
+          useAppStore.getState().username,
+        )
+          .trim()
+          .toLowerCase();
+        const incomingHost = info.hostUsername.trim().toLowerCase();
+        const isSelfHost =
+          prev.role === "host" ||
+          (Boolean(effectiveLocalUser) && incomingHost === effectiveLocalUser);
+        const isSameHostMediaUpdate =
+          prev.activeStream !== null &&
+          prev.activeStream.hostUsername.trim().toLowerCase() === incomingHost &&
+          prev.activeStream.mediaName === info.mediaName;
         const isSeamlessReplace =
           prev.role === "viewer" &&
           prev.activeStream !== null &&
           prev.activeStream.sessionId !== info.sessionId;
         prev.setActiveStream(info);
         if (isSeamlessReplace) {
+          const replaceStartSecs = isSameHostMediaUpdate
+            ? usePlayerStore.getState().positionSecs || 0
+            : 0;
           void streamViewerJoin({
             sessionId: info.sessionId,
             hostUsername: info.hostUsername,
             mediaName: info.mediaName,
             durationSecs: info.durationSecs ?? null,
             segDurationMs: info.segDurationMs ?? null,
+            startSecs: replaceStartSecs,
           })
             .then(async (joined) => {
               await loadP2pStreamIntoMpvRef.current?.({
                 sessionId: joined.sessionId,
-                epoch: 1,
-                startSecs: 0,
+                epoch: joined.epoch ?? 1,
+                startSecs: joined.startSecs ?? replaceStartSecs,
                 isEpochReload: true,
               });
             })
             .catch(() => undefined);
+          return;
+        }
+        if (isSelfHost || isSameHostMediaUpdate) {
           return;
         }
         const playing = usePlayerStore.getState().loaded && !usePlayerStore.getState().paused;
@@ -1303,15 +1324,19 @@ export function WatchRoom() {
       onStreamStopped(({ sessionId }) => {
         if (!active) return;
         const st = useStreamStore.getState();
-        if (st.role === "viewer" && st.activeStream?.sessionId === sessionId) {
+        const matchedActive =
+          st.activeStream !== null && st.activeStream.sessionId === sessionId;
+        if (st.role === "viewer" && matchedActive) {
           void handleLeaveActiveStreamRef.current?.();
-        } else if (!st.activeStream || st.activeStream.sessionId === sessionId) {
+        } else if (!st.activeStream || matchedActive) {
           st.reset();
           usePlayerStore.getState().setFrozenFrame(null);
         }
-        playSoundCue("streamStopped", {
-          moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
-        });
+        if (matchedActive) {
+          playSoundCue("streamStopped", {
+            moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
+          });
+        }
       }),
       onStreamRequested(({ username: requester }) => {
         if (!active) return;

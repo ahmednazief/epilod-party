@@ -1470,12 +1470,16 @@ export const TransportBar = memo(function TransportBar({
       {syncConnected && streamRole === "idle" && Boolean(activeStream) && onWatchStream && (
         <button
           type="button"
+          data-tone="stream"
           onClick={onWatchStream}
           aria-label={t("stream.watchHost")}
           title={t("stream.watchHost")}
-          className={`ep-bar-icon-btn ep-press ${iconBtnSize} rounded-full bg-emerald-500/[0.08] text-emerald-300/90 hover:text-emerald-200 hover:bg-white/[0.10] inline-flex items-center justify-center shrink-0 cursor-pointer`}
+          className={`ep-bar-pill ms-1 me-1.5 ${
+            isMini ? "h-7 px-2" : "h-7.5 px-2.5"
+          } rounded-full inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 cursor-pointer`}
         >
           <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
+          {!isMini && <span className="whitespace-nowrap">{t("stream.watchShort")}</span>}
         </button>
       )}
 
@@ -1483,17 +1487,18 @@ export const TransportBar = memo(function TransportBar({
         <button
           type="button"
           data-capsule-anchor="stream"
+          data-tone="stream"
+          data-open={activeTab === "stream" ? "true" : "false"}
           onClick={() => onToggleTab("stream")}
           aria-expanded={activeTab === "stream"}
           aria-label={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
           title={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
-          className={`ep-bar-icon-btn ep-press ${iconBtnSize} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${
-            activeTab === "stream"
-              ? "bg-white/[0.14] text-emerald-200"
-              : "bg-emerald-500/[0.08] text-emerald-300/90 hover:text-emerald-200 hover:bg-white/[0.10]"
-          }`}
+          className={`ep-bar-pill ms-1 me-1.5 ${
+            isMini ? "h-7 px-2" : "h-7.5 px-2.5"
+          } rounded-full inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 cursor-pointer`}
         >
           <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
+          {!isMini && <span className="whitespace-nowrap">{isAr ? "مباشر" : "Live"}</span>}
         </button>
       )}
 

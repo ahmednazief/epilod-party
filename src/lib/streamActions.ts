@@ -26,9 +26,14 @@ export async function startOrUpdateHostStream(
   let targetKbps = STREAM_QUALITY_PROFILES.medium.targetKbps;
   let maxHeight = STREAM_QUALITY_PROFILES.medium.maxHeight;
   if (preset === "auto") {
-    const probe = await streamProbeUpload(streamStore.dataSaver);
-    targetKbps = probe.recommendedKbps;
-    maxHeight = probe.recommendedHeight;
+    try {
+      const probe = await streamProbeUpload(streamStore.dataSaver);
+      targetKbps = probe.recommendedKbps;
+      maxHeight = probe.recommendedHeight;
+    } catch {
+      targetKbps = streamStore.dataSaver ? 280 : 420;
+      maxHeight = streamStore.dataSaver ? 360 : 480;
+    }
   } else {
     const profile = STREAM_QUALITY_PROFILES[preset];
     targetKbps = profile.targetKbps;
