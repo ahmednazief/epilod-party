@@ -42,6 +42,9 @@ pub const SWARM_FLAG_MIRROR_READY: u8 = 0x08;
 pub const SWARM_FLAG_FULL_SUPPORT: u8 = 0x10;
 pub const SWARM_FLAG_HAS_INIT: u8 = 0x20;
 
+pub const SWARM_STATUS_FLAG_BUFFERING: u8 = 0x01;
+pub const SWARM_STATUS_FLAG_URGENT_SEEK: u8 = 0x02;
+
 pub const URGENT_ZONE_SECS: f64 = 10.0;
 pub const SWARM_ZONE_SECS: f64 = 45.0;
 pub const OPPORTUNISTIC_ZONE_SECS: f64 = 120.0;
@@ -1413,6 +1416,7 @@ struct InFlightSegment {
     sha256: [u8; 32],
     received: Vec<bool>,
     received_count: usize,
+    highest_received_block: Option<u16>,
     buf: Vec<u8>,
 }
 
@@ -1520,6 +1524,7 @@ impl StreamSegmentAssembler {
                 sha256,
                 received: vec![false; total_blocks as usize],
                 received_count: 0,
+                highest_received_block: None,
                 buf: vec![0u8; len],
             },
         );
@@ -1553,6 +1558,10 @@ impl StreamSegmentAssembler {
             seg.buf[start..start + expected_len].copy_from_slice(data);
             seg.received[block_idx as usize] = true;
             seg.received_count += 1;
+            seg.highest_received_block = Some(
+                seg.highest_received_block
+                    .map_or(block_idx, |h| h.max(block_idx)),
+            );
         }
         if seg.received_count == seg.total_blocks as usize {
             let done = self.in_flight.remove(&seg_idx).unwrap();
@@ -1611,6 +1620,66 @@ impl StreamSegmentAssembler {
         Some((first_missing as u16, bitmap))
     }
 
+    /// Returns missing block indices strictly below the highest received block minus a 2-packet
+    /// WAN reorder margin (unless `include_tail` is true, in which case all remaining blocks are returned).
+    pub fn missing_blocks_below_frontier(
+        &self,
+        seg_idx: u32,
+        max_count: usize,
+        include_tail: bool,
+    ) -> Vec<u16> {
+        if include_tail {
+            return self.missing_blocks(seg_idx, max_count);
+        }
+        let Some(seg) = self.in_flight.get(&seg_idx) else {
+            return Vec::new();
+        };
+        let Some(highest) = seg.highest_received_block else {
+            return Vec::new();
+        };
+        let limit = (highest.saturating_sub(2) as usize).min(seg.received.len());
+        seg.received[..limit]
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &got)| (!got).then_some(idx as u16))
+            .take(max_count.min(MAX_PULL_BLOCKS_PER_REQ))
+            .collect()
+    }
+
+    /// Frontier-aware variant of `missing_nack_bitmap_capped`: avoids NACKing unsent blocks while
+    /// Host is still transmitting sequentially.
+    pub fn missing_nack_bitmap_below_frontier(
+        &self,
+        seg_idx: u32,
+        max_bits: usize,
+        include_tail: bool,
+    ) -> Option<(u16, u64)> {
+        if include_tail {
+            return self.missing_nack_bitmap_capped(seg_idx, max_bits);
+        }
+        let seg = self.in_flight.get(&seg_idx)?;
+        let highest = seg.highest_received_block?;
+        let limit = (highest.saturating_sub(2) as usize).min(seg.received.len());
+        let first_missing = seg.received[..limit].iter().position(|&got| !got)?;
+        let cap = max_bits.clamp(1, 64);
+        let mut bitmap = 0u64;
+        let mut set_count = 0usize;
+        for i in 0..64 {
+            let idx = first_missing + i;
+            if idx >= limit {
+                break;
+            }
+            if !seg.received[idx] {
+                bitmap |= 1u64 << i;
+                set_count += 1;
+                if set_count >= cap {
+                    break;
+                }
+            }
+        }
+        Some((first_missing as u16, bitmap))
+    }
+
     pub fn drop_segment(&mut self, seg_idx: u32) {
         self.in_flight.remove(&seg_idx);
     }
@@ -1634,7 +1703,7 @@ impl PerPeerLedbatPacer {
             base_rtt_ms: None,
             smoothed_rtt_ms: None,
             rate_kbps: rate,
-            tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 4) as f64,
+            tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64,
             last_refill_ms: now_ms,
             last_congest_ms: None,
         }
@@ -1673,7 +1742,7 @@ impl PerPeerLedbatPacer {
             let gain = ((STREAM_LEDBAT_TARGET_QUEUE_MS - queue_delay_ms)
                 / STREAM_LEDBAT_TARGET_QUEUE_MS)
                 .clamp(0.0, 1.0);
-            self.rate_kbps = (self.rate_kbps + 100.0 * gain)
+            self.rate_kbps = (self.rate_kbps + 150.0 * gain)
                 .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
             false
         }
@@ -1696,7 +1765,7 @@ impl PerPeerLedbatPacer {
             .min(global_cap_kbps)
             .max(STREAM_MIN_BITRATE_KBPS);
         let bytes_per_ms = (effective_kbps * 1000.0 / 8.0) / 1000.0;
-        let burst_cap = (bytes_per_ms * 250.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 4) as f64);
+        let burst_cap = (bytes_per_ms * 45.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
         self.tokens_bytes = (self.tokens_bytes + bytes_per_ms * (elapsed_ms as f64)).min(burst_cap);
     }
 
@@ -1725,14 +1794,19 @@ pub struct HostUplinkCoordinator {
 
 impl HostUplinkCoordinator {
     pub fn new(initial_global_kbps: f64) -> Self {
+        Self::new_with_peer_initial(initial_global_kbps, STREAM_DEFAULT_INITIAL_KBPS)
+    }
+
+    pub fn new_with_peer_initial(initial_global_kbps: f64, initial_peer_kbps: f64) -> Self {
         let cap =
             initial_global_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS * 4.0);
+        let peer_init = initial_peer_kbps.clamp(STREAM_MIN_BITRATE_KBPS, cap);
         Self {
             peers: HashMap::new(),
             global_cap_kbps: cap,
             max_global_cap_kbps: cap,
             last_global_backoff_ms: None,
-            initial_peer_kbps: STREAM_DEFAULT_INITIAL_KBPS,
+            initial_peer_kbps: peer_init,
         }
     }
 
@@ -1767,7 +1841,7 @@ impl HostUplinkCoordinator {
                     .is_none_or(|t| now_ms.saturating_sub(t) > 3_000)
             });
             if quiet {
-                self.global_cap_kbps = (self.global_cap_kbps + 25.0).min(self.max_global_cap_kbps);
+                self.global_cap_kbps = (self.global_cap_kbps + 50.0).min(self.max_global_cap_kbps);
             }
             return false;
         }
@@ -1800,6 +1874,17 @@ impl HostUplinkCoordinator {
         let cap = self.global_cap_kbps;
         self.ensure_peer(peer_sid, now_ms)
             .try_consume(now_ms, bytes, cap)
+    }
+
+    pub fn min_peer_rate_kbps(&self) -> Option<f64> {
+        self.peers.values().map(|p| p.rate_kbps()).reduce(f64::min)
+    }
+
+    pub fn update_target_cap_kbps(&mut self, new_global_kbps: f64) {
+        let cap =
+            new_global_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS * 4.0);
+        self.max_global_cap_kbps = cap;
+        self.global_cap_kbps = cap;
     }
 }
 
@@ -2374,6 +2459,83 @@ pub fn recommend_profile_from_probe(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbrRung {
+    pub target_kbps: u32,
+    pub max_height: u32,
+}
+
+pub const STREAM_ABR_LADDER: &[AbrRung] = &[
+    AbrRung {
+        target_kbps: 110,
+        max_height: 240,
+    },
+    AbrRung {
+        target_kbps: 180,
+        max_height: 360,
+    },
+    AbrRung {
+        target_kbps: 280,
+        max_height: 360,
+    },
+    AbrRung {
+        target_kbps: 420,
+        max_height: 480,
+    },
+    AbrRung {
+        target_kbps: 650,
+        max_height: 720,
+    },
+    AbrRung {
+        target_kbps: 950,
+        max_height: 720,
+    },
+    AbrRung {
+        target_kbps: 1_450,
+        max_height: 1_080,
+    },
+];
+
+pub const DATA_SAVER_TARGET_RUNG: AbrRung = AbrRung {
+    target_kbps: 280,
+    max_height: 360,
+};
+
+pub const AUTO_CONSERVATIVE_START_RUNG: AbrRung = AbrRung {
+    target_kbps: 420,
+    max_height: 480,
+};
+
+pub const DATA_SAVER_MAX_KBPS: u32 = 420;
+
+/// Returns the next lower ABR rung strictly below `current_kbps`.
+/// When `data_saver` is enabled and `current_kbps` is above `DATA_SAVER_TARGET_RUNG`,
+/// jumps straight down to `260 kbps @ 360p` so Saver mode immediately cuts bandwidth.
+pub fn abr_step_down(current_kbps: u32, data_saver: bool) -> Option<AbrRung> {
+    if data_saver && current_kbps > DATA_SAVER_TARGET_RUNG.target_kbps {
+        return Some(DATA_SAVER_TARGET_RUNG);
+    }
+    STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .rev()
+        .find(|rung| rung.target_kbps < current_kbps)
+}
+
+/// Returns the next higher ABR rung strictly above `current_kbps`, respecting the
+/// `DATA_SAVER_MAX_KBPS` ceiling when `data_saver` is enabled.
+pub fn abr_step_up(current_kbps: u32, data_saver: bool) -> Option<AbrRung> {
+    let max_kbps = if data_saver {
+        DATA_SAVER_MAX_KBPS
+    } else {
+        1_450
+    };
+    STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .find(|rung| rung.target_kbps > current_kbps && rung.target_kbps <= max_kbps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2859,6 +3021,159 @@ mod tests {
 
         assert!(check_nat_dead_end(1, 0, 6_000));
         assert!(!check_nat_dead_end(2, 0, 6_000));
+    }
+
+    #[test]
+    fn abr_ladder_steps_respect_data_saver_and_coordinator_helpers() {
+        let mut cur = 1_450u32;
+        let mut down_seq = Vec::new();
+        while let Some(r) = abr_step_down(cur, false) {
+            down_seq.push((r.target_kbps, r.max_height));
+            cur = r.target_kbps;
+        }
+        assert_eq!(
+            down_seq,
+            vec![
+                (950, 720),
+                (650, 720),
+                (420, 480),
+                (280, 360),
+                (180, 360),
+                (110, 240),
+            ]
+        );
+        assert_eq!(abr_step_down(110, false), None);
+
+        // Saver jumps straight down from 700 -> 280 -> 180 -> 110 -> None
+        assert_eq!(abr_step_down(700, true), Some(DATA_SAVER_TARGET_RUNG));
+        assert_eq!(
+            abr_step_down(280, true),
+            Some(AbrRung {
+                target_kbps: 180,
+                max_height: 360
+            })
+        );
+        assert_eq!(
+            abr_step_down(180, true),
+            Some(AbrRung {
+                target_kbps: 110,
+                max_height: 240
+            })
+        );
+        assert_eq!(abr_step_down(110, true), None);
+
+        // Step up respects data saver cap (<= 420)
+        assert_eq!(
+            abr_step_up(110, true),
+            Some(AbrRung {
+                target_kbps: 180,
+                max_height: 360
+            })
+        );
+        assert_eq!(
+            abr_step_up(180, true),
+            Some(AbrRung {
+                target_kbps: 280,
+                max_height: 360
+            })
+        );
+        assert_eq!(
+            abr_step_up(280, true),
+            Some(AbrRung {
+                target_kbps: 420,
+                max_height: 480
+            })
+        );
+        assert_eq!(abr_step_up(420, true), None);
+        assert_eq!(
+            abr_step_up(950, false),
+            Some(AbrRung {
+                target_kbps: 1_450,
+                max_height: 1_080
+            })
+        );
+        assert_eq!(abr_step_up(1_450, false), None);
+
+        let mut coord = HostUplinkCoordinator::new(2_500.0);
+        assert_eq!(coord.min_peer_rate_kbps(), None);
+        coord.on_peer_rtt("p1", 0, 30.0);
+        coord.on_peer_rtt("p2", 0, 30.0);
+        coord.on_peer_loss("p2", 100);
+        let min_r = coord.min_peer_rate_kbps().unwrap();
+        assert!(min_r < coord.peer_rate_kbps("p1").unwrap());
+        coord.update_target_cap_kbps(600.0);
+        assert!((coord.global_cap_kbps() - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn frontier_nack_ignores_unsent_blocks_and_recovers_only_real_gaps_and_tail() {
+        let seed = [0x55u8; 32];
+        let pk = ed25519_public_key_from_seed(&seed);
+        let sid = [0x33u8; 16];
+        let total_blocks = 20u16;
+        let payload = vec![0xABu8; (total_blocks as usize) * STREAM_BLOCK_PAYLOAD_BYTES];
+        let sha = sha256_bytes(&payload);
+        let hdr = StreamSegmentHeader {
+            wire_room: "room-f".into(),
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 0,
+            byte_len: payload.len() as u32,
+            duration_ms: 3003,
+            sha256: sha,
+        };
+        let sig = sign_segment_header(&seed, &hdr).unwrap();
+        let mut asm = StreamSegmentAssembler::new("room-f".into(), sid, 1, Some(pk));
+        assert!(asm
+            .accept_meta(
+                &sid,
+                1,
+                0,
+                payload.len() as u32,
+                3003,
+                total_blocks,
+                sha,
+                &sig
+            )
+            .unwrap());
+
+        // Receive blocks 0..=5 sequentially -> zero gaps below frontier!
+        for b in 0..=5u16 {
+            let s = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+            asm.insert_block(
+                &sid,
+                1,
+                0,
+                b,
+                total_blocks,
+                &payload[s..s + STREAM_BLOCK_PAYLOAD_BYTES],
+            )
+            .unwrap();
+        }
+        assert!(asm.missing_blocks_below_frontier(0, 32, false).is_empty());
+        assert_eq!(asm.missing_nack_bitmap_below_frontier(0, 32, false), None);
+
+        // Now receive block 10 (gaps at 6,7,8,9; reorder margin excludes 8,9).
+        let s10 = 10 * STREAM_BLOCK_PAYLOAD_BYTES;
+        asm.insert_block(
+            &sid,
+            1,
+            0,
+            10,
+            total_blocks,
+            &payload[s10..s10 + STREAM_BLOCK_PAYLOAD_BYTES],
+        )
+        .unwrap();
+        assert_eq!(asm.missing_blocks_below_frontier(0, 32, false), vec![6, 7]);
+        assert_eq!(
+            asm.missing_nack_bitmap_below_frontier(0, 32, false),
+            Some((6, 0b11))
+        );
+
+        // With include_tail=true (tail stalled >= 650ms), reports all remaining blocks starting at 6.
+        let tail = asm.missing_blocks_below_frontier(0, 32, true);
+        assert_eq!(tail.first(), Some(&6));
+        assert_eq!(tail.len(), 13);
     }
 
     #[test]

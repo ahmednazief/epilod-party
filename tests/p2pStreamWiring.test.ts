@@ -118,7 +118,12 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
   assert.equal(chatStreamStrip.includes("streamRequestFrom"), true);
   assert.equal(chatStreamStrip.includes("!selectedFilePath"), true);
   assert.equal(chatStreamStrip.includes("border-white/[0.07]"), false);
-  assert.match(chatStreamStrip, /text-bad[\s\S]*?t\("stream\.leaveShort"\)/);
+  const streamPanel = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/StreamPanel.tsx"),
+    "utf8",
+  );
+  assert.equal(streamPanel.includes("startOrUpdateHostStream"), true);
+  assert.match(streamPanel, /text-bad[\s\S]*?t\("stream\.leave"\)/);
   assert.equal(chatSidebar.includes("AppStreamBroadcastIcon"), true);
   assert.equal(mismatchBanner.includes("onRequestStream"), true);
   assert.match(roomPanel, /text-bad[\s\S]*?t\("stream\.leave"\)/);
@@ -139,14 +144,24 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  assert.equal(transportBar.includes("startOrUpdateHostStream"), true, "TransportBar must provide 1-click host stream trigger");
+  assert.equal(transportBar.includes('data-capsule-anchor="stream"'), true, "TransportBar must anchor StreamPanel popover");
   assert.equal(transportBar.includes("AppStreamBroadcastIcon"), true, "TransportBar must render stream broadcast icon");
+  assert.equal(transportBar.includes("startOrUpdateHostStream"), false, "TransportBar must stay uncluttered during idle playback");
 
   // 7. Stream viewer transition guard in WatchRoom onMpvEnded
   assert.equal(watchRoom.includes("streamEpochReloadAtRef"), true);
   assert.equal(watchRoom.includes('streamSt.role === "viewer" && streamSt.activeStream'), true);
   assert.equal(watchRoom.includes("player.ended.stream_transition"), true);
   assert.equal(watchRoom.includes("player.ended.stream_recover"), true);
+
+  // 8. Auto-join on requested stream start, StreamPanel popover, & StreamRequestToast
+  assert.equal(watchRoom.includes("markStreamRequestPending"), true);
+  assert.equal(watchRoom.includes("shouldAutoJoinRequested"), true);
+  assert.equal(watchRoom.includes("handleWatchActiveStreamRef.current?.()"), true);
+  assert.equal(watchRoom.includes("<StreamPanel"), true);
+  assert.equal(watchRoom.includes("startOrUpdateHostStream"), true);
+  assert.equal(chatStreamStrip.includes("rounded-full"), true);
+  assert.equal(chatStreamStrip.includes("border-white/[0.07]"), false);
 
   // 8. Short unbuffered big-seek auto-unfreeze, sync parity, and evicted host cache floor
   assert.equal(watchRoom.includes("onStreamBigSeekReady"), true);

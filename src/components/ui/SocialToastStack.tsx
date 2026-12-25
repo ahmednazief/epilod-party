@@ -2,6 +2,7 @@ import { memo } from "react";
 import { DirectMessagePeekToast } from "./DirectMessagePeekToast";
 import { DiscordLinkPromptToast } from "./DiscordLinkPromptToast";
 import { PartyInviteToast } from "./PartyInviteToast";
+import { StreamRequestToast } from "./StreamRequestToast";
 import { useI18n } from "../../i18n";
 
 /**
@@ -18,6 +19,7 @@ export const SocialToastStack = memo(function SocialToastStack() {
       className="pointer-events-none fixed top-14 z-[85] flex flex-col items-end gap-2 w-[344px] max-w-[calc(100vw-24px)] transition-[right] duration-250 ease-out"
     >
       <PartyInviteToast />
+      <StreamRequestToast />
       <DirectMessagePeekToast />
       <DiscordLinkPromptToast />
     </div>

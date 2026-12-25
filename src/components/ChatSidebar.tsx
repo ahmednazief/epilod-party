@@ -308,7 +308,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   onResizingChange,
   onDockTransitionEnd,
   onWatchStream,
-  onLeaveStream,
 }: ChatSidebarProps) {
   const { dir, t, locale } = useI18n();
   const isAr = locale === "ar";
@@ -2522,6 +2521,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                           setOptionsOpen(false);
                           void streamRequestFromHost()
                             .then(() => {
+                              useStreamStore.getState().markStreamRequestPending();
                               useNotificationStore.getState().push("info", t("stream.requestSent"));
                               playSoundCue("streamRequestNudge");
                             })
@@ -2962,7 +2962,6 @@ export const ChatSidebar = memo(function ChatSidebar({
           <ChatStreamStrip
             suppressInvite={suppressStreamInvite}
             onWatchStream={onWatchStream}
-            onLeaveStream={onLeaveStream}
           />
           <PartyViewersStrip />
         </div>
@@ -3039,10 +3038,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                 return (
                   <div key={dayGroup.dayKey} className="relative space-y-1">
                     {hasVisibleMsg && (
-                      <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
+                      <div className="my-2 flex items-center justify-center select-none">
                         <span
                           title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                          className="ep-chat-day-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
+                          className="ep-chat-day-pill px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
                         >
                           {formatChatDayLabel(dayGroup.dayTimestampMs)}
                         </span>

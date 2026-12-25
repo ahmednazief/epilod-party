@@ -53,6 +53,7 @@ interface StreamState {
   bitrateKbps: number;
   bigSeekPendingSecs: number | null;
   streamRequestFrom: string | null;
+  autoJoinRequestedAtMs: number | null;
   isBufferingOverlay: boolean;
   shaderCasFsr: boolean;
   shaderAnime4k: boolean;
@@ -70,6 +71,8 @@ interface StreamState {
   setBitrateKbps: (kbps: number) => void;
   setBigSeekPendingSecs: (secs: number | null) => void;
   setStreamRequestFrom: (username: string | null) => void;
+  markStreamRequestPending: () => void;
+  clearStreamRequestPending: () => void;
   setIsBufferingOverlay: (visible: boolean) => void;
   setShaderCasFsr: (enabled: boolean) => void;
   setShaderAnime4k: (enabled: boolean) => void;
@@ -91,6 +94,7 @@ export const useStreamStore = create<StreamState>((set) => ({
   bitrateKbps: 0,
   bigSeekPendingSecs: null,
   streamRequestFrom: null,
+  autoJoinRequestedAtMs: null,
   isBufferingOverlay: false,
   shaderCasFsr: false,
   shaderAnime4k: false,
@@ -115,6 +119,8 @@ export const useStreamStore = create<StreamState>((set) => ({
     set({ bitrateKbps: Number.isFinite(bitrateKbps) ? Math.max(0, bitrateKbps) : 0 }),
   setBigSeekPendingSecs: (bigSeekPendingSecs) => set({ bigSeekPendingSecs }),
   setStreamRequestFrom: (streamRequestFrom) => set({ streamRequestFrom }),
+  markStreamRequestPending: () => set({ autoJoinRequestedAtMs: Date.now() }),
+  clearStreamRequestPending: () => set({ autoJoinRequestedAtMs: null }),
   setIsBufferingOverlay: (isBufferingOverlay) => set({ isBufferingOverlay }),
   setShaderCasFsr: (shaderCasFsr) => set({ shaderCasFsr }),
   setShaderAnime4k: (shaderAnime4k) => set({ shaderAnime4k }),
@@ -131,6 +137,7 @@ export const useStreamStore = create<StreamState>((set) => ({
       bitrateKbps: 0,
       bigSeekPendingSecs: null,
       streamRequestFrom: null,
+      autoJoinRequestedAtMs: null,
       isBufferingOverlay: false,
       audioOnlyEmergency: false,
       hwdecFallbackActive: false,

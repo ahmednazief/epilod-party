@@ -392,6 +392,8 @@ export const en = {
   "stream.swarmUploadRatio": "Upload ratio",
   "stream.failoverPromoted": "Host went offline — seamlessly promoted your local copy to keep streaming.",
   "stream.natBlockedToast": "Direct P2P connection is blocked by both networks. Add a third friend or use IPv6.",
+  "stream.waitingViewerBuffer": "Waiting for viewer to buffer…",
+  "stream.bitrateAdapted": "Stream adjusted to {kbps} kbps ({height}p) for connection speed",
   "stream.probingUpload": "Measuring upload speed…",
   "stream.enhancementsTitle": "Stream Enhancements",
   "stream.shaderCasFsr": "Sharpen",

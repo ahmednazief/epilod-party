@@ -584,7 +584,7 @@ mod windows_app {
             }
             let target_secs = seconds.max(0.0);
             state.stream_viewer.set_playhead_secs(target_secs).await;
-            state.stream_viewer.set_pending_big_seek(Some(target_secs));
+            state.stream_viewer.notify_urgent_seek(target_secs);
             let load_id = state.mpv.current_load_identity();
             let _ = state.mpv.apply_sync_pause_for_identity(&app, true, load_id);
             let _ = app.emit(
@@ -769,11 +769,12 @@ mod windows_app {
         let ffmpeg_exe = crate::mpv::process::resolve_ffmpeg_exe(&app)
             .ok_or_else(|| "ffmpeg.exe not found in application resources".to_string())?;
         let bitrate = target_kbps.unwrap_or(750).clamp(96, 8_000);
-        let max_h = max_height.unwrap_or(720).clamp(360, 1080);
+        let max_h = max_height.unwrap_or(720).clamp(240, 1080);
         let resolved_start = start_secs
             .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or_else(|| state.mpv.snapshot().position.max(0.0));
         // Production P2P host watches its own local file, so pass `viewer = None` (zero redundant 120 MiB buffer).
+        state.stream_host.set_app_handle(app.clone());
         let (session_id, mode, duration_secs, seg_duration_ms, has_hdr, epoch, port, url) = state
             .stream_host
             .start_p2p_stream(
@@ -899,7 +900,7 @@ mod windows_app {
     async fn stream_set_data_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
         check_rate(&state, "p2p_stream", 16, Duration::from_secs(10))?;
         let parsed = epilod_core::p2p_stream::SwarmDataMode::from_wire(&mode);
-        state.stream_host.set_data_mode(parsed);
+        state.stream_host.set_data_mode_and_adapt(parsed).await;
         state.stream_viewer.set_data_mode(parsed);
         Ok(())
     }

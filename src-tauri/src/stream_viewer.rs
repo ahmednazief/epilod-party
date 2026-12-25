@@ -345,6 +345,8 @@ pub struct StreamViewerController {
     active_host_peer: Arc<std::sync::RwLock<Option<String>>>,
     active_session_id: Arc<std::sync::RwLock<Option<[u8; 16]>>>,
     pending_big_seek_secs: Arc<std::sync::Mutex<Option<f64>>>,
+    urgent_status_notify: Arc<Notify>,
+    urgent_seek_flag: Arc<std::sync::atomic::AtomicBool>,
     app_handle: Arc<std::sync::RwLock<Option<tauri::AppHandle>>>,
     counters: Arc<std::sync::Mutex<ViewerSwarmCounters>>,
     logger: std::sync::RwLock<Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>>,
@@ -406,6 +408,8 @@ impl StreamViewerController {
             active_host_peer: Arc::new(std::sync::RwLock::new(None)),
             active_session_id: Arc::new(std::sync::RwLock::new(None)),
             pending_big_seek_secs: Arc::new(std::sync::Mutex::new(None)),
+            urgent_status_notify: Arc::new(Notify::new()),
+            urgent_seek_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             app_handle: Arc::new(std::sync::RwLock::new(None)),
             counters: Arc::new(std::sync::Mutex::new(ViewerSwarmCounters::default())),
             logger: std::sync::RwLock::new(None),
@@ -441,6 +445,25 @@ impl StreamViewerController {
             .pending_big_seek_secs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn notify_urgent_seek(&self, target_secs: f64) {
+        self.set_playhead_secs_sync(target_secs);
+        self.set_pending_big_seek(Some(target_secs));
+        self.urgent_seek_flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.urgent_status_notify.notify_one();
+    }
+
+    pub async fn seg_idx_for_time(&self, secs: f64) -> u32 {
+        let buf = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.buffer))
+        };
+        match buf {
+            Some(b) => b.read().await.seg_idx_for_time(secs),
+            None => (secs.max(0.0) / 3.003).floor().max(0.0) as u32,
+        }
     }
 
     pub async fn is_eof(&self) -> bool {
@@ -738,18 +761,64 @@ impl StreamViewerController {
                 let mut first_seg_logged = false;
                 let mut warn_err_count: u8 = 0;
                 let mut latest_video_init: Option<Vec<u8>> = None;
+                let mut latest_video_init_at_ms: u64 = 0;
                 let mut latest_audio_init: Option<Vec<u8>> = None;
                 let mut pending_epoch_reload: Option<(u16, u32)> = None;
                 let mut pending_epoch_reload_since_ms: u64 = 0;
-                let mut in_flight_segs = std::collections::BTreeMap::<u32, u64>::new();
+                let mut in_flight_segs = std::collections::BTreeMap::<u32, (u64, u64)>::new();
+                let mut last_any_block_rx_ms: u64 = 0;
                 let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
                 let mut nack_tick = tokio::time::interval(Duration::from_millis(200));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
+                let mut status_tick = tokio::time::interval(Duration::from_millis(500));
+                let status_notify = Arc::clone(&me.urgent_status_notify);
+                let urgent_seek_flag = Arc::clone(&me.urgent_seek_flag);
                 let mut nat_blocked_emitted = false;
                 let mut failover_emitted = false;
 
+                macro_rules! send_swarm_status {
+                    () => {{
+                        let pending = me.pending_big_seek();
+                        let target_secs = match pending {
+                            Some(p) => p,
+                            None => me.playhead_secs().await,
+                        };
+                        let playhead_seg = me.seg_idx_for_time(target_secs).await;
+                        let buffered_ahead_ms =
+                            me.buffered_ahead_ms(target_secs).await.min(u32::MAX as u64) as u32;
+                        let is_eof = me.is_eof().await;
+                        let mut sflags = 0u8;
+                        if (!is_eof && buffered_ahead_ms < 1_000) || pending.is_some() {
+                            sflags |= epilod_core::p2p_stream::SWARM_STATUS_FLAG_BUFFERING;
+                        }
+                        if urgent_seek_flag.swap(false, std::sync::atomic::Ordering::AcqRel)
+                            || pending.is_some()
+                        {
+                            sflags |= epilod_core::p2p_stream::SWARM_STATUS_FLAG_URGENT_SEEK;
+                        }
+                        let _ = t
+                            .send_packet(
+                                &host_lower,
+                                &StreamPacket::SwarmStatus {
+                                    session_id: sid_bytes,
+                                    epoch: active_epoch as u32,
+                                    buffered_ahead_ms,
+                                    playhead_seg,
+                                    flags: sflags,
+                                },
+                            )
+                            .await;
+                    }};
+                }
+
                 loop {
                     tokio::select! {
+                        _ = status_tick.tick() => {
+                            send_swarm_status!();
+                        }
+                        _ = status_notify.notified() => {
+                            send_swarm_status!();
+                        }
                         _ = advert_tick.tick() => {
                             let now = now_ms();
                             if host_pk.is_none() {
@@ -880,7 +949,7 @@ impl StreamViewerController {
                                 let last_ms = last_seg_nack_ms.get(&prev_seg).copied().unwrap_or(0);
                                 if host_adv_base.map_or(true, |b| prev_seg >= b)
                                     && !in_flight_segs.contains_key(&prev_seg)
-                                    && now.saturating_sub(last_ms) >= 300
+                                    && now.saturating_sub(last_ms) >= 800
                                 {
                                     last_seg_nack_ms.insert(prev_seg, now);
                                     probed_unstarted = true;
@@ -889,20 +958,25 @@ impl StreamViewerController {
                                         epoch: active_epoch as u32,
                                         seg_idx: prev_seg,
                                         start_block: 0,
-                                        bitmap: 0x0000_0000_0000_FFFF,
+                                        bitmap: 0x0001,
                                     }).await;
                                 }
                             }
-                            // Probe un-started segments ahead so WAN drops recover quickly.
-                            if !probed_unstarted && in_flight_segs.len() < 3 {
-                                let base_seg = (ph / seg_dur).floor().max(0.0) as u32;
+                            // Quiet-wire 1-block probe: only poke when nothing is in flight and wire
+                            // has been quiet >= 900ms, preventing premature NACK floods on slow links.
+                            if !probed_unstarted
+                                && in_flight_segs.is_empty()
+                                && now.saturating_sub(last_any_block_rx_ms) >= 900
+                            {
+                                let target_secs = me.pending_big_seek().unwrap_or(ph);
+                                let base_seg = me.seg_idx_for_time(target_secs).await;
                                 let have_bm = me.get_have_bitmap(base_seg).await;
-                                for offset in 0..3u32 {
+                                for offset in 0..2u32 {
                                     let cand = base_seg.saturating_add(offset);
                                     let last_ms = last_seg_nack_ms.get(&cand).copied().unwrap_or(0);
                                     if (have_bm & (1u64 << offset)) == 0
                                         && !in_flight_segs.contains_key(&cand)
-                                        && now.saturating_sub(last_ms) >= 300
+                                        && now.saturating_sub(last_ms) >= 800
                                     {
                                         last_seg_nack_ms.insert(cand, now);
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
@@ -910,19 +984,26 @@ impl StreamViewerController {
                                             epoch: active_epoch as u32,
                                             seg_idx: cand,
                                             start_block: 0,
-                                            bitmap: 0x0000_0000_0000_FFFF,
+                                            bitmap: 0x0001,
                                         }).await;
                                         break;
                                     }
                                 }
                             }
-                            for (&sidx, &first_ms) in in_flight_segs.iter().take(3) {
+                            for (&sidx, &(first_ms, last_rx_ms)) in in_flight_segs.iter().take(2) {
                                 let last_ms = last_seg_nack_ms.get(&sidx).copied().unwrap_or(0);
                                 if now.saturating_sub(last_ms) < 250 {
                                     continue;
                                 }
+                                let tail_stalled = now.saturating_sub(last_rx_ms) >= 650;
                                 if is_audio {
-                                    if let Some((start_block, bitmap)) = audio_seg_asm.missing_nack_bitmap_capped(sidx, 40) {
+                                    if let Some((start_block, bitmap)) =
+                                        audio_seg_asm.missing_nack_bitmap_below_frontier(
+                                            sidx,
+                                            32,
+                                            tail_stalled,
+                                        )
+                                    {
                                         last_seg_nack_ms.insert(sidx, now);
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
@@ -934,7 +1015,11 @@ impl StreamViewerController {
                                     }
                                     continue;
                                 }
-                                let missing = seg_asm.missing_blocks(sidx, 40);
+                                let missing = seg_asm.missing_blocks_below_frontier(
+                                    sidx,
+                                    32,
+                                    tail_stalled,
+                                );
                                 if missing.is_empty() {
                                     continue;
                                 }
@@ -949,7 +1034,13 @@ impl StreamViewerController {
                                     host_slot,
                                 );
                                 if pulls.is_empty() {
-                                    if let Some((start_block, bitmap)) = seg_asm.missing_nack_bitmap_capped(sidx, 40) {
+                                    if let Some((start_block, bitmap)) =
+                                        seg_asm.missing_nack_bitmap_below_frontier(
+                                            sidx,
+                                            32,
+                                            tail_stalled,
+                                        )
+                                    {
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
                                             epoch: active_epoch as u32,
@@ -1029,7 +1120,9 @@ impl StreamViewerController {
                                                     me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                                 }
                                             } else if let Some(ref init_b) = latest_video_init {
-                                                me.push_init(&sid_str, active_epoch, init_b.clone()).await;
+                                                if now.saturating_sub(latest_video_init_at_ms) <= 3_000 {
+                                                    me.push_init(&sid_str, active_epoch, init_b.clone()).await;
+                                                }
                                             }
                                             if boot_tx.is_none() {
                                                 pending_epoch_reload = Some((active_epoch, have_seg_base));
@@ -1151,6 +1244,7 @@ impl StreamViewerController {
                                             }
                                             init_asm.reset();
                                             latest_video_init = Some(init_bytes.clone());
+                                            latest_video_init_at_ms = now;
                                             me.push_init(&sid_str, active_epoch, init_bytes).await;
                                             if me.buffered_segment_count().await > 0 {
                                                 if let Some(tx) = boot_tx.take() {
@@ -1212,7 +1306,9 @@ impl StreamViewerController {
                                         last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_video_init {
-                                            me.push_init(&sid_str, active_epoch, init_b.clone()).await;
+                                            if now.saturating_sub(latest_video_init_at_ms) <= 3_000 {
+                                                me.push_init(&sid_str, active_epoch, init_b.clone()).await;
+                                            }
                                         }
                                         if boot_tx.is_none() {
                                             pending_epoch_reload = Some((active_epoch, seg_idx));
@@ -1258,7 +1354,7 @@ impl StreamViewerController {
                                         &sig,
                                     ) {
                                         Ok(true) => {
-                                            in_flight_segs.entry(seg_idx).or_insert(now);
+                                            in_flight_segs.entry(seg_idx).or_insert((now, now));
                                         }
                                         Ok(false) => {}
                                         Err(e) => {
@@ -1283,6 +1379,10 @@ impl StreamViewerController {
                                 } => {
                                     if audio_only_mode.load(std::sync::atomic::Ordering::Acquire) {
                                         continue;
+                                    }
+                                    last_any_block_rx_ms = now;
+                                    if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                        entry.1 = now;
                                     }
                                     if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
                                         seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
@@ -1424,7 +1524,7 @@ impl StreamViewerController {
                                         sha256,
                                         &sig,
                                     ).unwrap_or(false) {
-                                        in_flight_segs.entry(seg_idx).or_insert(now);
+                                        in_flight_segs.entry(seg_idx).or_insert((now, now));
                                     }
                                 }
                                 StreamPacket::AudioBlock {
@@ -1437,6 +1537,10 @@ impl StreamViewerController {
                                 } => {
                                     if !audio_only_mode.load(std::sync::atomic::Ordering::Acquire) {
                                         continue;
+                                    }
+                                    last_any_block_rx_ms = now;
+                                    if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                        entry.1 = now;
                                     }
                                     if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
                                         audio_seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
@@ -1837,6 +1941,8 @@ impl StreamViewerController {
             .unwrap_or_else(|e| e.into_inner()) = None;
         *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = None;
         self.set_pending_big_seek(None);
+        self.urgent_seek_flag
+            .store(false, std::sync::atomic::Ordering::Release);
         if let Some(task) = self.p2p_task.lock().await.take() {
             task.abort();
             let _ = task.await;

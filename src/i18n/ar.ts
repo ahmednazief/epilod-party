@@ -400,6 +400,8 @@ export const ar = {
   "stream.swarmUploadRatio": "نسبة الرفع",
   "stream.failoverPromoted": "انقطع المضيف — تمت ترقية نسختك المحلية تلقائياً لاستمرار البث.",
   "stream.natBlockedToast": "الاتصال المباشر محجوب على الشبكتين. انضم صديق ثالث أو فعّل IPv6 للربط.",
+  "stream.waitingViewerBuffer": "في انتظار تحميل البث عند المشاهد…",
+  "stream.bitrateAdapted": "تم ضبط البث إلى {kbps} ك.بت ({height}p) ليناسب سرعة الاتصال",
   "stream.probingUpload": "جارٍ قياس سرعة الرفع…",
   "stream.enhancementsTitle": "تحسينات البث",
   "stream.shaderCasFsr": "تحسين الحدة",

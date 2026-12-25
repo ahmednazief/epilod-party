@@ -18,7 +18,6 @@ import {
 import { nextClientSeekSeq, resetSharedRelativeSeek } from "../lib/seekCoalesce";
 import { isIdentityTransform } from "../lib/sourceAlignment";
 import { playSoundCue } from "../lib/soundEffects";
-import { startOrUpdateHostStream } from "../lib/streamActions";
 import {
   formatControllerLockReason,
   getControllerLockState,
@@ -87,7 +86,7 @@ import { resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
 import { Scrubber } from "./ui/Scrubber";
 
-export type CapsuleTab = "room" | "episodes" | "playback" | "subtitles" | "reactions";
+export type CapsuleTab = "room" | "episodes" | "playback" | "subtitles" | "reactions" | "stream";
 type RightCapsuleTab = "episodes" | "subtitles" | "playback";
 type TransportControlKey = "prev" | "back" | "play" | "forward" | "next";
 export type PlayBarTier = "wide" | "desktop" | "compact" | "stacked" | "mini";
@@ -956,7 +955,6 @@ export const TransportBar = memo(function TransportBar({
 
   const setVolume = usePlayerStore((s) => s.setVolume);
   const [socialHover, setSocialHover] = useState<"chat" | "reactions" | null>(null);
-  const [streamBusy, setStreamBusy] = useState(false);
   const [entered, setEntered] = useState(() => prefersReducedMotion());
 
   useEffect(() => {
@@ -987,10 +985,8 @@ export const TransportBar = memo(function TransportBar({
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const roomCode = useAppStore((s) => s.roomCode);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
-  const selectedFilePath = useAppStore((s) => s.selectedFilePath);
   const streamRole = useStreamStore((s) => s.role);
   const activeStream = useStreamStore((s) => s.activeStream);
-  const streamQuality = useStreamStore((s) => s.qualityPreset);
   const playerError = usePlayerStore((s) => s.playerError);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const reactionsEnabled = useAppStore((s) => s.reactionsEnabled);
@@ -1471,70 +1467,33 @@ export const TransportBar = memo(function TransportBar({
         compact={isMini}
       />
 
-      {syncConnected && streamRole === "idle" && !activeStream && Boolean(selectedFilePath) && loaded && (
-        <button
-          type="button"
-          disabled={streamBusy}
-          onClick={() => {
-            if (streamBusy) return;
-            setStreamBusy(true);
-            void startOrUpdateHostStream(
-              streamQuality,
-              false,
-              t("stream.subtitlesExtractedToast"),
-            )
-              .catch(() => {
-                useNotificationStore.getState().push("error", t("stream.errorStart"));
-                playSoundCue("errorTone");
-              })
-              .finally(() => {
-                setStreamBusy(false);
-              });
-          }}
-          aria-label={t("stream.start")}
-          title={t("stream.start")}
-          className={`ep-bar-icon-btn ep-press ${
-            barLayout.showTextLabels ? "h-7.5 w-auto pl-[7.5px] pr-2.5" : iconBtnSize
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-200/90 hover:text-white shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed`}
-        >
-          <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
-          {barLayout.showTextLabels && (
-            <span className="whitespace-nowrap">{isAr ? "بث" : "Stream"}</span>
-          )}
-        </button>
-      )}
-
       {syncConnected && streamRole === "idle" && Boolean(activeStream) && onWatchStream && (
         <button
           type="button"
           onClick={onWatchStream}
           aria-label={t("stream.watchHost")}
           title={t("stream.watchHost")}
-          className={`ep-glass-stream-pill ep-press ${
-            barLayout.showTextLabels ? "h-7.5 px-2.5" : iconBtnSize
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-white shrink-0 cursor-pointer`}
+          className={`ep-bar-icon-btn ep-press ${iconBtnSize} rounded-full bg-emerald-500/[0.08] text-emerald-300/90 hover:text-emerald-200 hover:bg-white/[0.10] inline-flex items-center justify-center shrink-0 cursor-pointer`}
         >
-          <AppStreamBroadcastIcon size={isMini ? 13 : 14} className="shrink-0 text-emerald-100" />
-          {barLayout.showTextLabels && (
-            <span className="whitespace-nowrap">{t("stream.watchShort")}</span>
-          )}
+          <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
         </button>
       )}
 
-      {syncConnected && streamRole === "host" && (
+      {syncConnected && (streamRole === "host" || streamRole === "viewer") && (
         <button
           type="button"
-          onClick={() => onToggleChat?.()}
-          aria-label={t("stream.hostingBadge")}
-          title={t("stream.hostingBadge")}
-          className={`ep-glass-stream-soft ep-press ${
-            barLayout.showTextLabels ? "h-7.5 px-2.5" : iconBtnSize
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-100 hover:text-white shrink-0 cursor-pointer`}
+          data-capsule-anchor="stream"
+          onClick={() => onToggleTab("stream")}
+          aria-expanded={activeTab === "stream"}
+          aria-label={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
+          title={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
+          className={`ep-bar-icon-btn ep-press ${iconBtnSize} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${
+            activeTab === "stream"
+              ? "bg-white/[0.14] text-emerald-200"
+              : "bg-emerald-500/[0.08] text-emerald-300/90 hover:text-emerald-200 hover:bg-white/[0.10]"
+          }`}
         >
-          <AppStreamBroadcastIcon size={isMini ? 13 : 14} className="shrink-0 text-emerald-200" />
-          {barLayout.showTextLabels && (
-            <span className="whitespace-nowrap">{t("stream.hostingBadge")}</span>
-          )}
+          <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
         </button>
       )}
 

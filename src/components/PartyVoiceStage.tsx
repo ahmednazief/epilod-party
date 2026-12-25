@@ -34,6 +34,7 @@ import { useAppStore } from "../store/useAppStore";
 import { useI18n } from "../i18n";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { formatRoomCodeDisplay } from "./HomeScreen";
@@ -162,7 +163,22 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
+  const autoJoinRequestedAtMs = useStreamStore((s) => s.autoJoinRequestedAtMs);
+  const clearStreamRequestPending = useStreamStore((s) => s.clearStreamRequestPending);
   const pushNote = useNotificationStore((s) => s.push);
+  const requestPending =
+    autoJoinRequestedAtMs !== null && Date.now() - autoJoinRequestedAtMs < 90_000;
+
+  useEffect(() => {
+    if (autoJoinRequestedAtMs === null) return;
+    const remaining = 90_000 - (Date.now() - autoJoinRequestedAtMs);
+    if (remaining <= 0) {
+      clearStreamRequestPending();
+      return;
+    }
+    const timer = window.setTimeout(() => clearStreamRequestPending(), remaining);
+    return () => window.clearTimeout(timer);
+  }, [autoJoinRequestedAtMs, clearStreamRequestPending]);
 
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
@@ -1141,7 +1157,11 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                       className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-300" />
-                      <span>{t("stream.request")}</span>
+                      <span>
+                        {requestPending
+                          ? (isAr ? "بانتظار البث…" : "Waiting for stream…")
+                          : t("stream.request")}
+                      </span>
                     </button>
                   )}
 

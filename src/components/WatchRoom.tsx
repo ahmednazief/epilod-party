@@ -12,6 +12,7 @@ import {
   AppRepeatIcon,
   AppSeasonFolderIcon,
   AppSparkleIcon,
+  AppStreamBroadcastIcon,
 } from "./ui/AppIcons";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import {
@@ -150,6 +151,8 @@ import {
   onStreamFailoverPromote,
   onStreamNatBlocked,
   onStreamEpochReload,
+  onStreamBitrateAdapted,
+  onStreamViewerBufferingHold,
   onMpvDecoderFrameDrops,
   mpvSetHwdec,
   mpvSetStreamShaders,
@@ -460,6 +463,7 @@ import { FrozenVideoFrame } from "./FrozenVideoFrame";
 import { clearAvatarHopSpots } from "./PartyLoungeShared";
 import { PartyVoiceStage } from "./PartyVoiceStage";
 import { PlaybackPanel } from "./PlaybackPanel";
+import { StreamPanel } from "./StreamPanel";
 import { ReactionPopover } from "./ReactionPopover";
 import { RoomPanel } from "./RoomPanel";
 import { SubtitlePanel } from "./SubtitlePanel";
@@ -1204,6 +1208,7 @@ export function WatchRoom() {
     }) => Promise<void>) | null
   >(null);
   const handleLeaveActiveStreamRef = useRef<(() => Promise<void>) | null>(null);
+  const handleWatchActiveStreamRef = useRef<(() => Promise<void>) | null>(null);
   const streamActionInFlightRef = useRef(false);
   const streamReadyChimePlayedForRef = useRef<string | null>(null);
   const roomParticipants = useSyncStore((s) => s.participants);
@@ -1270,6 +1275,20 @@ export function WatchRoom() {
           return;
         }
         const playing = usePlayerStore.getState().loaded && !usePlayerStore.getState().paused;
+        const requestedAt = prev.autoJoinRequestedAtMs;
+        const localUser = useAppStore.getState().username.trim().toLowerCase();
+        const shouldAutoJoinRequested =
+          requestedAt !== null &&
+          Date.now() - requestedAt <= 90_000 &&
+          prev.role === "idle" &&
+          !useAppStore.getState().selectedFilePath &&
+          !usePlayerStore.getState().loaded &&
+          info.hostUsername.trim().toLowerCase() !== localUser;
+        if (shouldAutoJoinRequested) {
+          prev.clearStreamRequestPending();
+          void handleWatchActiveStreamRef.current?.();
+          return;
+        }
         playSoundCue("streamStarted", { moviePlaying: playing });
         // Skip duplicate toast when user is already looking at the lobby hero switching to Live Stream Ready.
         if (!usePlayerStore.getState().loaded && Boolean(useAppStore.getState().roomCode)) {
@@ -1301,24 +1320,13 @@ export function WatchRoom() {
           moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
         });
         const hasLocal = Boolean(useAppStore.getState().selectedFilePath);
-        const action = hasLocal
-          ? {
-              label: getLocale() === "ar" ? "بث الآن" : "Stream Now",
-              onClick: () => {
-                void startOrUpdateHostStream(
-                  useStreamStore.getState().qualityPreset,
-                  false,
-                  tr("stream.subtitlesExtractedToast"),
-                ).catch(() => {
-                  pushNote("error", tr("stream.errorStart"));
-                  playSoundCue("errorTone");
-                });
-              },
-            }
-          : undefined;
+        if (hasLocal) {
+          // Actionable 1-click prompt renders in ChatStreamStrip (chat open) or StreamRequestToast (chat closed).
+          return;
+        }
         useNotificationStore
           .getState()
-          .push("info", tr("stream.requestedToast", { name: requester }), 8000, "stream:request", action);
+          .push("info", tr("stream.requestedToast", { name: requester }), 8000, "stream:request");
       }),
       onStreamBigSeekStart(({ targetSecs }) => {
         if (!active) return;
@@ -1445,6 +1453,30 @@ export function WatchRoom() {
             isEpochReload: true,
           });
         }, 160);
+      }),
+      onStreamBitrateAdapted(({ bitrateKbps, maxHeight }) => {
+        if (!active) return;
+        const st = useStreamStore.getState();
+        if (st.role !== "host") return;
+        st.setBitrateKbps(bitrateKbps);
+        if (st.activeStream) {
+          st.setActiveStream({
+            ...st.activeStream,
+            bitrateKbps,
+          });
+        }
+        pushNote(
+          "info",
+          tr("stream.bitrateAdapted", { kbps: String(bitrateKbps), height: String(maxHeight) }),
+          3500,
+          "stream:abr",
+        );
+      }),
+      onStreamViewerBufferingHold(({ holding }) => {
+        if (!active || !holding) return;
+        const st = useStreamStore.getState();
+        if (st.role !== "host") return;
+        pushNote("info", tr("stream.waitingViewerBuffer"), 4500, "stream:viewer-hold");
       }),
       onMpvDecoderFrameDrops((count) => {
         if (!active) return;
@@ -1639,6 +1671,7 @@ export function WatchRoom() {
       streamActionInFlightRef.current = false;
     }
   }, [pushNote]);
+  handleWatchActiveStreamRef.current = handleWatchActiveStream;
 
   const handleLeaveActiveStream = useCallback(async () => {
     if (streamActionInFlightRef.current) return;
@@ -1670,6 +1703,7 @@ export function WatchRoom() {
   const handleRequestStream = useCallback(async () => {
     try {
       await streamRequestFromHost();
+      useStreamStore.getState().markStreamRequestPending();
       pushNote(
         "info",
         getLocale() === "ar" ? "تم إرسال طلب البث للغرفة." : "Stream request sent to the room.",
@@ -2262,6 +2296,7 @@ export function WatchRoom() {
       options?: { trigger?: EpisodeLoadTrigger },
     ) => {
       const trigger: EpisodeLoadTrigger = options?.trigger ?? "manual";
+      useStreamStore.getState().clearStreamRequestPending();
       if (trigger !== "autoNext" && useStreamStore.getState().role === "host") {
         void streamHostStop().catch(() => undefined);
         useStreamStore.getState().reset();
@@ -5808,14 +5843,18 @@ export function WatchRoom() {
     if (!hasFolderEpisodes && panelOpen && sideTab === "episodes") {
       setPanelOpen(false);
     }
-  }, [hasFolderEpisodes, panelOpen, sideTab]);
+    if (streamRole === "idle" && panelOpen && sideTab === "stream") {
+      setPanelOpen(false);
+    }
+  }, [hasFolderEpisodes, streamRole, panelOpen, sideTab]);
 
   useLayoutEffect(() => {
     const reactionsAvailable = Boolean(roomCode) && reactionsEnabled;
     if (
       !panelOpen ||
       (sideTab === "episodes" && !hasFolderEpisodes) ||
-      (sideTab === "reactions" && !reactionsAvailable)
+      (sideTab === "reactions" && !reactionsAvailable) ||
+      (sideTab === "stream" && streamRole === "idle")
     ) {
       setPopoverPos(null);
       return;
@@ -6543,6 +6582,7 @@ export function WatchRoom() {
     (sideTab === "room" ||
       sideTab === "playback" ||
       sideTab === "subtitles" ||
+      (sideTab === "stream" && streamRole !== "idle") ||
       (sideTab === "reactions" && Boolean(roomCode) && reactionsEnabled) ||
       (sideTab === "episodes" && hasFolderEpisodes))
       ? { tab: sideTab, pos: popoverPos }
@@ -7118,6 +7158,37 @@ export function WatchRoom() {
       children: playbackSubmenuEntries,
     },
 
+    ...(syncConnectedNow && Boolean(selectedFilePath) && streamRole === "idle" && !activeStream
+      ? ([
+          {
+            id: "stream-start",
+            label: isAr ? "بث للغرفة" : "Stream to Room",
+            icon: <AppStreamBroadcastIcon size={14} className="text-emerald-300" />,
+            onSelect: () => {
+              void startOrUpdateHostStream(
+                useStreamStore.getState().qualityPreset,
+                false,
+                tr("stream.subtitlesExtractedToast"),
+              ).catch(() => {
+                pushNote("error", tr("stream.errorStart"));
+                playSoundCue("errorTone");
+              });
+            },
+          },
+        ] satisfies ContextMenuEntry[])
+      : syncConnectedNow && streamRole !== "idle"
+        ? ([
+            {
+              id: "stream-controls",
+              label: isAr ? "إعدادات البث المباشر…" : "Live Stream Controls…",
+              icon: <AppStreamBroadcastIcon size={14} className="text-emerald-300" />,
+              onSelect: () => {
+                setSideTab("stream");
+                setPanelOpen(true);
+              },
+            },
+          ] satisfies ContextMenuEntry[])
+        : []),
     {
       type: "label",
       id: "ctx-lbl-tracks",
@@ -8062,9 +8133,13 @@ export function WatchRoom() {
                     ? isAr
                       ? "التفاعلات المباشرة"
                       : "Live party reactions"
-                    : isAr
-                      ? "قائمة الترجمة"
-                      : "Subtitles menu"
+                    : popover.value.tab === "stream"
+                      ? isAr
+                        ? "خيارات البث المباشر"
+                        : "Live stream controls"
+                      : isAr
+                        ? "قائمة الترجمة"
+                        : "Subtitles menu"
           }
           data-glass-region={popover.value.tab === "reactions" ? undefined : "true"}
           style={{
@@ -8078,7 +8153,9 @@ export function WatchRoom() {
           className={`${
             popover.value.tab === "reactions"
               ? "pointer-events-none fixed z-[44] flex flex-col justify-end select-none overflow-visible"
-              : "ep-glass-capsule ep-capsule-morph fixed z-[44] select-none"
+              : `ep-glass-capsule ep-capsule-morph fixed z-[44] select-none${
+                  popover.value.tab === "stream" ? " ep-glass-stream-popover" : ""
+                }`
           } ${
             popover.exiting
               ? "ep-popover-bloom-out pointer-events-none"
@@ -8131,6 +8208,12 @@ export function WatchRoom() {
                 />
               )}
               {popover.value.tab === "reactions" && <ReactionPopover />}
+              {popover.value.tab === "stream" && (
+                <StreamPanel
+                  onClose={() => setPanelOpen(false)}
+                  onLeaveStream={() => handleLeaveActiveStream()}
+                />
+              )}
             </div>
           )}
         </aside>

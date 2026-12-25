@@ -1212,3 +1212,29 @@ export async function onStreamEpochReload(
     },
   );
 }
+
+export async function onStreamBitrateAdapted(
+  cb: (payload: { bitrateKbps: number; maxHeight: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ bitrateKbps: number; maxHeight: number }>("stream://bitrate-adapted", (e) => {
+    if (
+      e.payload &&
+      typeof e.payload.bitrateKbps === "number" &&
+      typeof e.payload.maxHeight === "number"
+    ) {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamViewerBufferingHold(
+  cb: (payload: { holding: boolean }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ holding: boolean }>("stream://viewer-buffering-hold", (e) => {
+    if (e.payload && typeof e.payload.holding === "boolean") {
+      cb(e.payload);
+    }
+  });
+}

@@ -3516,3 +3516,118 @@ export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconPro
     </svg>
   );
 }
+
+/**
+ * Custom beveled crystal cinema frame with a 4-point clarity star for stream quality.
+ */
+export function AppStreamQualityIcon({ size = 13, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const frameGradId = `ep-stream-q-frame-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={frameGradId} x1="3" y1="4.8" x2="21" y2="19.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.08" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="3"
+        y="4.8"
+        width="18"
+        height="14.4"
+        rx="3.4"
+        fill={`url(#${frameGradId})`}
+        stroke="currentColor"
+        strokeWidth="1.65"
+      />
+      <path
+        d="M12 8.2L13.1 10.9L15.8 12L13.1 13.1L12 15.8L10.9 13.1L8.2 12L10.9 10.9Z"
+        fill="#D1FAE5"
+        fillOpacity="0.9"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom P2P mesh/data-sharing crystal icon with three connected glass nodes.
+ */
+export function AppStreamSwarmIcon({ size = 13, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const nodeGradId = `ep-stream-swarm-node-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={nodeGradId} x1="4" y1="3.5" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.32" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.14" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M10.4 7.3Q7.5 11.1 6.7 15M13.6 7.3Q16.5 11.1 17.3 15M8.3 17.2H15.7"
+        stroke="currentColor"
+        strokeOpacity="0.72"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="5.5" r="2.3" fill={`url(#${nodeGradId})`} stroke="currentColor" strokeWidth="1.55" />
+      <circle cx="6" cy="17.2" r="2.3" fill={`url(#${nodeGradId})`} stroke="currentColor" strokeWidth="1.55" />
+      <circle cx="18" cy="17.2" r="2.3" fill={`url(#${nodeGradId})`} stroke="currentColor" strokeWidth="1.55" />
+    </svg>
+  );
+}
+
+/**
+ * Custom ascending crystal signal bars for live stream bitrate.
+ */
+export function AppStreamBitrateIcon({ size = 13, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const barGradId = `ep-stream-br-bar-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={barGradId} x1="5" y1="4" x2="19" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ECFDF5" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.68" />
+        </linearGradient>
+      </defs>
+      <rect x="5.2" y="13.6" width="3" height="6.2" rx="1.5" fill={`url(#${barGradId})`} />
+      <rect x="10.5" y="9.2" width="3" height="10.6" rx="1.5" fill={`url(#${barGradId})`} />
+      <rect x="15.8" y="4.8" width="3" height="15" rx="1.5" fill={`url(#${barGradId})`} />
+    </svg>
+  );
+}
+
+/**
+ * Custom beveled crystal stop squircle glyph for Stop / Leave Stream actions.
+ */
+export function AppStreamStopIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const plateGradId = `ep-stream-stop-plate-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={plateGradId} x1="4.5" y1="4.5" x2="19.5" y2="19.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F87171" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#EF4444" stopOpacity="0.08" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="4.5"
+        y="4.5"
+        width="15"
+        height="15"
+        rx="4.2"
+        fill={`url(#${plateGradId})`}
+        stroke="currentColor"
+        strokeWidth="1.65"
+      />
+      <rect x="9.1" y="9.1" width="5.8" height="5.8" rx="1.5" fill="currentColor" />
+    </svg>
+  );
+}

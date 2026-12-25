@@ -26,11 +26,12 @@ export type ShowcaseScene =
   | "next-episode"
   | "mismatch"
   | "buffering"
-  | "stream-lobby";
+  | "stream-lobby"
+  | "stream-sidebar";
 
 export interface ShowcaseConfig {
   scene: ShowcaseScene;
-  initialTab: "room" | "episodes" | "reactions" | null;
+  initialTab: "room" | "episodes" | "reactions" | "stream" | null;
 }
 
 const VALID_SCENES = new Set<string>([
@@ -45,6 +46,7 @@ const VALID_SCENES = new Set<string>([
   "mismatch",
   "buffering",
   "stream-lobby",
+  "stream-sidebar",
 ]);
 
 export function getActiveShowcaseConfig(): ShowcaseConfig | null {
@@ -83,6 +85,12 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
     return {
       scene,
       initialTab: "reactions",
+    };
+  }
+  if (scene === "stream-sidebar") {
+    return {
+      scene,
+      initialTab: params.get("popover") === "1" ? "stream" : null,
     };
   }
   if (
@@ -593,7 +601,32 @@ export function initShowcaseMode(): void {
     },
   });
 
-  if (scene === "stream-lobby") {
+  if (scene === "stream-sidebar") {
+    const params = new URLSearchParams(window.location.search);
+    const isViewer = params.get("viewer") === "1";
+    const isReq = params.get("request") === "1";
+    useChatStore.getState().setChatOpen(true);
+    useStreamStore.setState({
+      role: isReq ? "idle" : isViewer ? "viewer" : "host",
+      bitrateKbps: 1450,
+      streamRequestFrom: isReq ? "Maya" : null,
+      activeStream: isReq
+        ? null
+        : {
+            sessionId: "0123456789abcdef0123456789abcdef",
+            hostUsername: isViewer ? "Maya" : "Noor",
+            mode: "remux",
+            mediaName: "Breaking.Bad.S05E05.Dead.Freight.1080p.mkv",
+            durationSecs: 3180,
+            segDurationMs: 3000,
+            bitrateKbps: 1450,
+          },
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+  } else if (scene === "stream-lobby") {
     const isReq = new URLSearchParams(window.location.search).get("req") === "1";
     useAppStore.setState({
       selectedFileName: null,

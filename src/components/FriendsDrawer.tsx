@@ -2115,10 +2115,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           ) : (
             groupMessagesByDay(activeMessages).map((dayGroup) => (
               <div key={dayGroup.dayKey} className="relative">
-                <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
+                <div className="my-2 flex items-center justify-center select-none">
                   <span
                     title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                    className="ep-chat-day-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
+                    className="ep-chat-day-pill px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
                   >
                     {formatChatDayLabel(dayGroup.dayTimestampMs)}
                   </span>

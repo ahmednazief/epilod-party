@@ -21,7 +21,9 @@ export function computeCapsulePopoverLayout(tab: SideTab): CapsulePopoverLayout 
         ? 344
         : tab === "reactions"
           ? 368
-          : 356;
+          : tab === "stream"
+            ? 336
+            : 356;
   const barEl = document.querySelector<HTMLElement>('[data-capsule-bar="true"]');
   const anchorEl = document.querySelector<HTMLElement>(`[data-capsule-anchor="${tab}"]`);
 

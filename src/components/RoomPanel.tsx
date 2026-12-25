@@ -2899,6 +2899,7 @@ export const RoomPanel = memo(function RoomPanel({
                         void (async () => {
                           try {
                             await streamRequestFromHost();
+                            useStreamStore.getState().markStreamRequestPending();
                             pushNote("info", t("stream.requestSent"));
                             playSoundCue("streamRequestNudge");
                           } catch {

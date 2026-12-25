@@ -1283,6 +1283,9 @@ async fn run_single_cloud_session(
     let mut is_scrubbing = false;
     let mut scrubbing_started_at: Option<Instant> = None;
     let mut waiting_hold = false;
+    let mut auto_paused_for_viewer_buffer = false;
+    let mut auto_pause_started_at: Option<Instant> = None;
+    let mut auto_pause_cooldown_until: Option<Instant> = None;
     let mut soft_speed_active = false;
     let mut last_speed: f64 = 1.0;
     let mut last_applied_mpv_speed: f64 = 1.0;
@@ -1482,6 +1485,76 @@ async fn run_single_cloud_session(
                     "sync://room-state",
                     serde_json::json!({ "position": room_pos, "paused": st.paused }),
                 );
+                // Host auto-pause buffer-hold: briefly pause when viewer is starving so Host
+                // never runs minutes ahead, then automatically resume once viewer has >= 4.5s.
+                if !is_stream_viewer_file(local_file) {
+                    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                        let stream_active = sh.active_session_id().await.is_some();
+                        let need_hold = stream_active && sh.viewer_needs_buffer_hold();
+                        if need_hold
+                            && !st.paused
+                            && !auto_paused_for_viewer_buffer
+                            && auto_pause_cooldown_until.is_none_or(|t| Instant::now() >= t)
+                        {
+                            let load_origin = mpv.current_load_identity();
+                            let _ = mpv.apply_sync_pause_for_identity(app, true, load_origin);
+                            sh.set_room_paused(true);
+                            auto_paused_for_viewer_buffer = true;
+                            auto_pause_started_at = Some(Instant::now());
+                            last_local_action_at = Some(Instant::now());
+                            awaiting_self_echo = true;
+                            let _ = app.emit(
+                                "stream://viewer-buffering-hold",
+                                serde_json::json!({ "holding": true }),
+                            );
+                            if let Some(frame) = send_msg(&CloudClientMsg::Pause {
+                                position: room_pos,
+                                client_server_ms: Some(server_now),
+                                action_id: None,
+                            }) {
+                                if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
+                                    break CloudSessionExit::Error {
+                                        message,
+                                        was_connected,
+                                    };
+                                }
+                            }
+                            continue;
+                        } else if auto_paused_for_viewer_buffer {
+                            let timed_out = auto_pause_started_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
+                            if !stream_active || !need_hold || timed_out {
+                                auto_paused_for_viewer_buffer = false;
+                                auto_pause_started_at = None;
+                                auto_pause_cooldown_until = Some(Instant::now() + Duration::from_secs(6));
+                                let _ = app.emit(
+                                    "stream://viewer-buffering-hold",
+                                    serde_json::json!({ "holding": false }),
+                                );
+                                if stream_active && !need_hold && st.paused {
+                                    let load_origin = mpv.current_load_identity();
+                                    let _ = mpv.apply_sync_pause_for_identity(app, false, load_origin);
+                                    sh.set_room_paused(false);
+                                    last_local_action_at = Some(Instant::now());
+                                    awaiting_self_echo = true;
+                                    if let Some(frame) = send_msg(&CloudClientMsg::Play {
+                                        position: room_pos,
+                                        client_server_ms: Some(server_now),
+                                        action_id: None,
+                                    }) {
+                                        if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
+                                            break CloudSessionExit::Error {
+                                                message,
+                                                was_connected,
+                                            };
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
                 if needs_initial_media_sync && local_file.lock().ok().is_some_and(|g| g.is_some()) {
                     let is_viewer = is_stream_viewer_file(local_file);
                     let mut welcome_state = st.clone();
@@ -1678,7 +1751,7 @@ async fn run_single_cloud_session(
                                     if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
                                         let ok = sv.is_buffered(seek_dest).await;
                                         if !ok && drift.abs() > 15.0 {
-                                            sv.set_playhead_secs(seek_dest).await;
+                                            sv.notify_urgent_seek(seek_dest);
                                         }
                                         ok
                                     } else {
@@ -3273,6 +3346,15 @@ async fn run_single_cloud_session(
                         }
                     }
                     SyncCommand::UserPlay(local_pos) => {
+                        if auto_paused_for_viewer_buffer {
+                            auto_paused_for_viewer_buffer = false;
+                            auto_pause_started_at = None;
+                            auto_pause_cooldown_until = Some(Instant::now() + Duration::from_secs(6));
+                            let _ = app.emit(
+                                "stream://viewer-buffering-hold",
+                                serde_json::json!({ "holding": false }),
+                            );
+                        }
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -3372,6 +3454,14 @@ async fn run_single_cloud_session(
                         is_scrubbing = false;
                         scrubbing_started_at = None;
                         waiting_hold = false;
+                        if auto_paused_for_viewer_buffer {
+                            auto_paused_for_viewer_buffer = false;
+                            auto_pause_started_at = None;
+                            let _ = app.emit(
+                                "stream://viewer-buffering-hold",
+                                serde_json::json!({ "holding": false }),
+                            );
+                        }
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -3428,6 +3518,14 @@ async fn run_single_cloud_session(
                     }
                     SyncCommand::UserSeek(local_pos) => {
                         waiting_hold = false;
+                        if auto_paused_for_viewer_buffer {
+                            auto_paused_for_viewer_buffer = false;
+                            auto_pause_started_at = None;
+                            let _ = app.emit(
+                                "stream://viewer-buffering-hold",
+                                serde_json::json!({ "holding": false }),
+                            );
+                        }
                         let locked_out = current_control.host_control_active
                             && !current_control.local_is_host
                             && !current_control.local_is_admin;
@@ -3552,6 +3650,20 @@ async fn run_single_cloud_session(
                             *g = false;
                         }
                         force_snap_next_state = true;
+                        if is_stream_viewer_file(local_file) {
+                            if let Some(ref st) = last_state {
+                                if let Some(sv) =
+                                    app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                                {
+                                    let room_pos = st
+                                        .projected_position(clock.estimated_server_ms(now_epoch_ms()))
+                                        .max(0.0);
+                                    if !sv.is_buffered(room_pos).await {
+                                        sv.notify_urgent_seek(room_pos);
+                                    }
+                                }
+                            }
+                        }
                         if let Some(frame) = send_msg(&CloudClientMsg::Ping {
                             client_ms: now_epoch_ms(),
                             rtt_ms: reported_rtt_ms(clock),
@@ -4144,7 +4256,7 @@ async fn viewer_hold_if_unbuffered(
         return false;
     }
     sv.set_playhead_secs(target_s).await;
-    sv.set_pending_big_seek(Some(target_s));
+    sv.notify_urgent_seek(target_s);
     if let Ok(mut lr) = local_ready.lock() {
         *lr = false;
     }
