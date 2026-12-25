@@ -12,6 +12,7 @@ import {
   AppRepeatIcon,
   AppSeasonFolderIcon,
   AppSparkleIcon,
+  AppStreamBroadcastIcon,
 } from "./ui/AppIcons";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import {
@@ -46,7 +47,8 @@ import {
   PlayerSkipEpisodeIcon,
   PlayerVolumeIcon,
 } from "./ui/PlayerIcons";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AvatarId } from "./ui/ProfileAvatar";
 import { useShallow } from "zustand/react/shallow";
 import { usePartyFileMismatch } from "../hooks/usePartyFileMismatch";
 import { checkLocalFilesExist, type LocalMatchCandidate } from "../lib/localLibrary";
@@ -132,9 +134,34 @@ import {
   type AspectMode,
   windowIsFullscreen,
   windowSetFullscreen,
+  mpvLoadP2pStream,
+  onMpvPausedForCache,
+  onStreamBigSeekStart,
+  onStreamRequested,
+  onStreamStarted,
+  onStreamStopped,
+  streamHostStop,
+  streamHostStart,
+  streamGetSwarmStats,
+  streamSetDataMode,
+  streamRequestFromHost,
+  streamViewerJoin,
+  streamViewerLeave,
+  onStreamFailoverPromote,
+  onStreamNatBlocked,
+  onStreamEpochReload,
+  onMpvDecoderFrameDrops,
+  mpvSetHwdec,
+  mpvSetStreamShaders,
+  streamExtractEmbeddedSubtitles,
+  streamPrewarmNext,
+  captureStreamSeekFrame,
 } from "../lib/mpv";
+import { isNetworkMetered } from "../lib/updater";
+import { useStreamStore } from "../store/useStreamStore";
 import { classifyMpvEnd } from "../lib/playbackEnd";
 import {
+  formatReadableMediaName,
   resolveAutoOpenPartyMedia,
   updatePeerFileObservations,
   type PeerFileObservation,
@@ -215,6 +242,7 @@ import {
   peerDisconnectedTag,
   peerNotReadyTag,
   shouldAutoReadyOnFileLoad,
+  isStreamReadyToPlay,
 } from "../lib/syncReady";
 import { shouldResetSpeedForSync, canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
 import { sanitizeSyncStatusMessage } from "../lib/syncStatusDisplay";
@@ -291,6 +319,7 @@ import {
   syncSetFile,
   syncSetChatImageMode,
   syncSetReady,
+  syncShareSubtitle,
   syncSetTimelineTransform,
   syncUserPause,
   syncUserPlay,
@@ -451,6 +480,108 @@ import { ViewportPlaceholder } from "./ViewportPlaceholder";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { NotificationStrip } from "./ui/NotificationStrip";
 import { StatusDot } from "./ui/StatusDot";
+
+const WatchRoomStageSpeakers = memo(function WatchRoomStageSpeakers({
+  offsetBelowTitleCard,
+  enabled,
+  localUsername,
+  localAvatarId,
+  peerAvatars,
+}: {
+  offsetBelowTitleCard: boolean;
+  enabled: boolean;
+  localUsername: string;
+  localAvatarId: AvatarId;
+  peerAvatars: Record<string, AvatarId>;
+}) {
+  const voiceJoined = useVoiceStore((s) => s.joined);
+  const voiceMuted = useVoiceStore((s) => s.muted);
+  const voiceDeafened = useVoiceStore((s) => s.deafened);
+  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
+  const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
+  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
+  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
+  const voiceCaptureHealthy =
+    voiceStreamStatus !== "micBusy" &&
+    voiceStreamStatus !== "reconnecting" &&
+    voiceStreamStatus !== "permissionDenied";
+  const localVoiceSpeaking =
+    voiceJoined &&
+    !voiceMuted &&
+    !voiceDeafened &&
+    (voiceLocalSpeaking ?? voiceGateOpen) &&
+    voiceCaptureHealthy;
+
+  return (
+    <StageSpeakerOverlay
+      offsetBelowTitleCard={offsetBelowTitleCard}
+      enabled={enabled}
+      speakers={voiceSpeakingPeers.filter((name) => {
+        const key = name.trim().toLowerCase();
+        if (
+          resolvePeerVoiceOverride(
+            voicePeerOverrides,
+            name,
+            useAppStore.getState().peerWatcherIds,
+          ).muted
+        ) {
+          return false;
+        }
+        const entry = useVoiceStore
+          .getState()
+          .roster.find((r) => r.username.trim().toLowerCase() === key);
+        if (entry && (entry.transport === "blocked" || entry.transport === "unavailable")) {
+          return false;
+        }
+        return true;
+      })}
+      localUsername={localUsername}
+      localAvatarId={localAvatarId}
+      peerAvatars={peerAvatars}
+      localSpeaking={localVoiceSpeaking}
+      localMuted={voiceMuted}
+      localDeafened={voiceDeafened}
+      localCaptureHealthy={voiceCaptureHealthy}
+    />
+  );
+});
+
+const ChatEdgeVoiceDot = memo(function ChatEdgeVoiceDot({
+  chatEdgeTabShape,
+}: {
+  chatEdgeTabShape: "pill" | "circle";
+}) {
+  const voiceJoined = useVoiceStore((s) => s.joined);
+  const voiceMuted = useVoiceStore((s) => s.muted);
+  const voiceDeafened = useVoiceStore((s) => s.deafened);
+  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
+  const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
+  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
+  if (!voiceJoined) return null;
+  const voiceCaptureHealthy =
+    voiceStreamStatus !== "micBusy" &&
+    voiceStreamStatus !== "reconnecting" &&
+    voiceStreamStatus !== "permissionDenied";
+  const localVoiceSpeaking =
+    !voiceMuted &&
+    !voiceDeafened &&
+    (voiceLocalSpeaking ?? voiceGateOpen) &&
+    voiceCaptureHealthy;
+  return (
+    <span
+      aria-hidden="true"
+      className={`${
+        chatEdgeTabShape === "circle"
+          ? "absolute bottom-1 right-1"
+          : "absolute bottom-1.5 left-1/2 -translate-x-1/2"
+      } h-1.5 w-1.5 rounded-full ${
+        voiceSpeakingPeers.length > 0 || localVoiceSpeaking ? "bg-ok" : "bg-accent-soft"
+      }`}
+    />
+  );
+});
 
 export function WatchRoom() {
   const { locale } = useI18n();
@@ -627,12 +758,6 @@ export function WatchRoom() {
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceMuted = useVoiceStore((s) => s.muted);
-  const voiceDeafened = useVoiceStore((s) => s.deafened);
-  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
-  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
-  const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
-  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
-  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
   const micCue = useVoiceStore((s) => s.micCue);
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
@@ -809,16 +934,6 @@ export function WatchRoom() {
     }, 750);
     return () => window.clearTimeout(timer);
   }, [roomCode, syncPhase, participantCount, literalRoom]);
-  const voiceCaptureHealthy =
-    voiceStreamStatus !== "micBusy" &&
-    voiceStreamStatus !== "reconnecting" &&
-    voiceStreamStatus !== "permissionDenied";
-  const localVoiceSpeaking =
-    voiceJoined &&
-    !voiceMuted &&
-    !voiceDeafened &&
-    (voiceLocalSpeaking ?? voiceGateOpen) &&
-    voiceCaptureHealthy;
 
   useEffect(() => {
     void voiceSetMoviePlaying(loaded && !paused).catch(() => undefined);
@@ -826,6 +941,7 @@ export function WatchRoom() {
 
   const soloLoungeOpen = useFriendsStore((s) => s.soloLoungeOpen);
   const setSoloLoungeOpen = useFriendsStore((s) => s.setSoloLoungeOpen);
+  const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
 
   useEffect(() => {
     voicePeerMapRef.current = null;
@@ -1048,6 +1164,366 @@ export function WatchRoom() {
     }
   }, []);
 
+  const streamRole = useStreamStore((s) => s.role);
+  const activeStream = useStreamStore((s) => s.activeStream);
+  const streamBufferingOverlay = useStreamStore((s) => s.isBufferingOverlay);
+  const streamBigSeekSecs = useStreamStore((s) => s.bigSeekPendingSecs);
+  const streamStatusLabel =
+    streamRole === "viewer" && (streamBigSeekSecs !== null || streamBufferingOverlay)
+      ? streamBigSeekSecs !== null
+        ? tr("stream.bigSeekLabel", { time: formatClock(streamBigSeekSecs) })
+        : tr("stream.bufferingLabel")
+      : null;
+  const streamPillPresence = usePresencePayload(streamStatusLabel, 190);
+  const loadP2pStreamIntoMpvRef = useRef<
+    ((params: {
+      sessionId: string;
+      epoch: number;
+      startSecs: number;
+      isEpochReload: boolean;
+    }) => Promise<void>) | null
+  >(null);
+  const handleLeaveActiveStreamRef = useRef<(() => Promise<void>) | null>(null);
+  const streamActionInFlightRef = useRef(false);
+  const streamReadyChimePlayedForRef = useRef<string | null>(null);
+  const roomParticipants = useSyncStore((s) => s.participants);
+  const peerHasMedia = roomParticipants.some(
+    (p) =>
+      p.username.trim().toLowerCase() !== username.trim().toLowerCase() &&
+      Boolean(p.fileName),
+  );
+  const cacheDebounceTimerRef = useRef<number | null>(null);
+  const prewarmedNextPathRef = useRef<string | null>(null);
+  const hwdecWatchStartRef = useRef<{ startedAtMs: number; initialDrops: number | null }>({
+    startedAtMs: 0,
+    initialDrops: null,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void isNetworkMetered()
+      .then((metered) => {
+        if (active && metered) {
+          useStreamStore.getState().setDataMode("saver");
+          void streamSetDataMode("saver").catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    const cleanups: Array<() => void> = [];
+    void Promise.all([
+      onStreamStarted((info) => {
+        if (!active) return;
+        const prev = useStreamStore.getState();
+        const isSeamlessReplace =
+          prev.role === "viewer" &&
+          prev.activeStream !== null &&
+          prev.activeStream.sessionId !== info.sessionId;
+        prev.setActiveStream(info);
+        if (isSeamlessReplace) {
+          void streamViewerJoin({
+            sessionId: info.sessionId,
+            hostUsername: info.hostUsername,
+            mediaName: info.mediaName,
+            durationSecs: info.durationSecs ?? null,
+            segDurationMs: info.segDurationMs ?? null,
+          })
+            .then(async (joined) => {
+              await loadP2pStreamIntoMpvRef.current?.({
+                sessionId: joined.sessionId,
+                epoch: 1,
+                startSecs: 0,
+                isEpochReload: true,
+              });
+            })
+            .catch(() => undefined);
+          return;
+        }
+        const playing = usePlayerStore.getState().loaded && !usePlayerStore.getState().paused;
+        playSoundCue("streamStarted", { moviePlaying: playing });
+        const cleanMedia = formatReadableMediaName(info.mediaName).label || info.mediaName;
+        pushNote(
+          "info",
+          tr("stream.startedToast", { name: info.hostUsername, media: cleanMedia }),
+        );
+      }),
+      onStreamStopped(({ sessionId }) => {
+        if (!active) return;
+        const st = useStreamStore.getState();
+        if (st.role === "viewer" && st.activeStream?.sessionId === sessionId) {
+          void handleLeaveActiveStreamRef.current?.();
+        } else if (!st.activeStream || st.activeStream.sessionId === sessionId) {
+          st.reset();
+          usePlayerStore.getState().setFrozenFrame(null);
+        }
+        playSoundCue("streamStopped", {
+          moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
+        });
+      }),
+      onStreamRequested(({ username: requester }) => {
+        if (!active) return;
+        useStreamStore.getState().setStreamRequestFrom(requester);
+        playSoundCue("streamRequestNudge", {
+          moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
+        });
+        pushNote("info", tr("stream.requestedToast", { name: requester }));
+      }),
+      onStreamBigSeekStart(({ targetSecs }) => {
+        if (!active) return;
+        useStreamStore.getState().setBigSeekPendingSecs(targetSecs);
+        void captureStreamSeekFrame()
+          .then((snap) => {
+            if (!active || !snap) return;
+            usePlayerStore.getState().setFrozenFrame(snap);
+          })
+          .catch(() => undefined);
+      }),
+      onStreamFailoverPromote(() => {
+        if (!active) return;
+        const filePath = useAppStore.getState().selectedFilePath;
+        if (!filePath) return;
+        const st = useStreamStore.getState();
+        void streamHostStart({
+          filePath,
+          targetKbps: st.bitrateKbps || 750,
+          maxHeight: 720,
+          replace: true,
+          startSecs: usePlayerStore.getState().positionSecs || 0,
+        })
+          .then((res) => {
+            if (!active) return;
+            const promotedMsg = tr("stream.failoverPromoted");
+            useStreamStore.getState().setRole("host");
+            useStreamStore.getState().setFailoverNotice(promotedMsg);
+            useStreamStore.getState().setActiveStream({
+              sessionId: res.sessionId,
+              hostUsername: useAppStore.getState().username,
+              mode: res.mode,
+              mediaName: useAppStore.getState().selectedFileName || "Stream",
+              durationSecs: res.durationSecs,
+              segDurationMs: res.segDurationMs,
+              bitrateKbps: st.bitrateKbps || 750,
+              hasHdr: res.hasHdr,
+            });
+            playSoundCue("streamReadyLock", { moviePlaying: true });
+            pushNote("info", promotedMsg);
+            void streamExtractEmbeddedSubtitles(filePath)
+              .then(async (subs) => {
+                for (const sub of subs) {
+                  try {
+                    await syncShareSubtitle({
+                      path: sub.path,
+                      displayName: sub.title || sub.fileName,
+                      lang: sub.lang ?? null,
+                    });
+                  } catch {
+                    // decoupled best-effort
+                  }
+                }
+              })
+              .catch(() => undefined);
+          })
+          .catch(() => undefined);
+      }),
+      onStreamNatBlocked(() => {
+        if (!active) return;
+        useStreamStore.getState().setNatBlocked(true);
+        pushNote("error", tr("stream.natBlockedToast"));
+      }),
+      onStreamEpochReload(({ sessionId, epoch, startSecs }) => {
+        if (!active) return;
+        const st = useStreamStore.getState();
+        if (st.role !== "viewer" || st.activeStream?.sessionId !== sessionId) return;
+        void loadP2pStreamIntoMpvRef.current?.({
+          sessionId,
+          epoch,
+          startSecs,
+          isEpochReload: true,
+        });
+      }),
+      onMpvDecoderFrameDrops((count) => {
+        if (!active) return;
+        const st = useStreamStore.getState();
+        if (st.role !== "viewer" || st.hwdecFallbackActive) return;
+        const now = Date.now();
+        if (hwdecWatchStartRef.current.startedAtMs === 0) {
+          hwdecWatchStartRef.current = { startedAtMs: now, initialDrops: count };
+          return;
+        }
+        const elapsedMs = now - hwdecWatchStartRef.current.startedAtMs;
+        if (elapsedMs > 10_000) return;
+        const base = hwdecWatchStartRef.current.initialDrops ?? count;
+        if (count - base > 36) {
+          st.setHwdecFallbackActive(true);
+          safeMpvCall(mpvSetHwdec("no"), "hwdecFallback");
+          pushNote("info", tr("stream.hwdecFallbackToast"));
+        }
+      }),
+      onMpvPausedForCache((pausedForCache) => {
+        if (!active) return;
+        if (cacheDebounceTimerRef.current !== null) {
+          window.clearTimeout(cacheDebounceTimerRef.current);
+          cacheDebounceTimerRef.current = null;
+        }
+        if (!pausedForCache) {
+          useStreamStore.getState().setIsBufferingOverlay(false);
+          return;
+        }
+        if (useStreamStore.getState().role !== "viewer") return;
+        cacheDebounceTimerRef.current = window.setTimeout(() => {
+          cacheDebounceTimerRef.current = null;
+          if (active && useStreamStore.getState().role === "viewer") {
+            useStreamStore.getState().setIsBufferingOverlay(true);
+          }
+        }, 400);
+      }),
+    ]).then((fns) => {
+      if (!active) {
+        fns.forEach((fn) => fn());
+        return;
+      }
+      cleanups.push(...fns);
+    });
+    return () => {
+      active = false;
+      if (cacheDebounceTimerRef.current !== null) {
+        window.clearTimeout(cacheDebounceTimerRef.current);
+        cacheDebounceTimerRef.current = null;
+      }
+      cleanups.forEach((fn) => fn());
+    };
+  }, [pushNote]);
+
+  useEffect(() => {
+    if (streamRole === "viewer") {
+      hwdecWatchStartRef.current = { startedAtMs: Date.now(), initialDrops: null };
+    } else {
+      hwdecWatchStartRef.current = { startedAtMs: 0, initialDrops: null };
+      streamReadyChimePlayedForRef.current = null;
+    }
+    if (streamRole === "idle") return;
+    let active = true;
+    const poll = () => {
+      void streamGetSwarmStats()
+        .then((stats) => {
+          if (!active || !stats) return;
+          const st = useStreamStore.getState();
+          st.setSwarmStats(stats);
+          st.setBufferedAheadMs(stats.bufferedAheadMs ?? 0);
+          if (streamRole === "viewer" && st.activeStream) {
+            const durMs = (usePlayerStore.getState().durationSecs || 0) * 1000;
+            const posMs = (usePlayerStore.getState().positionSecs || 0) * 1000;
+            const remainingMs = durMs > 0 ? Math.max(0, durMs - posMs) : 60_000;
+            const minBufMs = Math.min(6_000, Math.max(500, remainingMs - 500));
+            const readyNow = isStreamReadyToPlay("viewer", stats.bufferedAheadMs ?? 0, minBufMs);
+            if (readyNow && !useSyncStore.getState().localReady) {
+              useSyncStore.getState().setLocalReady(true);
+              void syncSetReady(true, true).catch(() => undefined);
+              if (streamReadyChimePlayedForRef.current !== st.activeStream.sessionId) {
+                streamReadyChimePlayedForRef.current = st.activeStream.sessionId;
+                playSoundCue("streamReadyLock", { moviePlaying: false });
+              }
+            }
+          }
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, streamRole === "viewer" ? 650 : 2_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [streamRole]);
+
+  useEffect(() => {
+    if (streamRole !== "host" || durationSecs <= 60) return;
+    const nextItem = playlistItems[playlistIndex + 1];
+    if (!nextItem?.path) return;
+    const timer = window.setInterval(() => {
+      const pos = usePlayerStore.getState().positionSecs;
+      const dur = usePlayerStore.getState().durationSecs;
+      if (dur > 60 && dur - pos <= 45 && prewarmedNextPathRef.current !== nextItem.path) {
+        prewarmedNextPathRef.current = nextItem.path;
+        const kbps = useStreamStore.getState().bitrateKbps || 750;
+        void streamPrewarmNext(nextItem.path, kbps).catch(() => undefined);
+      }
+    }, 3_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [streamRole, durationSecs, playlistIndex, playlistItems]);
+
+  const handleWatchActiveStream = useCallback(async () => {
+    const info = useStreamStore.getState().activeStream;
+    if (!info || streamActionInFlightRef.current) return;
+    streamActionInFlightRef.current = true;
+    try {
+      const joined = await streamViewerJoin({
+        sessionId: info.sessionId,
+        hostUsername: info.hostUsername,
+        mediaName: info.mediaName,
+        durationSecs: info.durationSecs ?? null,
+        segDurationMs: info.segDurationMs ?? null,
+      });
+      useStreamStore.getState().setRole("viewer");
+      useStreamStore.getState().setBigSeekPendingSecs(null);
+      useStreamStore.getState().setBufferedAheadMs(0);
+      const roomPos = useSyncStore.getState().liveRoomPositionSecs;
+      const startSecs = Number.isFinite(roomPos) && roomPos > 0.5 ? roomPos : 0;
+      await loadP2pStreamIntoMpvRef.current?.({
+        sessionId: joined.sessionId,
+        epoch: 1,
+        startSecs,
+        isEpochReload: false,
+      });
+      playSoundCue("streamStarted");
+    } catch {
+      useStreamStore.getState().setRole("idle");
+      pushNote(
+        "error",
+        getLocale() === "ar" ? "تعذر الانضمام إلى البث المباشر." : "Could not join the live stream.",
+      );
+      playSoundCue("errorTone");
+    } finally {
+      streamActionInFlightRef.current = false;
+    }
+  }, [pushNote]);
+
+  const handleLeaveActiveStream = useCallback(async () => {
+    if (streamActionInFlightRef.current) return;
+    streamActionInFlightRef.current = true;
+    try {
+      await streamViewerLeave().catch(() => undefined);
+      await enqueueMpvLifecycle(async () => {
+        await mpvStop().catch(() => undefined);
+      });
+      usePlayerStore.getState().setFrozenFrame(null);
+      useSyncStore.getState().setLocalReady(false);
+      useStreamStore.getState().reset();
+    } finally {
+      streamActionInFlightRef.current = false;
+    }
+  }, []);
+  handleLeaveActiveStreamRef.current = handleLeaveActiveStream;
+
+  const handleRequestStream = useCallback(async () => {
+    try {
+      await streamRequestFromHost();
+      pushNote(
+        "info",
+        getLocale() === "ar" ? "تم إرسال طلب البث للغرفة." : "Stream request sent to the room.",
+      );
+      playSoundCue("streamRequestNudge");
+    } catch {
+      pushNote(
+        "error",
+        getLocale() === "ar"
+          ? "محاولات كثيرة. انتظر لحظة ثم حاول مجدداً."
+          : "Too many attempts. Please wait a moment and try again.",
+      );
+    }
+  }, [pushNote]);
+
   const saveCurrentResumePosition = useCallback((captureThumb = true) => {
     const appNow = useAppStore.getState();
     if (!appNow.rememberPlaybackPosition) return;
@@ -1062,6 +1538,7 @@ export function WatchRoom() {
       filePath: appNow.selectedFilePath,
       fileName: appNow.selectedFileName,
       linkedRoomId,
+      isStreamViewer: useStreamStore.getState().role === "viewer",
     });
     if (captureThumb && appNow.selectedFilePath && !useVoiceStore.getState().joined) {
       void captureResumeThumbnail(appNow.selectedFilePath, pNow.positionSecs, key);
@@ -1532,6 +2009,43 @@ export function WatchRoom() {
     await startPromise;
   }, [syncMpvRightMarginNow]);
 
+  const loadP2pStreamIntoMpv = useCallback(
+    async (params: {
+      sessionId: string;
+      epoch: number;
+      startSecs: number;
+      isEpochReload: boolean;
+    }) => {
+      await ensureMpvStarted();
+      const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
+      let backendLoadGen = 0;
+      await enqueueMpvLifecycle(async () => {
+        backendLoadGen = await mpvLoadP2pStream({
+          sessionId: params.sessionId,
+          epoch: params.epoch,
+          startSecs: params.startSecs,
+          isEpochReload: params.isEpochReload,
+          frontendGen: lifecycleGen,
+        });
+      });
+      loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen);
+      if (backendLoadGen > activeBackendLoadGenRef.current) {
+        activeBackendLoadGenRef.current = backendLoadGen;
+      }
+      if (params.isEpochReload) {
+        const s = useStreamStore.getState();
+        if (s.shaderCasFsr || s.shaderAnime4k) {
+          safeMpvCall(
+            mpvSetStreamShaders(s.shaderCasFsr, s.shaderAnime4k),
+            "streamEpochReload:shaders",
+          );
+        }
+      }
+    },
+    [ensureMpvStarted],
+  );
+  loadP2pStreamIntoMpvRef.current = loadP2pStreamIntoMpv;
+
   // Load media + subtitle files safely
   const loadSubtitlePath = useCallback(
     async (path: string) => {
@@ -1570,6 +2084,10 @@ export function WatchRoom() {
       options?: { trigger?: EpisodeLoadTrigger },
     ) => {
       const trigger: EpisodeLoadTrigger = options?.trigger ?? "manual";
+      if (trigger !== "autoNext" && useStreamStore.getState().role === "host") {
+        void streamHostStop().catch(() => undefined);
+        useStreamStore.getState().reset();
+      }
       const gen = ++loadGenRef.current;
       const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
       loadInFlightRef.current = true;
@@ -1741,6 +2259,46 @@ export function WatchRoom() {
                 void syncSetReady(true, true);
                 void syncUserSeek(0);
                 void syncUserPlay(0);
+              }
+              if (useStreamStore.getState().role === "host") {
+                const stNow = useStreamStore.getState();
+                const targetKbps = stNow.bitrateKbps || 750;
+                void streamHostStart({
+                  filePath: path,
+                  targetKbps,
+                  maxHeight: targetKbps <= 450 ? 480 : targetKbps <= 950 ? 720 : 1080,
+                  replace: true,
+                })
+                  .then((res) => {
+                    if (!mountedRef.current) return;
+                    useStreamStore.getState().setActiveStream({
+                      sessionId: res.sessionId,
+                      hostUsername: useAppStore.getState().username,
+                      mode: res.mode,
+                      mediaName: displayName,
+                      durationSecs: res.durationSecs,
+                      segDurationMs: res.segDurationMs,
+                      bitrateKbps: targetKbps,
+                      hasHdr: res.hasHdr,
+                    });
+                    pushNote("info", tr("stream.autoNextSeamlessToast"));
+                    void streamExtractEmbeddedSubtitles(path)
+                      .then(async (subs) => {
+                        for (const sub of subs) {
+                          try {
+                            await syncShareSubtitle({
+                              path: sub.path,
+                              displayName: sub.title || sub.fileName,
+                              lang: sub.lang ?? null,
+                            });
+                          } catch {
+                            // decoupled best-effort
+                          }
+                        }
+                      })
+                      .catch(() => undefined);
+                  })
+                  .catch(() => undefined);
               }
             } else {
               usePlayerStore.getState().setPaused(true);
@@ -3061,6 +3619,15 @@ export function WatchRoom() {
             setLoadingMedia(false);
             usePlayerStore.getState().setLoaded(true);
             usePlayerStore.getState().setPlayerError(null);
+            const streamNow = useStreamStore.getState();
+            if (streamNow.bigSeekPendingSecs !== null) {
+              streamNow.setBigSeekPendingSecs(null);
+              usePlayerStore.getState().setFrozenFrame(null);
+              playSoundCue("streamSeekLanded", {
+                moviePlaying: !usePlayerStore.getState().paused,
+              });
+            }
+            streamNow.setIsBufferingOverlay(false);
             viewportTrackerRef.current.markInvalidated();
             setViewportTick((t) => t + 1);
             if (usePlayerStore.getState().looping) {
@@ -5155,18 +5722,18 @@ export function WatchRoom() {
   const handleOpenLocalMatch = useCallback(
     async (candidate: LocalMatchCandidate, options?: { autoOpened?: boolean }): Promise<boolean> => {
       try {
-        const existsList = await checkLocalFilesExist([candidate.path]);
-        if (isDesktop() && !existsList[0]) {
-          fileMismatch.refreshLocalMatches();
-          if (!options?.autoOpened) {
+        if (!options?.autoOpened) {
+          const existsList = await checkLocalFilesExist([candidate.path]);
+          if (isDesktop() && !existsList[0]) {
+            fileMismatch.refreshLocalMatches();
             pushNote(
               "warn",
               getLocale() === "ar"
                 ? "تم نقل أو حذف هذا الملف — جارٍ تحديث النتائج المحلية."
                 : "That file was moved or deleted — refreshing local matches.",
             );
+            return false;
           }
-          return false;
         }
         await loadMediaInputs([candidate.path], { autoOpened: options?.autoOpened });
         return true;
@@ -5308,14 +5875,19 @@ export function WatchRoom() {
         const appNow = useAppStore.getState();
         const pNow = usePlayerStore.getState();
         const sNow = useSyncStore.getState();
-        if (!appNow.discordRpcEnabled) {
+        const privacyNow = useFriendsStore.getState().presencePrivacy;
+        if (!appNow.discordRpcEnabled || privacyNow === "invisible") {
           void discordRpcClear();
           return;
         }
+        const effectiveDiscordPrivacy =
+          privacyNow === "private" ? "private" : appNow.discordRpcPrivacy;
+        const effectiveAllowJoin =
+          privacyNow === "private" ? false : appNow.discordRpcAllowJoin;
         const payload = buildDiscordPresencePayload({
           enabled: appNow.discordRpcEnabled,
-          privacy: appNow.discordRpcPrivacy,
-          allowJoin: appNow.discordRpcAllowJoin,
+          privacy: effectiveDiscordPrivacy,
+          allowJoin: effectiveAllowJoin,
           roomCode: appNow.roomCode,
           hasPassword: Boolean(appNow.serverPassword),
           roomLocked: Boolean(sNow.roomControl.locked),
@@ -5336,6 +5908,7 @@ export function WatchRoom() {
     discordRpcEnabled,
     discordRpcPrivacy,
     discordRpcAllowJoin,
+    presencePrivacy,
     roomCode,
     serverPassword,
     selectedFileName,
@@ -5840,11 +6413,25 @@ export function WatchRoom() {
     usePlaylistStore.getState().clearPlaylist();
     usePlaylistStore.getState().clearQueue();
     clearAvatarHopSpots();
+    const activeStreamRole = useStreamStore.getState().role;
+    if (activeStreamRole === "host") {
+      void streamHostStop().catch(() => undefined);
+    } else if (activeStreamRole === "viewer") {
+      void streamViewerLeave().catch(() => undefined);
+    }
+    useStreamStore.getState().reset();
     leaveRoom();
   };
 
   const handleLeavePartyFromLounge = useCallback(() => {
     clearAvatarHopSpots();
+    const activeStreamRole = useStreamStore.getState().role;
+    if (activeStreamRole === "host") {
+      void streamHostStop().catch(() => undefined);
+    } else if (activeStreamRole === "viewer") {
+      void streamViewerLeave().catch(() => undefined);
+    }
+    useStreamStore.getState().reset();
     useAppStore.getState().leaveParty();
     pushNote("info", getLocale() === "ar" ? "المتابعة بشكل فردي" : "Continuing solo");
   }, [pushNote]);
@@ -6969,6 +7556,9 @@ export function WatchRoom() {
             );
           }}
           onAlignScene={() => void setSceneAlignMode(true)}
+          onWatchStream={activeStream && streamRole === "idle" ? () => void handleWatchActiveStream() : undefined}
+          onRequestStream={!activeStream && streamRole === "idle" && peerHasMedia ? () => void handleRequestStream() : undefined}
+          activeStreamHost={activeStream?.hostUsername ?? null}
           onDismiss={fileMismatch.dismiss}
         />
         {syncStatus.state === "connected" && alignMode && !panelOpen && (
@@ -6996,17 +7586,41 @@ export function WatchRoom() {
       >
         <FrozenVideoFrame
           frame={
-            loaded && !playerError && (!engineSurfaceVisible || videoSurfacePaused || surfaceHoldPending)
+            loaded &&
+            !playerError &&
+            (!engineSurfaceVisible ||
+              videoSurfacePaused ||
+              surfaceHoldPending ||
+              streamBufferingOverlay ||
+              streamBigSeekSecs !== null)
               ? frozenFrame
               : null
           }
         />
+        {streamPillPresence.mounted && streamPillPresence.value && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+            <div
+              data-glass-region="true"
+              className={`ep-glass-sheet ep-stream-live-rim rounded-full px-4 py-2 text-xs font-medium text-white flex items-center gap-2 ${
+                streamPillPresence.exiting ? "ep-stream-pill-out" : "ep-stream-pill-in"
+              }`}
+            >
+              <AppStreamBroadcastIcon size={13} className="shrink-0 text-emerald-300/90" />
+              <span>{streamPillPresence.value}</span>
+            </div>
+          </div>
+        )}
         {!lobbyStageActive && !lobbyStagePresence.mounted && (
           <ViewportPlaceholder
             loaded={loaded}
             isLoading={loadingSpinnerVisible}
             isDragActive={isDragActive}
             playerError={playerError}
+            activeStreamMedia={activeStream && streamRole === "idle" ? activeStream.mediaName : null}
+            activeStreamHost={activeStream?.hostUsername ?? null}
+            peerHasMedia={peerHasMedia}
+            onWatchStream={activeStream && streamRole === "idle" ? () => void handleWatchActiveStream() : undefined}
+            onRequestStream={!activeStream && peerHasMedia ? () => void handleRequestStream() : undefined}
             clearanceBottom={
               showFloatingCapsule
                 ? panelOpen && sideTab === "room"
@@ -7028,7 +7642,22 @@ export function WatchRoom() {
                 mpvStartPromiseRef.current = null;
                 mpvLifecycleActiveRef.current = false;
                 const currentFile = useAppStore.getState().selectedFilePath;
-                if (currentFile) {
+                const stNow = useStreamStore.getState();
+                if (stNow.role === "viewer" && stNow.activeStream) {
+                  await streamViewerJoin({
+                    sessionId: stNow.activeStream.sessionId,
+                    hostUsername: stNow.activeStream.hostUsername,
+                    mediaName: stNow.activeStream.mediaName,
+                    durationSecs: stNow.activeStream.durationSecs ?? null,
+                    segDurationMs: stNow.activeStream.segDurationMs ?? null,
+                  }).catch(() => undefined);
+                  await loadP2pStreamIntoMpvRef.current?.({
+                    sessionId: stNow.activeStream.sessionId,
+                    epoch: 1,
+                    startSecs: usePlayerStore.getState().positionSecs || 0,
+                    isEpochReload: true,
+                  });
+                } else if (currentFile) {
                   const matchItem = usePlaylistStore
                     .getState()
                     .items.find((it) => it.path.toLowerCase() === currentFile.toLowerCase());
@@ -7050,6 +7679,11 @@ export function WatchRoom() {
             onChooseFolder={() => void handleChooseSeasonFolder()}
             onToggleChat={toggleChatSidebar}
             onOpenSettings={() => openSettings()}
+            activeStreamMedia={activeStream && streamRole === "idle" ? activeStream.mediaName : null}
+            activeStreamHost={activeStream?.hostUsername ?? null}
+            peerHasMedia={peerHasMedia}
+            onWatchStream={activeStream && streamRole === "idle" ? () => void handleWatchActiveStream() : undefined}
+            onRequestStream={!activeStream && peerHasMedia ? () => void handleRequestStream() : undefined}
           />
         )}
         <FloatingReactionsOverlay
@@ -7207,6 +7841,8 @@ export function WatchRoom() {
                   onChooseFolder={() => void handleChooseSeasonFolder()}
                   onSwitchEpisode={(idx) => void switchToPartyEpisode(idx)}
                   onOpenLocalMatch={(cand) => void handleOpenLocalMatch(cand)}
+                  onWatchStream={() => handleWatchActiveStream()}
+                  onLeaveStream={() => handleLeaveActiveStream()}
                 />
               )}
               {popover.value.tab === "episodes" && (
@@ -7263,7 +7899,7 @@ export function WatchRoom() {
         onNextEpisode={handleOutroNextEpisode}
       />
 
-      <StageSpeakerOverlay
+      <WatchRoomStageSpeakers
         offsetBelowTitleCard={!miniMode && Boolean(episodeTitleCard)}
         enabled={
           Boolean(roomCode) &&
@@ -7273,32 +7909,9 @@ export function WatchRoom() {
           !(panelOpen && sideTab === "room") &&
           (isFullscreen || chromeIdle)
         }
-        speakers={voiceSpeakingPeers.filter((name) => {
-          const key = name.trim().toLowerCase();
-          if (
-            resolvePeerVoiceOverride(
-              voicePeerOverrides,
-              name,
-              useAppStore.getState().peerWatcherIds,
-            ).muted
-          ) {
-            return false;
-          }
-          const entry = useVoiceStore
-            .getState()
-            .roster.find((r) => r.username.trim().toLowerCase() === key);
-          if (entry && (entry.transport === "blocked" || entry.transport === "unavailable")) {
-            return false;
-          }
-          return true;
-        })}
         localUsername={effectiveUserNow}
         localAvatarId={avatarId}
         peerAvatars={peerAvatars}
-        localSpeaking={localVoiceSpeaking}
-        localMuted={voiceMuted}
-        localDeafened={voiceDeafened}
-        localCaptureHealthy={voiceCaptureHealthy}
       />
 
       {/* Liquid Glass right-edge Chat tab (hover-reveal, always-visible, or off via Settings) */}
@@ -7372,17 +7985,8 @@ export function WatchRoom() {
                 >
                   {unreadChatCount > 9 ? "9+" : unreadChatCount}
                 </span>
-              ) : !chatSidebarOpen && voiceJoined ? (
-                <span
-                  aria-hidden="true"
-                  className={`${
-                    chatEdgeTabShape === "circle"
-                      ? "absolute bottom-1 right-1"
-                      : "absolute bottom-1.5 left-1/2 -translate-x-1/2"
-                  } h-1.5 w-1.5 rounded-full ${
-                    voiceSpeakingPeers.length > 0 || localVoiceSpeaking ? "bg-ok" : "bg-accent-soft"
-                  }`}
-                />
+              ) : !chatSidebarOpen ? (
+                <ChatEdgeVoiceDot chatEdgeTabShape={chatEdgeTabShape} />
               ) : null}
             </button>
           </div>
@@ -7442,6 +8046,8 @@ export function WatchRoom() {
           onSeekToTimestamp={handleSeekToChatTimestamp}
           onResizingChange={setChatResizing}
           onDockTransitionEnd={() => finishChatLayoutTransition()}
+          onWatchStream={() => handleWatchActiveStream()}
+          onLeaveStream={() => handleLeaveActiveStream()}
         />
       )}
 

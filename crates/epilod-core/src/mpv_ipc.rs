@@ -55,6 +55,7 @@ pub enum MpvEvent {
     Duration(f64),
     Paused(bool),
     PausedForCache(bool),
+    DecoderFrameDropCount(u64),
     EofReached(bool),
     VoConfigured(bool),
     VideoReconfig,
@@ -307,6 +308,64 @@ pub fn set_secondary_sub_delay_cmd(request_id: u64, delay_secs: f64) -> String {
     set_property_cmd(request_id, "secondary-sub-delay", json!(clamped))
 }
 
+/// Configures `mpv` v0.42.0 properties required for the local P2P loopback HLS server.
+/// These options are NOT `[file]`-scoped in `mpv` v0.42.0, so callers MUST invoke this under
+/// the load lock immediately before `loadfile`, and MUST invoke `reset_p2p_stream_mpv_props_cmds`
+/// when leaving P2P stream mode.
+pub fn set_p2p_stream_mpv_props_cmds(
+    first_request_id: u64,
+    token: &str,
+    start_secs: f64,
+) -> Vec<String> {
+    let safe_start = if start_secs.is_finite() && start_secs > 0.0 {
+        format!("{:.3}", start_secs)
+    } else {
+        "0.000".to_string()
+    };
+    vec![
+        set_property_cmd(first_request_id, "access-references", json!(true)),
+        set_property_cmd(
+            first_request_id + 1,
+            "http-header-fields",
+            json!([format!("X-Epilod-Token: {token}")]),
+        ),
+        set_property_cmd(first_request_id + 2, "demuxer-readahead-secs", json!(15.0)),
+        set_property_cmd(first_request_id + 3, "demuxer-max-bytes", json!("40MiB")),
+        set_property_cmd(
+            first_request_id + 4,
+            "demuxer-max-back-bytes",
+            json!("15MiB"),
+        ),
+        set_property_cmd(first_request_id + 5, "start", json!(safe_start)),
+    ]
+}
+
+/// Restores hardened default `mpv` properties after leaving P2P loopback stream mode.
+pub fn reset_p2p_stream_mpv_props_cmds(first_request_id: u64) -> Vec<String> {
+    vec![
+        set_property_cmd(first_request_id, "access-references", json!(false)),
+        set_property_cmd(first_request_id + 1, "http-header-fields", json!([])),
+        set_property_cmd(first_request_id + 2, "demuxer-readahead-secs", json!(1.0)),
+        set_property_cmd(first_request_id + 3, "demuxer-max-bytes", json!("150MiB")),
+        set_property_cmd(
+            first_request_id + 4,
+            "demuxer-max-back-bytes",
+            json!("50MiB"),
+        ),
+        set_property_cmd(first_request_id + 5, "start", json!("none")),
+    ]
+}
+
+/// Sets `glsl-shaders` using a JSON array so Windows paths with `;`, spaces, or non-ASCII
+/// usernames are never mis-parsed as separator lists.
+pub fn set_glsl_shaders_cmd(request_id: u64, paths: &[String]) -> String {
+    set_property_cmd(request_id, "glsl-shaders", json!(paths))
+}
+
+pub fn set_hwdec_cmd(request_id: u64, mode: &str) -> String {
+    set_property_cmd(request_id, "hwdec", json!(mode))
+}
+
 pub fn show_osd_text_cmd(request_id: u64, text: &str, duration_ms: u32) -> String {
     let clean: String = text
         .chars()
@@ -450,6 +509,11 @@ pub fn parse_line(line: &str) -> Result<MpvMessage, MpvParseError> {
                     "paused-for-cache" => {
                         if let Some(b) = data.and_then(|v| v.as_bool()) {
                             return Ok(MpvMessage::Event(MpvEvent::PausedForCache(b)));
+                        }
+                    }
+                    "decoder-frame-drop-count" => {
+                        if let Some(c) = data.and_then(|v| v.as_u64()) {
+                            return Ok(MpvMessage::Event(MpvEvent::DecoderFrameDropCount(c)));
                         }
                     }
                     "eof-reached" => {
@@ -2513,5 +2577,36 @@ mod tests {
         assert!(t.on_start_file(Some(40), 4));
         assert!(!t.is_stale_for_events(4));
         assert!(t.accepts_end_file(Some(40), 4));
+    }
+
+    #[test]
+    fn parses_decoder_frame_drop_count_and_builds_p2p_stream_prop_cmds() {
+        let parsed = parse_line(
+            r#"{"event":"property-change","id":10,"name":"decoder-frame-drop-count","data":17}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            MpvMessage::Event(MpvEvent::DecoderFrameDropCount(17))
+        );
+
+        let enter = set_p2p_stream_mpv_props_cmds(100, "secret_hex", 2699.717);
+        assert_eq!(enter.len(), 6);
+        assert!(enter[0].contains("\"access-references\",true"));
+        assert!(enter[1].contains("[\"X-Epilod-Token: secret_hex\"]"));
+        assert!(enter[3].contains("\"40MiB\""));
+        assert!(enter[5].contains("\"2699.717\""));
+
+        let reset = reset_p2p_stream_mpv_props_cmds(200);
+        assert_eq!(reset.len(), 6);
+        assert!(reset[0].contains("\"access-references\",false"));
+        assert!(reset[1].contains("[]"));
+        assert!(reset[3].contains("\"150MiB\""));
+        assert!(reset[5].contains("\"none\""));
+
+        let shader = set_glsl_shaders_cmd(300, &[r"C:\Users\أحمد;test\cache\CAS.glsl".to_string()]);
+        let val: Value = serde_json::from_str(&shader).unwrap();
+        assert_eq!(val["command"][1], "glsl-shaders");
+        assert!(val["command"][2].is_array());
     }
 }

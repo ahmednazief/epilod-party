@@ -936,7 +936,9 @@ impl SharedVoiceRuntime {
                 subsystem: "voice_audio",
                 operation: format!("stream_{status}"),
                 error_code: code.to_string(),
-                message: error.clone().unwrap_or_else(|| format!("Audio stream status: {status}")),
+                message: error
+                    .clone()
+                    .unwrap_or_else(|| format!("Audio stream status: {status}")),
                 ..Default::default()
             });
         }
@@ -3339,46 +3341,45 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             // During brief (<40 ms) WASAPI loopback callback jitter, hold steady with partial/zero padding
             // instead of jumping mid-stream to peer-only far_end_ref_fifo (which lacks movie audio).
             let mut popped_peer_ref = None;
-            let far_frame = if active_loopback.is_some()
-                && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS
-            {
-                lb_empty_ticks = 0;
-                let mut f = [0.0f32; VOICE_FRAME_10MS];
-                for dst in &mut f {
-                    *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
-                }
-                // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
-                let _ = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                Some(f)
-            } else if active_loopback.is_some() && lb_empty_ticks < 4 {
-                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                let _ = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                if !lb_mono_48k_fifo.is_empty() {
+            let far_frame =
+                if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
+                    lb_empty_ticks = 0;
                     let mut f = [0.0f32; VOICE_FRAME_10MS];
                     for dst in &mut f {
                         *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
                     }
+                    // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
+                    let _ = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
                     Some(f)
+                } else if active_loopback.is_some() && lb_empty_ticks < 4 {
+                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                    let _ = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    if !lb_mono_48k_fifo.is_empty() {
+                        let mut f = [0.0f32; VOICE_FRAME_10MS];
+                        for dst in &mut f {
+                            *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
+                        }
+                        Some(f)
+                    } else {
+                        Some([0.0f32; VOICE_FRAME_10MS])
+                    }
                 } else {
-                    Some([0.0f32; VOICE_FRAME_10MS])
-                }
-            } else {
-                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                popped_peer_ref = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                popped_peer_ref
-            };
+                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                    popped_peer_ref = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    popped_peer_ref
+                };
             let _ = (lb_empty_ticks, popped_peer_ref);
             let far_rms = if let Some(ref f) = far_frame {
                 (f.iter().map(|s| s * s).sum::<f32>() / VOICE_FRAME_10MS as f32).sqrt()
@@ -3424,8 +3425,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     webrtc_aec3.set_delay_ms((lag_frames as i32) * 10);
                 }
                 webrtc_aec3.set_headphone_mode(out_is_headphone && !detected_leak);
-                let engage_neural_res =
-                    is_aura && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
+                let engage_neural_res = is_aura
+                    && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
                 webrtc_aec3.set_neural_res_active(engage_neural_res);
                 let ref_opt = far_frame.as_ref();
                 webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
@@ -3657,11 +3658,13 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             {
                 let started = *muted_speech_started_at.get_or_insert(now);
                 if now.duration_since(started) >= Duration::from_millis(1800)
-                    && last_muted_hint_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
+                    && last_muted_hint_at
+                        .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
                 {
                     last_muted_hint_at = Some(now);
                     muted_speech_started_at = None;
-                    if let Some(ref app) = *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
+                    if let Some(ref app) =
+                        *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
                     {
                         let _ = app.emit("voice://muted-speech", serde_json::json!({}));
                     }
@@ -3786,7 +3789,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                     .is_some_and(|tr| tr.turn_relayed_active.load(Ordering::Relaxed));
-                let data_saver = cfg.data_saver_mode || crate::power::is_connection_metered_cached();
+                let data_saver =
+                    cfg.data_saver_mode || crate::power::is_connection_metered_cached();
                 let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_with_saver(
                     tx_targets,
                     est_up,

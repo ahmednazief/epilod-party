@@ -754,6 +754,8 @@ export async function presenceConfigure(params: {
   inRoom: boolean;
   invisible?: boolean;
   mediaLabel?: string;
+  availability?: "online" | "dnd" | "idle";
+  customStatus?: string;
   muted: boolean;
   dmMuted?: boolean;
 }): Promise<void> {
@@ -790,6 +792,8 @@ export async function presenceSetState(
   opts?: {
     invisible?: boolean;
     mediaLabel?: string;
+    availability?: "online" | "dnd" | "idle";
+    customStatus?: string;
     username?: string;
     avatarId?: string;
     dmMuted?: boolean;
@@ -801,6 +805,8 @@ export async function presenceSetState(
     invisible: opts?.invisible,
     muted,
     mediaLabel: opts?.mediaLabel,
+    availability: opts?.availability,
+    customStatus: opts?.customStatus,
     username: opts?.username,
     avatarId: opts?.avatarId,
     dmMuted: opts?.dmMuted,

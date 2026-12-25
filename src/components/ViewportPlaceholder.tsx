@@ -1,7 +1,8 @@
-import { AppAlertIcon, AppFolderIcon } from "./ui/AppIcons";
+import { AppAlertIcon, AppFolderIcon, AppStreamBroadcastIcon } from "./ui/AppIcons";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { Button } from "./ui/Button";
 import { LogoMark } from "./ui/LogoMark";
+import { formatReadableMediaName } from "../lib/fileMismatch";
 import { useI18n } from "../i18n";
 
 interface ViewportPlaceholderProps {
@@ -13,6 +14,11 @@ interface ViewportPlaceholderProps {
   onChooseFile: () => void;
   onChooseFolder?: () => void;
   onRetryPlayer?: () => void;
+  onWatchStream?: () => void;
+  onRequestStream?: () => void;
+  activeStreamMedia?: string | null;
+  activeStreamHost?: string | null;
+  peerHasMedia?: boolean;
 }
 
 export function ViewportPlaceholder({
@@ -24,6 +30,11 @@ export function ViewportPlaceholder({
   onChooseFile,
   onChooseFolder,
   onRetryPlayer,
+  onWatchStream,
+  onRequestStream,
+  activeStreamMedia = null,
+  activeStreamHost = null,
+  peerHasMedia = false,
 }: ViewportPlaceholderProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
@@ -103,13 +114,40 @@ export function ViewportPlaceholder({
           <div className="space-y-1.5">
             <p className="text-base font-medium tracking-tight text-white">
               {isDragActive
-                ? (isAr ? "أفلت الفيديو أو الترجمة أو مجلد الموسم هنا" : "Drop video, subtitle, or season folder")
-                : (isAr ? "اسحب فيلماً أو مجلد موسم هنا" : "Drop a movie or season folder")}
+                ? isAr
+                  ? "أفلت الفيديو أو الترجمة أو مجلد الموسم هنا"
+                  : "Drop video, subtitle, or season folder"
+                : activeStreamMedia && activeStreamHost
+                  ? isAr
+                    ? "بث مباشر جاهز للمشاهدة"
+                    : "Live stream ready"
+                  : isAr
+                    ? "اسحب فيلماً أو مجلد موسم هنا"
+                    : "Drop a movie or season folder"}
             </p>
-            <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto">
-              {isAr
-                ? <>يعمل مباشرة من جهازك — اسحب مجلد موسم كامل أو ملف ترجمة (<span dir="ltr" className="inline-block">.srt / .ass / .vtt</span>) في أي وقت.</>
-                : "Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime."}
+            <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto truncate">
+              {activeStreamMedia && activeStreamHost && !isDragActive
+                ? (() => {
+                    const cleanStreamTitle =
+                      formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
+                    return isAr ? (
+                      <>
+                        يبث{" "}
+                        <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                          {activeStreamHost}
+                        </span>{" "}
+                        الآن:{" "}
+                        <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
+                          {cleanStreamTitle}
+                        </span>
+                      </>
+                    ) : (
+                      `${activeStreamHost} is streaming ${cleanStreamTitle}`
+                    );
+                  })()
+                : isAr
+                  ? <>يعمل مباشرة من جهازك — اسحب مجلد موسم كامل أو ملف ترجمة (<span dir="ltr" className="inline-block">.srt / .ass / .vtt</span>) في أي وقت.</>
+                  : "Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime."}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
@@ -117,10 +155,25 @@ export function ViewportPlaceholder({
               <OpenMediaIcon bare size={16} />
               {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
             </Button>
-            {onChooseFolder && (
+            {onWatchStream && activeStreamMedia && (
+              <button
+                type="button"
+                onClick={onWatchStream}
+                className="ep-glass-stream-pill ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
+              >
+                <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
+                <span>{isAr ? "مشاهدة البث" : "Watch Stream"}</span>
+              </button>
+            )}
+            {onChooseFolder && !activeStreamMedia && (
               <Button variant="secondary" size="md" onClick={onChooseFolder}>
                 <AppFolderIcon size={16} />
                 {isAr ? "مجلد موسم" : "Season Folder"}
+              </Button>
+            )}
+            {!activeStreamMedia && peerHasMedia && onRequestStream && (
+              <Button variant="secondary" size="sm" onClick={onRequestStream}>
+                {isAr ? "طلب بث" : "Request Stream"}
               </Button>
             )}
           </div>

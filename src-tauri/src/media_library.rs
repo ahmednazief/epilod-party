@@ -1,8 +1,8 @@
 #![cfg(windows)]
 
 use epilod_core::matching::{
-    score_prepared_local_candidate_parts, LocalMatchCandidate, LocalMatchConfidence,
-    PreparedLocalCandidate, PreparedPeerQuery,
+    score_prepared_local_candidate_parts, score_runtime_only_fallback_candidate,
+    LocalMatchCandidate, LocalMatchConfidence, PreparedLocalCandidate, PreparedPeerQuery,
 };
 use epilod_core::p2p::{decode_base64_url, encode_base64_url};
 use epilod_core::playlist::is_video_path;
@@ -23,6 +23,7 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Videos, SHGetKnownFolderPath,
@@ -37,10 +38,18 @@ const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
 const MAX_CRAWL_ENTRIES: usize = 15_000;
+const MAX_ENTRIES_PER_ROOT: usize = 5_000;
 const MAX_CRAWL_MS: u64 = 1_500;
 const INDEX_TTL: Duration = Duration::from_secs(180);
+const STALE_MISS_RECHECK_TTL: Duration = Duration::from_secs(10);
 const DURATION_CACHE_MAX: usize = 1_024;
 const PROBE_TOP_N: usize = 5;
+const RUNTIME_FALLBACK_PROBE_MAX: usize = 24;
+const RUNTIME_FALLBACK_MIN_SIZE_BYTES: u64 = 50 * 1024 * 1024;
+const RUNTIME_FALLBACK_MOVIE_MIN_BYTES: u64 = 350 * 1024 * 1024;
+const RUNTIME_FALLBACK_PROBE_BUDGET_MS: u64 = 350;
+const RUNTIME_FALLBACK_MAX_CANDIDATES: usize = 3;
+const DRIVE_FIXED: u32 = 3;
 const FFMPEG_PROBE_TIMEOUT: Duration = Duration::from_millis(900);
 
 const SKIP_DIR_NAMES: &[&str] = &[
@@ -233,6 +242,127 @@ fn build_tier1_roots(req: &FindLocalMatchesRequest, opts: LocalPathOptions) -> V
     roots
 }
 
+fn has_forbidden_media_dir_token(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .any(|t| {
+            matches!(
+                t,
+                "windows"
+                    | "program"
+                    | "appdata"
+                    | "system"
+                    | "backup"
+                    | "backups"
+                    | "games"
+                    | "steam"
+                    | "temp"
+                    | "tmp"
+                    | "cache"
+                    | "users"
+                    | "recovery"
+                    | "recycle"
+                    | "drivers"
+                    | "tools"
+                    | "projects"
+                    | "work"
+            )
+        })
+}
+
+fn is_dedicated_media_dir_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() || has_forbidden_media_dir_token(&lower) {
+        return false;
+    }
+    if matches!(lower.as_str(), "tv" | "tv shows" | "tvshows" | "shows") {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .any(|t| {
+            matches!(
+                t,
+                "movies"
+                    | "movie"
+                    | "films"
+                    | "film"
+                    | "series"
+                    | "anime"
+                    | "animes"
+                    | "cinema"
+                    | "أفلام"
+                    | "افلام"
+                    | "مسلسلات"
+                    | "أنمي"
+                    | "انمي"
+            )
+        })
+}
+
+pub fn is_known_drive_media_dir_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() || has_forbidden_media_dir_token(&lower) {
+        return false;
+    }
+    is_dedicated_media_dir_name(&lower)
+        || matches!(
+            lower.as_str(),
+            "videos" | "media" | "downloads" | "torrents" | "watch" | "فيديوهات"
+        )
+}
+
+fn discover_fixed_drive_media_roots() -> Vec<PathBuf> {
+    let mut dedicated = Vec::new();
+    let mut generic = Vec::new();
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 {
+        return dedicated;
+    }
+    for i in 0..26u32 {
+        if (mask & (1 << i)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i as u8) as char;
+        let root_str = format!("{letter}:\\");
+        let wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if drive_type != DRIVE_FIXED {
+            continue;
+        }
+        let Ok(read_dir) = fs::read_dir(&root_str) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_known_drive_media_dir_name(&name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if should_skip_dir_attrs(&name, meta.file_attributes()) {
+                continue;
+            }
+            if is_dedicated_media_dir_name(&name) {
+                dedicated.push(entry.path());
+            } else {
+                generic.push(entry.path());
+            }
+        }
+    }
+    dedicated.extend(generic);
+    dedicated
+}
+
 fn build_search_roots(req: &FindLocalMatchesRequest, opts: LocalPathOptions) -> Vec<SearchRoot> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
@@ -245,6 +375,9 @@ fn build_search_roots(req: &FindLocalMatchesRequest, opts: LocalPathOptions) -> 
     }
     for raw in &req.custom_library_folders {
         push_root(&mut roots, &mut seen, Path::new(raw.trim()), 4, false, opts);
+    }
+    for p in discover_fixed_drive_media_roots() {
+        push_root(&mut roots, &mut seen, &p, 3, false, opts);
     }
     for p in default_user_roots() {
         push_root(&mut roots, &mut seen, &p, 4, false, opts);
@@ -351,12 +484,14 @@ fn crawl_media_roots(roots: &[SearchRoot]) -> Vec<IndexedMediaEntry> {
         {
             break;
         }
+        let mut root_inspected = 0usize;
         let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
         queue.push_back((root.path.clone(), 0));
 
         while let Some((dir, depth)) = queue.pop_front() {
             if started.elapsed().as_millis() >= MAX_CRAWL_MS as u128
                 || inspected_entries >= MAX_CRAWL_ENTRIES
+                || root_inspected >= MAX_ENTRIES_PER_ROOT
             {
                 break;
             }
@@ -377,7 +512,9 @@ fn crawl_media_roots(roots: &[SearchRoot]) -> Vec<IndexedMediaEntry> {
             };
             for entry in read_dir.flatten() {
                 inspected_entries += 1;
+                root_inspected += 1;
                 if inspected_entries >= MAX_CRAWL_ENTRIES
+                    || root_inspected >= MAX_ENTRIES_PER_ROOT
                     || started.elapsed().as_millis() >= MAX_CRAWL_MS as u128
                 {
                     break;
@@ -712,7 +849,74 @@ fn probe_mkv_duration(path: &Path) -> Option<f64> {
     None
 }
 
-/// Fast pure-Rust Seek-based duration parser for common MKV/WebM and MP4/M4V/MOV containers.
+fn probe_avi_duration(path: &Path) -> Option<f64> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 32 {
+        return None;
+    }
+    let mut riff = [0u8; 12];
+    file.read_exact(&mut riff).ok()?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"AVI " {
+        return None;
+    }
+
+    let mut pos = 12u64;
+    let mut chdr = [0u8; 8];
+    for _ in 0..32 {
+        if pos.saturating_add(8) > file_len {
+            break;
+        }
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        file.read_exact(&mut chdr).ok()?;
+        let fourcc = [chdr[0], chdr[1], chdr[2], chdr[3]];
+        let size = u32::from_le_bytes([chdr[4], chdr[5], chdr[6], chdr[7]]) as u64;
+        let data_start = pos.saturating_add(8);
+        let data_end = data_start.saturating_add(size).min(file_len);
+        let padded = size.saturating_add(size & 1);
+        if fourcc == *b"LIST" && size >= 4 {
+            let mut list_type = [0u8; 4];
+            file.read_exact(&mut list_type).ok()?;
+            if &list_type == b"hdrl" {
+                let mut sub_pos = data_start.saturating_add(4);
+                for _ in 0..32 {
+                    if sub_pos.saturating_add(8) > data_end {
+                        break;
+                    }
+                    file.seek(SeekFrom::Start(sub_pos)).ok()?;
+                    file.read_exact(&mut chdr).ok()?;
+                    let sub_fourcc = [chdr[0], chdr[1], chdr[2], chdr[3]];
+                    let sub_size = u32::from_le_bytes([chdr[4], chdr[5], chdr[6], chdr[7]]) as u64;
+                    let sub_data_start = sub_pos.saturating_add(8);
+                    let sub_padded = sub_size.saturating_add(sub_size & 1);
+                    if sub_fourcc == *b"avih"
+                        && sub_size >= 20
+                        && sub_data_start.saturating_add(20) <= data_end
+                    {
+                        let mut avih = [0u8; 20];
+                        file.read_exact(&mut avih).ok()?;
+                        let us_per_frame = u32::from_le_bytes([avih[0], avih[1], avih[2], avih[3]]);
+                        let total_frames =
+                            u32::from_le_bytes([avih[16], avih[17], avih[18], avih[19]]);
+                        if us_per_frame > 0 && total_frames > 0 {
+                            let secs = (us_per_frame as f64 * total_frames as f64) / 1_000_000.0;
+                            if secs.is_finite() && secs > 1.0 && secs < 86_400.0 {
+                                return Some(secs);
+                            }
+                        }
+                        return None;
+                    }
+                    sub_pos = sub_data_start.saturating_add(sub_padded);
+                }
+                return None;
+            }
+        }
+        pos = data_start.saturating_add(padded);
+    }
+    None
+}
+
+/// Fast pure-Rust Seek-based duration parser for common MKV/WebM, MP4/M4V/MOV, and AVI containers.
 /// Never invoke on cloud placeholders (calling `File::open` would trigger a Windows download).
 pub fn probe_duration_fast_header(path: &Path) -> Option<f64> {
     let ext = path
@@ -722,6 +926,7 @@ pub fn probe_duration_fast_header(path: &Path) -> Option<f64> {
     match ext.as_str() {
         "mp4" | "m4v" | "mov" => probe_mp4_duration(path),
         "mkv" | "webm" => probe_mkv_duration(path),
+        "avi" => probe_avi_duration(path),
         _ => None,
     }
 }
@@ -831,19 +1036,21 @@ impl MediaLibraryState {
             custom_library_folders: Vec::new(),
             force_refresh: false,
         };
-        let roots = build_search_roots(&empty_req, opts);
-        if roots.is_empty() {
-            return;
-        }
-        let roots_sig = compute_roots_sig(&roots);
-        let roots_for_crawl = roots.clone();
-        let (crawled, root_mtimes) = tokio::task::spawn_blocking(move || {
-            let mtimes = snapshot_root_mtimes(&roots_for_crawl);
-            let entries = crawl_media_roots(&roots_for_crawl);
-            (entries, mtimes)
+        let Some((roots_sig, root_mtimes, crawled)) = tokio::task::spawn_blocking(move || {
+            let roots = build_search_roots(&empty_req, opts);
+            if roots.is_empty() {
+                return None;
+            }
+            let sig = compute_roots_sig(&roots);
+            let mtimes = snapshot_root_mtimes(&roots);
+            let entries = crawl_media_roots(&roots);
+            Some((sig, mtimes, entries))
         })
         .await
-        .unwrap_or_default();
+        .ok()
+        .flatten() else {
+            return;
+        };
 
         if let Ok(mut guard) = self.default_index.lock() {
             if guard.built_at.is_none() {
@@ -1017,6 +1224,132 @@ impl MediaLibraryState {
                 .then_with(|| a.file_name.cmp(&b.file_name))
         });
 
+        // Runtime-only fallback for completely renamed movies/episodes (e.g. Arabic or generic names).
+        if final_matches.is_empty() && peer.peer_dur.is_some_and(|d| d.is_finite() && d >= 900.0) {
+            let is_movie_dur = peer.peer_dur.is_some_and(|d| d >= 4500.0);
+            let mut to_probe: Vec<(bool, u64, DurationCacheKey, PathBuf)> = {
+                match self.durations.lock() {
+                    Ok(g) => entries
+                        .iter()
+                        .filter(|e| {
+                            if e.is_cloud_placeholder
+                                || e.size_bytes < RUNTIME_FALLBACK_MIN_SIZE_BYTES
+                                || g.contains_key(&make_duration_key(e))
+                            {
+                                return false;
+                            }
+                            if e.prepared
+                                .local_junk
+                                .iter()
+                                .any(|tok| !peer.peer_junk.contains(tok))
+                            {
+                                return false;
+                            }
+                            if let (Some(pe), Some(le)) =
+                                (peer.peer_id.episode, e.prepared.local_id.episode)
+                            {
+                                if pe.episode != le.episode {
+                                    return false;
+                                }
+                                if let (Some(ps), Some(ls)) = (pe.season, le.season) {
+                                    if ps != ls {
+                                        return false;
+                                    }
+                                }
+                            }
+                            if let (Some(py), Some(ly)) =
+                                (peer.peer_id.year, e.prepared.local_id.year)
+                            {
+                                if py != ly {
+                                    return false;
+                                }
+                            }
+                            true
+                        })
+                        .map(|e| {
+                            let plausible_size =
+                                !is_movie_dur || e.size_bytes >= RUNTIME_FALLBACK_MOVIE_MIN_BYTES;
+                            (
+                                plausible_size,
+                                e.mtime_ms,
+                                make_duration_key(e),
+                                PathBuf::from(&e.path),
+                            )
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            };
+            to_probe.sort_by_key(|b| std::cmp::Reverse((b.0, b.1)));
+            to_probe.truncate(RUNTIME_FALLBACK_PROBE_MAX);
+
+            if !to_probe.is_empty() {
+                let probed = tokio::task::spawn_blocking(move || {
+                    let started = Instant::now();
+                    let mut out: Vec<(DurationCacheKey, f64)> = Vec::new();
+                    for (_, _, key, path) in to_probe {
+                        if started.elapsed().as_millis() >= RUNTIME_FALLBACK_PROBE_BUDGET_MS as u128
+                        {
+                            break;
+                        }
+                        if let Some(dur) = probe_duration_fast_header(&path) {
+                            out.push((key, dur));
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default();
+
+                if !probed.is_empty() {
+                    if let Ok(mut guard) = self.durations.lock() {
+                        if guard.len().saturating_add(probed.len()) >= DURATION_CACHE_MAX {
+                            guard.clear();
+                        }
+                        for (key, dur) in probed {
+                            guard.insert(key, Some(dur));
+                        }
+                    }
+                }
+            }
+
+            let mut fallback_matches: Vec<LocalMatchCandidate> = match self.durations.lock() {
+                Ok(g) => entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let dur = g.get(&make_duration_key(entry)).copied().flatten();
+                        score_runtime_only_fallback_candidate(
+                            peer,
+                            &entry.prepared,
+                            &entry.path,
+                            &entry.file_name,
+                            entry.parent_folder.as_deref(),
+                            entry.size_bytes,
+                            dur,
+                            entry.is_cloud_placeholder,
+                        )
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+
+            fallback_matches.sort_by(|a, b| {
+                let da = a.duration_delta_secs.map(f64::abs).unwrap_or(f64::INFINITY);
+                let db = b.duration_delta_secs.map(f64::abs).unwrap_or(f64::INFINITY);
+                da.partial_cmp(&db)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.score
+                            .partial_cmp(&a.score)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+
+            if (1..=RUNTIME_FALLBACK_MAX_CANDIDATES).contains(&fallback_matches.len()) {
+                final_matches = fallback_matches;
+            }
+        }
+
         // Verify top candidates still exist on disk (off the async executor) so stale index entries never leak through.
         if final_matches.is_empty() {
             return Vec::new();
@@ -1052,7 +1385,18 @@ impl MediaLibraryState {
             return Vec::new();
         };
 
-        let all_roots = build_search_roots(&req, opts);
+        let req_for_roots = req.clone();
+        let (all_roots, tier1_roots) = tokio::task::spawn_blocking(move || {
+            let all = build_search_roots(&req_for_roots, opts);
+            let tier1 = if !req_for_roots.force_refresh {
+                build_tier1_roots(&req_for_roots, opts)
+            } else {
+                Vec::new()
+            };
+            (all, tier1)
+        })
+        .await
+        .unwrap_or_default();
         if all_roots.is_empty() {
             return Vec::new();
         }
@@ -1063,7 +1407,11 @@ impl MediaLibraryState {
                 if guard.roots_sig == all_roots_sig
                     && guard.built_at.is_some_and(|t| t.elapsed() < INDEX_TTL)
                 {
-                    Some((guard.root_mtimes.clone(), Arc::clone(&guard.entries)))
+                    Some((
+                        guard.built_at,
+                        guard.root_mtimes.clone(),
+                        Arc::clone(&guard.entries),
+                    ))
                 } else {
                     None
                 }
@@ -1075,30 +1423,34 @@ impl MediaLibraryState {
             None
         };
 
-        let cached_entries = if let Some((stored_mtimes, entries)) = index_candidate {
+        let cached_entries = if let Some((built_at, stored_mtimes, entries)) = index_candidate {
             let roots_for_check = all_roots.clone();
             let valid = tokio::task::spawn_blocking(move || {
                 roots_mtimes_match(&roots_for_check, &stored_mtimes)
             })
             .await
             .unwrap_or(false);
-            valid.then_some(entries)
+            valid.then_some((built_at, entries))
         } else {
             None
         };
 
-        if let Some(entries) = cached_entries {
-            return self
+        let mut force_recrawl_on_miss = false;
+        if let Some((built_at, entries)) = cached_entries {
+            let cached_matches = self
                 .match_against_entries(app, &entries, &peer_query, peer_name)
                 .await;
+            if !cached_matches.is_empty()
+                || built_at.is_some_and(|t| t.elapsed() < STALE_MISS_RECHECK_TTL)
+            {
+                return cached_matches;
+            }
+            // Empty miss on an index older than STALE_MISS_RECHECK_TTL: re-crawl once so newly
+            // added files inside nested subfolders (whose root mtime didn't change on NTFS) are found.
+            force_recrawl_on_miss = true;
         }
 
         // Cold / invalidated index: check Tier 1 (saved series + recent folders) first for instant match.
-        let tier1_roots = if !req.force_refresh {
-            build_tier1_roots(&req, opts)
-        } else {
-            Vec::new()
-        };
 
         let mut tier1_entries: Vec<IndexedMediaEntry> = Vec::new();
         if !tier1_roots.is_empty() && tier1_roots.len() < all_roots.len() {
@@ -1147,10 +1499,14 @@ impl MediaLibraryState {
                 .collect()
         };
 
-        let default_candidate = if !req.force_refresh {
+        let default_candidate = if !req.force_refresh && !force_recrawl_on_miss {
             self.default_index.lock().ok().and_then(|guard| {
                 if guard.built_at.is_some_and(|t| t.elapsed() < INDEX_TTL) {
-                    Some((guard.root_mtimes.clone(), Arc::clone(&guard.entries)))
+                    Some((
+                        guard.roots_sig.clone(),
+                        guard.root_mtimes.clone(),
+                        Arc::clone(&guard.entries),
+                    ))
                 } else {
                     None
                 }
@@ -1163,7 +1519,9 @@ impl MediaLibraryState {
         let (tier2_entries, root_mtimes, reused_default) = tokio::task::spawn_blocking(move || {
             let mtimes = snapshot_root_mtimes(&all_for_mtimes);
             let mut valid_default: Option<Arc<Vec<IndexedMediaEntry>>> = None;
-            let roots_to_crawl = if let Some((def_mtimes, def_entries)) = default_candidate {
+            let roots_to_crawl = if let Some((def_roots_sig, def_mtimes, def_entries)) =
+                default_candidate
+            {
                 let def_check_roots: Vec<SearchRoot> = def_mtimes
                     .iter()
                     .map(|(p, _)| SearchRoot {
@@ -1174,9 +1532,17 @@ impl MediaLibraryState {
                     .collect();
                 if !def_check_roots.is_empty() && roots_mtimes_match(&def_check_roots, &def_mtimes)
                 {
-                    let default_paths: HashSet<String> = def_mtimes
-                        .iter()
-                        .map(|(p, _)| p.trim_end_matches(['\\', '/']).to_string())
+                    let def_depths: HashMap<String, usize> = def_roots_sig
+                        .split('|')
+                        .filter_map(|part| {
+                            let (raw_path, raw_depth) = part.rsplit_once('@')?;
+                            let depth = raw_depth.parse::<usize>().ok()?;
+                            let norm = raw_path
+                                .trim()
+                                .trim_end_matches(['\\', '/'])
+                                .to_ascii_lowercase();
+                            (!norm.is_empty()).then_some((norm, depth))
+                        })
                         .collect();
                     valid_default = Some(def_entries);
                     tier2_roots
@@ -1188,8 +1554,9 @@ impl MediaLibraryState {
                                 .trim_end_matches(['\\', '/'])
                                 .to_ascii_lowercase();
                             !(!r.in_saved_series
-                                && r.max_depth == 4
-                                && default_paths.contains(key.as_str()))
+                                && def_depths
+                                    .get(key.as_str())
+                                    .is_some_and(|&d| d >= r.max_depth))
                         })
                         .collect()
                 } else {
@@ -1537,7 +1904,10 @@ mod tests {
     fn dpapi_secret_uses_v2_entropy_and_rejects_unscoped_v2_blobs() {
         let protected = dpapi_protect_secret("room-secret-42").expect("dpapi protect");
         assert!(protected.starts_with("v2:"));
-        assert_eq!(dpapi_unprotect_secret(&protected).unwrap(), "room-secret-42");
+        assert_eq!(
+            dpapi_unprotect_secret(&protected).unwrap(),
+            "room-secret-42"
+        );
 
         // Encrypt a blob with zero entropy, then tag it as v2: -> must fail entropy check
         let raw_plain = b"foreign-secret";
@@ -1561,9 +1931,214 @@ mod tests {
             )
         };
         assert_ne!(ok, 0);
-        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let slice =
+            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
         let foreign_v2 = format!("v2:{}", encode_base64_url(slice));
         unsafe { LocalFree(out_blob.pbData as *mut _) };
         assert!(dpapi_unprotect_secret(&foreign_v2).is_err());
+    }
+
+    #[test]
+    fn known_drive_media_dir_names_match_english_and_arabic_and_reject_others() {
+        for ok in [
+            "Movies",
+            "movies",
+            "  FILMS  ",
+            "My Movies",
+            "HD Movies 2025",
+            "Movies & Series",
+            "Series",
+            "TV Shows",
+            "tvshows",
+            "Anime",
+            "Downloads",
+            "Videos",
+            "Media",
+            "Torrents",
+            "أفلام",
+            "افلام",
+            "أفلام أجنبي",
+            "مسلسلات",
+            "مسلسلات رمضان",
+            "أنمي",
+            "انمي",
+            "فيديوهات",
+        ] {
+            assert!(
+                is_known_drive_media_dir_name(ok),
+                "expected match for {ok:?}"
+            );
+        }
+
+        for bad in [
+            "",
+            "   ",
+            "Windows",
+            "Program Files",
+            "Games",
+            "Games Movies Backup",
+            "Projects",
+            "My Projects",
+            "SteamLibrary",
+            "Backup",
+            "Photos",
+        ] {
+            assert!(
+                !is_known_drive_media_dir_name(bad),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_header_probe_parses_avi_avih_duration() {
+        let tmp =
+            std::env::temp_dir().join(format!("epilod_avi_probe_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let us_per_frame: u32 = 41_667; // ~24 fps
+        let total_frames: u32 = 129_600; // ~5400s (90 min)
+        let mut avih = vec![0u8; 56];
+        avih[0..4].copy_from_slice(&us_per_frame.to_le_bytes());
+        avih[16..20].copy_from_slice(&total_frames.to_le_bytes());
+
+        let mut avih_chunk = Vec::with_capacity(8 + avih.len());
+        avih_chunk.extend_from_slice(b"avih");
+        avih_chunk.extend_from_slice(&(avih.len() as u32).to_le_bytes());
+        avih_chunk.extend_from_slice(&avih);
+
+        let mut hdrl_list = Vec::with_capacity(12 + avih_chunk.len());
+        hdrl_list.extend_from_slice(b"LIST");
+        hdrl_list.extend_from_slice(&((4 + avih_chunk.len()) as u32).to_le_bytes());
+        hdrl_list.extend_from_slice(b"hdrl");
+        hdrl_list.extend_from_slice(&avih_chunk);
+
+        let mut avi_bytes = Vec::with_capacity(12 + hdrl_list.len());
+        avi_bytes.extend_from_slice(b"RIFF");
+        avi_bytes.extend_from_slice(&((4 + hdrl_list.len()) as u32).to_le_bytes());
+        avi_bytes.extend_from_slice(b"AVI ");
+        avi_bytes.extend_from_slice(&hdrl_list);
+
+        let p_avi = tmp.join("classic.avi");
+        fs::write(&p_avi, avi_bytes).unwrap();
+
+        let dur = probe_duration_fast_header(&p_avi).expect("avi duration");
+        let expected = (us_per_frame as f64 * total_frames as f64) / 1_000_000.0;
+        assert!((dur - expected).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn episode_auto_open_crawl_and_warm_match_latency_benchmark() {
+        let tmp = std::env::temp_dir().join(format!("epilod_ep_bench_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let sev_dir = tmp.join("Series").join("Severance").join("Season 1");
+        let bb_dir = tmp.join("Series").join("Breaking Bad").join("Season 1");
+        let mov_dir = tmp.join("Movies");
+        fs::create_dir_all(&sev_dir).unwrap();
+        fs::create_dir_all(&bb_dir).unwrap();
+        fs::create_dir_all(&mov_dir).unwrap();
+
+        for ep in 1..=10 {
+            fs::write(
+                sev_dir.join(format!("Severance.S01E{ep:02}.1080p.mkv")),
+                b"dummy",
+            )
+            .unwrap();
+        }
+        for (ep, title) in [
+            (1, "Pilot"),
+            (2, "Cat's in the Bag"),
+            (3, "...And the Bag's in the River"),
+            (4, "Cancer Man"),
+            (5, "Gray Matter"),
+            (6, "Crazy Handful of Nothin'"),
+            (7, "A No-Rough-Stuff-Type Deal"),
+        ] {
+            fs::write(bb_dir.join(format!("{ep:02} - {title}.mkv")), b"dummy").unwrap();
+        }
+        for i in 1..=15 {
+            fs::write(
+                mov_dir.join(format!("Sample.Movie.{i:02}.2020.1080p.mkv")),
+                b"dummy",
+            )
+            .unwrap();
+        }
+
+        let roots = vec![
+            SearchRoot {
+                path: tmp.join("Series"),
+                max_depth: 3,
+                in_saved_series: false,
+            },
+            SearchRoot {
+                path: mov_dir,
+                max_depth: 2,
+                in_saved_series: false,
+            },
+        ];
+
+        let crawl_start = Instant::now();
+        let entries = crawl_media_roots(&roots);
+        let crawl_elapsed = crawl_start.elapsed();
+        assert_eq!(entries.len(), 32);
+
+        let mut durations = HashMap::new();
+        for e in &entries {
+            if e.file_name.contains("S01E04") || e.file_name.starts_with("04 -") {
+                durations.insert(make_duration_key(e), Some(2880.0));
+            }
+        }
+
+        for (peer_name, peer_dur, expected_substr) in [
+            (
+                "Severance.S01E04.1080p.WEB-DL.mkv",
+                Some(2880.0),
+                "Severance.S01E04.1080p.mkv",
+            ),
+            (
+                "Severance.S01E04.1080p.WEB-DL.mkv",
+                None,
+                "Severance.S01E04.1080p.mkv",
+            ),
+            (
+                "Breaking.Bad.S01E04.1080p.BluRay.mkv",
+                Some(2880.0),
+                "04 - Cancer Man.mkv",
+            ),
+            (
+                "Breaking.Bad.S01E04.1080p.BluRay.mkv",
+                None,
+                "04 - Cancer Man.mkv",
+            ),
+        ] {
+            let peer = PreparedPeerQuery::new(peer_name, peer_dur).expect("peer query");
+            let match_start = Instant::now();
+            let mut scored = score_entries_with_cache(&entries, &peer, &durations, false);
+            scored.sort_by(|a, b| {
+                b.1.score
+                    .partial_cmp(&a.1.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let elapsed = match_start.elapsed();
+            let (_, top) = scored.first().expect("expected top episode match");
+            assert_eq!(top.confidence, LocalMatchConfidence::High);
+            assert!(
+                top.path.ends_with(expected_substr),
+                "expected {expected_substr}, got {}",
+                top.path
+            );
+            assert!(
+                elapsed.as_millis() < 50,
+                "warm scoring took {} ms (crawl={} ms)",
+                elapsed.as_millis(),
+                crawl_elapsed.as_millis()
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

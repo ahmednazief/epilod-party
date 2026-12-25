@@ -73,6 +73,15 @@ export function canToggleReady(loaded: boolean): boolean {
   return loaded;
 }
 
+export function isStreamReadyToPlay(
+  role: "idle" | "host" | "viewer",
+  bufferedAheadMs: number,
+  minBufferMs = 6000,
+): boolean {
+  if (role !== "viewer") return true;
+  return Number.isFinite(bufferedAheadMs) && bufferedAheadMs >= minBufferMs;
+}
+
 export function resolveReadyToggleTarget(
   loaded: boolean,
   currentReady: boolean,

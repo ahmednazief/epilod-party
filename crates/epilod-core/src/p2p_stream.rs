@@ -1,0 +1,3053 @@
+//! Zero-cost direct P2P streaming protocol, directional AEAD crypto,
+//! Ed25519 segment authentication, binary packet codec, segment assembly,
+//! and per-peer LEDBAT uplink congestion control.
+
+use crate::ed25519::{ed25519_sign, ed25519_verify};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    ChaCha20Poly1305, Nonce,
+};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+
+pub const STREAM_BLOCK_PAYLOAD_BYTES: usize = 1100;
+pub const STREAM_TAG_BYTES: usize = 4;
+pub const STREAM_SEQ_BYTES: usize = 8;
+pub const STREAM_HEADER_BYTES: usize = STREAM_TAG_BYTES + STREAM_SEQ_BYTES;
+pub const STREAM_AEAD_TAG_BYTES: usize = 16;
+
+/// First-byte prefix disjoint from STUN (`0x00..=0x3F`) and TURN (`0x40..=0x7F`).
+pub const STREAM_TAG_PREFIX_MASK: u8 = 0xC0;
+pub const STREAM_TAG_PREFIX_VAL: u8 = 0x80;
+
+pub const STREAM_REPLAY_WINDOW_PACKETS: u64 = 1024;
+pub const MAX_PULL_BLOCKS_PER_REQ: usize = 64;
+pub const MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER: usize = 8;
+pub const MAX_IN_FLIGHT_SEGMENTS_PER_HOST_PEER: usize = 4;
+pub const MAX_CHAPTERS_IN_MANIFEST: usize = 100;
+pub const MAX_STREAM_INIT_BYTES: usize = 256 * 1024;
+pub const MAX_STREAM_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+
+pub const STREAM_MIN_BITRATE_KBPS: f64 = 120.0;
+pub const STREAM_MAX_PEER_BITRATE_KBPS: f64 = 8_000.0;
+pub const STREAM_DEFAULT_INITIAL_KBPS: f64 = 1_500.0;
+pub const STREAM_LEDBAT_TARGET_QUEUE_MS: f64 = 25.0;
+pub const STREAM_CORRELATION_WINDOW_MS: u64 = 500;
+
+pub const MAX_SWARM_PEERS: usize = 16;
+pub const SWARM_FLAG_DATA_SAVER: u8 = 0x01;
+pub const SWARM_FLAG_ON_BATTERY: u8 = 0x02;
+pub const SWARM_FLAG_HAS_LOCAL_FILE: u8 = 0x04;
+pub const SWARM_FLAG_MIRROR_READY: u8 = 0x08;
+pub const SWARM_FLAG_FULL_SUPPORT: u8 = 0x10;
+pub const SWARM_FLAG_HAS_INIT: u8 = 0x20;
+
+pub const URGENT_ZONE_SECS: f64 = 10.0;
+pub const SWARM_ZONE_SECS: f64 = 45.0;
+pub const OPPORTUNISTIC_ZONE_SECS: f64 = 120.0;
+pub const URGENT_ENDGAME_MAX_MISSING: usize = 6;
+pub const MIRROR_PROMOTE_STABLE_MS: u64 = 10_000;
+pub const MIRROR_DEMOTE_GRACE_MS: u64 = 5_000;
+pub const MIRROR_DISCONNECT_DEMOTE_MS: u64 = 2_500;
+pub const FAILOVER_HOST_SILENCE_MS: u64 = 15_000;
+pub const NAT_DEAD_END_TIMEOUT_MS: u64 = 6_000;
+pub const UPLOAD_PROBE_DURATION_MS: u64 = 1_500;
+pub const MAX_RELAYED_VIEWERS_PER_HELPER: usize = 2;
+pub const MAX_UPLOAD_PROBE_PACKETS: u16 = 256;
+
+pub const STREAM_TRACK_VIDEO_AUDIO: u8 = 0;
+pub const STREAM_TRACK_AUDIO_ONLY: u8 = 1;
+
+const PKT_INIT_CHUNK: u8 = 0x01;
+const PKT_SEGMENT_META: u8 = 0x02;
+const PKT_BLOCK: u8 = 0x03;
+const PKT_PULL_REQUEST: u8 = 0x04;
+const PKT_NACK_BITMAP: u8 = 0x05;
+const PKT_DELAY_PING: u8 = 0x06;
+const PKT_DELAY_PONG: u8 = 0x07;
+const PKT_STREAM_EOF: u8 = 0x08;
+const PKT_SWARM_STATUS: u8 = 0x09;
+const PKT_SWARM_ADVERT: u8 = 0x0A;
+const PKT_RELAY_FORWARD: u8 = 0x0B;
+const PKT_UPLOAD_PROBE: u8 = 0x0C;
+const PKT_UPLOAD_PROBE_ACK: u8 = 0x0D;
+const PKT_AUDIO_ONLY_REQ: u8 = 0x0E;
+const PKT_AUDIO_INIT_CHUNK: u8 = 0x0F;
+const PKT_AUDIO_SEGMENT_META: u8 = 0x10;
+const PKT_AUDIO_BLOCK: u8 = 0x11;
+
+/// Fast wire check for whether a UDP datagram belongs to the P2P stream protocol (`0x80..=0xBF`).
+#[inline]
+pub fn is_stream_datagram(packet: &[u8]) -> bool {
+    packet.len() >= STREAM_HEADER_BYTES + STREAM_AEAD_TAG_BYTES
+        && (packet[0] & STREAM_TAG_PREFIX_MASK) == STREAM_TAG_PREFIX_VAL
+}
+
+#[inline]
+fn ct_eq_4(a: &[u8], b: &[u8; 4]) -> bool {
+    if a.len() != 4 {
+        return false;
+    }
+    let diff = (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]);
+    diff == 0
+}
+
+#[inline]
+fn nonce_from_seq(seq: u64) -> Nonce {
+    let mut n = [0u8; 12];
+    n[4..12].copy_from_slice(&seq.to_be_bytes());
+    *Nonce::from_slice(&n)
+}
+
+/// 1,024-packet sliding anti-replay window backed by `[u64; 16]`.
+#[derive(Debug, Clone, Default)]
+pub struct ReplayWindow1024 {
+    max_seq: u64,
+    initialized: bool,
+    bits: [u64; 16],
+}
+
+impl ReplayWindow1024 {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` if `seq` is valid to try decrypting (never seen and within window).
+    pub fn check(&self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        if !self.initialized || seq > self.max_seq {
+            return true;
+        }
+        let delta = self.max_seq - seq;
+        if delta >= STREAM_REPLAY_WINDOW_PACKETS {
+            return false;
+        }
+        let word = (delta / 64) as usize;
+        let bit = delta % 64;
+        (self.bits[word] & (1u64 << bit)) == 0
+    }
+
+    /// Commits `seq` into the window. Call ONLY after AEAD authentication succeeds.
+    pub fn commit(&mut self, seq: u64) {
+        if seq == 0 {
+            return;
+        }
+        if !self.initialized {
+            self.initialized = true;
+            self.max_seq = seq;
+            self.bits = [0u64; 16];
+            self.bits[0] = 1;
+            return;
+        }
+        if seq > self.max_seq {
+            let shift = seq - self.max_seq;
+            if shift >= STREAM_REPLAY_WINDOW_PACKETS {
+                self.bits = [0u64; 16];
+            } else {
+                self.shift_left(shift);
+            }
+            self.max_seq = seq;
+            self.bits[0] |= 1;
+        } else {
+            let delta = self.max_seq - seq;
+            if delta < STREAM_REPLAY_WINDOW_PACKETS {
+                let word = (delta / 64) as usize;
+                let bit = delta % 64;
+                self.bits[word] |= 1u64 << bit;
+            }
+        }
+    }
+
+    fn shift_left(&mut self, shift: u64) {
+        let word_shift = (shift / 64) as usize;
+        let bit_shift = (shift % 64) as u32;
+        if word_shift >= 16 {
+            self.bits = [0u64; 16];
+            return;
+        }
+        for i in (word_shift..16).rev() {
+            let mut val = self.bits[i - word_shift] << bit_shift;
+            if bit_shift > 0 && i > word_shift {
+                val |= self.bits[i - word_shift - 1] >> (64 - bit_shift);
+            }
+            self.bits[i] = val;
+        }
+        for w in &mut self.bits[..word_shift] {
+            *w = 0;
+        }
+    }
+}
+
+/// Directional ChaCha20-Poly1305 session cipher with `0x80..=0xBF` 4-byte wire tags,
+/// 12-byte header AAD, and a 1,024-packet anti-replay window.
+pub struct StreamCrypto {
+    tx_cipher: ChaCha20Poly1305,
+    rx_cipher: ChaCha20Poly1305,
+    tx_tag: [u8; 4],
+    rx_tag: [u8; 4],
+    tx_seq: u64,
+    replay: ReplayWindow1024,
+}
+
+impl std::fmt::Debug for StreamCrypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamCrypto")
+            .field("tx_tag", &self.tx_tag)
+            .field("rx_tag", &self.rx_tag)
+            .field("tx_seq", &self.tx_seq)
+            .finish()
+    }
+}
+
+impl StreamCrypto {
+    /// Derives independent directional keys and wire tags from an X25519 shared secret.
+    pub fn derive(
+        x25519_shared: &[u8; 32],
+        local_pub: &[u8; 32],
+        remote_pub: &[u8; 32],
+        local_sid: &str,
+        remote_sid: &str,
+    ) -> Self {
+        let local_is_a = (local_pub, local_sid) <= (remote_pub, remote_sid);
+        let (a_pub, a_sid, b_pub, b_sid) = if local_is_a {
+            (local_pub, local_sid, remote_pub, remote_sid)
+        } else {
+            (remote_pub, remote_sid, local_pub, local_sid)
+        };
+
+        let derive_key = |label: &[u8]| -> [u8; 32] {
+            let mut h = Sha256::new();
+            h.update(b"epilod-stream-v1");
+            h.update(label);
+            h.update(x25519_shared);
+            h.update(a_pub);
+            h.update(b_pub);
+            h.update((a_sid.len() as u32).to_be_bytes());
+            h.update(a_sid.as_bytes());
+            h.update((b_sid.len() as u32).to_be_bytes());
+            h.update(b_sid.as_bytes());
+            h.finalize().into()
+        };
+
+        let derive_tag = |label: &[u8]| -> [u8; 4] {
+            let mut h = Sha256::new();
+            h.update(b"epilod-stream-tag-v1");
+            h.update(label);
+            h.update(x25519_shared);
+            h.update(a_pub);
+            h.update(b_pub);
+            h.update((a_sid.len() as u32).to_be_bytes());
+            h.update(a_sid.as_bytes());
+            h.update((b_sid.len() as u32).to_be_bytes());
+            h.update(b_sid.as_bytes());
+            let digest = h.finalize();
+            [
+                (digest[0] & 0x3F) | STREAM_TAG_PREFIX_VAL,
+                digest[1],
+                digest[2],
+                digest[3],
+            ]
+        };
+
+        let key_ab = derive_key(b"a-to-b");
+        let key_ba = derive_key(b"b-to-a");
+        let tag_ab = derive_tag(b"a-to-b");
+        let tag_ba = derive_tag(b"b-to-a");
+
+        let (tx_key, rx_key, tx_tag, rx_tag) = if local_is_a {
+            (key_ab, key_ba, tag_ab, tag_ba)
+        } else {
+            (key_ba, key_ab, tag_ba, tag_ab)
+        };
+
+        Self {
+            tx_cipher: ChaCha20Poly1305::new((&tx_key).into()),
+            rx_cipher: ChaCha20Poly1305::new((&rx_key).into()),
+            tx_tag,
+            rx_tag,
+            tx_seq: 0,
+            replay: ReplayWindow1024::new(),
+        }
+    }
+
+    #[inline]
+    pub fn tx_tag(&self) -> [u8; 4] {
+        self.tx_tag
+    }
+
+    #[inline]
+    pub fn rx_tag(&self) -> [u8; 4] {
+        self.rx_tag
+    }
+
+    /// Encrypts `plaintext` with 12-byte header (`tag[4] || seq[8]`) as AAD.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, &'static str> {
+        let seq = self.tx_seq.checked_add(1).ok_or("stream seq exhausted")?;
+        let mut header = [0u8; STREAM_HEADER_BYTES];
+        header[..4].copy_from_slice(&self.tx_tag);
+        header[4..12].copy_from_slice(&seq.to_be_bytes());
+        let nonce = nonce_from_seq(seq);
+        let ct = self
+            .tx_cipher
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: &header,
+                },
+            )
+            .map_err(|_| "stream AEAD encrypt failed")?;
+        self.tx_seq = seq;
+        let mut out = Vec::with_capacity(STREAM_HEADER_BYTES + ct.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&ct);
+        Ok(out)
+    }
+
+    /// Authenticates and decrypts a datagram. Replay window is updated only after AEAD succeeds.
+    pub fn open(&mut self, packet: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if packet.len() < STREAM_HEADER_BYTES + STREAM_AEAD_TAG_BYTES {
+            return Err("stream datagram too short");
+        }
+        let header = &packet[..STREAM_HEADER_BYTES];
+        if !ct_eq_4(&header[..4], &self.rx_tag) {
+            return Err("stream wire tag mismatch");
+        }
+        let seq = u64::from_be_bytes(header[4..12].try_into().unwrap());
+        if !self.replay.check(seq) {
+            return Err("stream packet replayed or outside window");
+        }
+        let nonce = nonce_from_seq(seq);
+        let pt = self
+            .rx_cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &packet[STREAM_HEADER_BYTES..],
+                    aad: header,
+                },
+            )
+            .map_err(|_| "stream AEAD decrypt failed")?;
+        self.replay.commit(seq);
+        Ok(pt)
+    }
+}
+
+/// Signed metadata for a single fMP4 media segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamSegmentHeader {
+    pub wire_room: String,
+    pub session_id: [u8; 16],
+    pub epoch: u32,
+    pub seg_idx: u32,
+    pub byte_len: u32,
+    pub duration_ms: u32,
+    pub sha256: [u8; 32],
+}
+
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize().into()
+}
+
+fn canonical_init_message(
+    wire_room: &str,
+    session_id: &[u8; 16],
+    init_sha256: &[u8; 32],
+    byte_len: u32,
+    track_kind: u8,
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(30 + wire_room.len() + 16 + 32 + 4);
+    msg.extend_from_slice(b"epilod-stream-init-v1");
+    msg.extend_from_slice(&(wire_room.len() as u32).to_be_bytes());
+    msg.extend_from_slice(wire_room.as_bytes());
+    msg.extend_from_slice(session_id);
+    msg.extend_from_slice(init_sha256);
+    msg.extend_from_slice(&byte_len.to_be_bytes());
+    if track_kind != STREAM_TRACK_VIDEO_AUDIO {
+        msg.extend_from_slice(b"track");
+        msg.push(track_kind);
+    }
+    msg
+}
+
+fn canonical_segment_message(header: &StreamSegmentHeader, track_kind: u8) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(25 + header.wire_room.len() + 16 + 16 + 32);
+    msg.extend_from_slice(b"epilod-stream-seg-v1");
+    msg.extend_from_slice(&(header.wire_room.len() as u32).to_be_bytes());
+    msg.extend_from_slice(header.wire_room.as_bytes());
+    msg.extend_from_slice(&header.session_id);
+    msg.extend_from_slice(&header.epoch.to_be_bytes());
+    msg.extend_from_slice(&header.seg_idx.to_be_bytes());
+    msg.extend_from_slice(&header.byte_len.to_be_bytes());
+    msg.extend_from_slice(&header.duration_ms.to_be_bytes());
+    msg.extend_from_slice(&header.sha256);
+    if track_kind != STREAM_TRACK_VIDEO_AUDIO {
+        msg.push(track_kind);
+    }
+    msg
+}
+
+pub fn sign_init_segment(
+    ed25519_seed: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    init_bytes: &[u8],
+) -> Result<[u8; 64], &'static str> {
+    sign_init_segment_for_track(
+        ed25519_seed,
+        wire_room,
+        session_id,
+        STREAM_TRACK_VIDEO_AUDIO,
+        init_bytes,
+    )
+}
+
+pub fn sign_init_segment_for_track(
+    ed25519_seed: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    track_kind: u8,
+    init_bytes: &[u8],
+) -> Result<[u8; 64], &'static str> {
+    if init_bytes.is_empty() || init_bytes.len() > MAX_STREAM_INIT_BYTES {
+        return Err("init segment size out of bounds");
+    }
+    let digest = sha256_bytes(init_bytes);
+    let msg = canonical_init_message(
+        wire_room,
+        session_id,
+        &digest,
+        init_bytes.len() as u32,
+        track_kind,
+    );
+    let (_, sig) = ed25519_sign(ed25519_seed, &msg);
+    Ok(sig)
+}
+
+pub fn verify_init_segment(
+    pubkey: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    init_bytes: &[u8],
+    sig: &[u8; 64],
+) -> Result<(), &'static str> {
+    verify_init_segment_for_track(
+        pubkey,
+        wire_room,
+        session_id,
+        STREAM_TRACK_VIDEO_AUDIO,
+        init_bytes,
+        sig,
+    )
+}
+
+pub fn verify_init_segment_for_track(
+    pubkey: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    track_kind: u8,
+    init_bytes: &[u8],
+    sig: &[u8; 64],
+) -> Result<(), &'static str> {
+    if init_bytes.is_empty() || init_bytes.len() > MAX_STREAM_INIT_BYTES {
+        return Err("init segment size out of bounds");
+    }
+    let digest = sha256_bytes(init_bytes);
+    let msg = canonical_init_message(
+        wire_room,
+        session_id,
+        &digest,
+        init_bytes.len() as u32,
+        track_kind,
+    );
+    ed25519_verify(pubkey, &msg, sig)
+}
+
+pub fn sign_segment_header(
+    ed25519_seed: &[u8; 32],
+    header: &StreamSegmentHeader,
+) -> Result<[u8; 64], &'static str> {
+    sign_segment_header_for_track(ed25519_seed, header, STREAM_TRACK_VIDEO_AUDIO)
+}
+
+pub fn sign_segment_header_for_track(
+    ed25519_seed: &[u8; 32],
+    header: &StreamSegmentHeader,
+    track_kind: u8,
+) -> Result<[u8; 64], &'static str> {
+    if header.byte_len == 0 || (header.byte_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+        return Err("segment byte_len out of bounds");
+    }
+    let msg = canonical_segment_message(header, track_kind);
+    let (_, sig) = ed25519_sign(ed25519_seed, &msg);
+    Ok(sig)
+}
+
+pub fn verify_segment_header(
+    pubkey: &[u8; 32],
+    header: &StreamSegmentHeader,
+    sig: &[u8; 64],
+) -> Result<(), &'static str> {
+    verify_segment_header_for_track(pubkey, header, STREAM_TRACK_VIDEO_AUDIO, sig)
+}
+
+pub fn verify_segment_header_for_track(
+    pubkey: &[u8; 32],
+    header: &StreamSegmentHeader,
+    track_kind: u8,
+    sig: &[u8; 64],
+) -> Result<(), &'static str> {
+    if header.byte_len == 0 || (header.byte_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+        return Err("segment byte_len out of bounds");
+    }
+    let msg = canonical_segment_message(header, track_kind);
+    ed25519_verify(pubkey, &msg, sig)
+}
+
+/// Binary wire packets encrypted inside `StreamCrypto`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamPacket {
+    InitChunk {
+        session_id: [u8; 16],
+        total_len: u32,
+        chunk_idx: u16,
+        total_chunks: u16,
+        sig: [u8; 64],
+        data: Vec<u8>,
+    },
+    SegmentMeta {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        total_len: u32,
+        duration_ms: u32,
+        total_blocks: u16,
+        sha256: [u8; 32],
+        sig: [u8; 64],
+    },
+    Block {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        block_idx: u16,
+        total_blocks: u16,
+        data: Vec<u8>,
+    },
+    PullRequest {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        blocks: Vec<u16>,
+    },
+    NackBitmap {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        start_block: u16,
+        bitmap: u64,
+    },
+    DelayPing {
+        nonce: u32,
+        sender_tx_ms: u32,
+    },
+    DelayPong {
+        nonce: u32,
+        sender_tx_ms: u32,
+        receiver_rx_ms: u32,
+    },
+    StreamEof {
+        session_id: [u8; 16],
+        epoch: u32,
+        final_seg_idx: u32,
+    },
+    SwarmStatus {
+        session_id: [u8; 16],
+        epoch: u32,
+        buffered_ahead_ms: u32,
+        playhead_seg: u32,
+        flags: u8,
+    },
+    SwarmAdvert {
+        session_id: [u8; 16],
+        epoch: u32,
+        peer_slot: u8,
+        reachable_peers_mask: u16,
+        have_seg_base: u32,
+        have_seg_bitmap: u64,
+        upload_kbps: u16,
+        flags: u8,
+    },
+    RelayForward {
+        target_slot: u8,
+        origin_slot: u8,
+        payload: Vec<u8>,
+    },
+    UploadProbe {
+        probe_id: u32,
+        seq: u16,
+        total_pkts: u16,
+        payload_len: u16,
+        padding: Vec<u8>,
+    },
+    UploadProbeAck {
+        probe_id: u32,
+        received_pkts: u16,
+        received_bytes: u32,
+        elapsed_ms: u32,
+        min_rtt_ms: u16,
+        max_rtt_ms: u16,
+    },
+    AudioOnlyRequest {
+        session_id: [u8; 16],
+        enabled: bool,
+    },
+    AudioInitChunk {
+        session_id: [u8; 16],
+        total_len: u32,
+        chunk_idx: u16,
+        total_chunks: u16,
+        sig: [u8; 64],
+        data: Vec<u8>,
+    },
+    AudioSegmentMeta {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        total_len: u32,
+        duration_ms: u32,
+        total_blocks: u16,
+        sha256: [u8; 32],
+        sig: [u8; 64],
+    },
+    AudioBlock {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        block_idx: u16,
+        total_blocks: u16,
+        data: Vec<u8>,
+    },
+}
+
+fn take_bytes<'a>(buf: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
+    if buf.len() < n {
+        return Err("truncated stream packet");
+    }
+    let (head, tail) = buf.split_at(n);
+    *buf = tail;
+    Ok(head)
+}
+
+fn take_u8(buf: &mut &[u8]) -> Result<u8, &'static str> {
+    Ok(take_bytes(buf, 1)?[0])
+}
+
+fn take_u16(buf: &mut &[u8]) -> Result<u16, &'static str> {
+    Ok(u16::from_be_bytes(take_bytes(buf, 2)?.try_into().unwrap()))
+}
+
+fn take_u32(buf: &mut &[u8]) -> Result<u32, &'static str> {
+    Ok(u32::from_be_bytes(take_bytes(buf, 4)?.try_into().unwrap()))
+}
+
+fn take_u64(buf: &mut &[u8]) -> Result<u64, &'static str> {
+    Ok(u64::from_be_bytes(take_bytes(buf, 8)?.try_into().unwrap()))
+}
+
+fn take_arr<const N: usize>(buf: &mut &[u8]) -> Result<[u8; N], &'static str> {
+    Ok(take_bytes(buf, N)?.try_into().unwrap())
+}
+
+impl StreamPacket {
+    pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        let mut out = Vec::with_capacity(64);
+        match self {
+            Self::InitChunk {
+                session_id,
+                total_len,
+                chunk_idx,
+                total_chunks,
+                sig,
+                data,
+            } => {
+                if *total_len == 0 || (*total_len as usize) > MAX_STREAM_INIT_BYTES {
+                    return Err("init chunk total_len out of bounds");
+                }
+                if data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("init chunk payload exceeds block limit");
+                }
+                if *total_chunks == 0 || *chunk_idx >= *total_chunks {
+                    return Err("invalid init chunk index");
+                }
+                out.push(PKT_INIT_CHUNK);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&total_len.to_be_bytes());
+                out.extend_from_slice(&chunk_idx.to_be_bytes());
+                out.extend_from_slice(&total_chunks.to_be_bytes());
+                out.extend_from_slice(sig);
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::SegmentMeta {
+                session_id,
+                epoch,
+                seg_idx,
+                total_len,
+                duration_ms,
+                total_blocks,
+                sha256,
+                sig,
+            } => {
+                if *total_len == 0 || (*total_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+                    return Err("segment meta total_len out of bounds");
+                }
+                out.push(PKT_SEGMENT_META);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&total_len.to_be_bytes());
+                out.extend_from_slice(&duration_ms.to_be_bytes());
+                out.extend_from_slice(&total_blocks.to_be_bytes());
+                out.extend_from_slice(sha256);
+                out.extend_from_slice(sig);
+            }
+            Self::Block {
+                session_id,
+                epoch,
+                seg_idx,
+                block_idx,
+                total_blocks,
+                data,
+            } => {
+                if data.is_empty() || data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("block data len out of bounds");
+                }
+                if *total_blocks == 0 || *block_idx >= *total_blocks {
+                    return Err("invalid block index");
+                }
+                out.push(PKT_BLOCK);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&block_idx.to_be_bytes());
+                out.extend_from_slice(&total_blocks.to_be_bytes());
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::PullRequest {
+                session_id,
+                epoch,
+                seg_idx,
+                blocks,
+            } => {
+                if blocks.is_empty() || blocks.len() > MAX_PULL_BLOCKS_PER_REQ {
+                    return Err("pull request block count out of bounds");
+                }
+                out.push(PKT_PULL_REQUEST);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.push(blocks.len() as u8);
+                for b in blocks {
+                    out.extend_from_slice(&b.to_be_bytes());
+                }
+            }
+            Self::NackBitmap {
+                session_id,
+                epoch,
+                seg_idx,
+                start_block,
+                bitmap,
+            } => {
+                out.push(PKT_NACK_BITMAP);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&start_block.to_be_bytes());
+                out.extend_from_slice(&bitmap.to_be_bytes());
+            }
+            Self::DelayPing {
+                nonce,
+                sender_tx_ms,
+            } => {
+                out.push(PKT_DELAY_PING);
+                out.extend_from_slice(&nonce.to_be_bytes());
+                out.extend_from_slice(&sender_tx_ms.to_be_bytes());
+            }
+            Self::DelayPong {
+                nonce,
+                sender_tx_ms,
+                receiver_rx_ms,
+            } => {
+                out.push(PKT_DELAY_PONG);
+                out.extend_from_slice(&nonce.to_be_bytes());
+                out.extend_from_slice(&sender_tx_ms.to_be_bytes());
+                out.extend_from_slice(&receiver_rx_ms.to_be_bytes());
+            }
+            Self::StreamEof {
+                session_id,
+                epoch,
+                final_seg_idx,
+            } => {
+                out.push(PKT_STREAM_EOF);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&final_seg_idx.to_be_bytes());
+            }
+            Self::SwarmStatus {
+                session_id,
+                epoch,
+                buffered_ahead_ms,
+                playhead_seg,
+                flags,
+            } => {
+                out.push(PKT_SWARM_STATUS);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&buffered_ahead_ms.to_be_bytes());
+                out.extend_from_slice(&playhead_seg.to_be_bytes());
+                out.push(*flags);
+            }
+            Self::SwarmAdvert {
+                session_id,
+                epoch,
+                peer_slot,
+                reachable_peers_mask,
+                have_seg_base,
+                have_seg_bitmap,
+                upload_kbps,
+                flags,
+            } => {
+                if (*peer_slot as usize) >= MAX_SWARM_PEERS {
+                    return Err("swarm advert peer_slot out of bounds");
+                }
+                out.push(PKT_SWARM_ADVERT);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.push(*peer_slot);
+                out.extend_from_slice(&reachable_peers_mask.to_be_bytes());
+                out.extend_from_slice(&have_seg_base.to_be_bytes());
+                out.extend_from_slice(&have_seg_bitmap.to_be_bytes());
+                out.extend_from_slice(&upload_kbps.to_be_bytes());
+                out.push(*flags);
+            }
+            Self::RelayForward {
+                target_slot,
+                origin_slot,
+                payload,
+            } => {
+                if (*target_slot as usize) >= MAX_SWARM_PEERS
+                    || (*origin_slot as usize) >= MAX_SWARM_PEERS
+                {
+                    return Err("relay slot out of bounds");
+                }
+                if payload.is_empty() || payload.len() > STREAM_BLOCK_PAYLOAD_BYTES + 128 {
+                    return Err("relay payload len out of bounds");
+                }
+                // Strictly 1-hop max: reject nested RelayForward payloads.
+                if payload[0] == PKT_RELAY_FORWARD {
+                    return Err("nested relay forward rejected");
+                }
+                out.push(PKT_RELAY_FORWARD);
+                out.push(*target_slot);
+                out.push(*origin_slot);
+                out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                out.extend_from_slice(payload);
+            }
+            Self::UploadProbe {
+                probe_id,
+                seq,
+                total_pkts,
+                payload_len,
+                padding,
+            } => {
+                if *total_pkts == 0 || *total_pkts > MAX_UPLOAD_PROBE_PACKETS || *seq >= *total_pkts
+                {
+                    return Err("upload probe seq out of bounds");
+                }
+                if padding.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("upload probe padding too large");
+                }
+                out.push(PKT_UPLOAD_PROBE);
+                out.extend_from_slice(&probe_id.to_be_bytes());
+                out.extend_from_slice(&seq.to_be_bytes());
+                out.extend_from_slice(&total_pkts.to_be_bytes());
+                out.extend_from_slice(&payload_len.to_be_bytes());
+                out.extend_from_slice(&(padding.len() as u16).to_be_bytes());
+                out.extend_from_slice(padding);
+            }
+            Self::UploadProbeAck {
+                probe_id,
+                received_pkts,
+                received_bytes,
+                elapsed_ms,
+                min_rtt_ms,
+                max_rtt_ms,
+            } => {
+                out.push(PKT_UPLOAD_PROBE_ACK);
+                out.extend_from_slice(&probe_id.to_be_bytes());
+                out.extend_from_slice(&received_pkts.to_be_bytes());
+                out.extend_from_slice(&received_bytes.to_be_bytes());
+                out.extend_from_slice(&elapsed_ms.to_be_bytes());
+                out.extend_from_slice(&min_rtt_ms.to_be_bytes());
+                out.extend_from_slice(&max_rtt_ms.to_be_bytes());
+            }
+            Self::AudioOnlyRequest {
+                session_id,
+                enabled,
+            } => {
+                out.push(PKT_AUDIO_ONLY_REQ);
+                out.extend_from_slice(session_id);
+                out.push(u8::from(*enabled));
+            }
+            Self::AudioInitChunk {
+                session_id,
+                total_len,
+                chunk_idx,
+                total_chunks,
+                sig,
+                data,
+            } => {
+                if *total_len == 0 || (*total_len as usize) > MAX_STREAM_INIT_BYTES {
+                    return Err("audio init chunk total_len out of bounds");
+                }
+                if data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("audio init chunk payload exceeds block limit");
+                }
+                if *total_chunks == 0 || *chunk_idx >= *total_chunks {
+                    return Err("invalid audio init chunk index");
+                }
+                out.push(PKT_AUDIO_INIT_CHUNK);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&total_len.to_be_bytes());
+                out.extend_from_slice(&chunk_idx.to_be_bytes());
+                out.extend_from_slice(&total_chunks.to_be_bytes());
+                out.extend_from_slice(sig);
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::AudioSegmentMeta {
+                session_id,
+                epoch,
+                seg_idx,
+                total_len,
+                duration_ms,
+                total_blocks,
+                sha256,
+                sig,
+            } => {
+                if *total_len == 0 || (*total_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+                    return Err("audio segment meta total_len out of bounds");
+                }
+                out.push(PKT_AUDIO_SEGMENT_META);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&total_len.to_be_bytes());
+                out.extend_from_slice(&duration_ms.to_be_bytes());
+                out.extend_from_slice(&total_blocks.to_be_bytes());
+                out.extend_from_slice(sha256);
+                out.extend_from_slice(sig);
+            }
+            Self::AudioBlock {
+                session_id,
+                epoch,
+                seg_idx,
+                block_idx,
+                total_blocks,
+                data,
+            } => {
+                if data.is_empty() || data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("audio block data len out of bounds");
+                }
+                if *total_blocks == 0 || *block_idx >= *total_blocks {
+                    return Err("invalid audio block index");
+                }
+                out.push(PKT_AUDIO_BLOCK);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&block_idx.to_be_bytes());
+                out.extend_from_slice(&total_blocks.to_be_bytes());
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(data);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn decode(mut buf: &[u8]) -> Result<Self, &'static str> {
+        let pkt_type = take_u8(&mut buf)?;
+        let pkt = match pkt_type {
+            PKT_INIT_CHUNK => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let total_len = take_u32(&mut buf)?;
+                if total_len == 0 || (total_len as usize) > MAX_STREAM_INIT_BYTES {
+                    return Err("init chunk total_len out of bounds");
+                }
+                let chunk_idx = take_u16(&mut buf)?;
+                let total_chunks = take_u16(&mut buf)?;
+                if total_chunks == 0 || chunk_idx >= total_chunks {
+                    return Err("invalid init chunk index");
+                }
+                let sig = take_arr::<64>(&mut buf)?;
+                let data_len = take_u16(&mut buf)? as usize;
+                if data_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("init chunk payload exceeds block limit");
+                }
+                let data = take_bytes(&mut buf, data_len)?.to_vec();
+                Self::InitChunk {
+                    session_id,
+                    total_len,
+                    chunk_idx,
+                    total_chunks,
+                    sig,
+                    data,
+                }
+            }
+            PKT_SEGMENT_META => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let total_len = take_u32(&mut buf)?;
+                if total_len == 0 || (total_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+                    return Err("segment meta total_len out of bounds");
+                }
+                let duration_ms = take_u32(&mut buf)?;
+                let total_blocks = take_u16(&mut buf)?;
+                let expected_blocks = expected_block_count(total_len)?;
+                if total_blocks != expected_blocks {
+                    return Err("segment meta total_blocks mismatch");
+                }
+                let sha256 = take_arr::<32>(&mut buf)?;
+                let sig = take_arr::<64>(&mut buf)?;
+                Self::SegmentMeta {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    total_len,
+                    duration_ms,
+                    total_blocks,
+                    sha256,
+                    sig,
+                }
+            }
+            PKT_BLOCK => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let block_idx = take_u16(&mut buf)?;
+                let total_blocks = take_u16(&mut buf)?;
+                if total_blocks == 0 || block_idx >= total_blocks {
+                    return Err("invalid block index");
+                }
+                let data_len = take_u16(&mut buf)? as usize;
+                if data_len == 0 || data_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("block data len out of bounds");
+                }
+                let data = take_bytes(&mut buf, data_len)?.to_vec();
+                Self::Block {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    block_idx,
+                    total_blocks,
+                    data,
+                }
+            }
+            PKT_PULL_REQUEST => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let count = take_u8(&mut buf)? as usize;
+                if count == 0 || count > MAX_PULL_BLOCKS_PER_REQ {
+                    return Err("pull request block count out of bounds");
+                }
+                let mut blocks = Vec::with_capacity(count);
+                for _ in 0..count {
+                    blocks.push(take_u16(&mut buf)?);
+                }
+                Self::PullRequest {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    blocks,
+                }
+            }
+            PKT_NACK_BITMAP => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let start_block = take_u16(&mut buf)?;
+                let bitmap = take_u64(&mut buf)?;
+                Self::NackBitmap {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    start_block,
+                    bitmap,
+                }
+            }
+            PKT_DELAY_PING => Self::DelayPing {
+                nonce: take_u32(&mut buf)?,
+                sender_tx_ms: take_u32(&mut buf)?,
+            },
+            PKT_DELAY_PONG => Self::DelayPong {
+                nonce: take_u32(&mut buf)?,
+                sender_tx_ms: take_u32(&mut buf)?,
+                receiver_rx_ms: take_u32(&mut buf)?,
+            },
+            PKT_STREAM_EOF => Self::StreamEof {
+                session_id: take_arr::<16>(&mut buf)?,
+                epoch: take_u32(&mut buf)?,
+                final_seg_idx: take_u32(&mut buf)?,
+            },
+            PKT_SWARM_STATUS => Self::SwarmStatus {
+                session_id: take_arr::<16>(&mut buf)?,
+                epoch: take_u32(&mut buf)?,
+                buffered_ahead_ms: take_u32(&mut buf)?,
+                playhead_seg: take_u32(&mut buf)?,
+                flags: take_u8(&mut buf)?,
+            },
+            PKT_SWARM_ADVERT => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let peer_slot = take_u8(&mut buf)?;
+                if (peer_slot as usize) >= MAX_SWARM_PEERS {
+                    return Err("swarm advert peer_slot out of bounds");
+                }
+                Self::SwarmAdvert {
+                    session_id,
+                    epoch,
+                    peer_slot,
+                    reachable_peers_mask: take_u16(&mut buf)?,
+                    have_seg_base: take_u32(&mut buf)?,
+                    have_seg_bitmap: take_u64(&mut buf)?,
+                    upload_kbps: take_u16(&mut buf)?,
+                    flags: take_u8(&mut buf)?,
+                }
+            }
+            PKT_RELAY_FORWARD => {
+                let target_slot = take_u8(&mut buf)?;
+                let origin_slot = take_u8(&mut buf)?;
+                if (target_slot as usize) >= MAX_SWARM_PEERS
+                    || (origin_slot as usize) >= MAX_SWARM_PEERS
+                {
+                    return Err("relay slot out of bounds");
+                }
+                let plen = take_u16(&mut buf)? as usize;
+                if plen == 0 || plen > STREAM_BLOCK_PAYLOAD_BYTES + 128 {
+                    return Err("relay payload len out of bounds");
+                }
+                let payload = take_bytes(&mut buf, plen)?.to_vec();
+                if payload[0] == PKT_RELAY_FORWARD {
+                    return Err("nested relay forward rejected");
+                }
+                Self::RelayForward {
+                    target_slot,
+                    origin_slot,
+                    payload,
+                }
+            }
+            PKT_UPLOAD_PROBE => {
+                let probe_id = take_u32(&mut buf)?;
+                let seq = take_u16(&mut buf)?;
+                let total_pkts = take_u16(&mut buf)?;
+                if total_pkts == 0 || total_pkts > MAX_UPLOAD_PROBE_PACKETS || seq >= total_pkts {
+                    return Err("upload probe seq out of bounds");
+                }
+                let payload_len = take_u16(&mut buf)?;
+                let pad_len = take_u16(&mut buf)? as usize;
+                if pad_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("upload probe padding too large");
+                }
+                let padding = take_bytes(&mut buf, pad_len)?.to_vec();
+                Self::UploadProbe {
+                    probe_id,
+                    seq,
+                    total_pkts,
+                    payload_len,
+                    padding,
+                }
+            }
+            PKT_UPLOAD_PROBE_ACK => Self::UploadProbeAck {
+                probe_id: take_u32(&mut buf)?,
+                received_pkts: take_u16(&mut buf)?,
+                received_bytes: take_u32(&mut buf)?,
+                elapsed_ms: take_u32(&mut buf)?,
+                min_rtt_ms: take_u16(&mut buf)?,
+                max_rtt_ms: take_u16(&mut buf)?,
+            },
+            PKT_AUDIO_ONLY_REQ => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let flag = take_u8(&mut buf)?;
+                if flag > 1 {
+                    return Err("invalid audio only request flag");
+                }
+                Self::AudioOnlyRequest {
+                    session_id,
+                    enabled: flag == 1,
+                }
+            }
+            PKT_AUDIO_INIT_CHUNK => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let total_len = take_u32(&mut buf)?;
+                if total_len == 0 || (total_len as usize) > MAX_STREAM_INIT_BYTES {
+                    return Err("audio init chunk total_len out of bounds");
+                }
+                let chunk_idx = take_u16(&mut buf)?;
+                let total_chunks = take_u16(&mut buf)?;
+                if total_chunks == 0 || chunk_idx >= total_chunks {
+                    return Err("invalid audio init chunk index");
+                }
+                let sig = take_arr::<64>(&mut buf)?;
+                let data_len = take_u16(&mut buf)? as usize;
+                if data_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("audio init chunk payload exceeds block limit");
+                }
+                let data = take_bytes(&mut buf, data_len)?.to_vec();
+                Self::AudioInitChunk {
+                    session_id,
+                    total_len,
+                    chunk_idx,
+                    total_chunks,
+                    sig,
+                    data,
+                }
+            }
+            PKT_AUDIO_SEGMENT_META => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let total_len = take_u32(&mut buf)?;
+                if total_len == 0 || (total_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+                    return Err("audio segment meta total_len out of bounds");
+                }
+                let duration_ms = take_u32(&mut buf)?;
+                let total_blocks = take_u16(&mut buf)?;
+                let expected_blocks = expected_block_count(total_len)?;
+                if total_blocks != expected_blocks {
+                    return Err("audio segment meta total_blocks mismatch");
+                }
+                let sha256 = take_arr::<32>(&mut buf)?;
+                let sig = take_arr::<64>(&mut buf)?;
+                Self::AudioSegmentMeta {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    total_len,
+                    duration_ms,
+                    total_blocks,
+                    sha256,
+                    sig,
+                }
+            }
+            PKT_AUDIO_BLOCK => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let block_idx = take_u16(&mut buf)?;
+                let total_blocks = take_u16(&mut buf)?;
+                if total_blocks == 0 || block_idx >= total_blocks {
+                    return Err("invalid audio block index");
+                }
+                let data_len = take_u16(&mut buf)? as usize;
+                if data_len == 0 || data_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("audio block data len out of bounds");
+                }
+                let data = take_bytes(&mut buf, data_len)?.to_vec();
+                Self::AudioBlock {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    block_idx,
+                    total_blocks,
+                    data,
+                }
+            }
+            _ => return Err("unknown stream packet type"),
+        };
+        if !buf.is_empty() {
+            return Err("trailing bytes in stream packet");
+        }
+        Ok(pkt)
+    }
+}
+
+pub fn expected_block_count(total_len: u32) -> Result<u16, &'static str> {
+    if total_len == 0 || (total_len as usize) > MAX_STREAM_SEGMENT_BYTES {
+        return Err("segment total_len out of bounds");
+    }
+    let blocks = (total_len as usize).div_ceil(STREAM_BLOCK_PAYLOAD_BYTES);
+    u16::try_from(blocks).map_err(|_| "segment too many blocks")
+}
+
+/// Reassembles an Ed25519-authenticated init segment (`<= 256 KiB`).
+pub struct InitSegmentAssembler {
+    session_id: [u8; 16],
+    track_kind: u8,
+    total_len: usize,
+    total_chunks: u16,
+    sig: [u8; 64],
+    received: Vec<bool>,
+    received_count: usize,
+    buf: Vec<u8>,
+}
+
+impl InitSegmentAssembler {
+    pub fn new(session_id: [u8; 16]) -> Self {
+        Self::new_with_track(session_id, STREAM_TRACK_VIDEO_AUDIO)
+    }
+
+    pub fn new_with_track(session_id: [u8; 16], track_kind: u8) -> Self {
+        Self {
+            session_id,
+            track_kind,
+            total_len: 0,
+            total_chunks: 0,
+            sig: [0u8; 64],
+            received: Vec::new(),
+            received_count: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.total_len = 0;
+        self.total_chunks = 0;
+        self.sig = [0u8; 64];
+        self.received.clear();
+        self.received_count = 0;
+        self.buf.clear();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_chunk(
+        &mut self,
+        session_id: &[u8; 16],
+        total_len: u32,
+        chunk_idx: u16,
+        total_chunks: u16,
+        sig: &[u8; 64],
+        data: &[u8],
+        wire_room: &str,
+        host_pubkey: Option<&[u8; 32]>,
+    ) -> Result<Option<Vec<u8>>, &'static str> {
+        if session_id != &self.session_id {
+            return Ok(None);
+        }
+        let len = total_len as usize;
+        if len == 0 || len > MAX_STREAM_INIT_BYTES {
+            return Err("init total_len out of bounds");
+        }
+        let expected_chunks = len.div_ceil(STREAM_BLOCK_PAYLOAD_BYTES);
+        if total_chunks as usize != expected_chunks || chunk_idx >= total_chunks {
+            return Err("init chunk geometry mismatch");
+        }
+        if self.total_len == 0 {
+            self.total_len = len;
+            self.total_chunks = total_chunks;
+            self.sig = *sig;
+            self.received = vec![false; expected_chunks];
+            self.buf = vec![0u8; len];
+        } else if self.total_len != len || self.total_chunks != total_chunks || self.sig != *sig {
+            return Err("init chunk header mismatch");
+        }
+
+        let start = (chunk_idx as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+        let expected_slice = (len - start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+        if data.len() != expected_slice {
+            return Err("init chunk slice len mismatch");
+        }
+        if !self.received[chunk_idx as usize] {
+            self.buf[start..start + expected_slice].copy_from_slice(data);
+            self.received[chunk_idx as usize] = true;
+            self.received_count += 1;
+        }
+        if self.received_count == self.received.len() {
+            if let Some(pk) = host_pubkey {
+                verify_init_segment_for_track(
+                    pk,
+                    wire_room,
+                    &self.session_id,
+                    self.track_kind,
+                    &self.buf,
+                    &self.sig,
+                )?;
+            }
+            return Ok(Some(std::mem::take(&mut self.buf)));
+        }
+        Ok(None)
+    }
+
+    pub fn missing_chunks(&self, max_count: usize) -> Vec<u16> {
+        self.received
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &got)| (!got).then_some(idx as u16))
+            .take(max_count)
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AssembleResult {
+    Pending,
+    Ignored,
+    Complete {
+        seg_idx: u32,
+        epoch: u32,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+    },
+}
+
+struct InFlightSegment {
+    duration_ms: u32,
+    total_len: usize,
+    total_blocks: u16,
+    sha256: [u8; 32],
+    received: Vec<bool>,
+    received_count: usize,
+    buf: Vec<u8>,
+}
+
+/// Viewer-side segment reassembler capped at `MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER` (8).
+/// Drops stale `(session_id, epoch)` packets, validates block bounds, and checks SHA-256.
+pub struct StreamSegmentAssembler {
+    wire_room: String,
+    session_id: [u8; 16],
+    epoch: u32,
+    host_pubkey: Option<[u8; 32]>,
+    track_kind: u8,
+    in_flight: BTreeMap<u32, InFlightSegment>,
+}
+
+impl StreamSegmentAssembler {
+    pub fn new(
+        wire_room: String,
+        session_id: [u8; 16],
+        epoch: u32,
+        host_pubkey: Option<[u8; 32]>,
+    ) -> Self {
+        Self::new_with_track(
+            wire_room,
+            session_id,
+            epoch,
+            host_pubkey,
+            STREAM_TRACK_VIDEO_AUDIO,
+        )
+    }
+
+    pub fn new_with_track(
+        wire_room: String,
+        session_id: [u8; 16],
+        epoch: u32,
+        host_pubkey: Option<[u8; 32]>,
+        track_kind: u8,
+    ) -> Self {
+        Self {
+            wire_room,
+            session_id,
+            epoch,
+            host_pubkey,
+            track_kind,
+            in_flight: BTreeMap::new(),
+        }
+    }
+
+    pub fn reset_epoch(&mut self, epoch: u32) {
+        self.epoch = epoch;
+        self.in_flight.clear();
+    }
+
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_meta(
+        &mut self,
+        session_id: &[u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        total_len: u32,
+        duration_ms: u32,
+        total_blocks: u16,
+        sha256: [u8; 32],
+        sig: &[u8; 64],
+    ) -> Result<bool, &'static str> {
+        if session_id != &self.session_id || epoch != self.epoch {
+            return Ok(false);
+        }
+        let expected_blocks = expected_block_count(total_len)?;
+        if total_blocks != expected_blocks {
+            return Err("total_blocks mismatch");
+        }
+        if let Some(pk) = &self.host_pubkey {
+            let hdr = StreamSegmentHeader {
+                wire_room: self.wire_room.clone(),
+                session_id: *session_id,
+                epoch,
+                seg_idx,
+                byte_len: total_len,
+                duration_ms,
+                sha256,
+            };
+            verify_segment_header_for_track(pk, &hdr, self.track_kind, sig)?;
+        }
+        if self.in_flight.contains_key(&seg_idx) {
+            return Ok(true);
+        }
+        if self.in_flight.len() >= MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER {
+            return Err("in-flight segment limit reached");
+        }
+        let len = total_len as usize;
+        self.in_flight.insert(
+            seg_idx,
+            InFlightSegment {
+                duration_ms,
+                total_len: len,
+                total_blocks,
+                sha256,
+                received: vec![false; total_blocks as usize],
+                received_count: 0,
+                buf: vec![0u8; len],
+            },
+        );
+        Ok(true)
+    }
+
+    pub fn insert_block(
+        &mut self,
+        session_id: &[u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        block_idx: u16,
+        total_blocks: u16,
+        data: &[u8],
+    ) -> Result<AssembleResult, &'static str> {
+        if session_id != &self.session_id || epoch != self.epoch {
+            return Ok(AssembleResult::Ignored);
+        }
+        let Some(seg) = self.in_flight.get_mut(&seg_idx) else {
+            return Ok(AssembleResult::Ignored);
+        };
+        if total_blocks != seg.total_blocks || block_idx >= seg.total_blocks {
+            return Err("block_idx out of bounds");
+        }
+        let start = (block_idx as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+        let expected_len = (seg.total_len - start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+        if data.len() != expected_len {
+            return Err("block payload len mismatch");
+        }
+        if !seg.received[block_idx as usize] {
+            seg.buf[start..start + expected_len].copy_from_slice(data);
+            seg.received[block_idx as usize] = true;
+            seg.received_count += 1;
+        }
+        if seg.received_count == seg.total_blocks as usize {
+            let done = self.in_flight.remove(&seg_idx).unwrap();
+            let digest = sha256_bytes(&done.buf);
+            if digest != done.sha256 {
+                return Err("segment SHA-256 verification failed");
+            }
+            return Ok(AssembleResult::Complete {
+                seg_idx,
+                epoch: self.epoch,
+                duration_ms: done.duration_ms,
+                bytes: done.buf,
+            });
+        }
+        Ok(AssembleResult::Pending)
+    }
+
+    pub fn missing_blocks(&self, seg_idx: u32, max_count: usize) -> Vec<u16> {
+        let Some(seg) = self.in_flight.get(&seg_idx) else {
+            return Vec::new();
+        };
+        seg.received
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &got)| (!got).then_some(idx as u16))
+            .take(max_count.min(MAX_PULL_BLOCKS_PER_REQ))
+            .collect()
+    }
+
+    /// Returns `(start_block, bitmap)` where bit `i` is `1` when block `start_block + i` is missing.
+    pub fn missing_nack_bitmap(&self, seg_idx: u32) -> Option<(u16, u64)> {
+        let seg = self.in_flight.get(&seg_idx)?;
+        let first_missing = seg.received.iter().position(|&got| !got)?;
+        let mut bitmap = 0u64;
+        for i in 0..64 {
+            let idx = first_missing + i;
+            if idx >= seg.received.len() {
+                break;
+            }
+            if !seg.received[idx] {
+                bitmap |= 1u64 << i;
+            }
+        }
+        Some((first_missing as u16, bitmap))
+    }
+
+    pub fn drop_segment(&mut self, seg_idx: u32) {
+        self.in_flight.remove(&seg_idx);
+    }
+}
+
+/// Per-peer LEDBAT delay-based congestion controller & token-bucket pacer.
+#[derive(Debug, Clone)]
+pub struct PerPeerLedbatPacer {
+    base_rtt_ms: Option<f64>,
+    smoothed_rtt_ms: Option<f64>,
+    rate_kbps: f64,
+    tokens_bytes: f64,
+    last_refill_ms: u64,
+    last_congest_ms: Option<u64>,
+}
+
+impl PerPeerLedbatPacer {
+    pub fn new(now_ms: u64, initial_kbps: f64) -> Self {
+        let rate = initial_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
+        Self {
+            base_rtt_ms: None,
+            smoothed_rtt_ms: None,
+            rate_kbps: rate,
+            tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 4) as f64,
+            last_refill_ms: now_ms,
+            last_congest_ms: None,
+        }
+    }
+
+    #[inline]
+    pub fn rate_kbps(&self) -> f64 {
+        self.rate_kbps
+    }
+
+    #[inline]
+    pub fn last_congest_ms(&self) -> Option<u64> {
+        self.last_congest_ms
+    }
+
+    /// Updates delay estimate. Returns `true` if queue delay exceeded 25 ms (`-15%` backoff).
+    pub fn on_rtt_sample(&mut self, now_ms: u64, rtt_ms: f64) -> bool {
+        if !rtt_ms.is_finite() || !(0.0..=30_000.0).contains(&rtt_ms) {
+            return false;
+        }
+        let base = match self.base_rtt_ms {
+            None => rtt_ms,
+            Some(prev) => prev.min(rtt_ms),
+        };
+        self.base_rtt_ms = Some(base);
+        self.smoothed_rtt_ms = Some(match self.smoothed_rtt_ms {
+            None => rtt_ms,
+            Some(prev) => prev * 0.75 + rtt_ms * 0.25,
+        });
+        let queue_delay_ms = rtt_ms - base;
+        if queue_delay_ms > STREAM_LEDBAT_TARGET_QUEUE_MS {
+            self.rate_kbps = (self.rate_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
+            self.last_congest_ms = Some(now_ms);
+            true
+        } else {
+            let gain = ((STREAM_LEDBAT_TARGET_QUEUE_MS - queue_delay_ms)
+                / STREAM_LEDBAT_TARGET_QUEUE_MS)
+                .clamp(0.0, 1.0);
+            self.rate_kbps = (self.rate_kbps + 40.0 * gain)
+                .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
+            false
+        }
+    }
+
+    /// Mild backoff on packet loss (e.g. NACK).
+    pub fn on_packet_loss(&mut self, now_ms: u64) {
+        self.rate_kbps = (self.rate_kbps * 0.90).max(STREAM_MIN_BITRATE_KBPS);
+        self.last_congest_ms = Some(now_ms);
+    }
+
+    pub fn refill(&mut self, now_ms: u64, global_cap_kbps: f64) {
+        let elapsed_ms = now_ms.saturating_sub(self.last_refill_ms);
+        if elapsed_ms == 0 {
+            return;
+        }
+        self.last_refill_ms = now_ms;
+        let effective_kbps = self
+            .rate_kbps
+            .min(global_cap_kbps)
+            .max(STREAM_MIN_BITRATE_KBPS);
+        let bytes_per_ms = (effective_kbps * 1000.0 / 8.0) / 1000.0;
+        let burst_cap = (bytes_per_ms * 250.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 4) as f64);
+        self.tokens_bytes = (self.tokens_bytes + bytes_per_ms * (elapsed_ms as f64)).min(burst_cap);
+    }
+
+    pub fn try_consume(&mut self, now_ms: u64, bytes: usize, global_cap_kbps: f64) -> bool {
+        self.refill(now_ms, global_cap_kbps);
+        let cost = bytes as f64;
+        if self.tokens_bytes >= cost {
+            self.tokens_bytes -= cost;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Coordinates per-peer LEDBAT pacers and triggers correlated global uplink backoff
+/// ONLY when `>= 50%` AND `>= 2` peers jump simultaneously.
+#[derive(Debug)]
+pub struct HostUplinkCoordinator {
+    peers: HashMap<String, PerPeerLedbatPacer>,
+    global_cap_kbps: f64,
+    max_global_cap_kbps: f64,
+    last_global_backoff_ms: Option<u64>,
+    initial_peer_kbps: f64,
+}
+
+impl HostUplinkCoordinator {
+    pub fn new(initial_global_kbps: f64) -> Self {
+        let cap =
+            initial_global_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS * 4.0);
+        Self {
+            peers: HashMap::new(),
+            global_cap_kbps: cap,
+            max_global_cap_kbps: cap,
+            last_global_backoff_ms: None,
+            initial_peer_kbps: STREAM_DEFAULT_INITIAL_KBPS,
+        }
+    }
+
+    #[inline]
+    pub fn global_cap_kbps(&self) -> f64 {
+        self.global_cap_kbps
+    }
+
+    pub fn ensure_peer(&mut self, peer_sid: &str, now_ms: u64) -> &mut PerPeerLedbatPacer {
+        self.peers
+            .entry(peer_sid.to_string())
+            .or_insert_with(|| PerPeerLedbatPacer::new(now_ms, self.initial_peer_kbps))
+    }
+
+    pub fn remove_peer(&mut self, peer_sid: &str) {
+        self.peers.remove(peer_sid);
+    }
+
+    pub fn peer_rate_kbps(&self, peer_sid: &str) -> Option<f64> {
+        self.peers.get(peer_sid).map(|p| p.rate_kbps())
+    }
+
+    /// Records an RTT sample for `peer_sid`. Returns `true` if correlated global backoff fired.
+    pub fn on_peer_rtt(&mut self, peer_sid: &str, now_ms: u64, rtt_ms: f64) -> bool {
+        let congested = self
+            .ensure_peer(peer_sid, now_ms)
+            .on_rtt_sample(now_ms, rtt_ms);
+        if !congested {
+            // Gently recover global cap if nobody has congested recently.
+            let quiet = self.peers.values().all(|p| {
+                p.last_congest_ms()
+                    .is_none_or(|t| now_ms.saturating_sub(t) > 3_000)
+            });
+            if quiet {
+                self.global_cap_kbps = (self.global_cap_kbps + 25.0).min(self.max_global_cap_kbps);
+            }
+            return false;
+        }
+        let active = self.peers.len();
+        let jumped = self
+            .peers
+            .values()
+            .filter(|p| {
+                p.last_congest_ms()
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= STREAM_CORRELATION_WINDOW_MS)
+            })
+            .count();
+        let cooldown_ok = self
+            .last_global_backoff_ms
+            .is_none_or(|t| now_ms.saturating_sub(t) >= STREAM_CORRELATION_WINDOW_MS);
+        if jumped >= 2 && jumped * 2 >= active && cooldown_ok {
+            self.global_cap_kbps = (self.global_cap_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
+            self.last_global_backoff_ms = Some(now_ms);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn on_peer_loss(&mut self, peer_sid: &str, now_ms: u64) {
+        self.ensure_peer(peer_sid, now_ms).on_packet_loss(now_ms);
+    }
+
+    pub fn try_consume_send(&mut self, peer_sid: &str, now_ms: u64, bytes: usize) -> bool {
+        let cap = self.global_cap_kbps;
+        self.ensure_peer(peer_sid, now_ms)
+            .try_consume(now_ms, bytes, cap)
+    }
+}
+
+/// User-selectable swarm participation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwarmDataMode {
+    #[default]
+    Balanced,
+    DataSaver,
+    FullSupport,
+}
+
+impl SwarmDataMode {
+    pub fn from_wire(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "saver" | "datasaver" | "data_saver" => Self::DataSaver,
+            "full" | "fullsupport" | "full_support" => Self::FullSupport,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::DataSaver => "saver",
+            Self::FullSupport => "full",
+        }
+    }
+
+    pub fn to_flags(self, on_battery: bool, has_local_file: bool, mirror_ready: bool) -> u8 {
+        let mut f = 0u8;
+        if self == Self::DataSaver {
+            f |= SWARM_FLAG_DATA_SAVER;
+        } else if self == Self::FullSupport {
+            f |= SWARM_FLAG_FULL_SUPPORT;
+        }
+        if on_battery {
+            f |= SWARM_FLAG_ON_BATTERY;
+        }
+        if has_local_file {
+            f |= SWARM_FLAG_HAS_LOCAL_FILE;
+        }
+        if mirror_ready && !on_battery && self != Self::DataSaver {
+            f |= SWARM_FLAG_MIRROR_READY;
+        }
+        f
+    }
+}
+
+/// 3-zone cooperative scheduler priority bands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmZone {
+    Urgent,
+    Swarm,
+    Opportunistic,
+}
+
+impl SwarmZone {
+    pub fn classify(ahead_secs: f64) -> Self {
+        if !ahead_secs.is_finite() || ahead_secs < URGENT_ZONE_SECS {
+            Self::Urgent
+        } else if ahead_secs < SWARM_ZONE_SECS {
+            Self::Swarm
+        } else {
+            Self::Opportunistic
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SwarmPeerState {
+    pub peer_slot: u8,
+    pub username_lower: String,
+    pub reachable_peers_mask: u16,
+    pub have_seg_base: u32,
+    pub have_seg_bitmap: u64,
+    pub upload_kbps: u16,
+    pub rtt_ms: f64,
+    pub loss_pct: f32,
+    pub flags: u8,
+    pub last_seen_ms: u64,
+    pub eligible_since_ms: Option<u64>,
+    pub degraded_since_ms: Option<u64>,
+    pub is_mirror: bool,
+    pub blocks_received: u64,
+    pub blocks_expected: u64,
+}
+
+impl SwarmPeerState {
+    pub fn new(peer_slot: u8, username_lower: String, now_ms: u64) -> Self {
+        Self {
+            peer_slot,
+            username_lower,
+            reachable_peers_mask: 0,
+            have_seg_base: 0,
+            have_seg_bitmap: 0,
+            upload_kbps: 0,
+            rtt_ms: 80.0,
+            loss_pct: 0.0,
+            flags: 0,
+            last_seen_ms: now_ms,
+            eligible_since_ms: None,
+            degraded_since_ms: None,
+            is_mirror: false,
+            blocks_received: 0,
+            blocks_expected: 0,
+        }
+    }
+
+    #[inline]
+    pub fn is_data_saver(&self) -> bool {
+        (self.flags & SWARM_FLAG_DATA_SAVER) != 0
+    }
+
+    #[inline]
+    pub fn is_on_battery(&self) -> bool {
+        (self.flags & SWARM_FLAG_ON_BATTERY) != 0
+    }
+
+    #[inline]
+    pub fn is_full_support(&self) -> bool {
+        (self.flags & SWARM_FLAG_FULL_SUPPORT) != 0
+    }
+
+    #[inline]
+    pub fn has_local_file(&self) -> bool {
+        (self.flags & SWARM_FLAG_HAS_LOCAL_FILE) != 0
+    }
+
+    #[inline]
+    pub fn has_segment(&self, seg_idx: u32) -> bool {
+        if seg_idx < self.have_seg_base {
+            return false;
+        }
+        let off = seg_idx - self.have_seg_base;
+        if off >= 64 {
+            return false;
+        }
+        (self.have_seg_bitmap & (1u64 << off)) != 0
+    }
+
+    #[inline]
+    pub fn can_reach(&self, other_slot: u8) -> bool {
+        if (other_slot as usize) >= MAX_SWARM_PEERS {
+            return false;
+        }
+        (self.reachable_peers_mask & (1u16 << other_slot)) != 0
+    }
+
+    pub fn is_mirror_eligible(&self, now_ms: u64) -> bool {
+        !self.is_on_battery()
+            && !self.is_data_saver()
+            && self.upload_kbps >= 600
+            && self.rtt_ms <= 120.0
+            && self.loss_pct <= 2.0
+            && self.reachable_peers_mask != 0
+            && now_ms.saturating_sub(self.last_seen_ms) < MIRROR_DISCONNECT_DEMOTE_MS
+    }
+
+    pub fn seed_weight(&self) -> u32 {
+        if self.is_on_battery() || self.is_data_saver() {
+            0
+        } else if self.is_full_support() {
+            3
+        } else {
+            1
+        }
+    }
+}
+
+/// 3-Zone Cooperative Deficit Scheduler with partial-mesh reachability guards,
+/// mirror super-seeder hysteresis, Urgent Endgame deduplication, and 1-hop Peer Relay.
+#[derive(Debug, Default)]
+pub struct SwarmScheduler {
+    peers: BTreeMap<u8, SwarmPeerState>,
+}
+
+impl SwarmScheduler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_advert(
+        &mut self,
+        peer_slot: u8,
+        username_lower: &str,
+        reachable_peers_mask: u16,
+        have_seg_base: u32,
+        have_seg_bitmap: u64,
+        upload_kbps: u16,
+        flags: u8,
+        now_ms: u64,
+    ) {
+        if (peer_slot as usize) >= MAX_SWARM_PEERS {
+            return;
+        }
+        let entry = self
+            .peers
+            .entry(peer_slot)
+            .or_insert_with(|| SwarmPeerState::new(peer_slot, username_lower.to_string(), now_ms));
+        entry.username_lower = username_lower.to_string();
+        entry.reachable_peers_mask = reachable_peers_mask;
+        entry.have_seg_base = have_seg_base;
+        entry.have_seg_bitmap = have_seg_bitmap;
+        entry.upload_kbps = upload_kbps;
+        entry.flags = flags;
+        entry.last_seen_ms = now_ms;
+    }
+
+    pub fn update_peer_metrics(&mut self, peer_slot: u8, rtt_ms: f64, loss_pct: f32, now_ms: u64) {
+        if let Some(p) = self.peers.get_mut(&peer_slot) {
+            if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+                p.rtt_ms = rtt_ms;
+            }
+            if loss_pct.is_finite() && loss_pct >= 0.0 {
+                p.loss_pct = loss_pct;
+            }
+            p.last_seen_ms = now_ms;
+        }
+    }
+
+    pub fn remove_peer(&mut self, peer_slot: u8) {
+        self.peers.remove(&peer_slot);
+    }
+
+    pub fn peer_count(&self) -> usize {
+        self.peers.len()
+    }
+
+    pub fn get_peer(&self, peer_slot: u8) -> Option<&SwarmPeerState> {
+        self.peers.get(&peer_slot)
+    }
+
+    pub fn all_peers(&self) -> impl Iterator<Item = &SwarmPeerState> {
+        self.peers.values()
+    }
+
+    /// Returns `true` when 1 or fewer viewers are present (Direct 1-to-1 fast path).
+    #[inline]
+    pub fn is_direct_fast_mode(&self) -> bool {
+        self.peers.len() <= 1
+    }
+
+    /// Updates Mirror Super-Seeder promotion/demotion using asymmetric hysteresis:
+    /// 10s sustained eligibility to promote, 5s grace to demote, 2.5s on disconnect.
+    pub fn update_mirrors(&mut self, now_ms: u64) {
+        for p in self.peers.values_mut() {
+            let silent_ms = now_ms.saturating_sub(p.last_seen_ms);
+            if silent_ms >= MIRROR_DISCONNECT_DEMOTE_MS || p.is_on_battery() || p.is_data_saver() {
+                p.eligible_since_ms = None;
+                p.degraded_since_ms = None;
+                p.is_mirror = false;
+                continue;
+            }
+            if p.is_mirror_eligible(now_ms) {
+                p.degraded_since_ms = None;
+                let since = *p.eligible_since_ms.get_or_insert(now_ms);
+                if !p.is_mirror && now_ms.saturating_sub(since) >= MIRROR_PROMOTE_STABLE_MS {
+                    p.is_mirror = true;
+                }
+            } else {
+                p.eligible_since_ms = None;
+                if p.is_mirror {
+                    let deg = *p.degraded_since_ms.get_or_insert(now_ms);
+                    if now_ms.saturating_sub(deg) >= MIRROR_DEMOTE_GRACE_MS {
+                        p.is_mirror = false;
+                        p.degraded_since_ms = None;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn active_mirror_count(&self) -> usize {
+        self.peers.values().filter(|p| p.is_mirror).count()
+    }
+
+    pub fn can_mirror_serve(&self, mirror_slot: u8, viewer_slot: u8) -> bool {
+        self.peers
+            .get(&mirror_slot)
+            .is_some_and(|m| m.is_mirror && m.can_reach(viewer_slot))
+    }
+
+    /// Selects a 1-hop Peer Relay helper for `target_slot` when unreachable directly by host.
+    pub fn plan_relay_helper(
+        &self,
+        target_slot: u8,
+        host_reachable_mask: u16,
+        assigned_relays: &HashMap<u8, usize>,
+    ) -> Option<u8> {
+        if (target_slot as usize) >= MAX_SWARM_PEERS {
+            return None;
+        }
+        if (host_reachable_mask & (1u16 << target_slot)) != 0 {
+            return None;
+        }
+        self.peers
+            .values()
+            .filter(|h| {
+                h.peer_slot != target_slot
+                    && (host_reachable_mask & (1u16 << h.peer_slot)) != 0
+                    && h.can_reach(target_slot)
+                    && !h.is_on_battery()
+                    && !h.is_data_saver()
+                    && assigned_relays.get(&h.peer_slot).copied().unwrap_or(0)
+                        < MAX_RELAYED_VIEWERS_PER_HELPER
+            })
+            .max_by(|a, b| {
+                a.is_mirror
+                    .cmp(&b.is_mirror)
+                    .then_with(|| a.upload_kbps.cmp(&b.upload_kbps))
+                    .then_with(|| b.rtt_ms.total_cmp(&a.rtt_ms))
+            })
+            .map(|h| h.peer_slot)
+    }
+
+    /// Assigns each block `0..total_blocks` to its primary direct seed recipient(s) from the Host.
+    /// In Direct fast mode, sends every block to the single viewer.
+    /// In 3+ peer Swarm, sends each block ONCE to a weighted primary seeder (keeping host upload
+    /// near `~1.0–1.2x`), while adding extra direct targets only when a viewer would otherwise be
+    /// unreachable by every peer holding that block (partial-mesh safety).
+    pub fn assign_host_stripe_targets(
+        &self,
+        seg_idx: u32,
+        total_blocks: u16,
+        host_reachable_mask: u16,
+    ) -> Vec<Vec<u8>> {
+        let mut out = vec![Vec::new(); total_blocks as usize];
+        if total_blocks == 0 || self.peers.is_empty() {
+            return out;
+        }
+        let direct_peers: Vec<&SwarmPeerState> = self
+            .peers
+            .values()
+            .filter(|p| (host_reachable_mask & (1u16 << p.peer_slot)) != 0)
+            .collect();
+        if direct_peers.is_empty() {
+            return out;
+        }
+        if self.peers.len() == 1 {
+            let slot = direct_peers[0].peer_slot;
+            for targets in &mut out {
+                targets.push(slot);
+            }
+            return out;
+        }
+
+        // Build weighted ring favoring Mirror + FullSupport + Balanced; exclude DataSaver/Battery
+        // unless nobody else is reachable.
+        let mut ring: Vec<u8> = Vec::new();
+        for p in &direct_peers {
+            let mut w = p.seed_weight();
+            if p.is_mirror {
+                w = w.saturating_add(2);
+            }
+            for _ in 0..w {
+                ring.push(p.peer_slot);
+            }
+        }
+        if ring.is_empty() {
+            for p in &direct_peers {
+                ring.push(p.peer_slot);
+            }
+        }
+
+        let offset = (seg_idx as usize).wrapping_mul(7);
+        for (b, targets) in out.iter_mut().enumerate() {
+            let primary = ring[(b + offset) % ring.len()];
+            targets.push(primary);
+
+            // Partial-mesh safety: guarantee every directly-reachable viewer has at least one
+            // peer holding this block that can reach it directly.
+            for viewer in &direct_peers {
+                let vslot = viewer.peer_slot;
+                if targets.contains(&vslot) {
+                    continue;
+                }
+                let covered = targets.iter().any(|&holder| {
+                    self.peers.get(&holder).is_some_and(|h| {
+                        h.can_reach(vslot) && !h.is_data_saver() && !h.is_on_battery()
+                    })
+                });
+                if !covered {
+                    targets.push(vslot);
+                }
+            }
+        }
+        out
+    }
+
+    /// Plans viewer pull requests for missing blocks of `seg_idx`, applying Urgent Endgame
+    /// duplication when `<= 6` blocks remain in the Urgent zone past `1.5*RTT + 60ms`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_viewer_pulls(
+        &self,
+        seg_idx: u32,
+        missing_blocks: &[u16],
+        ahead_secs: f64,
+        first_missing_ms: u64,
+        now_ms: u64,
+        local_reachable_mask: u16,
+        host_slot: Option<u8>,
+    ) -> Vec<(u8, Vec<u16>)> {
+        if missing_blocks.is_empty() {
+            return Vec::new();
+        }
+        let zone = SwarmZone::classify(ahead_secs);
+        let mut candidates: Vec<&SwarmPeerState> = self
+            .peers
+            .values()
+            .filter(|p| {
+                (local_reachable_mask & (1u16 << p.peer_slot)) != 0
+                    && p.has_segment(seg_idx)
+                    && !p.is_data_saver()
+                    && !p.is_on_battery()
+            })
+            .collect();
+
+        match zone {
+            SwarmZone::Urgent => {
+                candidates.sort_by(|a, b| a.rtt_ms.total_cmp(&b.rtt_ms));
+            }
+            SwarmZone::Swarm | SwarmZone::Opportunistic => {
+                // Prefer mirrors / FullSupport peers over the Host so Host upload stays ~1.1x.
+                candidates.sort_by(|a, b| {
+                    let a_host = Some(a.peer_slot) == host_slot;
+                    let b_host = Some(b.peer_slot) == host_slot;
+                    a_host
+                        .cmp(&b_host)
+                        .then_with(|| b.is_mirror.cmp(&a.is_mirror))
+                        .then_with(|| b.is_full_support().cmp(&a.is_full_support()))
+                        .then_with(|| a.rtt_ms.total_cmp(&b.rtt_ms))
+                });
+            }
+        }
+
+        let cap_blocks = missing_blocks.len().min(MAX_PULL_BLOCKS_PER_REQ);
+        let slice = &missing_blocks[..cap_blocks];
+        let Some(best) = candidates.first() else {
+            return host_slot
+                .map(|hs| vec![(hs, slice.to_vec())])
+                .unwrap_or_default();
+        };
+
+        let mut plan = Vec::new();
+        let endgame_wait = (1.5 * best.rtt_ms + 60.0) as u64;
+        if zone == SwarmZone::Urgent
+            && slice.len() <= URGENT_ENDGAME_MAX_MISSING
+            && now_ms.saturating_sub(first_missing_ms) >= endgame_wait
+        {
+            // Urgent Endgame: duplicate remaining <= 6 blocks to up to 2 distinct peers.
+            plan.push((best.peer_slot, slice.to_vec()));
+            if let Some(second) = candidates.get(1) {
+                plan.push((second.peer_slot, slice.to_vec()));
+            } else if let Some(hs) = host_slot {
+                if hs != best.peer_slot {
+                    plan.push((hs, slice.to_vec()));
+                }
+            }
+            return plan;
+        }
+
+        // Stripe requests across top reachable candidates.
+        let spread = candidates.len().min(3);
+        let mut buckets: Vec<Vec<u16>> = vec![Vec::new(); spread];
+        for (i, &b) in slice.iter().enumerate() {
+            buckets[i % spread].push(b);
+        }
+        for (i, blocks) in buckets.into_iter().enumerate() {
+            if !blocks.is_empty() {
+                plan.push((candidates[i].peer_slot, blocks));
+            }
+        }
+        plan
+    }
+}
+
+/// Detects the unsolvable 2-peer double-symmetric-CGNAT dead-end (no relay peer exists).
+#[inline]
+pub fn check_nat_dead_end(
+    room_other_peers: usize,
+    direct_peer_count: usize,
+    elapsed_ms: u64,
+) -> bool {
+    room_other_peers == 1 && direct_peer_count == 0 && elapsed_ms >= NAT_DEAD_END_TIMEOUT_MS
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailoverCandidate {
+    pub username_lower: String,
+    pub on_battery: bool,
+    pub data_saver: bool,
+    pub upload_kbps: u16,
+}
+
+/// Deterministic Hot-Standby Failover coordinator when the host goes silent > 15s.
+#[derive(Debug, Default)]
+pub struct FailoverCoordinator {
+    last_host_activity_ms: u64,
+    standbys: HashMap<String, FailoverCandidate>,
+}
+
+impl FailoverCoordinator {
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            last_host_activity_ms: now_ms,
+            standbys: HashMap::new(),
+        }
+    }
+
+    pub fn note_host_activity(&mut self, now_ms: u64) {
+        self.last_host_activity_ms = now_ms;
+    }
+
+    pub fn upsert_standby(&mut self, candidate: FailoverCandidate) {
+        self.standbys
+            .insert(candidate.username_lower.clone(), candidate);
+    }
+
+    pub fn remove_standby(&mut self, username_lower: &str) {
+        self.standbys.remove(username_lower);
+    }
+
+    pub fn evaluate_failover(&self, now_ms: u64) -> Option<String> {
+        if now_ms.saturating_sub(self.last_host_activity_ms) <= FAILOVER_HOST_SILENCE_MS {
+            return None;
+        }
+        let mut list: Vec<&FailoverCandidate> = self.standbys.values().collect();
+        list.sort_by(|a, b| {
+            a.on_battery
+                .cmp(&b.on_battery)
+                .then_with(|| a.data_saver.cmp(&b.data_saver))
+                .then_with(|| b.upload_kbps.cmp(&a.upload_kbps))
+                .then_with(|| a.username_lower.cmp(&b.username_lower))
+        });
+        list.first().map(|c| c.username_lower.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadProbeRecommendation {
+    pub measured_kbps: u32,
+    pub target_kbps: u32,
+    pub max_height: u32,
+}
+
+/// Computes safe bitrate and resolution from a 1.5s pre-flight upload probe ack.
+pub fn recommend_profile_from_probe(
+    received_bytes: u32,
+    elapsed_ms: u32,
+    data_saver: bool,
+) -> UploadProbeRecommendation {
+    let safe_elapsed = elapsed_ms.max(1) as u64;
+    let measured_kbps = ((received_bytes as u64).saturating_mul(8) / safe_elapsed) as u32;
+    let headroom = ((measured_kbps as f64) * 0.70).round() as u32;
+    let cap = if data_saver { 420 } else { 1_450 };
+    let target_kbps = headroom.clamp(180, cap);
+    let max_height = if target_kbps < 260 {
+        360
+    } else if target_kbps < 550 {
+        480
+    } else if target_kbps < 1_050 {
+        720
+    } else {
+        1_080
+    };
+    UploadProbeRecommendation {
+        measured_kbps,
+        target_kbps,
+        max_height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ed25519::ed25519_public_key_from_seed;
+
+    #[test]
+    fn stream_crypto_roundtrip_tag_prefix_aad_and_replay_1024() {
+        let shared = [0x42u8; 32];
+        let pub_a = [0x11u8; 32];
+        let pub_b = [0x22u8; 32];
+        let mut a = StreamCrypto::derive(&shared, &pub_a, &pub_b, "sid-a", "sid-b");
+        let mut b = StreamCrypto::derive(&shared, &pub_b, &pub_a, "sid-b", "sid-a");
+
+        assert_eq!(a.tx_tag()[0] & 0xC0, 0x80);
+        assert_eq!(a.tx_tag(), b.rx_tag());
+        assert_eq!(b.tx_tag(), a.rx_tag());
+        assert_ne!(a.tx_tag(), b.tx_tag());
+
+        let mut packets = Vec::new();
+        for i in 0..1030u32 {
+            let p = a.seal(&i.to_be_bytes()).unwrap();
+            assert!(is_stream_datagram(&p));
+            assert!((0x80..=0xBF).contains(&p[0]));
+            packets.push(p);
+        }
+
+        // Tampered header AAD must fail and must NOT poison replay window.
+        let mut tampered = packets[0].clone();
+        tampered[11] ^= 0x01;
+        assert!(b.open(&tampered).is_err());
+
+        // Receive highest packet first (seq = 1030), then valid in-window out-of-order (seq = 7),
+        // then reject too-old (seq = 6, delta = 1024).
+        assert_eq!(b.open(&packets[1029]).unwrap(), 1029u32.to_be_bytes());
+        assert_eq!(b.open(&packets[6]).unwrap(), 6u32.to_be_bytes());
+        assert!(b.open(&packets[6]).is_err()); // duplicate
+        assert!(b.open(&packets[5]).is_err()); // outside 1024-pkt window
+    }
+
+    #[test]
+    fn ed25519_auth_rejects_cross_room_forged_and_oversized() {
+        let seed = [0x77u8; 32];
+        let pk = ed25519_public_key_from_seed(&seed);
+        let sid = [0xAAu8; 16];
+        let init = b"ftypisom-mock-init";
+        let sig = sign_init_segment(&seed, "room-alpha", &sid, init).unwrap();
+        assert!(verify_init_segment(&pk, "room-alpha", &sid, init, &sig).is_ok());
+        assert!(verify_init_segment(&pk, "room-beta", &sid, init, &sig).is_err());
+
+        let hdr = StreamSegmentHeader {
+            wire_room: "room-alpha".into(),
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 5,
+            byte_len: 1024,
+            duration_ms: 3003,
+            sha256: sha256_bytes(b"payload"),
+        };
+        let seg_sig = sign_segment_header(&seed, &hdr).unwrap();
+        assert!(verify_segment_header(&pk, &hdr, &seg_sig).is_ok());
+
+        let mut wrong_sid = hdr.clone();
+        wrong_sid.session_id = [0xBBu8; 16];
+        assert!(verify_segment_header(&pk, &wrong_sid, &seg_sig).is_err());
+
+        let mut zero_len = hdr.clone();
+        zero_len.byte_len = 0;
+        assert!(verify_segment_header(&pk, &zero_len, &seg_sig).is_err());
+
+        let mut too_big = hdr;
+        too_big.byte_len = (MAX_STREAM_SEGMENT_BYTES as u32) + 1;
+        assert!(verify_segment_header(&pk, &too_big, &seg_sig).is_err());
+    }
+
+    #[test]
+    fn stream_packet_codec_roundtrip_and_limits() {
+        let sid = [0x12u8; 16];
+        let pkts = vec![
+            StreamPacket::InitChunk {
+                session_id: sid,
+                total_len: 2048,
+                chunk_idx: 0,
+                total_chunks: 2,
+                sig: [0x33u8; 64],
+                data: vec![7u8; 1100],
+            },
+            StreamPacket::SegmentMeta {
+                session_id: sid,
+                epoch: 1,
+                seg_idx: 3,
+                total_len: 2201,
+                duration_ms: 3003,
+                total_blocks: 3,
+                sha256: [0x44u8; 32],
+                sig: [0x55u8; 64],
+            },
+            StreamPacket::Block {
+                session_id: sid,
+                epoch: 1,
+                seg_idx: 3,
+                block_idx: 2,
+                total_blocks: 3,
+                data: vec![9u8; 1],
+            },
+            StreamPacket::PullRequest {
+                session_id: sid,
+                epoch: 1,
+                seg_idx: 3,
+                blocks: vec![0, 1, 2],
+            },
+            StreamPacket::NackBitmap {
+                session_id: sid,
+                epoch: 1,
+                seg_idx: 3,
+                start_block: 0,
+                bitmap: 0b1011,
+            },
+            StreamPacket::DelayPing {
+                nonce: 99,
+                sender_tx_ms: 1234,
+            },
+            StreamPacket::DelayPong {
+                nonce: 99,
+                sender_tx_ms: 1234,
+                receiver_rx_ms: 1260,
+            },
+            StreamPacket::StreamEof {
+                session_id: sid,
+                epoch: 1,
+                final_seg_idx: 42,
+            },
+            StreamPacket::SwarmStatus {
+                session_id: sid,
+                epoch: 1,
+                buffered_ahead_ms: 18_500,
+                playhead_seg: 5,
+                flags: 0b01,
+            },
+        ];
+        for p in pkts {
+            let enc = p.encode().unwrap();
+            let dec = StreamPacket::decode(&enc).unwrap();
+            assert_eq!(dec, p);
+        }
+
+        let too_many_pulls = StreamPacket::PullRequest {
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 0,
+            blocks: (0..65u16).collect(),
+        };
+        assert!(too_many_pulls.encode().is_err());
+    }
+
+    #[test]
+    fn segment_assembler_validates_bounds_sha256_and_cap() {
+        let seed = [0x99u8; 32];
+        let pk = ed25519_public_key_from_seed(&seed);
+        let sid = [0x55u8; 16];
+        let payload = vec![0xABu8; STREAM_BLOCK_PAYLOAD_BYTES * 2 + 17];
+        let sha = sha256_bytes(&payload);
+        let hdr = StreamSegmentHeader {
+            wire_room: "room-z".into(),
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 0,
+            byte_len: payload.len() as u32,
+            duration_ms: 3003,
+            sha256: sha,
+        };
+        let sig = sign_segment_header(&seed, &hdr).unwrap();
+
+        let mut asm = StreamSegmentAssembler::new("room-z".into(), sid, 1, Some(pk));
+        assert!(asm
+            .accept_meta(&sid, 1, 0, payload.len() as u32, 3003, 3, sha, &sig)
+            .unwrap());
+
+        // Stale epoch ignored.
+        assert_eq!(
+            asm.insert_block(&sid, 0, 0, 0, 3, &payload[..1100])
+                .unwrap(),
+            AssembleResult::Ignored
+        );
+        // Out-of-bounds block rejected.
+        assert!(asm.insert_block(&sid, 1, 0, 3, 3, &[0u8; 1]).is_err());
+
+        // Insert block 2 and 0 out of order, verify missing bitmap reports block 1.
+        assert_eq!(
+            asm.insert_block(&sid, 1, 0, 2, 3, &payload[2200..])
+                .unwrap(),
+            AssembleResult::Pending
+        );
+        assert_eq!(
+            asm.insert_block(&sid, 1, 0, 0, 3, &payload[..1100])
+                .unwrap(),
+            AssembleResult::Pending
+        );
+        assert_eq!(asm.missing_blocks(0, 10), vec![1]);
+        assert_eq!(asm.missing_nack_bitmap(0), Some((1, 1)));
+
+        // Final block completes and matches payload.
+        assert_eq!(
+            asm.insert_block(&sid, 1, 0, 1, 3, &payload[1100..2200])
+                .unwrap(),
+            AssembleResult::Complete {
+                seg_idx: 0,
+                epoch: 1,
+                duration_ms: 3003,
+                bytes: payload,
+            }
+        );
+
+        // Enforce max 8 in-flight segments.
+        for i in 1..=8u32 {
+            let h = StreamSegmentHeader {
+                wire_room: "room-z".into(),
+                session_id: sid,
+                epoch: 1,
+                seg_idx: i,
+                byte_len: 100,
+                duration_ms: 3003,
+                sha256: sha256_bytes(&[i as u8; 100]),
+            };
+            let s = sign_segment_header(&seed, &h).unwrap();
+            assert!(asm
+                .accept_meta(&sid, 1, i, 100, 3003, 1, h.sha256, &s)
+                .unwrap());
+        }
+        let h9 = StreamSegmentHeader {
+            wire_room: "room-z".into(),
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 9,
+            byte_len: 100,
+            duration_ms: 3003,
+            sha256: sha256_bytes(&[9u8; 100]),
+        };
+        let s9 = sign_segment_header(&seed, &h9).unwrap();
+        assert!(asm
+            .accept_meta(&sid, 1, 9, 100, 3003, 1, h9.sha256, &s9)
+            .is_err());
+    }
+
+    #[test]
+    fn ledbat_isolates_single_bad_peer_and_triggers_correlated_global_backoff() {
+        let mut coord = HostUplinkCoordinator::new(800.0);
+        // Baseline RTTs.
+        coord.on_peer_rtt("p1", 0, 40.0);
+        coord.on_peer_rtt("p2", 0, 40.0);
+        coord.on_peer_rtt("p3", 0, 40.0);
+
+        let p2_before = coord.peer_rate_kbps("p2").unwrap();
+        // Only p1 spikes + 5% loss: global cap must NOT drop.
+        assert!(!coord.on_peer_rtt("p1", 100, 120.0));
+        coord.on_peer_loss("p1", 120);
+        assert_eq!(coord.global_cap_kbps(), 800.0);
+        assert!(coord.peer_rate_kbps("p1").unwrap() < p2_before);
+        assert_eq!(coord.peer_rate_kbps("p2").unwrap(), p2_before);
+
+        // Now p2 also jumps within 500ms -> 2/3 (>= 50% and >= 2) triggers global backoff!
+        assert!(coord.on_peer_rtt("p2", 250, 110.0));
+        assert!((coord.global_cap_kbps() - 680.0).abs() < 0.01);
+
+        // Repeated congestion never drops below 120 kbps floor.
+        for i in 0..40u64 {
+            let t = 1_000 + i * 600;
+            coord.on_peer_rtt("p1", t, 300.0);
+            coord.on_peer_rtt("p2", t + 50, 300.0);
+        }
+        assert_eq!(coord.global_cap_kbps(), STREAM_MIN_BITRATE_KBPS);
+        assert_eq!(coord.peer_rate_kbps("p1").unwrap(), STREAM_MIN_BITRATE_KBPS);
+    }
+
+    #[test]
+    fn phase3_packet_codec_and_nested_relay_rejection() {
+        let sid = [0x21u8; 16];
+        let packets = vec![
+            StreamPacket::SwarmAdvert {
+                session_id: sid,
+                epoch: 2,
+                peer_slot: 3,
+                reachable_peers_mask: 0b0011_0101,
+                have_seg_base: 10,
+                have_seg_bitmap: 0x00FF_00AA,
+                upload_kbps: 1200,
+                flags: SWARM_FLAG_FULL_SUPPORT | SWARM_FLAG_MIRROR_READY,
+            },
+            StreamPacket::RelayForward {
+                target_slot: 4,
+                origin_slot: 1,
+                payload: StreamPacket::DelayPing {
+                    nonce: 5,
+                    sender_tx_ms: 99,
+                }
+                .encode()
+                .unwrap(),
+            },
+            StreamPacket::UploadProbe {
+                probe_id: 42,
+                seq: 0,
+                total_pkts: 12,
+                payload_len: 1100,
+                padding: vec![0xCCu8; 1100],
+            },
+            StreamPacket::UploadProbeAck {
+                probe_id: 42,
+                received_pkts: 12,
+                received_bytes: 13_200,
+                elapsed_ms: 150,
+                min_rtt_ms: 28,
+                max_rtt_ms: 52,
+            },
+        ];
+        for p in packets {
+            let enc = p.encode().unwrap();
+            let dec = StreamPacket::decode(&enc).unwrap();
+            assert_eq!(dec, p);
+        }
+
+        // Nested RelayForward (hop > 1) MUST be rejected on encode and decode.
+        let inner = StreamPacket::RelayForward {
+            target_slot: 2,
+            origin_slot: 0,
+            payload: vec![PKT_DELAY_PING, 0, 0, 0, 1, 0, 0, 0, 2],
+        };
+        let nested = StreamPacket::RelayForward {
+            target_slot: 3,
+            origin_slot: 1,
+            payload: inner.encode().unwrap(),
+        };
+        assert!(nested.encode().is_err());
+    }
+
+    #[test]
+    fn mirror_hysteresis_excludes_battery_and_enforces_10s_5s_2500ms() {
+        let mut sched = SwarmScheduler::new();
+        // Slot 1: healthy full-support mirror candidate.
+        sched.upsert_advert(1, "desktop", 0b1110, 0, 1, 1500, SWARM_FLAG_FULL_SUPPORT, 0);
+        sched.update_peer_metrics(1, 35.0, 0.5, 0);
+        // Slot 2: high upload laptop ON BATTERY -> must NEVER become mirror.
+        sched.upsert_advert(
+            2,
+            "laptop",
+            0b1110,
+            0,
+            1,
+            3000,
+            SWARM_FLAG_ON_BATTERY | SWARM_FLAG_FULL_SUPPORT,
+            0,
+        );
+        sched.update_peer_metrics(2, 20.0, 0.0, 0);
+        sched.update_mirrors(0);
+        for t in (1_000..=9_000).step_by(1_000) {
+            sched.upsert_advert(1, "desktop", 0b1110, 0, 1, 1500, SWARM_FLAG_FULL_SUPPORT, t);
+            sched.upsert_advert(
+                2,
+                "laptop",
+                0b1110,
+                0,
+                1,
+                3000,
+                SWARM_FLAG_ON_BATTERY | SWARM_FLAG_FULL_SUPPORT,
+                t,
+            );
+            sched.update_mirrors(t);
+        }
+        assert!(!sched.get_peer(1).unwrap().is_mirror);
+        assert!(!sched.get_peer(2).unwrap().is_mirror);
+
+        // At 10s sustained stability -> slot 1 promotes, slot 2 stays excluded.
+        sched.upsert_advert(
+            1,
+            "desktop",
+            0b1110,
+            0,
+            1,
+            1500,
+            SWARM_FLAG_FULL_SUPPORT,
+            10_000,
+        );
+        sched.upsert_advert(
+            2,
+            "laptop",
+            0b1110,
+            0,
+            1,
+            3000,
+            SWARM_FLAG_ON_BATTERY | SWARM_FLAG_FULL_SUPPORT,
+            10_000,
+        );
+        sched.update_mirrors(10_000);
+        assert!(sched.get_peer(1).unwrap().is_mirror);
+        assert!(!sched.get_peer(2).unwrap().is_mirror);
+
+        // Brief RTT spike -> stays mirror during 5s grace (with regular adverts).
+        for t in [11_000u64, 13_000, 15_000, 15_900] {
+            sched.upsert_advert(1, "desktop", 0b1110, 0, 1, 1500, SWARM_FLAG_FULL_SUPPORT, t);
+            sched.update_peer_metrics(1, 200.0, 0.5, t);
+            sched.update_mirrors(t);
+            assert!(sched.get_peer(1).unwrap().is_mirror);
+        }
+        sched.upsert_advert(
+            1,
+            "desktop",
+            0b1110,
+            0,
+            1,
+            1500,
+            SWARM_FLAG_FULL_SUPPORT,
+            16_100,
+        );
+        sched.update_peer_metrics(1, 200.0, 0.5, 16_100);
+        sched.update_mirrors(16_100);
+        assert!(!sched.get_peer(1).unwrap().is_mirror);
+
+        // Re-promote over 10s of clean heartbeats, then silence >= 2.5s demotes immediately.
+        for t in (20_000..=30_000).step_by(1_000) {
+            sched.upsert_advert(1, "desktop", 0b1110, 0, 1, 1500, SWARM_FLAG_FULL_SUPPORT, t);
+            sched.update_peer_metrics(1, 30.0, 0.0, t);
+            sched.update_mirrors(t);
+        }
+        assert!(sched.get_peer(1).unwrap().is_mirror);
+        sched.update_mirrors(32_500);
+        assert!(!sched.get_peer(1).unwrap().is_mirror);
+    }
+
+    #[test]
+    fn urgent_endgame_duplicates_pull_when_6_or_fewer_blocks_remain() {
+        let mut sched = SwarmScheduler::new();
+        sched.upsert_advert(1, "p1", 0b111, 0, 0b1, 1200, SWARM_FLAG_FULL_SUPPORT, 100);
+        sched.update_peer_metrics(1, 40.0, 0.0, 100);
+        sched.upsert_advert(2, "p2", 0b111, 0, 0b1, 1200, SWARM_FLAG_MIRROR_READY, 100);
+        sched.update_peer_metrics(2, 60.0, 0.0, 100);
+
+        // Threshold for fastest RTT 40ms is 1.5*40 + 60 = 120ms.
+        let missing = vec![3u16, 7, 9, 12];
+        let plan_early = sched.plan_viewer_pulls(0, &missing, 4.0, 100, 180, 0b111, Some(0));
+        assert!(plan_early.iter().flat_map(|(_, b)| b.iter()).count() == 4);
+
+        let plan_endgame = sched.plan_viewer_pulls(0, &missing, 4.0, 100, 230, 0b111, Some(0));
+        assert_eq!(plan_endgame.len(), 2);
+        assert_eq!(plan_endgame[0].1, missing);
+        assert_eq!(plan_endgame[1].1, missing);
+    }
+
+    #[test]
+    fn failover_coordinator_elects_deterministic_standby_after_15s() {
+        let mut fc = FailoverCoordinator::new(1_000);
+        fc.upsert_standby(FailoverCandidate {
+            username_lower: "charlie".into(),
+            on_battery: true,
+            data_saver: false,
+            upload_kbps: 4000,
+        });
+        fc.upsert_standby(FailoverCandidate {
+            username_lower: "bob".into(),
+            on_battery: false,
+            data_saver: false,
+            upload_kbps: 1500,
+        });
+        fc.upsert_standby(FailoverCandidate {
+            username_lower: "alice".into(),
+            on_battery: false,
+            data_saver: false,
+            upload_kbps: 1500,
+        });
+        assert_eq!(fc.evaluate_failover(16_000), None);
+        // Plugged-in non-saver tie broken deterministically by username ("alice").
+        assert_eq!(fc.evaluate_failover(16_001), Some("alice".into()));
+    }
+
+    #[test]
+    fn upload_probe_recommendation_respects_headroom_and_data_saver() {
+        // 187_500 bytes in 1500ms = 1000 kbps raw -> 700 kbps safe -> 720p.
+        let rec = recommend_profile_from_probe(187_500, 1_500, false);
+        assert_eq!(rec.measured_kbps, 1_000);
+        assert_eq!(rec.target_kbps, 700);
+        assert_eq!(rec.max_height, 720);
+
+        let saver = recommend_profile_from_probe(500_000, 1_500, true);
+        assert!(saver.target_kbps <= 420);
+        assert_eq!(saver.max_height, 480);
+
+        assert!(check_nat_dead_end(1, 0, 6_000));
+        assert!(!check_nat_dead_end(2, 0, 6_000));
+    }
+
+    #[test]
+    fn swarm_10_peer_partial_mesh_churn_and_data_saver_simulation() {
+        // Host = slot 0; viewers = slots 1..=10:
+        // - 1, 2: FullSupport plugged-in mirrors
+        // - 3, 4: DataSaver mobile viewers (still must receive 100% of blocks!)
+        // - 5: On-battery laptop (must NEVER be promoted to mirror!)
+        // - 6: Symmetric CGNAT partial-mesh peer unreachable directly by host; relayed via slot 1
+        // - 7, 8: Balanced viewers that churn out after segment 10
+        // - 9, 10: Balanced viewers
+        let mut sched = SwarmScheduler::new();
+        let host_reachable_mask: u16 = 0b111_1011_1110; // all except slot 6
+        let full_mesh_except_6: u16 = 0b111_1011_1110;
+        let full_mesh_with_6: u16 = 0b111_1111_1110;
+
+        for slot in 1..=10u8 {
+            let flags = match slot {
+                1 | 2 => SWARM_FLAG_FULL_SUPPORT,
+                3 | 4 => SWARM_FLAG_DATA_SAVER,
+                5 => SWARM_FLAG_ON_BATTERY | SWARM_FLAG_FULL_SUPPORT,
+                _ => 0,
+            };
+            let reach = match slot {
+                1 | 2 => full_mesh_with_6, // mirrors can reach symmetric-CGNAT slot 6
+                6 => 1u16 << 1,            // only reachable by mirror slot 1
+                _ => full_mesh_except_6,
+            };
+            sched.upsert_advert(slot, &format!("p{slot}"), reach, 0, 0, 1_500, flags, 0);
+            sched.update_peer_metrics(slot, 35.0, 0.2, 0);
+        }
+        sched.update_mirrors(0);
+        // Sustain stability for 10s with periodic adverts to promote mirrors.
+        for t in (1_000..=10_000).step_by(1_000) {
+            for slot in 1..=10u8 {
+                let p = sched.get_peer(slot).unwrap().clone();
+                sched.upsert_advert(
+                    slot,
+                    &p.username_lower,
+                    p.reachable_peers_mask,
+                    0,
+                    0,
+                    p.upload_kbps,
+                    p.flags,
+                    t,
+                );
+            }
+            sched.update_mirrors(t);
+        }
+        assert!(sched.get_peer(1).unwrap().is_mirror);
+        assert!(sched.get_peer(2).unwrap().is_mirror);
+        assert!(!sched.get_peer(5).unwrap().is_mirror); // battery excluded!
+
+        // Slot 6 unreachable directly by host -> must get relayed by slot 1 or 2.
+        let assigned_relays = HashMap::new();
+        let relay_helper = sched.plan_relay_helper(6, host_reachable_mask, &assigned_relays);
+        assert!(matches!(relay_helper, Some(1 | 2)));
+
+        let blocks_per_seg = 40u16;
+        let mut total_unique_blocks = 0u64;
+        let mut host_blocks_sent = 0u64;
+        let mut received: HashMap<u8, u64> = (1..=10u8).map(|s| (s, 0)).collect();
+
+        for seg in 0..20u32 {
+            if seg == 10 {
+                // Churn out peers 7 and 8 mid-stream.
+                sched.remove_peer(7);
+                sched.remove_peer(8);
+            }
+            let targets =
+                sched.assign_host_stripe_targets(seg, blocks_per_seg, host_reachable_mask);
+            total_unique_blocks += blocks_per_seg as u64;
+            for bt in &targets {
+                host_blocks_sent += bt.len() as u64;
+                // Every directly seeded non-saver/non-battery peer forwards to peers it reaches.
+                for &v in bt {
+                    *received.entry(v).or_default() += 1;
+                }
+                for peer_slot in 1..=10u8 {
+                    if sched.get_peer(peer_slot).is_none() || bt.contains(&peer_slot) {
+                        continue;
+                    }
+                    let got_from_swarm = bt.iter().any(|&holder| {
+                        sched.get_peer(holder).is_some_and(|h| {
+                            h.can_reach(peer_slot) && !h.is_data_saver() && !h.is_on_battery()
+                        })
+                    });
+                    if got_from_swarm || (peer_slot == 6 && relay_helper.is_some()) {
+                        *received.entry(peer_slot).or_default() += 1;
+                    }
+                }
+            }
+        }
+
+        let multiplier = (host_blocks_sent as f64) / (total_unique_blocks as f64);
+        assert!(
+            multiplier <= 1.25,
+            "Host upload multiplier too high: {multiplier:.3}x"
+        );
+        // DataSaver peers (3, 4), battery peer (5), and relayed partial-mesh peer (6) got 100%!
+        let expected_blocks = 20 * blocks_per_seg as u64;
+        for &slot in &[1u8, 2, 3, 4, 5, 6, 9, 10] {
+            assert_eq!(
+                received[&slot], expected_blocks,
+                "Peer slot {slot} did not receive 100% of blocks"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_only_packets_roundtrip_and_track_kind_domain_separation() {
+        let sid = [0xABu8; 16];
+        let seed = [0x42u8; 32];
+        let init_data = b"ftypisom...moov...audio_only".to_vec();
+        let (pub_key, _) = ed25519_sign(&seed, b"probe");
+
+        let audio_sig = sign_init_segment_for_track(
+            &seed,
+            "room-p4",
+            &sid,
+            STREAM_TRACK_AUDIO_ONLY,
+            &init_data,
+        )
+        .expect("sign audio init");
+        assert!(verify_init_segment_for_track(
+            &pub_key,
+            "room-p4",
+            &sid,
+            STREAM_TRACK_AUDIO_ONLY,
+            &init_data,
+            &audio_sig
+        )
+        .is_ok());
+        assert!(verify_init_segment_for_track(
+            &pub_key,
+            "room-p4",
+            &sid,
+            STREAM_TRACK_VIDEO_AUDIO,
+            &init_data,
+            &audio_sig
+        )
+        .is_err());
+
+        let seg_hdr = StreamSegmentHeader {
+            wire_room: "room-p4".into(),
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 5,
+            byte_len: 1100,
+            duration_ms: 3003,
+            sha256: sha256_bytes(&vec![7u8; 1100]),
+        };
+        let seg_sig =
+            sign_segment_header_for_track(&seed, &seg_hdr, STREAM_TRACK_AUDIO_ONLY).unwrap();
+        assert!(verify_segment_header_for_track(
+            &pub_key,
+            &seg_hdr,
+            STREAM_TRACK_AUDIO_ONLY,
+            &seg_sig
+        )
+        .is_ok());
+        assert!(verify_segment_header_for_track(
+            &pub_key,
+            &seg_hdr,
+            STREAM_TRACK_VIDEO_AUDIO,
+            &seg_sig
+        )
+        .is_err());
+
+        let packets = [
+            StreamPacket::AudioOnlyRequest {
+                session_id: sid,
+                enabled: true,
+            },
+            StreamPacket::AudioInitChunk {
+                session_id: sid,
+                total_len: init_data.len() as u32,
+                chunk_idx: 0,
+                total_chunks: 1,
+                sig: audio_sig,
+                data: init_data,
+            },
+            StreamPacket::AudioSegmentMeta {
+                session_id: sid,
+                epoch: 2,
+                seg_idx: 5,
+                total_len: 1100,
+                duration_ms: 3003,
+                total_blocks: 1,
+                sha256: seg_hdr.sha256,
+                sig: seg_sig,
+            },
+            StreamPacket::AudioBlock {
+                session_id: sid,
+                epoch: 2,
+                seg_idx: 5,
+                block_idx: 0,
+                total_blocks: 1,
+                data: vec![7u8; 1100],
+            },
+        ];
+        for p in packets {
+            let encoded = p.encode().expect("encode audio packet");
+            let decoded = StreamPacket::decode(&encoded).expect("decode audio packet");
+            assert_eq!(decoded, p);
+        }
+    }
+}

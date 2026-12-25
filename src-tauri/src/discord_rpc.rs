@@ -66,7 +66,11 @@ pub struct DiscordRpcManager {
 }
 
 #[cfg(windows)]
-fn write_ipc_packet(pipe: &mut std::fs::File, opcode: u32, payload: &serde_json::Value) -> Result<(), String> {
+fn write_ipc_packet(
+    pipe: &mut std::fs::File,
+    opcode: u32,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
     let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
     let len = u32::try_from(body.len()).map_err(|_| "Discord IPC payload too large".to_string())?;
     let mut frame = Vec::with_capacity(8 + body.len());
@@ -97,11 +101,22 @@ fn current_pid() -> u32 {
 fn build_activity_json(payload: Option<&DiscordPresencePayload>) -> Option<serde_json::Value> {
     let p = payload?;
     let mut activity = serde_json::Map::new();
-    if let Some(d) = p.details.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        activity.insert("details".into(), serde_json::Value::String(d.chars().take(128).collect()));
+    if let Some(d) = p
+        .details
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        activity.insert(
+            "details".into(),
+            serde_json::Value::String(d.chars().take(128).collect()),
+        );
     }
     if let Some(s) = p.state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        activity.insert("state".into(), serde_json::Value::String(s.chars().take(128).collect()));
+        activity.insert(
+            "state".into(),
+            serde_json::Value::String(s.chars().take(128).collect()),
+        );
     }
     if p.start_timestamp.is_some() || p.end_timestamp.is_some() {
         let mut ts = serde_json::Map::new();
@@ -124,7 +139,12 @@ fn build_activity_json(payload: Option<&DiscordPresencePayload>) -> Option<serde
             );
         }
     }
-    if let Some(secret) = p.join_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(secret) = p
+        .join_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         activity.insert(
             "secrets".into(),
             serde_json::json!({ "join": secret.chars().take(128).collect::<String>() }),
@@ -132,16 +152,28 @@ fn build_activity_json(payload: Option<&DiscordPresencePayload>) -> Option<serde
     }
     let mut assets = serde_json::Map::new();
     if let Some(img) = p.large_image.as_deref().filter(|s| !s.trim().is_empty()) {
-        assets.insert("large_image".into(), serde_json::Value::String(img.trim().to_string()));
+        assets.insert(
+            "large_image".into(),
+            serde_json::Value::String(img.trim().to_string()),
+        );
     }
     if let Some(txt) = p.large_text.as_deref().filter(|s| !s.trim().is_empty()) {
-        assets.insert("large_text".into(), serde_json::Value::String(txt.trim().chars().take(128).collect()));
+        assets.insert(
+            "large_text".into(),
+            serde_json::Value::String(txt.trim().chars().take(128).collect()),
+        );
     }
     if let Some(img) = p.small_image.as_deref().filter(|s| !s.trim().is_empty()) {
-        assets.insert("small_image".into(), serde_json::Value::String(img.trim().to_string()));
+        assets.insert(
+            "small_image".into(),
+            serde_json::Value::String(img.trim().to_string()),
+        );
     }
     if let Some(txt) = p.small_text.as_deref().filter(|s| !s.trim().is_empty()) {
-        assets.insert("small_text".into(), serde_json::Value::String(txt.trim().chars().take(128).collect()));
+        assets.insert(
+            "small_text".into(),
+            serde_json::Value::String(txt.trim().chars().take(128).collect()),
+        );
     }
     if !assets.is_empty() {
         activity.insert("assets".into(), serde_json::Value::Object(assets));
@@ -207,13 +239,22 @@ impl DiscordRpcManager {
         #[cfg(windows)]
         {
             let Ok(mut guard) = self.inner.lock() else {
-                return DiscordRpcStatus { connected: false, configured: false };
+                return DiscordRpcStatus {
+                    connected: false,
+                    configured: false,
+                };
             };
             if guard.app_id.is_empty() {
-                return DiscordRpcStatus { connected: false, configured: false };
+                return DiscordRpcStatus {
+                    connected: false,
+                    configured: false,
+                };
             }
             if !Self::ensure_connected_locked(&mut guard) {
-                return DiscordRpcStatus { connected: false, configured: true };
+                return DiscordRpcStatus {
+                    connected: false,
+                    configured: true,
+                };
             }
             let nonce = {
                 let n = guard.nonce_seq;

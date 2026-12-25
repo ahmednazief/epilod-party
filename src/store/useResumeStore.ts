@@ -12,6 +12,7 @@ interface ResumeSaveMeta {
   filePath?: string | null;
   fileName?: string | null;
   linkedRoomId?: string | null;
+  isStreamViewer?: boolean;
 }
 
 interface ResumeState {
@@ -33,6 +34,13 @@ export const useResumeStore = create<ResumeState>((set, get) => ({
 
   savePosition: (fileKey, positionSecs, durationSecs, meta) => {
     if (!fileKey) return;
+    if (
+      meta?.isStreamViewer ||
+      fileKey.startsWith("http://127.0.0.1") ||
+      (meta?.filePath && meta.filePath.startsWith("http://127.0.0.1"))
+    ) {
+      return;
+    }
     const action = shouldSaveResumePosition(positionSecs, durationSecs);
     if (action === "skip") return;
     if (action === "clear") {

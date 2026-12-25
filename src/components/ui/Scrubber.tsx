@@ -18,6 +18,7 @@ interface ScrubberProps {
   onChange: (val: number, meta?: ScrubberChangeMeta) => void;
   onCommit?: (val: number) => void;
   highlightRange?: { start: number; end: number } | null;
+  bufferedRatio?: number;
   hotspots?: Array<{ secs: number; total: number; topEmoji: string }>;
   timelineHighlights?: Array<{ id: string; positionSecs: number; label: string; username: string }>;
   alwaysShowThumb?: boolean;
@@ -44,6 +45,7 @@ export function Scrubber({
   onChange,
   onCommit,
   highlightRange = null,
+  bufferedRatio = 0,
   hotspots,
   timelineHighlights,
   alwaysShowThumb = false,
@@ -261,6 +263,15 @@ export function Scrubber({
             alwaysShowThumb ? "left-[11px] right-[11px]" : "left-[7px] right-[7px]"
           }`}
         >
+          {bufferedRatio > 0 && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 right-0 bg-accent-bright/25 origin-left transition-[transform,opacity] duration-500 ease-[var(--ease-glass)] will-change-transform pointer-events-none"
+              style={{
+                transform: `scaleX(${clamp(bufferedRatio, 0, 1)})`,
+              }}
+            />
+          )}
           <div
             className="ep-scrubber-fill absolute inset-y-0 left-0 right-0 will-change-transform"
             style={{

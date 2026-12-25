@@ -85,8 +85,16 @@ fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
         out.push(ALPHA[(triple >> 18) & 0x3F] as char);
         out.push(ALPHA[(triple >> 12) & 0x3F] as char);
@@ -174,15 +182,7 @@ pub fn capture_hwnd_png_data_url(hwnd_raw: isize) -> Result<CapturedWindowScreen
         // Attempt BitBlt from the screen DC first when the window is visible so
         // native mpv video overlays and WebView2 UI composite accurately together.
         let blitted = BitBlt(
-            mem_dc,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            screen_dc,
-            origin.x,
-            origin.y,
-            SRCCOPY,
+            mem_dc, 0, 0, w as i32, h as i32, screen_dc, origin.x, origin.y, SRCCOPY,
         ) != 0;
 
         let mut lines = if blitted {

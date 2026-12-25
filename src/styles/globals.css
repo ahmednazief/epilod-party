@@ -1096,6 +1096,116 @@ button.ep-glass-pill[aria-expanded="true"]:hover:not(:disabled) {
   backdrop-filter: none;
 }
 
+@property --ep-stream-border-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ep-stream-stroke-orbit {
+  from {
+    --ep-stream-border-angle: 0deg;
+  }
+  to {
+    --ep-stream-border-angle: 360deg;
+  }
+}
+
+.ep-glass-stream-pill {
+  position: relative;
+  isolation: isolate;
+  background-color: rgba(16, 185, 129, 0.16);
+  background-image: linear-gradient(
+    175deg,
+    rgba(209, 250, 229, 0.20) 0%,
+    rgba(52, 211, 153, 0.10) 50%,
+    rgba(6, 95, 70, 0.24) 100%
+  );
+  background-clip: padding-box;
+  border: 1px solid rgba(110, 231, 183, 0.22);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(236, 253, 245, 0.34),
+    inset 0 -1px 0.5px 0 rgba(110, 231, 183, 0.14),
+    0 8px 22px -8px rgba(16, 185, 129, 0.32);
+  transition:
+    transform 135ms var(--ease-glass),
+    background-color 115ms var(--ease-glass),
+    border-color 115ms var(--ease-glass),
+    box-shadow 120ms var(--ease-glass);
+}
+
+.ep-stream-live-rim {
+  position: relative;
+  isolation: isolate;
+}
+
+.ep-glass-stream-pill::before,
+.ep-stream-live-rim::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.25px;
+  background: conic-gradient(
+    from var(--ep-stream-border-angle),
+    transparent 0deg,
+    transparent 285deg,
+    rgba(167, 243, 208, 0.22) 318deg,
+    rgba(236, 253, 245, 0.72) 342deg,
+    rgba(110, 231, 183, 0.35) 354deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.85;
+  animation: ep-stream-stroke-orbit 5.2s linear infinite;
+  transition: opacity 150ms var(--ease-glass);
+}
+
+.ep-glass-capsule .ep-glass-stream-pill,
+.ep-glass-sheet .ep-glass-stream-pill,
+.ep-glass-bottom-bar .ep-glass-stream-pill,
+.ep-glass-submenu .ep-glass-stream-pill {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.ep-glass-stream-pill:hover:not(:disabled) {
+  background-color: rgba(16, 185, 129, 0.26);
+  border-color: rgba(167, 243, 208, 0.42);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(236, 253, 245, 0.50),
+    inset 0 -1px 0.5px 0 rgba(167, 243, 208, 0.22),
+    0 10px 26px -6px rgba(16, 185, 129, 0.42);
+}
+
+.ep-glass-stream-pill:hover:not(:disabled)::before {
+  opacity: 1;
+}
+
+:root[data-reduced-motion="true"] .ep-glass-stream-pill::before,
+:root[data-reduced-motion="true"] .ep-stream-live-rim::before,
+:root[data-reduced-motion="true"] .ep-chat-stream-strip[data-live="true"]::before {
+  animation: none;
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ep-glass-stream-pill::before,
+  .ep-stream-live-rim::before,
+  .ep-chat-stream-strip[data-live="true"]::before {
+    animation: none;
+    opacity: 0.45;
+  }
+}
+
 .ep-glass-discord-pill:hover:not(:disabled) {
   background-color: rgba(88, 101, 242, 0.72);
   border-color: rgba(224, 227, 255, 0.54);
@@ -4566,6 +4676,54 @@ button:hover > .ep-avatar-more-orb {
   box-shadow: none;
 }
 
+.ep-chat-stream-strip {
+  position: relative;
+  isolation: isolate;
+  background-color: rgba(16, 185, 129, 0.075);
+  background-image: linear-gradient(
+    175deg,
+    rgba(167, 243, 208, 0.09) 0%,
+    rgba(16, 185, 129, 0.035) 50%,
+    rgba(6, 78, 59, 0.08) 100%
+  );
+  border: none;
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(209, 250, 229, 0.16),
+    inset 0 -1px 0.5px 0 rgba(16, 185, 129, 0.06),
+    0 4px 14px -8px rgba(6, 78, 59, 0.45);
+  transition:
+    background-color 220ms ease-out,
+    box-shadow 220ms ease-out;
+}
+
+.ep-chat-stream-strip[data-live="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--ep-stream-border-angle),
+    transparent 0deg,
+    transparent 292deg,
+    rgba(167, 243, 208, 0.16) 322deg,
+    rgba(236, 253, 245, 0.44) 344deg,
+    rgba(110, 231, 183, 0.22) 355deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.65;
+  animation: ep-stream-stroke-orbit 6.4s linear infinite;
+}
+
 .ep-voice-tile {
   background-color: rgba(255, 255, 255, 0.055);
   background-image:
@@ -6644,4 +6802,80 @@ html[data-locale-switching="true"] .ep-vt-topbar-prefs { view-transition-name: e
 
 html.ep-locale-fade #root {
   opacity: 0;
+}
+
+@keyframes ep-stream-halo-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+}
+
+.ep-stream-halo {
+  position: relative;
+}
+
+.ep-stream-halo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: inherit;
+  pointer-events: none;
+  animation: ep-stream-halo-ring 2.4s var(--ease-glass) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes ep-stream-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ep-stream-pill-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(5px) scale(0.95);
+  }
+}
+
+.ep-stream-pill-in {
+  animation: ep-stream-pill-in 260ms var(--spring-fluid) both;
+  will-change: transform, opacity;
+}
+
+.ep-stream-pill-out {
+  animation: ep-stream-pill-out 180ms var(--ease-glass) both;
+  will-change: transform, opacity;
+}
+
+:root[data-reduced-motion="true"] .ep-stream-halo::after,
+:root[data-reduced-motion="true"] .ep-stream-pill-in,
+:root[data-reduced-motion="true"] .ep-stream-pill-out {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ep-stream-halo::after,
+  .ep-stream-pill-in,
+  .ep-stream-pill-out {
+    animation: none;
+  }
 }

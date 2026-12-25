@@ -2,9 +2,7 @@ use epilod_core::ed25519::{decode_hex_fixed, ed25519_sign, encode_hex};
 use epilod_core::updater::{
     manifest_signing_message, patch_signing_message, PatchPackageManifest, ReleaseManifest,
 };
-use epilod_installer_core::archive::{
-    attach_payload_sfx, hash_file, pack_directory_filtered,
-};
+use epilod_installer_core::archive::{attach_payload_sfx, hash_file, pack_directory_filtered};
 use epilod_installer_core::plan::{ComponentId, APP_VERSION};
 use std::env;
 use std::fs;
@@ -195,10 +193,7 @@ fn main() {
                             })
                         }
                         Err(err) => {
-                            eprintln!(
-                                "Failed hashing patch exe {}: {err}",
-                                patch_exe.display()
-                            );
+                            eprintln!("Failed hashing patch exe {}: {err}", patch_exe.display());
                             process::exit(1);
                         }
                     },

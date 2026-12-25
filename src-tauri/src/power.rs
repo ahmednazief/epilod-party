@@ -1,6 +1,60 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+static KEEP_AWAKE_REFS: AtomicUsize = AtomicUsize::new(0);
+
+/// Reference-counted RAII guard preventing Windows system/network sleep while P2P stream
+/// hosting is active (even when playback is paused or the window is minimized).
+#[derive(Debug)]
+pub struct KeepAwakeGuard {
+    active: bool,
+}
+
+impl KeepAwakeGuard {
+    pub fn acquire() -> Self {
+        let prev = KEEP_AWAKE_REFS.fetch_add(1, Ordering::SeqCst);
+        if prev == 0 {
+            apply_execution_state(true);
+        }
+        Self { active: true }
+    }
+
+    pub fn active_count() -> usize {
+        KEEP_AWAKE_REFS.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for KeepAwakeGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let prev = KEEP_AWAKE_REFS.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            apply_execution_state(false);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_execution_state(keep_awake: bool) {
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+    };
+    unsafe {
+        if keep_awake {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        } else {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_execution_state(_keep_awake: bool) {}
 
 pub const WM_POWERBROADCAST: u32 = 0x0218;
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
@@ -202,7 +256,8 @@ fn query_windows_metered_cost() -> Option<bool> {
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
 
-    const CLSID_NETWORK_LIST_MANAGER: GUID = GUID::from_u128(0xDCB00C01_570F_4A9B_8D69_199FDBA5723B);
+    const CLSID_NETWORK_LIST_MANAGER: GUID =
+        GUID::from_u128(0xDCB00C01_570F_4A9B_8D69_199FDBA5723B);
     const IID_INETWORK_COST_MANAGER: GUID = GUID::from_u128(0xDCB00008_570F_4A9B_8D69_199FDBA5723B);
     const NLM_COST_METERED_MASK: u32 = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000;
 
@@ -272,6 +327,23 @@ mod tests {
         assert!(debouncer.should_trigger(t0));
         assert!(!debouncer.should_trigger(t0 + Duration::from_secs(2)));
         assert!(debouncer.should_trigger(t0 + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn keep_awake_guard_refcounts_cleanly() {
+        let base = KeepAwakeGuard::active_count();
+        {
+            let g1 = KeepAwakeGuard::acquire();
+            assert_eq!(KeepAwakeGuard::active_count(), base + 1);
+            {
+                let g2 = KeepAwakeGuard::acquire();
+                assert_eq!(KeepAwakeGuard::active_count(), base + 2);
+                drop(g2);
+            }
+            assert_eq!(KeepAwakeGuard::active_count(), base + 1);
+            drop(g1);
+        }
+        assert_eq!(KeepAwakeGuard::active_count(), base);
     }
 
     #[cfg(windows)]

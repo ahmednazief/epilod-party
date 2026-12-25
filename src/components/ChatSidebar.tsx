@@ -40,7 +40,7 @@ import {
 } from "../lib/chat";
 import { loadChatHistoryPage, updateChatHistoryRoomNickname } from "../lib/chatHistory";
 import { compressImageToWebP, formatBytesCompact, saveChatImageToDisk } from "../lib/chatImages";
-import { captureCleanFrozenFrame, mpvSetPause, mpvSetVisible, safeMpvCall } from "../lib/mpv";
+import { captureCleanFrozenFrame, mpvSetPause, mpvSetVisible, safeMpvCall, streamRequestFromHost } from "../lib/mpv";
 import { getCachedSeekbarThumbnails, getThumbnailFrameStyle } from "../lib/thumbnails";
 import {
   EMOJI_CATEGORY_TABS,
@@ -67,6 +67,7 @@ import {
   setSceneAlignMode,
 } from "../lib/timelineActions";
 import { playSoundCue } from "../lib/soundEffects";
+import { startOrUpdateHostStream } from "../lib/streamActions";
 import { isTextEntryElement } from "../lib/shortcuts";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { toggleVoiceSession } from "../lib/voiceActions";
@@ -95,8 +96,10 @@ import {
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePollStore } from "../store/usePollStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { ChatStreamStrip } from "./ChatStreamStrip";
 import { ChatVoiceStrip } from "./ChatVoiceStrip";
 import {
   resolveSelfPingInfo,
@@ -118,6 +121,7 @@ import {
   AppSearchIcon,
   AppFriendsHubIcon,
   AppSlidersIcon,
+  AppStreamBroadcastIcon,
   AppVoiceIcon,
   AppVoiceNoteMicIcon,
 } from "./ui/AppIcons";
@@ -178,6 +182,8 @@ interface ChatSidebarProps {
   onSeekToTimestamp: (secs: number) => void;
   onResizingChange?: (resizing: boolean) => void;
   onDockTransitionEnd?: () => void;
+  onWatchStream?: () => void | Promise<void>;
+  onLeaveStream?: () => void | Promise<void>;
 }
 
 function getQuickChips(isAr: boolean): readonly string[] {
@@ -299,6 +305,8 @@ export const ChatSidebar = memo(function ChatSidebar({
   onSeekToTimestamp,
   onResizingChange,
   onDockTransitionEnd,
+  onWatchStream,
+  onLeaveStream,
 }: ChatSidebarProps) {
   const { dir, t, locale } = useI18n();
   const isAr = locale === "ar";
@@ -377,6 +385,14 @@ export const ChatSidebar = memo(function ChatSidebar({
   const mediaLoaded = usePlayerStore((s) => s.loaded);
   const durationSecs = usePlayerStore((s) => s.durationSecs);
   const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
+  const streamRole = useStreamStore((s) => s.role);
+  const activeStream = useStreamStore((s) => s.activeStream);
+  const streamQuality = useStreamStore((s) => s.qualityPreset);
+  const peerHasMedia = participants.some(
+    (p) =>
+      p.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase() &&
+      Boolean(p.fileName),
+  );
 
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -2472,6 +2488,70 @@ export const ChatSidebar = memo(function ChatSidebar({
                   </button>
                 )}
 
+                {roomCode && syncStatus.state === "connected" && streamRole === "idle" && (
+                  <>
+                    {!activeStream && Boolean(selectedFilePath) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOptionsOpen(false);
+                          void startOrUpdateHostStream(
+                            streamQuality,
+                            false,
+                            t("stream.subtitlesExtractedToast"),
+                          ).catch(() => {
+                            useNotificationStore.getState().push("error", t("stream.errorStart"));
+                            playSoundCue("errorTone");
+                          });
+                        }}
+                        className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300/90" />
+                          <span>{t("stream.start")}</span>
+                        </span>
+                      </button>
+                    )}
+                    {!activeStream && !selectedFilePath && peerHasMedia && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOptionsOpen(false);
+                          void streamRequestFromHost()
+                            .then(() => {
+                              useNotificationStore.getState().push("info", t("stream.requestSent"));
+                              playSoundCue("streamRequestNudge");
+                            })
+                            .catch(() => {
+                              useNotificationStore.getState().push("error", t("err.rateLimited"));
+                            });
+                        }}
+                        className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <AppStreamBroadcastIcon size={14} className="shrink-0 text-secondary" />
+                          <span>{t("stream.request")}</span>
+                        </span>
+                      </button>
+                    )}
+                    {Boolean(activeStream) && Boolean(selectedFilePath) && Boolean(onWatchStream) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOptionsOpen(false);
+                          void Promise.resolve(onWatchStream?.());
+                        }}
+                        className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300/90" />
+                          <span>{isAr ? "مشاهدة البث" : "Watch Stream"}</span>
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+
               {syncStatus.state === "connected" && mediaLoaded && participants.length > 1 && (() => {
                 const hasTimelineAlignment =
                   !isIdentityTransform({ offsetSecs: timelineOffsetSecs, scale: timelineScale }) ||
@@ -2876,6 +2956,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       <AnimatedCollapse open={!suppressVoiceLounge} variant="liquid">
         <div>
           <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={handleVoiceExpandedChange} />
+          <ChatStreamStrip onWatchStream={onWatchStream} onLeaveStream={onLeaveStream} />
           <PartyViewersStrip />
         </div>
       </AnimatedCollapse>

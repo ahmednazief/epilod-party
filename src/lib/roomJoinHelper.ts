@@ -123,6 +123,22 @@ async function applyDeepLinkInviteInternal(
 ): Promise<void> {
   const friendCode = parseFriendDeepLink(invite.uri || "");
   if (friendCode) {
+    // External links (browser / OS) must never silently send a friend request on the user's behalf.
+    if (
+      options?.requireConfirm &&
+      typeof window !== "undefined" &&
+      typeof window.confirm === "function"
+    ) {
+      const isAr = getLocale() === "ar";
+      const ok = window.confirm(
+        isAr
+          ? `إرسال طلب صداقة إلى «${friendCode}»؟`
+          : `Send a friend request to "${friendCode}"?`,
+      );
+      if (!ok) {
+        return;
+      }
+    }
     const friendsStore = useFriendsStore.getState();
     friendsStore.openDrawer(null);
     const res = await friendsStore.sendFriendRequest({ code: friendCode });

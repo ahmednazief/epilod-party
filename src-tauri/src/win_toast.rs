@@ -1,12 +1,12 @@
 #![cfg(windows)]
 
+use serde::Serialize;
 use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -140,8 +140,7 @@ fn show_custom_overlay_toast(app: &AppHandle, payload: DesktopToastPayload) -> b
     .resizable(false)
     .focused(false)
     .visible(false)
-    .build()
-    else {
+    .build() else {
         return false;
     };
 
@@ -311,10 +310,7 @@ unsafe extern "system" fn toast_wnd_proc(
                     let mut guard = cell.borrow_mut();
                     if let Some(st) = guard.as_mut() {
                         st.icon_added = false;
-                        return st
-                            .active_app
-                            .take()
-                            .zip(st.active_invite_id.take());
+                        return st.active_app.take().zip(st.active_invite_id.take());
                     }
                     None
                 });

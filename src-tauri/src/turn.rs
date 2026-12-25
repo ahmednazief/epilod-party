@@ -80,12 +80,11 @@ pub enum TurnTransportSink {
 impl TurnTransportSink {
     pub async fn send_packet(&self, packet: &[u8]) -> Result<(), String> {
         match self {
-            TurnTransportSink::Udp { sock, server_addr } => {
-                sock.send_to(packet, *server_addr)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| format!("TURN UDP send failed: {e}"))
-            }
+            TurnTransportSink::Udp { sock, server_addr } => sock
+                .send_to(packet, *server_addr)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("TURN UDP send failed: {e}")),
             TurnTransportSink::Tls { tx } => tx
                 .try_send(packet.to_vec())
                 .map_err(|_| "TURN TLS tx queue full or closed".to_string()),
@@ -495,9 +494,14 @@ impl TurnAllocation {
                 }
             }
         } else if let TurnTransportSink::Udp { sock, server_addr } = &self.sink {
-            let resp = recv_stun_matching_tx(sock, *server_addr, &tx_id, Duration::from_millis(750)).await?;
+            let resp =
+                recv_stun_matching_tx(sock, *server_addr, &tx_id, Duration::from_millis(750))
+                    .await?;
             if resp.msg_type != MSG_CHANNEL_BIND_OK {
-                return Err(format!("TURN ChannelBind failed (code={:?})", resp.error_code));
+                return Err(format!(
+                    "TURN ChannelBind failed (code={:?})",
+                    resp.error_code
+                ));
             }
             self.peer_channels.insert(peer_addr, ch);
             self.channel_peers.insert(ch, peer_addr);
@@ -632,7 +636,11 @@ impl TurnAllocation {
     }
 
     /// Sends a payload to `peer_addr` over the TURN allocation (using ChannelData if bound, else SendIndication).
-    pub async fn send_to_peer(&mut self, peer_addr: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub async fn send_to_peer(
+        &mut self,
+        peer_addr: SocketAddr,
+        payload: &[u8],
+    ) -> Result<(), String> {
         let pad = self.mode == TurnTransportMode::Tls;
         if let Some(ch) = self.channel_for(peer_addr) {
             let frame = Self::wrap_channel_data(ch, payload, pad);
@@ -711,7 +719,8 @@ pub async fn allocate_turn_udp(
         .await
         .map_err(|e| format!("TURN UDP send failed: {e}"))?;
 
-    let challenge = recv_stun_matching_tx(&sock, server_addr, &tx1, Duration::from_millis(650)).await?;
+    let challenge =
+        recv_stun_matching_tx(&sock, server_addr, &tx1, Duration::from_millis(650)).await?;
     let (realm, nonce) = match challenge.msg_type {
         MSG_ALLOCATE_ERR => {
             let realm = challenge.realm.ok_or("Missing REALM in TURN 401")?;
@@ -719,7 +728,9 @@ pub async fn allocate_turn_udp(
             (realm, nonce)
         }
         MSG_ALLOCATE_OK => {
-            let relayed = challenge.relayed_addr.ok_or("Missing XOR-RELAYED-ADDRESS")?;
+            let relayed = challenge
+                .relayed_addr
+                .ok_or("Missing XOR-RELAYED-ADDRESS")?;
             return Ok(TurnAllocation {
                 mode: TurnTransportMode::Udp,
                 server_addr,
@@ -764,7 +775,8 @@ pub async fn allocate_turn_udp(
         .await
         .map_err(|e| format!("TURN UDP auth send failed: {e}"))?;
 
-    let ok_resp = recv_stun_matching_tx(&sock, server_addr, &tx2, Duration::from_millis(750)).await?;
+    let ok_resp =
+        recv_stun_matching_tx(&sock, server_addr, &tx2, Duration::from_millis(750)).await?;
     if ok_resp.msg_type != MSG_ALLOCATE_OK {
         return Err(format!(
             "TURN Allocate failed (code={:?})",
@@ -879,8 +891,7 @@ fn handle_udp_turn_datagram(
                 }
             }
             MSG_CHANNEL_BIND_OK => {
-                let auth_ok = integrity_key
-                    .is_none_or(|k| verify_stun_message_integrity(buf, k));
+                let auth_ok = integrity_key.is_none_or(|k| verify_stun_message_integrity(buf, k));
                 if auth_ok {
                     if let Some(btx) = bind_tx {
                         let _ = btx.try_send(ChannelBindReply {
@@ -907,8 +918,7 @@ fn handle_udp_turn_datagram(
                 }
             }
             MSG_REFRESH_OK => {
-                let auth_ok = integrity_key
-                    .is_none_or(|k| verify_stun_message_integrity(buf, k));
+                let auth_ok = integrity_key.is_none_or(|k| verify_stun_message_integrity(buf, k));
                 if auth_ok {
                     if let Some(rtx) = refresh_ok_tx {
                         let _ = rtx.try_send(parsed.tx_id);
@@ -1041,8 +1051,8 @@ async fn allocate_turn_tls_single(
         .peer_addr()
         .map_err(|e| format!("TURN TLS peer_addr failed: {e}"))?;
 
-    let connector = native_tls::TlsConnector::new()
-        .map_err(|e| format!("TLS connector init failed: {e}"))?;
+    let connector =
+        native_tls::TlsConnector::new().map_err(|e| format!("TLS connector init failed: {e}"))?;
     let tls_connector = tokio_native_tls::TlsConnector::from(connector);
     let mut stream = tokio::time::timeout(
         Duration::from_millis(1500),
@@ -1089,7 +1099,10 @@ async fn allocate_turn_tls_single(
         .map_err(|e| format!("TURN TLS auth write failed: {e}"))?;
     let ok_resp = read_stun_over_stream(&mut stream, &tx2, Duration::from_millis(1000)).await?;
     if ok_resp.msg_type != MSG_ALLOCATE_OK {
-        return Err(format!("TURN TLS Allocate failed (code={:?})", ok_resp.error_code));
+        return Err(format!(
+            "TURN TLS Allocate failed (code={:?})",
+            ok_resp.error_code
+        ));
     }
     let relayed_addr = ok_resp
         .relayed_addr
@@ -1533,20 +1546,21 @@ pub fn compute_long_term_key(username: &str, realm: &str, password: &str) -> [u8
 
 fn md5_digest(data: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
     const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391,
     ];
     let mut msg = data.to_vec();
     let bit_len = (data.len() as u64).wrapping_mul(8);
@@ -1556,11 +1570,17 @@ fn md5_digest(data: &[u8]) -> [u8; 16] {
     }
     msg.extend_from_slice(&bit_len.to_le_bytes());
 
-    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    let (mut a0, mut b0, mut c0, mut d0) =
+        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
     for chunk in msg.chunks_exact(64) {
         let mut m = [0u32; 16];
         for (i, w) in m.iter_mut().enumerate() {
-            *w = u32::from_le_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+            *w = u32::from_le_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
         }
         let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
         for i in 0..64 {
@@ -1573,7 +1593,12 @@ fn md5_digest(data: &[u8]) -> [u8; 16] {
             let tmp = d;
             d = c;
             c = b;
-            b = b.wrapping_add(a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]).rotate_left(S[i]));
+            b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S[i]),
+            );
             a = tmp;
         }
         a0 = a0.wrapping_add(a);
@@ -1608,7 +1633,12 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     for chunk in msg.chunks_exact(64) {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -1739,11 +1769,19 @@ mod tests {
 
         assert_eq!(
             parse_turn_url("turn:turn.cloudflare.com:3478?transport=udp"),
-            Some((TurnTransportMode::Udp, "turn.cloudflare.com".to_string(), 3478))
+            Some((
+                TurnTransportMode::Udp,
+                "turn.cloudflare.com".to_string(),
+                3478
+            ))
         );
         assert_eq!(
             parse_turn_url("turns:turn.cloudflare.com:443?transport=tcp"),
-            Some((TurnTransportMode::Tls, "turn.cloudflare.com".to_string(), 443))
+            Some((
+                TurnTransportMode::Tls,
+                "turn.cloudflare.com".to_string(),
+                443
+            ))
         );
         assert_eq!(
             parse_turn_url("turn:turn.cloudflare.com:3478?transport=tcp"),
@@ -1785,7 +1823,10 @@ mod tests {
                 MSG_ALLOCATE_OK,
                 &p2.tx_id,
                 &[
-                    (ATTR_XOR_RELAYED_ADDRESS, encode_xor_addr(relayed, &p2.tx_id)),
+                    (
+                        ATTR_XOR_RELAYED_ADDRESS,
+                        encode_xor_addr(relayed, &p2.tx_id),
+                    ),
                     (ATTR_LIFETIME, 600u32.to_be_bytes().to_vec()),
                 ],
                 None,
@@ -1816,7 +1857,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(alloc.relayed_addr, relayed);
-        alloc.send_to_peer(peer_addr, b"encrypted-opus-frame").await.unwrap();
+        alloc
+            .send_to_peer(peer_addr, b"encrypted-opus-frame")
+            .await
+            .unwrap();
         alloc.refresh(0).await.unwrap();
         srv_task.await.unwrap();
     }
@@ -1853,7 +1897,10 @@ mod tests {
                 MSG_ALLOCATE_OK,
                 &q2.tx_id,
                 &[
-                    (ATTR_XOR_RELAYED_ADDRESS, encode_xor_addr(relayed, &q2.tx_id)),
+                    (
+                        ATTR_XOR_RELAYED_ADDRESS,
+                        encode_xor_addr(relayed, &q2.tx_id),
+                    ),
                     (ATTR_LIFETIME, 600u32.to_be_bytes().to_vec()),
                 ],
                 None,
@@ -1897,9 +1944,15 @@ mod tests {
 
         srv_task.await.unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(alloc.apply_nonce_updates(), "438 Stale Nonce must rotate nonce");
+        assert!(
+            alloc.apply_nonce_updates(),
+            "438 Stale Nonce must rotate nonce"
+        );
         assert_eq!(alloc.nonce, "nonce-new");
-        assert!(alloc.channel_for(p1_addr).is_none(), "stale bindings cleared for re-bind");
+        assert!(
+            alloc.channel_for(p1_addr).is_none(),
+            "stale bindings cleared for re-bind"
+        );
     }
 
     #[test]
@@ -1932,19 +1985,23 @@ mod tests {
         // Fragmented padded ChannelData frame over TLS
         let cd = TurnAllocation::wrap_channel_data(0x4000, b"abc", true);
         assert_eq!(cd.len(), 8); // 4 hdr + 3 payload + 1 pad
-        assert_eq!(drain_tls_turn_frame(&cd[..6], &tx_in, &nonce_tx, None, None, srv), None);
-        assert_eq!(drain_tls_turn_frame(&cd, &tx_in, &nonce_tx, None, None, srv), Some(8));
+        assert_eq!(
+            drain_tls_turn_frame(&cd[..6], &tx_in, &nonce_tx, None, None, srv),
+            None
+        );
+        assert_eq!(
+            drain_tls_turn_frame(&cd, &tx_in, &nonce_tx, None, None, srv),
+            Some(8)
+        );
         let (from, raw) = rx_in.try_recv().unwrap();
         assert_eq!(from, srv);
-        assert_eq!(TurnAllocation::unwrap_channel_data(&raw), Some((0x4000, &b"abc"[..])));
+        assert_eq!(
+            TurnAllocation::unwrap_channel_data(&raw),
+            Some((0x4000, &b"abc"[..]))
+        );
     }
 
-    async fn spawn_mock_udp_turn_base() -> (
-        UdpSocket,
-        SocketAddr,
-        SocketAddr,
-        TurnAllocation,
-    ) {
+    async fn spawn_mock_udp_turn_base() -> (UdpSocket, SocketAddr, SocketAddr, TurnAllocation) {
         let srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let srv_addr = srv.local_addr().unwrap();
         let relayed: SocketAddr = "198.51.100.77:54321".parse().unwrap();
@@ -1977,7 +2034,10 @@ mod tests {
                 MSG_ALLOCATE_OK,
                 &q2.tx_id,
                 &[
-                    (ATTR_XOR_RELAYED_ADDRESS, encode_xor_addr(relayed, &q2.tx_id)),
+                    (
+                        ATTR_XOR_RELAYED_ADDRESS,
+                        encode_xor_addr(relayed, &q2.tx_id),
+                    ),
                     (ATTR_LIFETIME, 600u32.to_be_bytes().to_vec()),
                 ],
                 None,
@@ -1997,7 +2057,10 @@ mod tests {
 
         let st = alloc.request_bind_peer_channel(peer_addr).await.unwrap();
         assert_eq!(st, ChannelBindStatus::Pending);
-        assert!(alloc.channel_for(peer_addr).is_none(), "must not confirm before 0x0109");
+        assert!(
+            alloc.channel_for(peer_addr).is_none(),
+            "must not confirm before 0x0109"
+        );
         assert!(alloc.pending_binds.contains_key(&peer_addr));
 
         let mut buf = [0u8; 1500];
@@ -2069,7 +2132,11 @@ mod tests {
         let retry_req = parse_stun_message(&buf[..n]).unwrap();
         assert_eq!(retry_req.msg_type, MSG_CHANNEL_BIND_REQ);
         assert_ne!(retry_req.tx_id, first_req.tx_id);
-        assert_eq!(alloc.pending_binds.get(&peer_addr).unwrap().channel, 0x4000, "must reuse same channel");
+        assert_eq!(
+            alloc.pending_binds.get(&peer_addr).unwrap().channel,
+            0x4000,
+            "must reuse same channel"
+        );
         assert_eq!(alloc.pending_binds.get(&peer_addr).unwrap().attempts, 2);
 
         let ltk = compute_long_term_key("u1", "cloudflare.com", "pass1");
@@ -2125,18 +2192,24 @@ mod tests {
 
         let ltk = compute_long_term_key("u1", "cloudflare.com", "pass1");
         // Confirm p2 BEFORE p1 (out-of-order)
-        srv.send_to(&build_stun_message(MSG_CHANNEL_BIND_OK, &r2.tx_id, &[], Some(&ltk)), cli)
-            .await
-            .unwrap();
+        srv.send_to(
+            &build_stun_message(MSG_CHANNEL_BIND_OK, &r2.tx_id, &[], Some(&ltk)),
+            cli,
+        )
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert!(alloc.process_bind_replies());
         assert_eq!(alloc.channel_for(p2), Some(0x4001));
         assert!(alloc.channel_for(p1).is_none());
 
         // Now confirm p1
-        srv.send_to(&build_stun_message(MSG_CHANNEL_BIND_OK, &r1.tx_id, &[], Some(&ltk)), cli)
-            .await
-            .unwrap();
+        srv.send_to(
+            &build_stun_message(MSG_CHANNEL_BIND_OK, &r1.tx_id, &[], Some(&ltk)),
+            cli,
+        )
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert!(alloc.process_bind_replies());
         assert_eq!(alloc.channel_for(p1), Some(0x4000));
@@ -2195,16 +2268,22 @@ mod tests {
             alloc.take_needs_refresh_after_nonce(),
             "438 during poll_pending_binds must preserve Refresh(600) signal"
         );
-        assert!(!alloc.take_needs_refresh_after_nonce(), "flag clears once consumed");
+        assert!(
+            !alloc.take_needs_refresh_after_nonce(),
+            "flag clears once consumed"
+        );
 
         let (n2, cli2) = srv.recv_from(&mut buf).await.unwrap();
         let req2 = parse_stun_message(&buf[..n2]).unwrap();
         assert_eq!(req2.msg_type, MSG_CHANNEL_BIND_REQ);
 
         let ltk = compute_long_term_key("u1", "cloudflare.com", "pass1");
-        srv.send_to(&build_stun_message(MSG_CHANNEL_BIND_OK, &req2.tx_id, &[], Some(&ltk)), cli2)
-            .await
-            .unwrap();
+        srv.send_to(
+            &build_stun_message(MSG_CHANNEL_BIND_OK, &req2.tx_id, &[], Some(&ltk)),
+            cli2,
+        )
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert!(alloc.poll_pending_binds().await.unwrap());
         assert_eq!(alloc.channel_for(peer_addr), Some(0x4000));
@@ -2248,7 +2327,10 @@ mod tests {
             health_misses: 0,
         };
 
-        assert_eq!(alloc.request_bind_peer_channel(peer_addr).await.unwrap(), ChannelBindStatus::Pending);
+        assert_eq!(
+            alloc.request_bind_peer_channel(peer_addr).await.unwrap(),
+            ChannelBindStatus::Pending
+        );
         assert!(alloc.channel_for(peer_addr).is_none());
 
         let sent_req = rx_out.try_recv().unwrap();
@@ -2338,7 +2420,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(src, srv);
-        assert_eq!(TurnAllocation::unwrap_channel_data(&got), Some((0x4000, b"hello-tls".as_slice())));
+        assert_eq!(
+            TurnAllocation::unwrap_channel_data(&got),
+            Some((0x4000, b"hello-tls".as_slice()))
+        );
 
         // Dropping rx_in must wake `tx_in.closed()` and exit the reader task promptly
         // even though `server_stream` has not closed or sent EOF.
@@ -2414,7 +2499,11 @@ mod tests {
             }
         });
 
-        let urls = vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())];
+        let urls = vec![format!(
+            "turn:{}:{}?transport=udp",
+            srv_addr.ip(),
+            srv_addr.port()
+        )];
         let mut alloc = allocate_turn_udp_dedicated(&urls, "u", "p").await.unwrap();
 
         // 1. Delayed Refresh response keeps UDP TURN healthy.
@@ -2502,45 +2591,51 @@ mod tests {
                             );
                             let _ = srv.send_to(&resp, cli).await;
                         }
-                        MSG_REFRESH_REQ => match mode_c.load(std::sync::atomic::Ordering::Relaxed) {
-                            // 0: send forged/wrong-key 0x0104
-                            0 => {
-                                let forged = build_stun_message(
-                                    MSG_REFRESH_OK,
-                                    &p.tx_id,
-                                    &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
-                                    Some(&wrong_key),
-                                );
-                                let _ = srv.send_to(&forged, cli).await;
+                        MSG_REFRESH_REQ => {
+                            match mode_c.load(std::sync::atomic::Ordering::Relaxed) {
+                                // 0: send forged/wrong-key 0x0104
+                                0 => {
+                                    let forged = build_stun_message(
+                                        MSG_REFRESH_OK,
+                                        &p.tx_id,
+                                        &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
+                                        Some(&wrong_key),
+                                    );
+                                    let _ = srv.send_to(&forged, cli).await;
+                                }
+                                // 1: send unsolicited/wrong-tx_id 0x0104 with valid key
+                                1 => {
+                                    let wrong_tx = build_stun_message(
+                                        MSG_REFRESH_OK,
+                                        &[0xDE; 12],
+                                        &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
+                                        Some(&ltk),
+                                    );
+                                    let _ = srv.send_to(&wrong_tx, cli).await;
+                                }
+                                // 2: send valid authenticated 0x0104 matching tx_id
+                                _ => {
+                                    let ok = build_stun_message(
+                                        MSG_REFRESH_OK,
+                                        &p.tx_id,
+                                        &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
+                                        Some(&ltk),
+                                    );
+                                    let _ = srv.send_to(&ok, cli).await;
+                                }
                             }
-                            // 1: send unsolicited/wrong-tx_id 0x0104 with valid key
-                            1 => {
-                                let wrong_tx = build_stun_message(
-                                    MSG_REFRESH_OK,
-                                    &[0xDE; 12],
-                                    &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
-                                    Some(&ltk),
-                                );
-                                let _ = srv.send_to(&wrong_tx, cli).await;
-                            }
-                            // 2: send valid authenticated 0x0104 matching tx_id
-                            _ => {
-                                let ok = build_stun_message(
-                                    MSG_REFRESH_OK,
-                                    &p.tx_id,
-                                    &[(ATTR_LIFETIME, 600u32.to_be_bytes().to_vec())],
-                                    Some(&ltk),
-                                );
-                                let _ = srv.send_to(&ok, cli).await;
-                            }
-                        },
+                        }
                         _ => {}
                     }
                 }
             }
         });
 
-        let urls = vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())];
+        let urls = vec![format!(
+            "turn:{}:{}?transport=udp",
+            srv_addr.ip(),
+            srv_addr.port()
+        )];
         let mut alloc = allocate_turn_udp_dedicated(&urls, "u", "p").await.unwrap();
 
         // Trigger probe #1 -> forged 0x0104 must be rejected, so miss increments to 1.

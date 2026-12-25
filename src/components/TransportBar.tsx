@@ -51,6 +51,7 @@ import { useChatStore } from "../store/useChatStore";
 import { getEffectiveIntroSegments, useIntroStore } from "../store/useIntroStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useStreamStore } from "../store/useStreamStore";
 import {
   getReactionBucketAt,
   getReactionHotspots,
@@ -362,6 +363,12 @@ function PlaybackScrubber({
   const displayedPos = dragSecs !== null ? dragSecs : currentPosSecs;
   const disabled = !loaded || durationSecs <= 0 || locked;
   const remainingSecs = Math.max(0, durationSecs - displayedPos);
+  const streamRole = useStreamStore((s) => s.role);
+  const streamBufferedAheadMs = useStreamStore((s) => s.bufferedAheadMs);
+  const streamBufferedRatio =
+    streamRole === "viewer" && durationSecs > 0
+      ? Math.min(1, (displayedPos + streamBufferedAheadMs / 1000) / durationSecs)
+      : 0;
 
   const clockClass = compact
     ? "num text-[10.5px] font-medium min-w-9 shrink-0"
@@ -379,6 +386,7 @@ function PlaybackScrubber({
         min={0}
         max={Math.max(1, durationSecs)}
         highlightRange={introHighlight}
+        bufferedRatio={streamBufferedRatio}
         hotspots={reactionHotspots}
         timelineHighlights={timelineHighlights}
         formatTooltip={(val) =>
@@ -636,6 +644,289 @@ interface TransportBarProps {
   expandedDrawer?: ReactNode;
 }
 
+function useRemoteSpeakingCount(effectiveUsername: string): number {
+  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
+  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
+  const selfLower = effectiveUsername.trim().toLowerCase();
+  return voiceSpeakingPeers.filter(
+    (s) =>
+      s.trim().toLowerCase() !== selfLower &&
+      !resolvePeerVoiceOverride(
+        voicePeerOverrides,
+        s,
+        useAppStore.getState().peerWatcherIds,
+      ).muted,
+  ).length;
+}
+
+const TransportLocalMicPill = memo(function TransportLocalMicPill() {
+  const voiceJoined = useVoiceStore((s) => s.joined);
+  const voiceMuted = useVoiceStore((s) => s.muted);
+  const voiceDeafened = useVoiceStore((s) => s.deafened);
+  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
+  const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
+  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
+  const voiceRoster = useVoiceStore((s) => s.roster);
+  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
+  const voiceCheckInput = {
+    joined: voiceJoined,
+    muted: voiceMuted,
+    deafened: voiceDeafened,
+    localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
+    streamStatus: voiceStreamStatus,
+    speakingPeers: voiceSpeakingPeers,
+    roster: voiceRoster,
+    peerOverrides: voicePeerOverrides,
+  };
+  return (
+    <VoiceMicDeafenPills
+      variant="bare"
+      muted={voiceMuted}
+      deafened={voiceDeafened}
+      speaking={isLocalVoiceSpeaking(voiceCheckInput)}
+      captureHealthy={isCaptureHealthy(voiceStreamStatus)}
+      size="lg"
+      showDeafen={false}
+    />
+  );
+});
+
+const TransportLoungePeerAvatar = memo(function TransportLoungePeerAvatar({
+  participant: p,
+  effectiveUsername,
+  avatarId,
+  peerAvatars,
+  localHasFile,
+  aligned,
+  scaleCalibrated,
+  isAr,
+  voicePeersInCall,
+  voiceStreamStatus,
+}: {
+  participant: {
+    username: string;
+    isReady: boolean;
+    inVoice?: boolean;
+    fileMatch?: Parameters<typeof formatParticipantMatchBadge>[0]["fileMatch"];
+    sourceRelation?: Parameters<typeof formatParticipantMatchBadge>[0]["sourceRelation"];
+    durationDeltaSecs?: number | null;
+    suggestedFpsScale?: number | null;
+    suggestedFpsLabel?: string | null;
+  };
+  effectiveUsername: string;
+  avatarId: Parameters<typeof resolvePeerAvatarId>[2];
+  peerAvatars: Parameters<typeof resolvePeerAvatarId>[3];
+  localHasFile: boolean;
+  aligned: boolean;
+  scaleCalibrated: boolean;
+  isAr: boolean;
+  voicePeersInCall: ReadonlyArray<{ username: string }>;
+  voiceStreamStatus: Parameters<typeof isCaptureHealthy>[0];
+}) {
+  const voiceJoined = useVoiceStore((s) => s.joined);
+  const voiceMuted = useVoiceStore((s) => s.muted);
+  const voiceDeafened = useVoiceStore((s) => s.deafened);
+  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
+  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
+  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
+  const voiceRoster = useVoiceStore((s) => s.roster);
+  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
+  const isSelf = p.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
+  const badge = formatParticipantMatchBadge(
+    p as Parameters<typeof formatParticipantMatchBadge>[0],
+    {
+      localHasFile,
+      isSelf,
+      aligned,
+      scaleCalibrated,
+    },
+  );
+  const peerSpeaking = isParticipantSpeaking(p.username, effectiveUsername, {
+    joined: voiceJoined,
+    muted: voiceMuted,
+    deafened: voiceDeafened,
+    localGateOpen: voiceGateOpen,
+    localSpeaking: voiceLocalSpeaking,
+    streamStatus: voiceStreamStatus,
+    speakingPeers: voiceSpeakingPeers,
+    roster: voiceRoster,
+    peerOverrides: voicePeerOverrides,
+  });
+  const presenceStatus = resolveMemberAvatarStatus({
+    isSelf,
+    voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus),
+    inVoice:
+      Boolean(p.inVoice) ||
+      voicePeersInCall.some(
+        (r) => r.username.trim().toLowerCase() === p.username.trim().toLowerCase(),
+      ),
+    voiceMutedOrDeafened: false,
+    locallyMuted: false,
+    isMismatch: badge.isMismatch,
+    isReady: p.isReady,
+    showReadyCheck: false,
+  });
+  return (
+    <PresenceAvatar
+      avatarId={resolvePeerAvatarId(p.username, effectiveUsername, avatarId, peerAvatars)}
+      size={18}
+      speaking={peerSpeaking}
+      status={presenceStatus}
+      title={`${p.username}${
+        peerSpeaking
+          ? isAr
+            ? " · يتحدث"
+            : " · Speaking"
+          : p.isReady
+            ? isAr
+              ? " · جاهز"
+              : " · Ready"
+            : isAr
+              ? " · غير جاهز"
+              : " · Not Ready"
+      }${badge.isMismatch ? ` · ${badge.text}` : ""}`}
+    />
+  );
+});
+
+const TransportRemoteVoiceIcon = memo(function TransportRemoteVoiceIcon({
+  effectiveUsername,
+}: {
+  effectiveUsername: string;
+}) {
+  const remoteSpeakingCount = useRemoteSpeakingCount(effectiveUsername);
+  return (
+    <AppVoiceIcon
+      active
+      size={13}
+      className={remoteSpeakingCount > 0 ? "text-ok shrink-0" : "text-accent-soft shrink-0"}
+    />
+  );
+});
+
+const TransportRemoteVoiceDot = memo(function TransportRemoteVoiceDot({
+  effectiveUsername,
+}: {
+  effectiveUsername: string;
+}) {
+  const remoteSpeakingCount = useRemoteSpeakingCount(effectiveUsername);
+  return (
+    <svg
+      aria-hidden="true"
+      width="8"
+      height="8"
+      viewBox="0 0 8 8"
+      shapeRendering="geometricPrecision"
+      className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 shrink-0 z-10"
+    >
+      <circle
+        cx="4"
+        cy="4"
+        r="2.65"
+        fill={remoteSpeakingCount > 0 ? "var(--color-ok)" : "var(--color-accent-soft)"}
+        stroke="rgba(6, 6, 10, 0.72)"
+        strokeWidth="1.2"
+      />
+    </svg>
+  );
+});
+
+const TransportVolumeMuteButton = memo(function TransportVolumeMuteButton({
+  roomCode,
+  muted,
+  volume,
+  volumeSliderWidth,
+  iconBtnSize,
+  isMini,
+  isAr,
+  voiceEnabled,
+  voiceJoined,
+  voiceDeafened,
+  effectiveUsername,
+}: {
+  roomCode: string | null;
+  muted: boolean;
+  volume: number;
+  volumeSliderWidth: string;
+  iconBtnSize: string;
+  isMini: boolean;
+  isAr: boolean;
+  voiceEnabled: boolean;
+  voiceJoined: boolean;
+  voiceDeafened: boolean;
+  effectiveUsername: string;
+}) {
+  const voiceDuckingMode = useVoiceStore((s) => s.duckingMode);
+  const remoteSpeakingCount = useRemoteSpeakingCount(effectiveUsername);
+  const duckingActive =
+    Boolean(roomCode) &&
+    voiceEnabled &&
+    voiceJoined &&
+    !voiceDeafened &&
+    voiceDuckingMode !== "off" &&
+    remoteSpeakingCount > 0 &&
+    !muted &&
+    volume > 0;
+  return (
+    <GlassHoverTip
+      label={isAr ? "خفض تلقائي لصوت الفيلم" : "Auto-ducking movie"}
+      detail={isAr ? "يخفض الصوت أثناء حديث الأصدقاء" : "Lowering volume while friends speak"}
+      accent="admin"
+      disabled={!duckingActive}
+    >
+      <button
+        type="button"
+        onClick={() => toggleMutePlayback()}
+        aria-label={
+          muted
+            ? isAr
+              ? "إلغاء كتم الصوت"
+              : "Unmute"
+            : isAr
+              ? "كتم الصوت"
+              : "Mute"
+        }
+        data-muted={muted || volume === 0 ? "true" : "false"}
+        className={`ep-bar-icon-btn ep-vol-btn relative ${iconBtnSize} rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0`}
+        title={
+          duckingActive
+            ? undefined
+            : volumeSliderWidth === "none"
+              ? isAr
+                ? `كتم الصوت (M) · المستوى ${muted ? 0 : Math.round(volume)}% (مرر العجلة أو افتح قائمة الصوت)`
+                : `Mute (M) · Volume ${muted ? 0 : Math.round(volume)}% (scroll wheel or open Audio menu to adjust)`
+              : isAr
+                ? "كتم الصوت (M)"
+                : "Mute (M)"
+        }
+      >
+        <PlayerVolumeIcon muted={muted || volume === 0} size={isMini ? 16 : 18} />
+        {duckingActive && (
+          <svg
+            aria-hidden="true"
+            width="8"
+            height="8"
+            viewBox="0 0 8 8"
+            shapeRendering="geometricPrecision"
+            className="anim-pop-in pointer-events-none absolute top-[3px] right-[3px] h-2 w-2 shrink-0"
+          >
+            <circle
+              cx="4"
+              cy="4"
+              r="2.65"
+              fill="var(--color-accent-soft)"
+              stroke="rgba(6, 6, 10, 0.72)"
+              strokeWidth="1.2"
+            />
+          </svg>
+        )}
+      </button>
+    </GlassHoverTip>
+  );
+});
+
 export const TransportBar = memo(function TransportBar({
   visible = true,
   activeTab,
@@ -701,47 +992,12 @@ export const TransportBar = memo(function TransportBar({
   const chatTypingCount = useChatStore((s) => Object.keys(s.typingPeers).length);
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
-  const voiceMuted = useVoiceStore((s) => s.muted);
   const voiceDeafened = useVoiceStore((s) => s.deafened);
-  const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
-  const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
-  const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
-  const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
-  const voiceDuckingMode = useVoiceStore((s) => s.duckingMode);
   const { mismatch } = usePartyFileMismatch();
 
-  const voiceCheckInput = {
-    joined: voiceJoined,
-    muted: voiceMuted,
-    deafened: voiceDeafened,
-    localGateOpen: voiceGateOpen,
-    localSpeaking: voiceLocalSpeaking,
-    streamStatus: voiceStreamStatus,
-    speakingPeers: voiceSpeakingPeers,
-    roster: voiceRoster,
-    peerOverrides: voicePeerOverrides,
-  };
   const voicePeersInCall = voiceRoster.filter((r) => r.inVoice);
-  const remoteSpeakingCount = voiceSpeakingPeers.filter(
-    (s) =>
-      s.trim().toLowerCase() !== resolveEffectiveUsername(syncStatus, username).trim().toLowerCase() &&
-      !resolvePeerVoiceOverride(
-        voicePeerOverrides,
-        s,
-        useAppStore.getState().peerWatcherIds,
-      ).muted,
-  ).length;
-  const duckingActive =
-    Boolean(roomCode) &&
-    voiceEnabled &&
-    voiceJoined &&
-    !voiceDeafened &&
-    voiceDuckingMode !== "off" &&
-    remoteSpeakingCount > 0 &&
-    !muted &&
-    volume > 0;
 
   const playlistItems = usePlaylistStore((s) => s.items);
   const playlistIndex = usePlaylistStore((s) => s.currentIndex);
@@ -1213,15 +1469,7 @@ export const TransportBar = memo(function TransportBar({
           className="ep-voice-pill-slot shrink-0"
         >
           <span className="min-w-0 overflow-hidden inline-flex items-center">
-            <VoiceMicDeafenPills
-              variant="bare"
-              muted={voiceMuted}
-              deafened={voiceDeafened}
-              speaking={isLocalVoiceSpeaking(voiceCheckInput)}
-              captureHealthy={isCaptureHealthy(voiceStreamStatus)}
-              size="lg"
-              showDeafen={false}
-            />
+            <TransportLocalMicPill />
           </span>
         </span>
       )}
@@ -1290,62 +1538,21 @@ export const TransportBar = memo(function TransportBar({
                   >
                     <span className="min-w-0 overflow-visible inline-flex items-center gap-1.5">
                       <span className="flex items-center gap-1.5 shrink-0">
-                        {visiblePeers.map((p) => {
-                          const isSelf =
-                            p.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
-                          const badge = formatParticipantMatchBadge(p, {
-                            localHasFile,
-                            isSelf,
-                            aligned,
-                            scaleCalibrated,
-                          });
-                          const peerSpeaking = isParticipantSpeaking(
-                            p.username,
-                            effectiveUsername,
-                            voiceCheckInput,
-                          );
-                          const presenceStatus = resolveMemberAvatarStatus({
-                            isSelf,
-                            voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus),
-                            inVoice:
-                              Boolean(p.inVoice) ||
-                              voicePeersInCall.some(
-                                (r) => r.username.trim().toLowerCase() === p.username.trim().toLowerCase(),
-                              ),
-                            voiceMutedOrDeafened: false,
-                            locallyMuted: false,
-                            isMismatch: badge.isMismatch,
-                            isReady: p.isReady,
-                            showReadyCheck: false,
-                          });
-                          return (
-                            <PresenceAvatar
-                              key={p.username}
-                              avatarId={resolvePeerAvatarId(
-                                p.username,
-                                effectiveUsername,
-                                avatarId,
-                                peerAvatars,
-                              )}
-                              size={18}
-                              speaking={peerSpeaking}
-                              status={presenceStatus}
-                              title={`${p.username}${
-                                peerSpeaking
-                                  ? isAr
-                                    ? " · يتحدث"
-                                    : " · Speaking"
-                                  : p.isReady
-                                    ? isAr
-                                      ? " · جاهز"
-                                      : " · Ready"
-                                    : isAr
-                                      ? " · غير جاهز"
-                                      : " · Not Ready"
-                              }${badge.isMismatch ? ` · ${badge.text}` : ""}`}
-                            />
-                          );
-                        })}
+                        {visiblePeers.map((p) => (
+                          <TransportLoungePeerAvatar
+                            key={p.username}
+                            participant={p}
+                            effectiveUsername={effectiveUsername}
+                            avatarId={avatarId}
+                            peerAvatars={peerAvatars}
+                            localHasFile={localHasFile}
+                            aligned={aligned}
+                            scaleCalibrated={scaleCalibrated}
+                            isAr={isAr}
+                            voicePeersInCall={voicePeersInCall}
+                            voiceStreamStatus={voiceStreamStatus}
+                          />
+                        ))}
                       </span>
                       {extraPeerCount > 0 && (
                         <span className="text-[11px] text-white/80 font-medium leading-none num shrink-0">
@@ -1353,11 +1560,7 @@ export const TransportBar = memo(function TransportBar({
                         </span>
                       )}
                       {voiceEnabled && !voiceJoined && voicePeersInCall.length > 0 && (
-                        <AppVoiceIcon
-                          active
-                          size={13}
-                          className={remoteSpeakingCount > 0 ? "text-ok shrink-0" : "text-accent-soft shrink-0"}
-                        />
+                        <TransportRemoteVoiceIcon effectiveUsername={effectiveUsername} />
                       )}
                       {mismatch && (
                         <span
@@ -1411,27 +1614,7 @@ export const TransportBar = memo(function TransportBar({
                       />
                     </svg>
                   ) : hasVoiceActivity && !showInlineAvatars ? (
-                    <svg
-                      aria-hidden="true"
-                      width="8"
-                      height="8"
-                      viewBox="0 0 8 8"
-                      shapeRendering="geometricPrecision"
-                      className="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 shrink-0 z-10"
-                    >
-                      <circle
-                        cx="4"
-                        cy="4"
-                        r="2.65"
-                        fill={
-                          remoteSpeakingCount > 0
-                            ? "var(--color-ok)"
-                            : "var(--color-accent-soft)"
-                        }
-                        stroke="rgba(6, 6, 10, 0.72)"
-                        strokeWidth="1.2"
-                      />
-                    </svg>
+                    <TransportRemoteVoiceDot effectiveUsername={effectiveUsername} />
                   ) : null}
                 </span>
               </button>
@@ -1529,63 +1712,19 @@ export const TransportBar = memo(function TransportBar({
           </div>
         </div>
       )}
-      <GlassHoverTip
-        label={isAr ? "خفض تلقائي لصوت الفيلم" : "Auto-ducking movie"}
-        detail={isAr ? "يخفض الصوت أثناء حديث الأصدقاء" : "Lowering volume while friends speak"}
-        accent="admin"
-        disabled={!duckingActive}
-      >
-        <button
-          type="button"
-          onClick={() => toggleMutePlayback()}
-          aria-label={
-            muted
-              ? isAr
-                ? "إلغاء كتم الصوت"
-                : "Unmute"
-              : isAr
-                ? "كتم الصوت"
-                : "Mute"
-          }
-          data-muted={muted || volume === 0 ? "true" : "false"}
-          className={`ep-bar-icon-btn ep-vol-btn relative ${iconBtnSize} rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0`}
-          title={
-            duckingActive
-              ? undefined
-              : barLayout.volumeSliderWidth === "none"
-                ? isAr
-                  ? `كتم الصوت (M) · المستوى ${muted ? 0 : Math.round(volume)}% (مرر العجلة أو افتح قائمة الصوت)`
-                  : `Mute (M) · Volume ${muted ? 0 : Math.round(volume)}% (scroll wheel or open Audio menu to adjust)`
-                : isAr
-                  ? "كتم الصوت (M)"
-                  : "Mute (M)"
-          }
-        >
-          <PlayerVolumeIcon
-            muted={muted || volume === 0}
-            size={isMini ? 16 : 18}
-          />
-          {duckingActive && (
-            <svg
-              aria-hidden="true"
-              width="8"
-              height="8"
-              viewBox="0 0 8 8"
-              shapeRendering="geometricPrecision"
-              className="anim-pop-in pointer-events-none absolute top-[3px] right-[3px] h-2 w-2 shrink-0"
-            >
-              <circle
-                cx="4"
-                cy="4"
-                r="2.65"
-                fill="var(--color-accent-soft)"
-                stroke="rgba(6, 6, 10, 0.72)"
-                strokeWidth="1.2"
-              />
-            </svg>
-          )}
-        </button>
-      </GlassHoverTip>
+      <TransportVolumeMuteButton
+        roomCode={roomCode}
+        muted={muted}
+        volume={volume}
+        volumeSliderWidth={barLayout.volumeSliderWidth}
+        iconBtnSize={iconBtnSize}
+        isMini={isMini}
+        isAr={isAr}
+        voiceEnabled={voiceEnabled}
+        voiceJoined={voiceJoined}
+        voiceDeafened={voiceDeafened}
+        effectiveUsername={effectiveUsername}
+      />
       {barLayout.volumeSliderWidth !== "none" && (
         <div
           className={`${VOLUME_WIDTH_CLASSES[barLayout.volumeSliderWidth]} shrink-0 transition-[width] duration-200 ease-[var(--ease-glass)]`}

@@ -117,7 +117,10 @@ impl OAuthLoopbackState {
         Self::default()
     }
 
-    pub async fn start_loopback(&self, provider: Option<&str>) -> Result<OAuthLoopbackStart, String> {
+    pub async fn start_loopback(
+        &self,
+        provider: Option<&str>,
+    ) -> Result<OAuthLoopbackStart, String> {
         let listener = if provider == Some("discord") {
             let mut bound: Option<TcpListener> = None;
             for port in DISCORD_LOOPBACK_PORTS {
@@ -191,10 +194,12 @@ impl OAuthLoopbackState {
                 .split_whitespace()
                 .nth(1)
                 .unwrap_or("");
-            let is_callback = (req_path.starts_with("/auth/callback") || req_path.starts_with("/?"))
+            let is_callback = (req_path.starts_with("/auth/callback")
+                || req_path.starts_with("/?"))
                 && (req_path.contains("code=") || req_path.contains("error="));
             if !is_callback {
-                let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let not_found =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 let _ = stream.write_all(not_found.as_bytes()).await;
                 let _ = stream.shutdown().await;
                 stray_probes += 1;
@@ -263,14 +268,19 @@ mod tests {
         assert!(is_allowed_oauth_authorize_url(
             "https://discord.com/oauth2/authorize?client_id=123"
         ));
-        assert!(!is_allowed_oauth_authorize_url("https://evil.example.com/?a=1"));
-        assert!(!is_allowed_oauth_authorize_url("file:///C:/Windows/calc.exe"));
+        assert!(!is_allowed_oauth_authorize_url(
+            "https://evil.example.com/?a=1"
+        ));
+        assert!(!is_allowed_oauth_authorize_url(
+            "file:///C:/Windows/calc.exe"
+        ));
         assert!(!is_allowed_oauth_authorize_url("javascript:alert(1)"));
     }
 
     #[test]
     fn oauth_callback_query_parser_decodes_code_state_and_error() {
-        let req = "GET /auth/callback?code=abc%2B123&state=st_99 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let req =
+            "GET /auth/callback?code=abc%2B123&state=st_99 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let parsed = parse_oauth_callback_request_line(req);
         assert_eq!(parsed.code.as_deref(), Some("abc+123"));
         assert_eq!(parsed.state.as_deref(), Some("st_99"));
@@ -286,14 +296,20 @@ mod tests {
     #[tokio::test]
     async fn discord_loopback_uses_fixed_port_list() {
         let st = OAuthLoopbackState::new();
-        let started = st.start_loopback(Some("discord")).await.expect("bind discord port");
+        let started = st
+            .start_loopback(Some("discord"))
+            .await
+            .expect("bind discord port");
         assert!(DISCORD_LOOPBACK_PORTS.contains(&started.port));
     }
 
     #[tokio::test]
     async fn oauth_loopback_ignores_favicon_and_accepts_callback() {
         let st = std::sync::Arc::new(OAuthLoopbackState::new());
-        let started = st.start_loopback(Some("google")).await.expect("bind google port");
+        let started = st
+            .start_loopback(Some("google"))
+            .await
+            .expect("bind google port");
         let st_wait = std::sync::Arc::clone(&st);
         let waiter = tokio::spawn(async move { st_wait.await_callback(&started.session_id).await });
 
@@ -324,9 +340,11 @@ mod tests {
         let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
             .await
             .unwrap();
-        s2.write_all(b"GET /auth/callback?code=ok123&state=st456 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            .await
-            .unwrap();
+        s2.write_all(
+            b"GET /auth/callback?code=ok123&state=st456 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .await
+        .unwrap();
         let cb = waiter.await.unwrap().expect("callback result");
         assert_eq!(cb.code.as_deref(), Some("ok123"));
         assert_eq!(cb.state.as_deref(), Some("st456"));

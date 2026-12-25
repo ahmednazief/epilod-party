@@ -252,9 +252,10 @@ impl DpdfNetOnnxEngine {
                 "dpdfnet2_48khz_hr.epcw",
                 "dpdfnet2_48khz_hr",
             )?,
-            DpdfModelVariant::DpdfNet8 => {
-                Arc::from(load_and_unpack_epcw("dpdfnet8_48khz_hr.epcw", "dpdfnet8_48khz_hr")?)
-            }
+            DpdfModelVariant::DpdfNet8 => Arc::from(load_and_unpack_epcw(
+                "dpdfnet8_48khz_hr.epcw",
+                "dpdfnet8_48khz_hr",
+            )?),
         };
         Self::from_bytes(&model_bytes, variant, backend)
     }
@@ -515,11 +516,8 @@ impl SileroVadOnnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let vad_bytes = cached_transient_onnx(
-            &SILERO_VAD_ONNX_CACHE,
-            "silero_vad.epcw",
-            "silero_vad",
-        )?;
+        let vad_bytes =
+            cached_transient_onnx(&SILERO_VAD_ONNX_CACHE, "silero_vad.epcw", "silero_vad")?;
         let session = builder
             .commit_from_memory(&vad_bytes)
             .map_err(|e| format!("Silero VAD session creation failed: {e}"))?;
@@ -908,10 +906,7 @@ impl GtcrnDereverbOnnx {
             .map_err(|e| format!("with_intra_threads failed: {e}"))?
             .with_inter_threads(1)
             .map_err(|e| format!("with_inter_threads failed: {e}"))?;
-        let gtcrn_bytes = load_and_unpack_epcw(
-            "gtcrn_dereverb.epcw",
-            "gtcrn_dereverb",
-        )?;
+        let gtcrn_bytes = load_and_unpack_epcw("gtcrn_dereverb.epcw", "gtcrn_dereverb")?;
         let session = builder
             .commit_from_memory(&gtcrn_bytes)
             .map_err(|e| format!("GTCRN dereverb session creation failed: {e}"))?;

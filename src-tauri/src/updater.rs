@@ -271,7 +271,11 @@ fn is_patch_eligible_with_dir(release: &ReleaseManifest, install_dir: Option<&Pa
         return false;
     }
 
-    let has_ffmpeg = dir.join("resources").join("mpv").join("ffmpeg.exe").is_file()
+    let has_ffmpeg = dir
+        .join("resources")
+        .join("mpv")
+        .join("ffmpeg.exe")
+        .is_file()
         || dir.join("ffmpeg.exe").is_file();
     if !has_ffmpeg {
         return false;
@@ -430,7 +434,12 @@ fn find_verified_cached_update(
     let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
     #[cfg(test)]
     let trusted_pubkey = None;
-    find_verified_cached_update_with_pubkey(cache_dir, fallback_release, deep_verify, trusted_pubkey)
+    find_verified_cached_update_with_pubkey(
+        cache_dir,
+        fallback_release,
+        deep_verify,
+        trusted_pubkey,
+    )
 }
 
 fn find_verified_cached_update_with_pubkey(
@@ -506,12 +515,8 @@ where
                 }
             };
             let ok = if deep_verify {
-                verify_downloaded_installer(
-                    &exe_path,
-                    effective.size_bytes,
-                    &effective.sha256,
-                )
-                .is_ok()
+                verify_downloaded_installer(&exe_path, effective.size_bytes, &effective.sha256)
+                    .is_ok()
                     && verify_sfx_payload_matches(&exe_path, &effective.version).is_ok()
             } else {
                 fs::metadata(&exe_path)
@@ -549,7 +554,13 @@ where
                     .is_ok()
                     && verify_sfx_payload_matches(&exe_path, &release.version).is_ok()
                 {
-                    let _ = write_ready_metadata_atomic(cache_dir, release, &exe_path, unix_now(), false);
+                    let _ = write_ready_metadata_atomic(
+                        cache_dir,
+                        release,
+                        &exe_path,
+                        unix_now(),
+                        false,
+                    );
                     return Some((release.clone(), exe_path, sig_verified));
                 }
             }
@@ -928,15 +939,8 @@ async fn download_update_inner(
     sig_verified: bool,
 ) -> Result<AppUpdateStatusDto, String> {
     if is_patch_eligible(release) {
-        match download_package_inner(
-            app,
-            cancel_flag,
-            cancel_notify,
-            release,
-            sig_verified,
-            true,
-        )
-        .await
+        match download_package_inner(app, cancel_flag, cancel_notify, release, sig_verified, true)
+            .await
         {
             Ok(status) => return Ok(status),
             Err(err) => {
@@ -2785,7 +2789,8 @@ mod tests {
     }
 
     #[test]
-    fn patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components() {
+    fn patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components(
+    ) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -2897,13 +2902,8 @@ mod tests {
         write_ready_metadata_atomic(&cache_dir, &full_manifest, &patch_exe, 1_700_000_000, true)
             .unwrap();
 
-        let found = find_verified_cached_update_inner(
-            &cache_dir,
-            None,
-            true,
-            Some(&pubkey_hex),
-            |_| true,
-        );
+        let found =
+            find_verified_cached_update_inner(&cache_dir, None, true, Some(&pubkey_hex), |_| true);
         let (effective, resolved_exe, sig_verified) =
             found.expect("Signed cached CoreUpdate must verify cleanly with real Ed25519 pubkey");
         assert!(sig_verified);
@@ -2913,13 +2913,8 @@ mod tests {
         // Regression proof: storing the mutated manifest (the old v0.4.0 bug) MUST fail Ed25519 verification
         let mutated = effective_download_manifest(&full_manifest, true);
         write_ready_metadata_atomic(&cache_dir, &mutated, &patch_exe, 1_700_000_000, true).unwrap();
-        let rejected = find_verified_cached_update_inner(
-            &cache_dir,
-            None,
-            true,
-            Some(&pubkey_hex),
-            |_| true,
-        );
+        let rejected =
+            find_verified_cached_update_inner(&cache_dir, None, true, Some(&pubkey_hex), |_| true);
         assert!(
             rejected.is_none(),
             "Mutated manifest must fail Ed25519 signature verification"

@@ -223,6 +223,104 @@ pub fn parse_episode_code(file_name: &str) -> Option<EpisodeCode> {
     None
 }
 
+/// Extracts a season number (1..=50) from an explicit season folder name such as
+/// `"Season 1"`, `"Severance Season 2"`, `"Breaking Bad - S01"`, or `"الموسم 1"`.
+pub fn parse_season_folder_number(folder_name: &str) -> Option<u32> {
+    let trimmed = folder_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+
+    // 1. "season 1" / "season_01" / "season.1" / "season-1"
+    for kw in ["season", "الموسم", "موسم"] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(kw) {
+            let start = search_from + rel;
+            let before_ok = start == 0
+                || lower[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric());
+            let after_kw = start + kw.len();
+            if before_ok {
+                let rest = lower[after_kw..].trim_start_matches([' ', '.', '_', '-']);
+                let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if (1..=2).contains(&digits_len) {
+                    let after_digits = &rest[digits_len..];
+                    let boundary_ok = after_digits.is_empty()
+                        || after_digits
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_alphanumeric());
+                    if boundary_ok {
+                        if let Ok(num) = rest[..digits_len].parse::<u32>() {
+                            if (1..=50).contains(&num) {
+                                return Some(num);
+                            }
+                        }
+                    }
+                }
+            }
+            search_from = after_kw;
+        }
+    }
+
+    // 2. Standalone "s1" / "s01" token
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b's' && (i == 0 || is_token_boundary(bytes[i - 1])) {
+            if let Some((season, after)) = parse_u32_run(bytes, i + 1, 2) {
+                if (1..=50).contains(&season)
+                    && (after == bytes.len() || is_token_boundary(bytes[after]))
+                {
+                    return Some(season);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Folder-aware episode parser: falls back to bare leading episode numbers (e.g.
+/// `"04 - Cancer Man.mkv"`) ONLY when `parent_folder` is an explicit season folder.
+pub fn parse_episode_code_in_folder(
+    file_name: &str,
+    parent_folder: Option<&str>,
+) -> Option<EpisodeCode> {
+    let parent_season = parent_folder.and_then(parse_season_folder_number);
+    if let Some(mut code) = parse_episode_code(file_name) {
+        if code.season.is_none() {
+            code.season = parent_season;
+        }
+        return Some(code);
+    }
+
+    let season = parent_season?;
+    let stem = strip_ext(file_name).trim();
+    let trimmed = stem.trim_start_matches(['[', '(', ' ', '\t']);
+    let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=3).contains(&digits_len) {
+        return None;
+    }
+    let ep = trimmed[..digits_len].parse::<u32>().ok()?;
+    if !(1..=400).contains(&ep) || matches!(ep, 480 | 720 | 1080 | 2160) {
+        return None;
+    }
+    let rest = &trimmed[digits_len..];
+    if let Some(first_ch) = rest.chars().next() {
+        if !matches!(first_ch, ' ' | '-' | '.' | '_' | ']' | ')') {
+            return None;
+        }
+    }
+
+    Some(EpisodeCode {
+        season: Some(season),
+        episode: ep,
+    })
+}
+
 pub fn format_episode_badge(code: EpisodeCode) -> String {
     match code.season {
         Some(season) => format!("S{season:02}E{:02}", code.episode),
@@ -433,8 +531,12 @@ pub fn scan_media_paths(
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
-            if parse_episode_code(fname).is_some() {
-                if let Some(parent) = single_vid.parent() {
+            let parent_opt = single_vid.parent();
+            let parent_name = parent_opt
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str());
+            if parse_episode_code_in_folder(fname, parent_name).is_some() {
+                if let Some(parent) = parent_opt {
                     let mut sibling_videos = Vec::new();
                     let mut sibling_subs = Vec::new();
                     let mut sib_seen = seen.clone();
@@ -449,9 +551,15 @@ pub fn scan_media_paths(
                     let episodic_siblings: Vec<PathBuf> = sibling_videos
                         .into_iter()
                         .filter(|p| {
+                            let sib_parent = p
+                                .parent()
+                                .and_then(|par| par.file_name())
+                                .and_then(|n| n.to_str());
                             p.file_name()
                                 .and_then(|n| n.to_str())
-                                .and_then(parse_episode_code)
+                                .and_then(|sib_name| {
+                                    parse_episode_code_in_folder(sib_name, sib_parent)
+                                })
                                 .is_some()
                         })
                         .collect();
@@ -503,7 +611,11 @@ pub fn scan_media_paths(
                 .and_then(|n| n.to_str())
                 .unwrap_or("video")
                 .to_string();
-            let code = parse_episode_code(&file_name);
+            let vid_parent_name = p
+                .parent()
+                .and_then(|par| par.file_name())
+                .and_then(|n| n.to_str());
+            let code = parse_episode_code_in_folder(&file_name, vid_parent_name);
             let mut best_sub: Option<(i32, String)> = None;
             for sub in &subtitles {
                 let score = score_subtitle_for_video(&file_name, code, sub);
@@ -680,6 +792,51 @@ mod tests {
         .unwrap();
         assert_eq!(ep2_scan.items.len(), 3);
         assert_eq!(ep2_scan.active_index, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_bare_numbered_episodes_in_season_folder_auto_discover_siblings() {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("epilod-bare-season-{uniq}"));
+        let season_dir = root.join("Breaking Bad").join("Season 1");
+        fs::create_dir_all(&season_dir).unwrap();
+
+        let ep1 = season_dir.join("01 - Pilot.mkv");
+        let ep2 = season_dir.join("02 - Cat's in the Bag.mkv");
+        let ep4 = season_dir.join("04 - Cancer Man.mkv");
+        for f in [&ep1, &ep2, &ep4] {
+            fs::write(f, b"dummy").unwrap();
+        }
+
+        let scan = scan_media_paths(
+            &[ep4.to_string_lossy().into_owned()],
+            LocalPathOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(scan.items.len(), 3);
+        assert_eq!(scan.items[0].episode_badge.as_deref(), Some("S01E01"));
+        assert_eq!(scan.items[1].episode_badge.as_deref(), Some("S01E02"));
+        assert_eq!(scan.items[2].episode_badge.as_deref(), Some("S01E04"));
+        assert_eq!(scan.active_index, 2);
+
+        // Movie folders must never trigger bare-number episode parsing
+        assert_eq!(
+            parse_episode_code_in_folder("300 (2006).mkv", Some("Movies")),
+            None
+        );
+        assert_eq!(
+            parse_episode_code_in_folder("12 Angry Men.mkv", Some("Movies")),
+            None
+        );
+        assert_eq!(
+            parse_episode_code_in_folder("1080p.Trailer.mkv", Some("Season 1")),
+            None
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

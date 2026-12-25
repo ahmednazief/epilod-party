@@ -4,8 +4,10 @@ import {
   mpvSetAudioDelay,
   mpvSetPause,
   mpvSetSpeed,
+  mpvSetStreamShaders,
   mpvSetVolume,
   safeMpvCall,
+  streamViewerSetAudioOnly,
   type AspectMode,
 } from "../lib/mpv";
 import {
@@ -31,9 +33,18 @@ import { buildAudioTrackOptions } from "../lib/tracks";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
-import { AppCheckIcon, AppLockIcon, AppRepeatIcon, AppVoiceWaveIcon } from "./ui/AppIcons";
+import {
+  AppCheckIcon,
+  AppLockIcon,
+  AppRepeatIcon,
+  AppStreamAnimeIcon,
+  AppStreamAudioSubIcon,
+  AppStreamSharpenIcon,
+  AppVoiceWaveIcon,
+} from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { PlayerVolumeIcon } from "./ui/PlayerIcons";
@@ -51,9 +62,16 @@ const FRAME_PILLS: ReadonlyArray<{ value: AspectMode; label: string }> = [
 ];
 
 export const PlaybackPanel = memo(function PlaybackPanel() {
-  const { dir, locale } = useI18n();
+  const { dir, locale, t } = useI18n();
   const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
+  const streamRole = useStreamStore((s) => s.role);
+  const shaderCasFsr = useStreamStore((s) => s.shaderCasFsr);
+  const shaderAnime4k = useStreamStore((s) => s.shaderAnime4k);
+  const audioOnlyEmergency = useStreamStore((s) => s.audioOnlyEmergency);
+  const setShaderCasFsr = useStreamStore((s) => s.setShaderCasFsr);
+  const setShaderAnime4k = useStreamStore((s) => s.setShaderAnime4k);
+  const setAudioOnlyEmergency = useStreamStore((s) => s.setAudioOnlyEmergency);
   const muted = usePlayerStore((s) => s.muted);
   const volume = usePlayerStore((s) => s.volume);
   const dialogueBoost = usePlayerStore((s) => s.dialogueBoost);
@@ -492,6 +510,104 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           }}
         />
       </div>
+
+      {streamRole === "viewer" && (
+        <div className="space-y-1.5">
+          <div className="px-3 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
+            <span>{t("stream.enhancementsTitle")}</span>
+          </div>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.shaderCasFsr")}
+            detail={t("stream.shaderCasFsrTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={shaderCasFsr}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !shaderCasFsr;
+                setShaderCasFsr(next);
+                safeMpvCall(mpvSetStreamShaders(next, shaderAnime4k), "mpvSetStreamShaders");
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamSharpenIcon
+                    size={14}
+                    className={shaderCasFsr ? "text-accent-soft" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.shaderCasFsr")}</span>
+              </span>
+              <GlassSwitchTrack checked={shaderCasFsr} size="sm" />
+            </button>
+          </GlassHoverTip>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.shaderAnime4k")}
+            detail={t("stream.shaderAnime4kTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={shaderAnime4k}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !shaderAnime4k;
+                setShaderAnime4k(next);
+                safeMpvCall(mpvSetStreamShaders(shaderCasFsr, next), "mpvSetStreamShaders");
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamAnimeIcon
+                    size={14}
+                    className={shaderAnime4k ? "text-accent-soft" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.shaderAnime4k")}</span>
+              </span>
+              <GlassSwitchTrack checked={shaderAnime4k} size="sm" />
+            </button>
+          </GlassHoverTip>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.audioOnlyEmergency")}
+            detail={t("stream.audioOnlyEmergencyTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={audioOnlyEmergency}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !audioOnlyEmergency;
+                setAudioOnlyEmergency(next);
+                void streamViewerSetAudioOnly(next).catch(() => undefined);
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamAudioSubIcon
+                    size={14}
+                    className={audioOnlyEmergency ? "text-ok" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.audioOnlyEmergency")}</span>
+              </span>
+              <GlassSwitchTrack checked={audioOnlyEmergency} size="sm" />
+            </button>
+          </GlassHoverTip>
+        </div>
+      )}
 
       <button
         type="button"

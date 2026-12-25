@@ -132,6 +132,8 @@ const MY_HANDLE_KEY = "ep.myHandle.v1";
 const MUTE_DM_KEY = "ep.muteDmNotifications";
 const MUTE_DM_SOUNDS_KEY = "ep.dmSoundsMuted.v1";
 const PRIVACY_STORAGE_KEY = "ep.presencePrivacy.v1";
+const AVAILABILITY_STORAGE_KEY = "ep.presenceAvailability.v1";
+const CUSTOM_STATUS_STORAGE_KEY = "ep.presenceCustomStatus.v1";
 const QUIET_PLAYING_KEY = "ep.dmQuietWhilePlaying.v1";
 const DM_DRAFTS_KEY = "ep.dmDrafts.v1";
 const FRIEND_PREFS_KEY = "ep.friendPrefs.v1";
@@ -776,6 +778,43 @@ function writePrivacyToStorage(mode: PresencePrivacyMode): void {
   }
 }
 
+function readAvailabilityFromStorage(): "online" | "dnd" | "idle" {
+  if (typeof localStorage === "undefined") return "online";
+  try {
+    const raw = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
+    return raw === "dnd" || raw === "idle" ? raw : "online";
+  } catch {
+    return "online";
+  }
+}
+
+function writeAvailabilityToStorage(mode: "online" | "dnd" | "idle"): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(AVAILABILITY_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function readCustomStatusFromStorage(): string {
+  if (typeof localStorage === "undefined") return "";
+  try {
+    return (localStorage.getItem(CUSTOM_STATUS_STORAGE_KEY) ?? "").trim().slice(0, 48);
+  } catch {
+    return "";
+  }
+}
+
+function writeCustomStatusToStorage(status: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(CUSTOM_STATUS_STORAGE_KEY, status.trim().slice(0, 48));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 function readQuietPlayingFromStorage(): boolean {
   if (typeof localStorage === "undefined") return false;
   try {
@@ -1043,8 +1082,8 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   presencePrivacy: readPrivacyFromStorage(),
   quietWhilePlaying: readQuietPlayingFromStorage(),
   firstUnreadMsgIdByPeer: readFirstUnreadFromStorage(),
-  availabilityMode: "online",
-  customStatus: "",
+  availabilityMode: readAvailabilityFromStorage(),
+  customStatus: readCustomStatusFromStorage(),
   sharedWatchlistByPeer: readSharedWatchlistFromStorage(),
   knockSentAtByPeer: {},
   activeChatPeerId: null,
@@ -3974,6 +4013,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   setAvailabilityMode: (mode) => {
+    writeAvailabilityToStorage(mode);
     set({ availabilityMode: mode });
     const app = useAppStore.getState();
     const notifPrefs = useNotificationPrefsStore.getState().prefs;
@@ -3984,12 +4024,13 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       {
         availability: mode,
         customStatus: get().customStatus,
-      } as Record<string, unknown>,
+      },
     ).catch(() => undefined);
   },
 
   setCustomStatus: (status) => {
     const clean = status.trim().slice(0, 48);
+    writeCustomStatusToStorage(clean);
     set({ customStatus: clean });
     const app = useAppStore.getState();
     const notifPrefs = useNotificationPrefsStore.getState().prefs;
@@ -4000,7 +4041,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       {
         availability: get().availabilityMode,
         customStatus: clean,
-      } as Record<string, unknown>,
+      },
     ).catch(() => undefined);
   },
 

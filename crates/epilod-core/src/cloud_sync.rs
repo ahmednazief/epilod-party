@@ -752,6 +752,25 @@ pub struct CloudResumeHint {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamInfo {
+    pub session_id: String,
+    pub host_username: String,
+    pub mode: String,
+    pub media_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seg_duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_hdr: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CloudClientMsg {
     Hello {
@@ -780,11 +799,23 @@ pub enum CloudClientMsg {
         client_ms: Option<f64>,
         #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
-        #[serde(rename = "inVoice", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "inVoice",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         in_voice: bool,
-        #[serde(rename = "voiceMuted", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "voiceMuted",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         voice_muted: bool,
-        #[serde(rename = "voiceDeafened", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "voiceDeafened",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         voice_deafened: bool,
     },
     Ping {
@@ -945,10 +976,24 @@ pub enum CloudClientMsg {
         data_b64: String,
         waveform: Vec<u8>,
     },
+    #[serde(rename = "streamStart")]
+    StreamStart {
+        info: CloudStreamInfo,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
+    #[serde(rename = "streamStop")]
+    StreamStop {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    #[serde(rename = "streamRequest")]
+    StreamRequest,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum CloudServerMsg {
     Welcome {
         username: String,
@@ -969,6 +1014,8 @@ pub enum CloudServerMsg {
         participants: Vec<CloudParticipant>,
         #[serde(rename = "roomControl")]
         room_control: CloudRoomControl,
+        #[serde(rename = "activeStream", default)]
+        active_stream: Option<CloudStreamInfo>,
     },
     Pong {
         #[serde(rename = "clientMs")]
@@ -1136,6 +1183,20 @@ pub enum CloudServerMsg {
         session_id: Option<String>,
         #[serde(rename = "expMs", default)]
         exp_ms: Option<u64>,
+    },
+    #[serde(rename = "streamStart")]
+    StreamStart {
+        info: CloudStreamInfo,
+    },
+    #[serde(rename = "streamStop")]
+    StreamStop {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        by: String,
+    },
+    #[serde(rename = "streamRequest")]
+    StreamRequest {
+        username: String,
     },
     #[serde(rename = "roomVoiceNote")]
     RoomVoiceNote {
@@ -1336,6 +1397,7 @@ mod tests {
                 size: Some(5),
                 size_hash: None,
                 duration: Some(9.5),
+                is_stream_viewer: false,
             }),
             is_ready: true,
             resume: None,
@@ -1942,5 +2004,53 @@ mod tests {
         assert!(!resumed_plan.is_hold);
         assert!(!resumed_plan.effective_paused);
         assert_eq!(resumed_plan.action.set_pause, Some(false));
+    }
+
+    #[test]
+    fn cloud_stream_messages_serde_roundtrip() {
+        let info = CloudStreamInfo {
+            session_id: "0123456789abcdef0123456789abcdef".into(),
+            host_username: "Alice".into(),
+            mode: "transcode".into(),
+            media_name: "Movie.mkv".into(),
+            duration_secs: Some(5400.0),
+            seg_duration_ms: Some(3003),
+            size_hash: Some("deadbeef".into()),
+            bitrate_kbps: Some(750),
+            has_hdr: false,
+        };
+        let msg = CloudClientMsg::StreamStart {
+            info: info.clone(),
+            replace: true,
+        };
+        let raw = serde_json::to_string(&msg).unwrap();
+        assert!(
+            raw.len() < 500,
+            "streamStart payload must stay compact: {}",
+            raw.len()
+        );
+        let parsed: CloudClientMsg = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, msg);
+
+        let srv = CloudServerMsg::StreamStart { info };
+        let srv_raw = serde_json::to_string(&srv).unwrap();
+        let srv_parsed: CloudServerMsg = serde_json::from_str(&srv_raw).unwrap();
+        assert_eq!(srv_parsed, srv);
+
+        let stop = CloudClientMsg::StreamStop {
+            session_id: "0123456789abcdef0123456789abcdef".into(),
+        };
+        let stop_parsed: CloudClientMsg =
+            serde_json::from_str(&serde_json::to_string(&stop).unwrap()).unwrap();
+        assert_eq!(stop_parsed, stop);
+
+        let req_raw = r#"{"type":"streamRequest","username":"Bob"}"#;
+        let req_parsed: CloudServerMsg = serde_json::from_str(req_raw).unwrap();
+        assert_eq!(
+            req_parsed,
+            CloudServerMsg::StreamRequest {
+                username: "Bob".into()
+            }
+        );
     }
 }

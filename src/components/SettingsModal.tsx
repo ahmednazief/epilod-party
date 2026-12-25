@@ -291,6 +291,24 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({
 });
 
 export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsModalProps) {
+  const { mounted, exiting } = useAnimatedPresence(open, 200);
+  if (!mounted) return null;
+  return (
+    <SettingsModalContent
+      open={open}
+      exiting={exiting}
+      onClose={onClose}
+      onApplyServerConfig={onApplyServerConfig}
+    />
+  );
+}
+
+function SettingsModalContent({
+  open,
+  exiting,
+  onClose,
+  onApplyServerConfig,
+}: SettingsModalProps & { exiting: boolean }) {
   const rawTab = useAppStore((s) => s.settingsTab);
   const tab: SettingsTab = (rawTab as string) === "prefs" ? "profile" : rawTab;
   const setTab = useAppStore((s) => s.setSettingsTab);
@@ -584,12 +602,11 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     visible: false,
   });
   const [navMorphing, setNavMorphing] = useState(false);
-  const { mounted, exiting } = useAnimatedPresence(open, 200);
   useModalFocusTrap(open && !exiting, modalSheetRef);
 
   useLayoutEffect(() => {
     const wrap = navTrackRef.current;
-    if (!wrap || !mounted) return;
+    if (!wrap) return;
     const isCollapsedTab = !advancedOpen && (tab === "server" || tab === "logs");
     const measure = () => {
       if (isCollapsedTab) {
@@ -633,7 +650,7 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
       ro?.disconnect();
       window.clearTimeout(timer);
     };
-  }, [tab, advancedOpen, mounted]);
+  }, [tab, advancedOpen]);
 
   useEffect(() => {
     if (prevNavTabRef.current !== tab) {
@@ -883,8 +900,6 @@ export function SettingsModal({ open, onClose, onApplyServerConfig }: SettingsMo
     () => parseReleaseNotes(availableRelease?.notes),
     [availableRelease?.notes],
   );
-
-  if (!mounted) return null;
 
   const handleSaveServer = () => {
     setServerEndpoint(CLOUD_ENDPOINT);

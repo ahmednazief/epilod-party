@@ -541,3 +541,117 @@ test("resolveAutoOpenPartyMedia does not reopen after explicit local close until
     assert.equal(autoOpenMovie.candidate.path, movieCandidate.path);
   }
 });
+
+test("resolveAutoOpenPartyMedia requires high confidence and falls back to banner for medium matches", async () => {
+  const fm = await loadModules<typeof import("../src/lib/fileMismatch")>(
+    "src/lib/fileMismatch.ts",
+  );
+
+  const participants = [
+    {
+      username: "Ahmed",
+      isReady: true,
+      isController: true,
+      isHost: true,
+      isAdmin: false,
+      fileName: "Inception.2010.1080p.mkv",
+      fileDuration: 8880,
+      fileSize: 4_000_000_000,
+      fileMatch: "noLocalFile" as const,
+      sourceRelation: null,
+      durationDeltaSecs: null,
+      suggestedFpsScale: null,
+      suggestedFpsLabel: null,
+    },
+    {
+      username: "Omar",
+      isReady: false,
+      isController: false,
+      isHost: false,
+      isAdmin: false,
+      fileName: null,
+      fileDuration: null,
+      fileSize: null,
+      fileMatch: "noLocalFile" as const,
+      sourceRelation: null,
+      durationDeltaSecs: null,
+      suggestedFpsScale: null,
+      suggestedFpsLabel: null,
+    },
+  ];
+
+  const mismatch = fm.analyzePartyFileMismatch({
+    syncConnected: true,
+    participants,
+    localUsername: "Omar",
+    localLoaded: false,
+    localFileName: null,
+  });
+  assert.ok(mismatch);
+  const obs = fm.updatePeerFileObservations(new Map(), participants, "Omar", 1_000);
+
+  const mediumCandidate = {
+    path: "D:\\Movies\\فيلم.mkv",
+    fileName: "فيلم.mkv",
+    folderLabel: "Movies",
+    score: 70,
+    titleSimilarity: 0,
+    confidence: "medium" as const,
+    reason: "Exact runtime match",
+    isCloudPlaceholder: false,
+    sizeBytes: 3_500_000_000,
+    durationSecs: 8880.2,
+    durationDeltaSecs: 0.2,
+  };
+
+  const mediumDecision = fm.resolveAutoOpenPartyMedia({
+    mode: "auto",
+    syncConnected: true,
+    loadInFlight: false,
+    mismatch,
+    localMatches: [mediumCandidate],
+    searchingLocalMatches: false,
+    participants,
+    localUsername: "Omar",
+    hostControlActive: false,
+    localIsController: false,
+    controllers: [],
+    peerFileObservations: obs,
+    handledAutoOpenKeys: new Set(),
+    lastLocalManualOpenAtMs: null,
+    lastLocalCloseAtMs: null,
+  });
+  assert.equal(mediumDecision.action, "none");
+  assert.equal(mediumDecision.suppressBanner, false);
+
+  const highCandidate = {
+    ...mediumCandidate,
+    path: "D:\\Movies\\Inception.2010.1080p.mkv",
+    fileName: "Inception.2010.1080p.mkv",
+    score: 125,
+    titleSimilarity: 1,
+    confidence: "high" as const,
+  };
+
+  const highDecision = fm.resolveAutoOpenPartyMedia({
+    mode: "auto",
+    syncConnected: true,
+    loadInFlight: false,
+    mismatch,
+    localMatches: [mediumCandidate, highCandidate],
+    searchingLocalMatches: false,
+    participants,
+    localUsername: "Omar",
+    hostControlActive: false,
+    localIsController: false,
+    controllers: [],
+    peerFileObservations: obs,
+    handledAutoOpenKeys: new Set(),
+    lastLocalManualOpenAtMs: null,
+    lastLocalCloseAtMs: null,
+  });
+  assert.equal(highDecision.action, "openLocalMatch");
+  if (highDecision.action === "openLocalMatch") {
+    assert.equal(highDecision.candidate.path, highCandidate.path);
+  }
+});

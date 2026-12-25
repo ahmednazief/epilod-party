@@ -121,7 +121,9 @@ fn random_id(prefix: &str) -> String {
 fn getrandom_bytes(out: &mut [u8]) -> Result<(), ()> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
         let status = unsafe {
             BCryptGenRandom(
                 std::ptr::null_mut(),
@@ -156,6 +158,7 @@ pub fn sanitize_text(input: &str, max_len: usize) -> String {
     redacted = redact_url_query_secrets(&redacted);
     redacted = redact_key_value_secrets(&redacted);
     redacted = redact_bearer_tokens(&redacted);
+    redacted = redact_loopback_stream_tokens(&redacted);
     redacted = redact_emails(&redacted);
 
     if redacted.len() > max_len {
@@ -196,11 +199,17 @@ fn redact_bearer_tokens(input: &str) -> String {
         let rem = &input[i..];
         let lower6 = rem.get(..6).map(|s| s.to_ascii_lowercase());
         let prefix_len = if lower6.as_deref() == Some("bearer")
-            && rem.as_bytes().get(6).is_some_and(|b| b.is_ascii_whitespace())
+            && rem
+                .as_bytes()
+                .get(6)
+                .is_some_and(|b| b.is_ascii_whitespace())
         {
             Some(6usize)
         } else if rem.get(..5).map(|s| s.to_ascii_lowercase()).as_deref() == Some("basic")
-            && rem.as_bytes().get(5).is_some_and(|b| b.is_ascii_whitespace())
+            && rem
+                .as_bytes()
+                .get(5)
+                .is_some_and(|b| b.is_ascii_whitespace())
         {
             Some(5usize)
         } else {
@@ -235,6 +244,74 @@ fn redact_bearer_tokens(input: &str) -> String {
     result
 }
 
+fn redact_loopback_stream_tokens(input: &str) -> String {
+    // Redact `X-Epilod-Token: <secret>` headers regardless of casing.
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    let lower = input.to_ascii_lowercase();
+    let needle = "x-epilod-token:";
+    while let Some(rel) = lower[pos..].find(needle) {
+        let start = pos + rel;
+        let val_start = start + needle.len();
+        out.push_str(&input[pos..val_start]);
+        let mut cursor = val_start;
+        while cursor < input.len() && matches!(input.as_bytes()[cursor], b' ' | b'\t') {
+            out.push(input.as_bytes()[cursor] as char);
+            cursor += 1;
+        }
+        let mut end = cursor;
+        while end < input.len()
+            && !matches!(
+                input.as_bytes()[end],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b',' | b']' | b'}'
+            )
+        {
+            end += 1;
+        }
+        if end > cursor {
+            out.push_str("[REDACTED]");
+        }
+        pos = end;
+    }
+    out.push_str(&input[pos..]);
+
+    // Redact secret path segments on `http://127.0.0.1:<port>/<long-hex>/...`
+    let mut final_out = String::with_capacity(out.len());
+    let mut p = 0usize;
+    while let Some(rel) = out[p..].find("127.0.0.1:") {
+        let start = p + rel;
+        final_out.push_str(&out[p..start]);
+        let after_host = start + "127.0.0.1:".len();
+        let mut port_end = after_host;
+        while port_end < out.len() && out.as_bytes()[port_end].is_ascii_digit() {
+            port_end += 1;
+        }
+        final_out.push_str(&out[start..port_end]);
+        if port_end < out.len() && out.as_bytes()[port_end] == b'/' {
+            let seg_start = port_end + 1;
+            let mut seg_end = seg_start;
+            while seg_end < out.len()
+                && !matches!(
+                    out.as_bytes()[seg_end],
+                    b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''
+                )
+            {
+                seg_end += 1;
+            }
+            let seg = &out[seg_start..seg_end];
+            if seg.len() >= 16 && seg.bytes().all(|b| b.is_ascii_hexdigit()) {
+                final_out.push('/');
+                final_out.push_str("[REDACTED]");
+                p = seg_end;
+                continue;
+            }
+        }
+        p = port_end;
+    }
+    final_out.push_str(&out[p..]);
+    final_out
+}
+
 fn redact_url_query_secrets(input: &str) -> String {
     const QUERY_KEYS: &[&str] = &[
         "token=",
@@ -256,7 +333,11 @@ fn redact_url_query_secrets(input: &str) -> String {
         let b0 = rem.as_bytes()[0];
         if b0 == b'?' || b0 == b'&' {
             let after = &rem[1..];
-            let lower: String = after.chars().take(24).collect::<String>().to_ascii_lowercase();
+            let lower: String = after
+                .chars()
+                .take(24)
+                .collect::<String>()
+                .to_ascii_lowercase();
             if let Some(&qk) = QUERY_KEYS.iter().find(|&&k| lower.starts_with(k)) {
                 out.push(b0 as char);
                 out.push_str(&after[..qk.len()]);
@@ -323,7 +404,9 @@ fn redact_key_value_secrets(input: &str) -> String {
             if is_secret_key_name(key_str) {
                 let mut after_key = key_end;
                 // Optional escaped or unescaped closing quote on JSON keys (e.g. "token": or \"token\":)
-                if bytes.get(after_key) == Some(&b'\\') && matches!(bytes.get(after_key + 1), Some(&b'"' | &b'\'')) {
+                if bytes.get(after_key) == Some(&b'\\')
+                    && matches!(bytes.get(after_key + 1), Some(&b'"' | &b'\''))
+                {
                     after_key += 2;
                 } else if matches!(bytes.get(after_key), Some(&b'"' | &b'\'')) {
                     after_key += 1;
@@ -342,7 +425,9 @@ fn redact_key_value_secrets(input: &str) -> String {
                     // Optional opening quote on value ("val", 'val', \"val\")
                     let mut quote_end = val_start;
                     let mut closing_quote: Option<&[u8]> = None;
-                    if bytes.get(quote_end) == Some(&b'\\') && matches!(bytes.get(quote_end + 1), Some(&b'"' | &b'\'')) {
+                    if bytes.get(quote_end) == Some(&b'\\')
+                        && matches!(bytes.get(quote_end + 1), Some(&b'"' | &b'\''))
+                    {
                         closing_quote = Some(&bytes[quote_end..quote_end + 2]);
                         out.push_str(&input[quote_end..quote_end + 2]);
                         quote_end += 2;
@@ -515,7 +600,8 @@ impl ErrorReporter {
             input.peer_ref.as_deref().unwrap_or("")
         );
         let now_inst = Instant::now();
-        g.dedup_seen.retain(|_, t| now_inst.duration_since(*t) < DEDUP_WINDOW);
+        g.dedup_seen
+            .retain(|_, t| now_inst.duration_since(*t) < DEDUP_WINDOW);
         if !input.crash_report && g.dedup_seen.contains_key(&dedup_key) {
             return None;
         }
@@ -529,7 +615,11 @@ impl ErrorReporter {
         };
         let incident_id = format!(
             "inc_{}_{}",
-            if session_id.is_empty() { "local" } else { &session_id },
+            if session_id.is_empty() {
+                "local"
+            } else {
+                &session_id
+            },
             now_ms / 30_000
         );
         let meta = input
@@ -712,7 +802,11 @@ impl ErrorReporter {
     }
 
     pub fn queue_len(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).queue.len()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .len()
     }
 
     pub fn spawn_uploader(self: &Arc<Self>) {
@@ -766,7 +860,9 @@ impl ErrorReporter {
                 if cloned.crash_report {
                     cloned.watcher_id = g.session.watcher_id.clone();
                 }
-                let est = serde_json::to_string(&cloned).map(|s| s.len()).unwrap_or(512);
+                let est = serde_json::to_string(&cloned)
+                    .map(|s| s.len())
+                    .unwrap_or(512);
                 if !picked.is_empty() && total_bytes + est > MAX_BATCH_BYTES {
                     break;
                 }
@@ -799,7 +895,8 @@ impl ErrorReporter {
                     || status == 400
                     || status == 401
                     || status == 403
-                    || status == 413 => {
+                    || status == 413 =>
+            {
                 // Remove accepted (or permanently invalid) batch items
                 let sent_ids: Vec<String> = batch.iter().map(|r| r.error_id.clone()).collect();
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -876,30 +973,33 @@ async fn post_diag_json(endpoint: &str, body: &str) -> Result<u16, String> {
 
     let mut resp_buf = Vec::with_capacity(512);
     if use_tls {
-        let connector = native_tls::TlsConnector::new()
-            .map_err(|e| format!("diag TLS init: {e}"))?;
+        let connector =
+            native_tls::TlsConnector::new().map_err(|e| format!("diag TLS init: {e}"))?;
         let tls = tokio_native_tls::TlsConnector::from(connector);
-        let mut stream = tokio::time::timeout(
-            Duration::from_millis(2500),
-            tls.connect(host, tcp),
-        )
-        .await
-        .map_err(|_| "diag TLS timeout".to_string())?
-        .map_err(|e| format!("diag TLS failed: {e}"))?;
+        let mut stream = tokio::time::timeout(Duration::from_millis(2500), tls.connect(host, tcp))
+            .await
+            .map_err(|_| "diag TLS timeout".to_string())?
+            .map_err(|e| format!("diag TLS failed: {e}"))?;
         stream
             .write_all(req.as_bytes())
             .await
             .map_err(|e| format!("diag write: {e}"))?;
-        let _ = tokio::time::timeout(Duration::from_millis(2500), stream.read_to_end(&mut resp_buf))
-            .await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(2500),
+            stream.read_to_end(&mut resp_buf),
+        )
+        .await;
     } else {
         let mut stream = tcp;
         stream
             .write_all(req.as_bytes())
             .await
             .map_err(|e| format!("diag write: {e}"))?;
-        let _ = tokio::time::timeout(Duration::from_millis(2500), stream.read_to_end(&mut resp_buf))
-            .await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(2500),
+            stream.read_to_end(&mut resp_buf),
+        )
+        .await;
     }
 
     let text = String::from_utf8_lossy(&resp_buf);
@@ -932,7 +1032,10 @@ mod tests {
     #[test]
     fn healthy_session_breadcrumbs_generate_zero_uploads_and_errors_deduplicate() {
         let rep = ErrorReporter::new("http://127.0.0.1:1/diag".to_string(), None);
-        rep.set_session_context("room-1".to_string(), "w_0123456789abcdef01234567".to_string());
+        rep.set_session_context(
+            "room-1".to_string(),
+            "w_0123456789abcdef01234567".to_string(),
+        );
         for i in 0..20 {
             rep.push_breadcrumb("direct.ok", &format!("ping={i}"));
         }
@@ -967,7 +1070,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("epilod_crash_test_{}", now_epoch_ms()));
         let rep = ErrorReporter::new("http://127.0.0.1:1/diag".to_string(), Some(dir.clone()));
         rep.push_breadcrumb("voice.init", "opening mic");
-        rep.write_crash_record("PANIC token=secret_crash_tok", "at C:\\Users\\Bob\\main.rs:42");
+        rep.write_crash_record(
+            "PANIC token=secret_crash_tok",
+            "at C:\\Users\\Bob\\main.rs:42",
+        );
         assert!(dir.join("crash-pending.json").exists());
 
         let rep2 = ErrorReporter::new("http://127.0.0.1:1/diag".to_string(), Some(dir.clone()));
@@ -1009,8 +1115,15 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("epilod_retry_test_{}", now_epoch_ms()));
         let rep = ErrorReporter::new(format!("http://{addr}/diag/report"), Some(dir.clone()));
-        rep.set_session_context("room-retry".to_string(), "w_0123456789abcdef01234567".to_string());
-        rep.set_diag_token("room-retry".to_string(), "9999999999999.sig".to_string(), now_epoch_ms() + 60_000);
+        rep.set_session_context(
+            "room-retry".to_string(),
+            "w_0123456789abcdef01234567".to_string(),
+        );
+        rep.set_diag_token(
+            "room-retry".to_string(),
+            "9999999999999.sig".to_string(),
+            now_epoch_ms() + 60_000,
+        );
         rep.report_error(ErrorReportInput {
             severity: "error",
             subsystem: "voice_audio",
@@ -1047,10 +1160,21 @@ mod tests {
         );
         let clean = sanitize_text(raw, 2048);
         for leaked in [
-            "sec_1", "sec_2", "json_tok_3", "json_acc_4", "q_tok_5", "q_code_6", "q_cs_7",
-            "bear_8", "basic_9", "Ahmed",
+            "sec_1",
+            "sec_2",
+            "json_tok_3",
+            "json_acc_4",
+            "q_tok_5",
+            "q_code_6",
+            "q_cs_7",
+            "bear_8",
+            "basic_9",
+            "Ahmed",
         ] {
-            assert!(!clean.contains(leaked), "secret leaked in sanitized text: {leaked} -> {clean}");
+            assert!(
+                !clean.contains(leaked),
+                "secret leaked in sanitized text: {leaked} -> {clean}"
+            );
         }
         assert!(clean.contains("[REDACTED]"));
     }
@@ -1068,7 +1192,10 @@ mod tests {
         assert!(!dir.join("crash-pending.json").exists());
         assert!(!dir.join("error-queue.json").exists());
 
-        rep.set_session_context("room-1".to_string(), "w_0123456789abcdef01234567".to_string());
+        rep.set_session_context(
+            "room-1".to_string(),
+            "w_0123456789abcdef01234567".to_string(),
+        );
         let a1 = rep.report_error(ErrorReportInput {
             severity: "error",
             subsystem: "voice_network",
@@ -1107,5 +1234,15 @@ mod tests {
         assert_eq!(rep2.queue_len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_text_redacts_loopback_stream_tokens_and_paths() {
+        let raw = "mpv failed on http://127.0.0.1:54321/0123456789abcdef0123456789abcdef/stream.m3u8 with X-Epilod-Token: deadbeefcafebabe1234";
+        let clean = sanitize_text(raw, 400);
+        assert!(!clean.contains("0123456789abcdef0123456789abcdef"));
+        assert!(!clean.contains("deadbeefcafebabe1234"));
+        assert!(clean.contains("X-Epilod-Token: [REDACTED]"));
+        assert!(clean.contains("127.0.0.1:54321/[REDACTED]/stream.m3u8"));
     }
 }

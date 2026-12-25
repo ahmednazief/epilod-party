@@ -21,3 +21,18 @@ Epilod Party embeds five permissively licensed ONNX speech models (compressed in
 - **Google FLEURS (`ar_eg`)** — Licensed under **CC BY 4.0** (Google LLC).
 - **OpenSLR 28 (`RIRS_NOISES`)** — Licensed under **Apache-2.0** (Ko et al., "A Study on Data Augmentation of Reverberant Speech for Robust Speech Recognition").
 - **Microsoft DNS-Challenge / AEC-Challenge Corpora** — Permissive Creative Commons / MIT evaluation & training corpora.
+
+## Epilod Live P2P Stream GLSL Shaders (`src-tauri/shaders/*.glsl`)
+
+Epilod Party embeds two lightweight clean-room mpv GLSL user shaders via `include_str!` (materialized lazily to `%LOCALAPPDATA%\com.epilod.party\cache\stream\` only when enabled):
+
+1. **`cas_fsr.glsl`**
+   - Attribution: Clean-room mpv GLSL hook inspired by **AMD FidelityFX CAS** (Advanced Micro Devices, Inc.).
+   - License: **MIT**.
+2. **`anime4k_lite.glsl`**
+   - Attribution: Clean-room lightweight mpv GLSL hook inspired by **bloc97 / Anime4K**.
+   - License: **MIT**.
+
+## Bundled Media Binaries (`src-tauri/resources/mpv/`)
+
+Epilod Party bundles **FFmpeg** (`ffmpeg.exe`) and **mpv** (`mpv.exe`). Full license texts and corresponding source offers are included under `src-tauri/resources/licenses/`.

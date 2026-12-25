@@ -184,9 +184,9 @@ export function usePartyFileMismatch(): {
       partyAutoOpenMedia === "auto" &&
       (rawMismatch?.kind === "notOpenOnPc" || rawMismatch?.kind === "differentFile");
     const delayMs = fastAutoOpen
-      ? 80
+      ? 40
       : rawMismatch?.kind === "notOpenOnPc"
-        ? 80
+        ? 40
         : loaded && !hasDuration
           ? 750
           : 300;
@@ -341,7 +341,7 @@ export function usePartyFileMismatch(): {
     }
 
     setSearchingLocalMatches(true);
-    const searchDebounceMs = isNotOpenOnPc || partyAutoOpenMedia === "auto" ? 60 : 450;
+    const searchDebounceMs = isNotOpenOnPc || partyAutoOpenMedia === "auto" ? 0 : 450;
     const timer = window.setTimeout(() => {
       void fetchDeduplicatedLocalMatches(
         cacheKey,

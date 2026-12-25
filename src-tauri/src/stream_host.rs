@@ -1,0 +1,3169 @@
+//! Host-side `ffmpeg.exe` fMP4 pipe encoder engine for Epilod Live P2P Swarm Streaming.
+//!
+//! Uses only the bundled `ffmpeg.exe` (no `ffprobe.exe`), pipes fragmented MP4 directly
+//! over `stdout` (`pipe:1`) with zero temp disk writes, shifts dual-`traf` `tfdt` timestamps
+//! in-place inside Rust, enforces OS pipe backpressure (`120s` cap, `~2×` pacing above `30s`),
+//! and runs with `CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS` + `JobObject` + `KeepAwakeGuard`.
+
+use epilod_core::fmp4::{
+    align_seek_to_grid, compute_transcode_grid, extract_mkv_cues_times, extract_mp4_keyframe_times,
+    parse_init_track_timescales, shift_moof_tfdt_in_place, Fmp4Chunk, Fmp4StreamSplitter,
+    TranscodeGrid,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+use crate::power::KeepAwakeGuard;
+use crate::stream_viewer::{StreamViewerController, ViewerSessionMeta};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+const MAX_ENCODED_AHEAD_SECS: f64 = 120.0;
+const SOFT_PACE_AHEAD_SECS: f64 = 30.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamEncoderKind {
+    HevcNvenc,
+    HevcQsv,
+    HevcAmf,
+    HevcD3d12va,
+    H264Nvenc,
+    H264Qsv,
+    H264Amf,
+    H264D3d12va,
+    Libx264,
+}
+
+impl StreamEncoderKind {
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::HevcNvenc => "hevc_nvenc",
+            Self::HevcQsv => "hevc_qsv",
+            Self::HevcAmf => "hevc_amf",
+            Self::HevcD3d12va => "hevc_d3d12va",
+            Self::H264Nvenc => "h264_nvenc",
+            Self::H264Qsv => "h264_qsv",
+            Self::H264Amf => "h264_amf",
+            Self::H264D3d12va => "h264_d3d12va",
+            Self::Libx264 => "libx264",
+        }
+    }
+
+    pub fn is_hevc(self) -> bool {
+        matches!(
+            self,
+            Self::HevcNvenc | Self::HevcQsv | Self::HevcAmf | Self::HevcD3d12va
+        )
+    }
+
+    pub fn fallback(self) -> Option<Self> {
+        match self {
+            Self::HevcNvenc => Some(Self::H264Nvenc),
+            Self::HevcQsv => Some(Self::H264Qsv),
+            Self::HevcAmf => Some(Self::H264Amf),
+            Self::HevcD3d12va => Some(Self::H264D3d12va),
+            Self::H264Nvenc | Self::H264Qsv | Self::H264Amf | Self::H264D3d12va => {
+                Some(Self::Libx264)
+            }
+            Self::Libx264 => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncoderProbeResult {
+    pub selected: StreamEncoderKind,
+    pub available: Vec<StreamEncoderKind>,
+    pub vulkan_libplacebo: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProbedMediaInfo {
+    pub duration_secs: Option<f64>,
+    pub total_bitrate_kbps: Option<u32>,
+    pub has_video: bool,
+    pub video_codec: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub pix_fmt: Option<String>,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub is_hdr10: bool,
+    pub is_hlg: bool,
+    pub is_dovi_p5: bool,
+    pub has_audio: bool,
+    pub audio_codec: Option<String>,
+    pub audio_channels: u32,
+    pub audio_bitrate_kbps: Option<u32>,
+    pub audio_lang: Option<String>,
+    pub audio_title: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum HostEncodeMode {
+    SmartRemux,
+    Transcode,
+    AudioOnly,
+}
+
+#[derive(Debug, Clone)]
+pub struct FfmpegCommandSpec {
+    pub input_path: PathBuf,
+    pub mode: HostEncodeMode,
+    pub encoder: StreamEncoderKind,
+    pub use_d3d11va_decode: bool,
+    pub vulkan_libplacebo: bool,
+    pub target_kbps: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub aligned_start_secs: f64,
+    pub grid: TranscodeGrid,
+    pub audio_ff_index: Option<u32>,
+    pub audio_only_tee_port: Option<u16>,
+    pub media: ProbedMediaInfo,
+}
+
+/// Strips Windows `\\?\` extended-length prefix when safe (< 250 chars) because some
+/// FFmpeg demuxers reject verbatim device paths.
+pub fn normalize_ffmpeg_input_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        if stripped.len() < 250 && !stripped.starts_with(r"UNC\") {
+            return stripped.to_string();
+        }
+    }
+    raw.into_owned()
+}
+
+pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -> bool {
+    if !media.has_video || media.is_hdr10 || media.is_hlg || media.is_dovi_p5 {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "m4v") {
+        return false;
+    }
+    let codec = media.video_codec.as_deref().unwrap_or("");
+    if !matches!(codec, "h264" | "hevc") {
+        return false;
+    }
+    let pix = media.pix_fmt.as_deref().unwrap_or("");
+    if pix != "yuv420p" && pix != "nv12" {
+        return false;
+    }
+    matches!(
+        media.total_bitrate_kbps,
+        Some(br) if br > 0 && br <= target_kbps.saturating_add(120)
+    )
+}
+
+pub fn extract_remux_keyframes(path: &Path) -> Result<Vec<f64>, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "mov" | "m4v" => extract_mp4_keyframe_times(path),
+        "mkv" => extract_mkv_cues_times(path),
+        _ => Err("Unsupported container for Smart Remux keyframe index".to_string()),
+    }
+}
+
+/// Pure function building exact `ffmpeg.exe` arguments (never invokes a shell).
+pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
+    let mut args = vec!["-hide_banner".to_string(), "-nostdin".to_string()];
+    let input_str = normalize_ffmpeg_input_path(&spec.input_path);
+    let target_k = spec.target_kbps.clamp(250, 8_000);
+    let maxrate_k = ((target_k as f64) * 1.35).round() as u32;
+    let bufsize_k = ((target_k as f64) * 2.50).round() as u32;
+
+    match spec.mode {
+        HostEncodeMode::AudioOnly => {
+            if spec.aligned_start_secs > 0.001 {
+                args.push("-ss".to_string());
+                args.push(format!("{:.3}", spec.aligned_start_secs));
+            }
+            args.push("-i".to_string());
+            args.push(input_str);
+            let aidx = spec.audio_ff_index;
+            args.extend([
+                "-map".to_string(),
+                match aidx {
+                    Some(i) => format!("0:{i}?"),
+                    None => "0:a:0?".to_string(),
+                },
+                "-vn".to_string(),
+                "-c:a".to_string(),
+                "libopus".to_string(),
+                "-ar".to_string(),
+                "48000".to_string(),
+                "-b:a".to_string(),
+                "96k".to_string(),
+                "-ac".to_string(),
+                "2".to_string(),
+                "-avoid_negative_ts".to_string(),
+                "make_zero".to_string(),
+                "-f".to_string(),
+                "mp4".to_string(),
+                "-frag_duration".to_string(),
+                "3000000".to_string(),
+                "-movflags".to_string(),
+                "empty_moov+default_base_moof".to_string(),
+                "pipe:1".to_string(),
+            ]);
+            return args;
+        }
+        HostEncodeMode::SmartRemux => {
+            if spec.aligned_start_secs > 0.001 {
+                let pre = (spec.aligned_start_secs - 0.050).max(0.0);
+                args.push("-ss".to_string());
+                args.push(format!("{pre:.3}"));
+                args.push("-noaccurate_seek".to_string());
+            }
+            args.push("-i".to_string());
+            args.push(input_str);
+            args.extend(["-map".to_string(), "0:V:0".to_string()]);
+            if let Some(aidx) = spec.audio_ff_index {
+                args.extend(["-map".to_string(), format!("0:{aidx}?")]);
+            } else if spec.media.has_audio {
+                args.extend(["-map".to_string(), "0:a:0?".to_string()]);
+            }
+            args.extend(["-c:v".to_string(), "copy".to_string()]);
+            if spec.media.has_audio {
+                let a_codec = spec.media.audio_codec.as_deref().unwrap_or("");
+                let a_kbps = spec.media.audio_bitrate_kbps.unwrap_or(256);
+                if matches!(a_codec, "aac" | "opus") && a_kbps <= 128 {
+                    args.extend(["-c:a".to_string(), "copy".to_string()]);
+                } else {
+                    append_opus_audio_args(&mut args, &spec.media);
+                }
+            }
+            args.extend([
+                "-avoid_negative_ts".to_string(),
+                "make_zero".to_string(),
+                "-flags".to_string(),
+                "+global_header".to_string(),
+            ]);
+            append_fmp4_or_tee_output(&mut args, spec);
+            return args;
+        }
+        HostEncodeMode::Transcode => {}
+    }
+
+    // Hardware decoding (no -hwaccel_output_format d3d11 so CPU scale/filters remain valid)
+    if spec.use_d3d11va_decode {
+        let vcodec = spec.media.video_codec.as_deref().unwrap_or("");
+        if matches!(vcodec, "h264" | "hevc" | "av1" | "vp9") {
+            args.extend(["-hwaccel".to_string(), "d3d11va".to_string()]);
+        }
+    }
+    if spec.aligned_start_secs > 0.001 {
+        args.push("-ss".to_string());
+        args.push(format!("{:.3}", spec.aligned_start_secs));
+    }
+    args.push("-i".to_string());
+    args.push(input_str);
+    args.extend(["-map".to_string(), "0:V:0".to_string()]);
+    if let Some(aidx) = spec.audio_ff_index {
+        args.extend(["-map".to_string(), format!("0:{aidx}?")]);
+    } else if spec.media.has_audio {
+        args.extend(["-map".to_string(), "0:a:0?".to_string()]);
+    }
+
+    // Video filter graph: anamorphic-safe even-dimension scale (no upscale) + HDR tone-map + nv12
+    let mut vf_parts = Vec::new();
+    let max_w = spec.max_width.max(320) & !1;
+    let max_h = spec.max_height.max(180) & !1;
+    vf_parts.push(format!(
+        "scale='min({max_w},trunc(oh*dar/2)*2)':'min({max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+    ));
+    if spec.media.is_hdr10 || spec.media.is_hlg || spec.media.is_dovi_p5 {
+        if spec.vulkan_libplacebo {
+            vf_parts.push(
+                "libplacebo=tonemapping=hable:colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=nv12"
+                    .to_string(),
+            );
+        } else {
+            // Downscale happened first above so CPU tone-map is ~9x faster than full 4K.
+            vf_parts.push(
+                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12"
+                    .to_string(),
+            );
+        }
+    } else {
+        vf_parts.push("format=nv12".to_string());
+    }
+    args.extend(["-vf".to_string(), vf_parts.join(",")]);
+
+    // Explicit BT.709 color tags so 480p/540p never shift to BT.601 in mpv
+    args.extend([
+        "-color_primaries".to_string(),
+        "bt709".to_string(),
+        "-color_trc".to_string(),
+        "bt709".to_string(),
+        "-colorspace".to_string(),
+        "bt709".to_string(),
+        "-color_range".to_string(),
+        "tv".to_string(),
+    ]);
+
+    // Exact CFR GOP matching Virtual VOD #EXTINF grid (never -output_ts_offset!)
+    args.extend([
+        "-fps_mode".to_string(),
+        "cfr".to_string(),
+        "-r".to_string(),
+        format!("{}/{}", spec.grid.fps_num, spec.grid.fps_den),
+        "-g".to_string(),
+        spec.grid.gop_frames.to_string(),
+        "-keyint_min".to_string(),
+        spec.grid.gop_frames.to_string(),
+    ]);
+
+    // Per-encoder rate control (never -crf on GPU, never -tune zerolatency on libx264)
+    args.extend(["-c:v".to_string(), spec.encoder.ffmpeg_name().to_string()]);
+    match spec.encoder {
+        StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc => {
+            args.extend([
+                "-preset".to_string(),
+                "p4".to_string(),
+                "-rc".to_string(),
+                "vbr".to_string(),
+                "-cq".to_string(),
+                "28".to_string(),
+                "-no-scenecut".to_string(),
+                "1".to_string(),
+                "-b:v".to_string(),
+                format!("{target_k}k"),
+            ]);
+        }
+        StreamEncoderKind::HevcQsv | StreamEncoderKind::H264Qsv => {
+            args.extend([
+                "-preset".to_string(),
+                "fast".to_string(),
+                "-global_quality".to_string(),
+                "28".to_string(),
+                "-b:v".to_string(),
+                format!("{target_k}k"),
+            ]);
+        }
+        StreamEncoderKind::HevcAmf | StreamEncoderKind::H264Amf => {
+            args.extend([
+                "-rc".to_string(),
+                "vbr_latency".to_string(),
+                "-qp_i".to_string(),
+                "26".to_string(),
+                "-qp_p".to_string(),
+                "28".to_string(),
+                "-quality".to_string(),
+                "speed".to_string(),
+                "-b:v".to_string(),
+                format!("{target_k}k"),
+            ]);
+        }
+        StreamEncoderKind::HevcD3d12va | StreamEncoderKind::H264D3d12va => {
+            args.extend(["-b:v".to_string(), format!("{target_k}k")]);
+        }
+        StreamEncoderKind::Libx264 => {
+            args.extend([
+                "-preset".to_string(),
+                "veryfast".to_string(),
+                "-crf".to_string(),
+                "24".to_string(),
+                "-sc_threshold".to_string(),
+                "0".to_string(),
+            ]);
+        }
+    }
+    args.extend([
+        "-maxrate".to_string(),
+        format!("{maxrate_k}k"),
+        "-bufsize".to_string(),
+        format!("{bufsize_k}k"),
+        "-video_track_timescale".to_string(),
+        "24000".to_string(),
+    ]);
+
+    if spec.media.has_audio {
+        append_opus_audio_args(&mut args, &spec.media);
+    }
+
+    args.extend([
+        "-avoid_negative_ts".to_string(),
+        "make_zero".to_string(),
+        "-flags".to_string(),
+        "+global_header".to_string(),
+    ]);
+    append_fmp4_or_tee_output(&mut args, spec);
+    args
+}
+
+fn append_fmp4_or_tee_output(args: &mut Vec<String>, spec: &FfmpegCommandSpec) {
+    if let Some(port) = spec.audio_only_tee_port {
+        if spec.media.has_audio
+            && matches!(
+                spec.mode,
+                HostEncodeMode::Transcode | HostEncodeMode::SmartRemux
+            )
+        {
+            args.extend([
+                "-f".to_string(),
+                "tee".to_string(),
+                format!(
+                    "[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof]pipe:1|[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof:frag_duration=3000000:select=a]tcp://127.0.0.1:{port}"
+                ),
+            ]);
+            return;
+        }
+    }
+    args.extend([
+        "-f".to_string(),
+        "mp4".to_string(),
+        "-movflags".to_string(),
+        "frag_keyframe+empty_moov+default_base_moof".to_string(),
+        "pipe:1".to_string(),
+    ]);
+}
+
+fn append_opus_audio_args(args: &mut Vec<String>, media: &ProbedMediaInfo) {
+    args.extend([
+        "-c:a".to_string(),
+        "libopus".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
+        "-b:a".to_string(),
+        "64k".to_string(),
+        "-ac".to_string(),
+        "2".to_string(),
+    ]);
+    if media.audio_channels > 2 {
+        // Gentle ITU-R BS.775 stereo downmix (+1.5dB center) without aggressive dynaudnorm
+        // so mpv's client-side Dialogue Boost remains clean.
+        args.extend([
+            "-af".to_string(),
+            "pan=stereo|FL=0.5*FC+0.707*FL+0.5*BL+0.5*SL|FR=0.5*FC+0.707*FR+0.5*BR+0.5*SR"
+                .to_string(),
+        ]);
+    }
+    if let Some(ref lang) = media.audio_lang {
+        let clean: String = lang
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(12)
+            .collect();
+        if !clean.is_empty() {
+            args.extend(["-metadata:s:a:0".to_string(), format!("language={clean}")]);
+        }
+    }
+    if let Some(ref title) = media.audio_title {
+        let clean: String = title.chars().filter(|c| !c.is_control()).take(64).collect();
+        if !clean.is_empty() {
+            args.extend(["-metadata:s:a:0".to_string(), format!("title={clean}")]);
+        }
+    }
+}
+
+/// Parses `ffmpeg.exe -hide_banner -i <path>` stderr output (zero `ffprobe.exe` needed).
+pub fn parse_ffmpeg_probe_stderr(stderr: &str) -> ProbedMediaInfo {
+    let mut info = ProbedMediaInfo {
+        fps_num: 24,
+        fps_den: 1,
+        ..Default::default()
+    };
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("smpte2084") {
+        info.is_hdr10 = true;
+    }
+    if lower.contains("arib-std-b67") {
+        info.is_hlg = true;
+    }
+    if lower.contains("dovi configuration record") && lower.contains("profile: 5") {
+        info.is_dovi_p5 = true;
+    }
+
+    for line in stderr.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Duration:") {
+            if let Some(ts) = rest.split(',').next() {
+                info.duration_secs = parse_hms_duration(ts.trim());
+            }
+            if let Some(br_pos) = rest.find("bitrate:") {
+                let br_part = rest[br_pos + "bitrate:".len()..].trim();
+                if let Some(num) = br_part.split_whitespace().next() {
+                    if let Ok(k) = num.parse::<u32>() {
+                        info.total_bitrate_kbps = Some(k);
+                    }
+                }
+            }
+        } else if t.starts_with("Stream #") && t.contains("Video:") && !t.contains("attached pic") {
+            if !info.has_video {
+                info.has_video = true;
+                if let Some(after) = t.split("Video:").nth(1) {
+                    let fields: Vec<&str> = after.split(',').map(|s| s.trim()).collect();
+                    if let Some(first) = fields.first() {
+                        info.video_codec = first
+                            .split_whitespace()
+                            .next()
+                            .map(|c| c.to_ascii_lowercase());
+                    }
+                    if let Some(pix) = fields.get(1) {
+                        info.pix_fmt = pix
+                            .split([' ', '('])
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_ascii_lowercase());
+                    }
+                    for f in &fields {
+                        if info.width == 0 {
+                            if let Some((w, h)) = parse_resolution_token(f) {
+                                info.width = w;
+                                info.height = h;
+                            }
+                        }
+                        if let Some(fps_str) = f.strip_suffix(" fps") {
+                            if let Ok(fps) = fps_str.trim().parse::<f64>() {
+                                let (n, d) = rational_from_fps(fps);
+                                info.fps_num = n;
+                                info.fps_den = d;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if t.starts_with("Stream #") && t.contains("Audio:") && !info.has_audio {
+            info.has_audio = true;
+            if let Some(after) = t.split("Audio:").nth(1) {
+                let fields: Vec<&str> = after.split(',').map(|s| s.trim()).collect();
+                if let Some(first) = fields.first() {
+                    info.audio_codec = first
+                        .split_whitespace()
+                        .next()
+                        .map(|c| c.to_ascii_lowercase());
+                }
+                for f in &fields {
+                    let fl = f.to_ascii_lowercase();
+                    if fl == "mono" {
+                        info.audio_channels = 1;
+                    } else if fl == "stereo" {
+                        info.audio_channels = 2;
+                    } else if fl.contains("5.1") {
+                        info.audio_channels = 6;
+                    } else if fl.contains("7.1") {
+                        info.audio_channels = 8;
+                    } else if let Some(kb) = fl.strip_suffix(" kb/s") {
+                        if let Ok(v) = kb.split_whitespace().last().unwrap_or("").parse::<u32>() {
+                            info.audio_bitrate_kbps = Some(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    info
+}
+
+fn parse_hms_duration(ts: &str) -> Option<f64> {
+    if ts.eq_ignore_ascii_case("N/A") {
+        return None;
+    }
+    let mut parts = ts.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    if total.is_finite() && total > 0.0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn parse_resolution_token(field: &str) -> Option<(u32, u32)> {
+    let tok = field.split_whitespace().next()?;
+    let (w, h) = tok.split_once('x')?;
+    let width = w.parse::<u32>().ok()?;
+    let height = h.parse::<u32>().ok()?;
+    if width >= 16 && height >= 16 && width <= 16_384 && height <= 16_384 {
+        Some((width, height))
+    } else {
+        None
+    }
+}
+
+fn rational_from_fps(fps: f64) -> (u32, u32) {
+    if (fps - 23.976).abs() < 0.05 {
+        (24_000, 1_001)
+    } else if (fps - 29.97).abs() < 0.05 {
+        (30_000, 1_001)
+    } else if (fps - 59.94).abs() < 0.05 {
+        (60_000, 1_001)
+    } else if fps.is_finite() && fps > 1.0 && fps <= 240.0 {
+        (fps.round() as u32, 1)
+    } else {
+        (24, 1)
+    }
+}
+
+pub fn parse_ffmpeg_speed(line: &str) -> Option<f64> {
+    let pos = line.find("speed=")?;
+    let after = line[pos + "speed=".len()..].trim_start();
+    let token = after.split(['x', ' ', '\t']).next()?;
+    let val = token.parse::<f64>().ok()?;
+    if val.is_finite() && val >= 0.0 {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+pub async fn probe_media_file(ffmpeg_exe: &Path, file_path: &Path) -> ProbedMediaInfo {
+    let mut cmd = Command::new(ffmpeg_exe);
+    cmd.args(["-hide_banner", "-nostdin", "-i"])
+        .arg(normalize_ffmpeg_input_path(file_path))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let Ok(output) = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await else {
+        return ProbedMediaInfo::default();
+    };
+    match output {
+        Ok(out) => parse_ffmpeg_probe_stderr(&String::from_utf8_lossy(&out.stderr)),
+        Err(_) => ProbedMediaInfo::default(),
+    }
+}
+
+async fn test_encoder_available(ffmpeg_exe: &Path, encoder: StreamEncoderKind) -> bool {
+    let mut cmd = Command::new(ffmpeg_exe);
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x144:d=0.1",
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "nv12",
+        "-c:v",
+        encoder.ffmpeg_name(),
+        "-f",
+        "null",
+        "-",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match tokio::time::timeout(Duration::from_secs(2), cmd.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    }
+}
+
+async fn test_vulkan_libplacebo(ffmpeg_exe: &Path) -> bool {
+    let mut cmd = Command::new(ffmpeg_exe);
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x144:d=0.1",
+        "-frames:v",
+        "1",
+        "-vf",
+        "libplacebo=colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=nv12",
+        "-f",
+        "null",
+        "-",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match tokio::time::timeout(Duration::from_secs(2), cmd.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    }
+}
+
+static CACHED_PROBE: OnceLock<EncoderProbeResult> = OnceLock::new();
+
+pub async fn probe_encoders_cached(ffmpeg_exe: &Path) -> EncoderProbeResult {
+    if let Some(res) = CACHED_PROBE.get() {
+        return res.clone();
+    }
+    let candidates = [
+        StreamEncoderKind::HevcNvenc,
+        StreamEncoderKind::HevcQsv,
+        StreamEncoderKind::HevcAmf,
+        StreamEncoderKind::HevcD3d12va,
+        StreamEncoderKind::H264Nvenc,
+        StreamEncoderKind::H264Qsv,
+        StreamEncoderKind::H264Amf,
+        StreamEncoderKind::H264D3d12va,
+        StreamEncoderKind::Libx264,
+    ];
+    let mut available = Vec::new();
+    for enc in candidates {
+        if enc == StreamEncoderKind::Libx264 || test_encoder_available(ffmpeg_exe, enc).await {
+            available.push(enc);
+            if available.len() == 1 && enc != StreamEncoderKind::Libx264 {
+                // Keep H.264/libx264 fallback known without probing every driver unnecessarily
+                if let Some(fb) = enc.fallback() {
+                    if fb != StreamEncoderKind::Libx264
+                        && test_encoder_available(ffmpeg_exe, fb).await
+                    {
+                        available.push(fb);
+                    }
+                }
+                available.push(StreamEncoderKind::Libx264);
+                break;
+            }
+        }
+    }
+    let selected = available
+        .first()
+        .copied()
+        .unwrap_or(StreamEncoderKind::Libx264);
+    let vulkan_libplacebo = test_vulkan_libplacebo(ffmpeg_exe).await;
+    let res = EncoderProbeResult {
+        selected,
+        available,
+        vulkan_libplacebo,
+    };
+    let _ = CACHED_PROBE.set(res.clone());
+    res
+}
+
+/// Converts sorted keyframe timestamps into per-segment durations for Smart Remux Virtual VOD.
+pub fn keyframes_to_seg_durations(keyframes: &[f64], total_duration: Option<f64>) -> Vec<f64> {
+    if keyframes.is_empty() {
+        return Vec::new();
+    }
+    let mut durations = Vec::with_capacity(keyframes.len());
+    for i in 0..keyframes.len() {
+        let cur = keyframes[i].max(0.0);
+        let dur = if i + 1 < keyframes.len() {
+            keyframes[i + 1] - cur
+        } else if let Some(total) = total_duration {
+            total - cur
+        } else {
+            3.0
+        };
+        durations.push(dur.max(0.1));
+    }
+    durations
+}
+
+/// Snaps a seek target to the largest keyframe index with `keyframes[i] <= target_secs`.
+pub fn snap_seek_to_keyframe(keyframes: &[f64], target_secs: f64) -> (u32, f64) {
+    if keyframes.is_empty() || !target_secs.is_finite() || target_secs <= 0.0 {
+        return (0, 0.0);
+    }
+    let mut best = 0usize;
+    for (i, &t) in keyframes.iter().enumerate() {
+        if t <= target_secs + 1e-6 {
+            best = i;
+        } else {
+            break;
+        }
+    }
+    (best as u32, keyframes[best].max(0.0))
+}
+
+/// Computes seconds encoded ahead of the current viewer playhead (prevents post-120s deadlock).
+pub fn compute_encoded_ahead_secs(
+    aligned_start_secs: f64,
+    encoded_secs: f64,
+    playhead_secs: f64,
+) -> f64 {
+    let frontier = aligned_start_secs.max(0.0) + encoded_secs.max(0.0);
+    (frontier - playhead_secs.max(0.0)).max(0.0)
+}
+
+struct ActiveHostSession {
+    session_id: String,
+    ffmpeg_exe: PathBuf,
+    file_path: PathBuf,
+    media: ProbedMediaInfo,
+    mode: HostEncodeMode,
+    encoder: StreamEncoderKind,
+    vulkan_libplacebo: bool,
+    target_kbps: u32,
+    max_width: u32,
+    max_height: u32,
+    audio_ff_index: Option<u32>,
+    grid: TranscodeGrid,
+    remux_keyframes: Option<Vec<f64>>,
+    remux_durations: Option<Vec<f64>>,
+    epoch: u16,
+    epoch_start_secs: f64,
+    encoded_frontier_bits: Arc<AtomicU64>,
+    audio_branch_active: bool,
+    stop_flag: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    pump_task: Option<JoinHandle<()>>,
+    _keep_awake: KeepAwakeGuard,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPrewarmDto {
+    pub file_path: String,
+    pub mode: String,
+    pub duration_secs: Option<f64>,
+    pub has_hdr: bool,
+}
+
+struct PrewarmedEpisode {
+    file_path: PathBuf,
+    target_kbps: u32,
+    media: ProbedMediaInfo,
+    remux_keyframes: Option<Vec<f64>>,
+    remux_durations: Option<Vec<f64>>,
+    probed_at: std::time::Instant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamSwarmStatsDto {
+    pub role: String,
+    pub active_mirrors: u32,
+    pub relayed_peers: u32,
+    pub direct_peers: u32,
+    pub upload_multiplier: f64,
+    pub est_upload_kbps: u32,
+    pub data_mode: String,
+    pub buffered_ahead_ms: u64,
+    pub epoch: u16,
+    pub epoch_start_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamUploadProbeDto {
+    pub measured_kbps: u32,
+    pub recommended_kbps: u32,
+    pub recommended_height: u32,
+    pub direct_peer_used: bool,
+}
+
+#[derive(Debug, Default)]
+struct HostSwarmCounters {
+    active_mirrors: u32,
+    relayed_peers: u32,
+    direct_peers: u32,
+    host_blocks_sent: u64,
+    total_unique_blocks: u64,
+}
+
+pub struct StreamHostController {
+    inner: Mutex<Option<ActiveHostSession>>,
+    transport: std::sync::RwLock<Option<Arc<crate::p2p::StreamTransportHandle>>>,
+    p2p_tx: Mutex<Option<tokio::sync::mpsc::Sender<HostP2pEvent>>>,
+    p2p_task: Mutex<Option<JoinHandle<()>>>,
+    audio_watch_task: Mutex<Option<JoinHandle<()>>>,
+    audio_only_requesters: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    audio_only_branch_enabled: Arc<AtomicBool>,
+    prewarm: Mutex<Option<PrewarmedEpisode>>,
+    counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
+    data_mode: Arc<std::sync::RwLock<epilod_core::p2p_stream::SwarmDataMode>>,
+    room_paused: Arc<AtomicBool>,
+    playhead_bits: Arc<AtomicU64>,
+    active_epoch: Arc<AtomicU32>,
+    pub last_speed_milli: Arc<AtomicU64>,
+}
+
+impl Default for StreamHostController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum HostP2pEvent {
+    Init {
+        session_id: [u8; 16],
+        bytes: Vec<u8>,
+    },
+    Segment {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+    },
+    Eof {
+        session_id: [u8; 16],
+        epoch: u32,
+        final_seg_idx: u32,
+    },
+    AudioInit {
+        session_id: [u8; 16],
+        bytes: Vec<u8>,
+    },
+    AudioSegment {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+    },
+}
+
+fn decode_session_id_16(hex: &str) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let bytes = hex.as_bytes();
+    for (i, dst) in out.iter_mut().enumerate() {
+        if i * 2 + 1 < bytes.len() {
+            if let Ok(s) = std::str::from_utf8(&bytes[i * 2..i * 2 + 2]) {
+                if let Ok(v) = u8::from_str_radix(s, 16) {
+                    *dst = v;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sha256_32(data: &[u8]) -> [u8; 32] {
+    epilod_core::p2p_stream::sha256_bytes(data)
+}
+
+async fn send_p2p_evt(
+    tx: &tokio::sync::mpsc::Sender<HostP2pEvent>,
+    stop_flag: &AtomicBool,
+    evt: HostP2pEvent,
+) {
+    let mut pending = Some(evt);
+    while let Some(e) = pending.take() {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        match tx.try_send(e) {
+            Ok(()) => break,
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(returned)) => {
+                pending = Some(returned);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_host_p2p_pump(
+    transport: Arc<crate::p2p::StreamTransportHandle>,
+    target_kbps: u32,
+    stop_flag: Arc<AtomicBool>,
+    active_epoch: Arc<AtomicU32>,
+    counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
+    data_mode: Arc<std::sync::RwLock<epilod_core::p2p_stream::SwarmDataMode>>,
+    audio_only_requesters: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    audio_branch_req_tx: tokio::sync::mpsc::Sender<bool>,
+) -> (tokio::sync::mpsc::Sender<HostP2pEvent>, JoinHandle<()>) {
+    let (evt_tx, mut evt_rx) = tokio::sync::mpsc::channel::<HostP2pEvent>(64);
+    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(512);
+    transport.set_inbound_tx(in_tx);
+
+    let handle = tokio::spawn(async move {
+        use epilod_core::p2p_stream::{
+            expected_block_count, sign_init_segment, sign_init_segment_for_track,
+            sign_segment_header, sign_segment_header_for_track, HostUplinkCoordinator,
+            StreamPacket, StreamSegmentHeader, SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES,
+            STREAM_TRACK_AUDIO_ONLY,
+        };
+        let t0 = std::time::Instant::now();
+        let now_ms = || t0.elapsed().as_millis() as u64;
+        let mut coord = HostUplinkCoordinator::new(target_kbps.max(120) as f64);
+        let mut sched = SwarmScheduler::new();
+        let mut cached_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
+        let mut cached_audio_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
+        let mut audio_init_sent_to: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut seg_cache: std::collections::BTreeMap<
+            u32,
+            (u32, u32, [u8; 32], [u8; 64], Vec<u8>),
+        > = std::collections::BTreeMap::new();
+        let mut audio_seg_cache: std::collections::BTreeMap<
+            u32,
+            (u32, u32, [u8; 32], [u8; 64], Vec<u8>),
+        > = std::collections::BTreeMap::new();
+        let mut current_audio_epoch = 0u32;
+        let mut init_sent_to: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut current_sid = [0u8; 16];
+        let mut current_epoch = 1u32;
+        let mut ping_tick = tokio::time::interval(Duration::from_millis(750));
+        let mut ping_nonce = 1u32;
+
+        loop {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::select! {
+                _ = ping_tick.tick() => {
+                    let now = now_ms();
+                    sched.update_mirrors(now);
+                    let peers = transport.list_direct_peers();
+                    let host_mask = transport.reachable_peers_mask();
+                    let tx_ms = now as u32;
+                    let mut relayed = 0u32;
+                    let assigned_relays: std::collections::HashMap<u8, usize> = std::collections::HashMap::new();
+                    for p in sched.all_peers() {
+                        if (host_mask & (1u16 << p.peer_slot)) == 0
+                            && sched.plan_relay_helper(p.peer_slot, host_mask, &assigned_relays).is_some()
+                        {
+                            relayed = relayed.saturating_add(1);
+                        }
+                    }
+                    if let Ok(mut c) = counters.lock() {
+                        c.active_mirrors = sched.active_mirror_count() as u32;
+                        c.direct_peers = peers.len() as u32;
+                        c.relayed_peers = relayed;
+                    }
+                    let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                    let advert_flags = dm.to_flags(
+                        transport.local_on_battery(),
+                        true,
+                        true,
+                    );
+                    let advert = StreamPacket::SwarmAdvert {
+                        session_id: current_sid,
+                        epoch: current_epoch,
+                        peer_slot: 0,
+                        reachable_peers_mask: host_mask,
+                        have_seg_base: seg_cache.keys().next().copied().unwrap_or(0),
+                        have_seg_bitmap: {
+                            let base = seg_cache.keys().next().copied().unwrap_or(0);
+                            let mut bm = 0u64;
+                            for &k in seg_cache.keys() {
+                                if k >= base && k - base < 64 {
+                                    bm |= 1u64 << (k - base);
+                                }
+                            }
+                            bm
+                        },
+                        upload_kbps: transport.local_upload_kbps(),
+                        flags: advert_flags,
+                    };
+                    for peer in peers {
+                        if let Some((sid, ref init_bytes, sig)) = cached_init {
+                            if !init_sent_to.contains(&peer) {
+                                let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                    let pkt = StreamPacket::InitChunk {
+                                        session_id: sid,
+                                        total_len: init_bytes.len() as u32,
+                                        chunk_idx: idx as u16,
+                                        total_chunks,
+                                        sig,
+                                        data: chunk.to_vec(),
+                                    };
+                                    let _ = transport.send_packet(&peer, &pkt).await;
+                                }
+                                init_sent_to.insert(peer.clone());
+                            }
+                        }
+                        let _ = transport.send_packet(&peer, &advert).await;
+                        let _ = transport.send_packet(&peer, &StreamPacket::DelayPing {
+                            nonce: ping_nonce,
+                            sender_tx_ms: tx_ms,
+                        }).await;
+                        ping_nonce = ping_nonce.wrapping_add(1);
+                    }
+                }
+                maybe_evt = evt_rx.recv() => {
+                    let Some(evt) = maybe_evt else { break; };
+                    match evt {
+                        HostP2pEvent::Init { session_id, bytes } => {
+                            current_sid = session_id;
+                            init_sent_to.clear();
+                            let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
+                            let sig = seed
+                                .and_then(|s| sign_init_segment(&s, &wire_room, &session_id, &bytes).ok())
+                                .unwrap_or([0u8; 64]);
+                            let total_chunks = bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                            for peer in transport.list_direct_peers() {
+                                for (idx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                    let pkt = StreamPacket::InitChunk {
+                                        session_id,
+                                        total_len: bytes.len() as u32,
+                                        chunk_idx: idx as u16,
+                                        total_chunks,
+                                        sig,
+                                        data: chunk.to_vec(),
+                                    };
+                                    let _ = transport.send_packet(&peer, &pkt).await;
+                                }
+                                init_sent_to.insert(peer);
+                            }
+                            cached_init = Some((session_id, bytes, sig));
+                        }
+                        HostP2pEvent::Segment { session_id, epoch, seg_idx, duration_ms, bytes } => {
+                            let latest_epoch = active_epoch.load(Ordering::Acquire);
+                            if epoch < latest_epoch || epoch < current_epoch {
+                                continue;
+                            }
+                            let is_new_epoch = epoch > current_epoch;
+                            current_sid = session_id;
+                            current_epoch = epoch;
+                            if is_new_epoch {
+                                seg_cache.clear();
+                            }
+                            let Ok(total_blocks) = expected_block_count(bytes.len() as u32) else { continue; };
+                            let sha = sha256_32(&bytes);
+                            let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
+                            let hdr = StreamSegmentHeader {
+                                wire_room,
+                                session_id,
+                                epoch,
+                                seg_idx,
+                                byte_len: bytes.len() as u32,
+                                duration_ms,
+                                sha256: sha,
+                            };
+                            let sig = seed
+                                .and_then(|s| sign_segment_header(&s, &hdr).ok())
+                                .unwrap_or([0u8; 64]);
+                            let meta = StreamPacket::SegmentMeta {
+                                session_id,
+                                epoch,
+                                seg_idx,
+                                total_len: bytes.len() as u32,
+                                duration_ms,
+                                total_blocks,
+                                sha256: sha,
+                                sig,
+                            };
+                            let peers: Vec<String> = transport
+                                .list_direct_peers()
+                                .into_iter()
+                                .filter(|p| {
+                                    !audio_only_requesters
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .contains(p)
+                                })
+                                .collect();
+                            let host_mask = transport.reachable_peers_mask();
+                            // Clear stale blocks for the same seg_idx across epochs, send Init+Meta first.
+                            for peer in &peers {
+                                if let Some((sid, ref init_bytes, isig)) = cached_init {
+                                    if sid == session_id && !init_sent_to.contains(peer) {
+                                        let total_chunks =
+                                            init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                as u16;
+                                        for (idx, chunk) in init_bytes
+                                            .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
+                                            .enumerate()
+                                        {
+                                            let pkt = StreamPacket::InitChunk {
+                                                session_id: sid,
+                                                total_len: init_bytes.len() as u32,
+                                                chunk_idx: idx as u16,
+                                                total_chunks,
+                                                sig: isig,
+                                                data: chunk.to_vec(),
+                                            };
+                                            let _ = transport.send_packet(peer, &pkt).await;
+                                        }
+                                        init_sent_to.insert(peer.clone());
+                                    }
+                                }
+                                let _ = transport.send_packet(peer, &meta).await;
+                                if is_new_epoch {
+                                    // Duplicate opening SegmentMeta of a new epoch (~120B) so a burst drop
+                                    // does not skip the epoch's first segment.
+                                    let _ = transport.send_packet(peer, &meta).await;
+                                }
+                            }
+                            if is_new_epoch {
+                                // Yield briefly so receiver processes Epoch bump before Block flood.
+                                tokio::task::yield_now().await;
+                            }
+                            // Save in cache BEFORE pacing so NACK/PullRequest works immediately.
+                            let cached_blocks_len = bytes.len();
+                            seg_cache.insert(seg_idx, (epoch, duration_ms, sha, sig, bytes.clone()));
+                            while seg_cache.len() > 40 {
+                                if let Some(first_key) = seg_cache.keys().next().copied() {
+                                    seg_cache.remove(&first_key);
+                                } else {
+                                    break;
+                                }
+                            }
+                            let _ = cached_blocks_len;
+                            let use_swarm = !sched.is_direct_fast_mode() && peers.len() >= 2;
+                            let stripe_targets = if use_swarm {
+                                sched.assign_host_stripe_targets(seg_idx, total_blocks, host_mask)
+                            } else {
+                                Vec::new()
+                            };
+                            let mut sent_blocks_seg = 0u64;
+                            for (bidx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                if stop_flag.load(Ordering::Acquire)
+                                    || epoch < active_epoch.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                let pkt = StreamPacket::Block {
+                                    session_id,
+                                    epoch,
+                                    seg_idx,
+                                    block_idx: bidx as u16,
+                                    total_blocks,
+                                    data: chunk.to_vec(),
+                                };
+                                if use_swarm {
+                                    if let Some(slots) = stripe_targets.get(bidx) {
+                                        for &slot in slots {
+                                            if let Some(peer) = transport.peer_for_slot(slot) {
+                                                let mut tries = 0u8;
+                                                while !coord.try_consume_send(&peer, now_ms(), chunk.len() + 48) && tries < 20 {
+                                                    tokio::time::sleep(Duration::from_millis(6)).await;
+                                                    tries += 1;
+                                                }
+                                                let _ = transport.send_packet(&peer, &pkt).await;
+                                                sent_blocks_seg = sent_blocks_seg.saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    for peer in &peers {
+                                        let mut tries = 0u8;
+                                        while !coord.try_consume_send(peer, now_ms(), chunk.len() + 48) && tries < 20 {
+                                            tokio::time::sleep(Duration::from_millis(6)).await;
+                                            tries += 1;
+                                        }
+                                        let _ = transport.send_packet(peer, &pkt).await;
+                                        sent_blocks_seg = sent_blocks_seg.saturating_add(1);
+                                    }
+                                }
+                            }
+                            if let Ok(mut c) = counters.lock() {
+                                c.total_unique_blocks = c.total_unique_blocks.saturating_add(total_blocks as u64);
+                                c.host_blocks_sent = c.host_blocks_sent.saturating_add(sent_blocks_seg);
+                            }
+                        }
+                        HostP2pEvent::Eof { session_id, epoch, final_seg_idx } => {
+                            let pkt = StreamPacket::StreamEof { session_id, epoch, final_seg_idx };
+                            for peer in transport.list_direct_peers() {
+                                let _ = transport.send_packet(&peer, &pkt).await;
+                            }
+                        }
+                        HostP2pEvent::AudioInit { session_id, bytes } => {
+                            audio_init_sent_to.clear();
+                            let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
+                            let sig = seed
+                                .and_then(|s| {
+                                    sign_init_segment_for_track(
+                                        &s,
+                                        &wire_room,
+                                        &session_id,
+                                        STREAM_TRACK_AUDIO_ONLY,
+                                        &bytes,
+                                    )
+                                    .ok()
+                                })
+                                .unwrap_or([0u8; 64]);
+                            let total_chunks = bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                            let targets: Vec<String> = audio_only_requesters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .iter()
+                                .cloned()
+                                .collect();
+                            for peer in targets {
+                                for (idx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                    let pkt = StreamPacket::AudioInitChunk {
+                                        session_id,
+                                        total_len: bytes.len() as u32,
+                                        chunk_idx: idx as u16,
+                                        total_chunks,
+                                        sig,
+                                        data: chunk.to_vec(),
+                                    };
+                                    let _ = transport.send_packet(&peer, &pkt).await;
+                                }
+                                audio_init_sent_to.insert(peer);
+                            }
+                            cached_audio_init = Some((session_id, bytes, sig));
+                        }
+                        HostP2pEvent::AudioSegment { session_id, epoch, seg_idx, duration_ms, bytes } => {
+                            let latest_epoch = active_epoch.load(Ordering::Acquire);
+                            if epoch < latest_epoch {
+                                continue;
+                            }
+                            let is_new_audio_epoch = epoch > current_audio_epoch;
+                            if is_new_audio_epoch {
+                                current_audio_epoch = epoch;
+                                audio_seg_cache.clear();
+                            }
+                            let targets: Vec<String> = audio_only_requesters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .iter()
+                                .cloned()
+                                .collect();
+                            let Ok(total_blocks) = expected_block_count(bytes.len() as u32) else { continue; };
+                            let sha = sha256_32(&bytes);
+                            let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
+                            let hdr = StreamSegmentHeader {
+                                wire_room,
+                                session_id,
+                                epoch,
+                                seg_idx,
+                                byte_len: bytes.len() as u32,
+                                duration_ms,
+                                sha256: sha,
+                            };
+                            let sig = seed
+                                .and_then(|s| sign_segment_header_for_track(&s, &hdr, STREAM_TRACK_AUDIO_ONLY).ok())
+                                .unwrap_or([0u8; 64]);
+                            let meta = StreamPacket::AudioSegmentMeta {
+                                session_id,
+                                epoch,
+                                seg_idx,
+                                total_len: bytes.len() as u32,
+                                duration_ms,
+                                total_blocks,
+                                sha256: sha,
+                                sig,
+                            };
+                            // Cache audio segment BEFORE sending so NACKs recover immediately.
+                            audio_seg_cache.insert(seg_idx, (epoch, duration_ms, sha, sig, bytes.clone()));
+                            while audio_seg_cache.len() > 40 {
+                                if let Some(first_key) = audio_seg_cache.keys().next().copied() {
+                                    audio_seg_cache.remove(&first_key);
+                                } else {
+                                    break;
+                                }
+                            }
+                            if targets.is_empty() {
+                                continue;
+                            }
+                            for peer in &targets {
+                                if let Some((sid, ref init_bytes, isig)) = cached_audio_init {
+                                    if sid == session_id && !audio_init_sent_to.contains(peer) {
+                                        let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                        for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                            let pkt = StreamPacket::AudioInitChunk {
+                                                session_id: sid,
+                                                total_len: init_bytes.len() as u32,
+                                                chunk_idx: idx as u16,
+                                                total_chunks,
+                                                sig: isig,
+                                                data: chunk.to_vec(),
+                                            };
+                                            let _ = transport.send_packet(peer, &pkt).await;
+                                        }
+                                        audio_init_sent_to.insert(peer.clone());
+                                    }
+                                }
+                                let _ = transport.send_packet(peer, &meta).await;
+                                if is_new_audio_epoch {
+                                    let _ = transport.send_packet(peer, &meta).await;
+                                }
+                            }
+                            for (bidx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                if stop_flag.load(Ordering::Acquire)
+                                    || epoch < active_epoch.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                let pkt = StreamPacket::AudioBlock {
+                                    session_id,
+                                    epoch,
+                                    seg_idx,
+                                    block_idx: bidx as u16,
+                                    total_blocks,
+                                    data: chunk.to_vec(),
+                                };
+                                for peer in &targets {
+                                    let _ = transport.send_packet(peer, &pkt).await;
+                                }
+                            }
+                        }
+                    }
+                }
+                maybe_in = in_rx.recv() => {
+                    let Some((src, raw)) = maybe_in else { break; };
+                    let Some((peer_key, pkt)) = transport.open_from_addr(src, &raw) else { continue; };
+                    let now = now_ms();
+                    match pkt {
+                        StreamPacket::SwarmAdvert {
+                            session_id: psid,
+                            reachable_peers_mask,
+                            have_seg_base,
+                            have_seg_bitmap,
+                            upload_kbps,
+                            flags,
+                            ..
+                        } => {
+                            if psid == current_sid {
+                                let slot = transport.assign_or_get_slot(&peer_key);
+                                sched.upsert_advert(
+                                    slot,
+                                    &peer_key,
+                                    reachable_peers_mask,
+                                    have_seg_base,
+                                    have_seg_bitmap,
+                                    upload_kbps,
+                                    flags,
+                                    now,
+                                );
+                                // If viewer hasn't confirmed init.mp4 yet (e.g. UDP drop or late join),
+                                // clear its sent marker and re-send the matching init chunks immediately.
+                                if (flags & epilod_core::p2p_stream::SWARM_FLAG_HAS_INIT) == 0 {
+                                    let wants_audio = audio_only_requesters
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .contains(&peer_key);
+                                    if wants_audio {
+                                        audio_init_sent_to.remove(&peer_key);
+                                        if let Some((sid, ref init_bytes, isig)) = cached_audio_init {
+                                            if sid == current_sid {
+                                                let total_chunks = init_bytes
+                                                    .len()
+                                                    .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    as u16;
+                                                for (idx, chunk) in init_bytes
+                                                    .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    .enumerate()
+                                                {
+                                                    let pkt = StreamPacket::AudioInitChunk {
+                                                        session_id: sid,
+                                                        total_len: init_bytes.len() as u32,
+                                                        chunk_idx: idx as u16,
+                                                        total_chunks,
+                                                        sig: isig,
+                                                        data: chunk.to_vec(),
+                                                    };
+                                                    let _ = transport.send_packet(&peer_key, &pkt).await;
+                                                }
+                                                audio_init_sent_to.insert(peer_key.clone());
+                                            }
+                                        }
+                                    } else {
+                                        init_sent_to.remove(&peer_key);
+                                        if let Some((sid, ref init_bytes, isig)) = cached_init {
+                                            if sid == current_sid {
+                                                let total_chunks = init_bytes
+                                                    .len()
+                                                    .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    as u16;
+                                                for (idx, chunk) in init_bytes
+                                                    .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    .enumerate()
+                                                {
+                                                    let pkt = StreamPacket::InitChunk {
+                                                        session_id: sid,
+                                                        total_len: init_bytes.len() as u32,
+                                                        chunk_idx: idx as u16,
+                                                        total_chunks,
+                                                        sig: isig,
+                                                        data: chunk.to_vec(),
+                                                    };
+                                                    let _ = transport.send_packet(&peer_key, &pkt).await;
+                                                }
+                                                init_sent_to.insert(peer_key.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        StreamPacket::DelayPing { nonce, sender_tx_ms } => {
+                            let _ = transport.send_packet(&peer_key, &StreamPacket::DelayPong {
+                                nonce,
+                                sender_tx_ms,
+                                receiver_rx_ms: now as u32,
+                            }).await;
+                        }
+                        StreamPacket::DelayPong { sender_tx_ms, .. } => {
+                            let rtt = (now as u32).saturating_sub(sender_tx_ms) as f64;
+                            coord.on_peer_rtt(&peer_key, now, rtt);
+                            let slot = transport.assign_or_get_slot(&peer_key);
+                            sched.update_peer_metrics(slot, rtt, 0.0, now);
+                        }
+                        StreamPacket::AudioOnlyRequest { session_id, enabled } => {
+                            if session_id != current_sid {
+                                continue;
+                            }
+                            let (was_empty, is_empty) = {
+                                let mut set = audio_only_requesters
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                let was_empty = set.is_empty();
+                                if enabled {
+                                    set.insert(peer_key.clone());
+                                } else {
+                                    set.remove(&peer_key);
+                                    audio_init_sent_to.remove(&peer_key);
+                                    init_sent_to.remove(&peer_key);
+                                }
+                                (was_empty, set.is_empty())
+                            };
+                            if was_empty && !is_empty {
+                                let _ = audio_branch_req_tx.try_send(true);
+                            } else if !was_empty && is_empty {
+                                let _ = audio_branch_req_tx.try_send(false);
+                            }
+                        }
+                        StreamPacket::UploadProbe { probe_id, payload_len, .. } => {
+                            let _ = transport.send_packet(&peer_key, &StreamPacket::UploadProbeAck {
+                                probe_id,
+                                received_pkts: 1,
+                                received_bytes: payload_len as u32,
+                                elapsed_ms: 1,
+                                min_rtt_ms: 20,
+                                max_rtt_ms: 40,
+                            }).await;
+                        }
+                        StreamPacket::PullRequest { session_id, epoch, seg_idx, blocks } => {
+                            if session_id != current_sid { continue; }
+                            if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
+                                if *c_ep != epoch { continue; }
+                                coord.on_peer_loss(&peer_key, now);
+                                let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                // Always re-send SegmentMeta if block 0 is requested so a lost meta packet recovers cleanly.
+                                if blocks.contains(&0) {
+                                    let meta = StreamPacket::SegmentMeta {
+                                        session_id,
+                                        epoch: *c_ep,
+                                        seg_idx,
+                                        total_len: data.len() as u32,
+                                        duration_ms: *duration_ms,
+                                        total_blocks,
+                                        sha256: *sha,
+                                        sig: *sig,
+                                    };
+                                    let _ = transport.send_packet(&peer_key, &meta).await;
+                                }
+                                for b in blocks {
+                                    let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+                                    if start >= data.len() { continue; }
+                                    let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    let _ = transport.send_packet(&peer_key, &StreamPacket::Block {
+                                        session_id,
+                                        epoch,
+                                        seg_idx,
+                                        block_idx: b,
+                                        total_blocks,
+                                        data: data[start..end].to_vec(),
+                                    }).await;
+                                    if let Ok(mut c) = counters.lock() {
+                                        c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
+                                    }
+                                }
+                            }
+                        }
+                        StreamPacket::NackBitmap { session_id, epoch, seg_idx, start_block, bitmap } => {
+                            if session_id != current_sid { continue; }
+                            let is_audio_peer = audio_only_requesters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&peer_key);
+                            if is_audio_peer {
+                                if let Some((c_ep, duration_ms, sha, sig, data)) = audio_seg_cache.get(&seg_idx) {
+                                    if *c_ep != epoch { continue; }
+                                    coord.on_peer_loss(&peer_key, now);
+                                    let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                    if start_block == 0 {
+                                        let meta = StreamPacket::AudioSegmentMeta {
+                                            session_id,
+                                            epoch: *c_ep,
+                                            seg_idx,
+                                            total_len: data.len() as u32,
+                                            duration_ms: *duration_ms,
+                                            total_blocks,
+                                            sha256: *sha,
+                                            sig: *sig,
+                                        };
+                                        let _ = transport.send_packet(&peer_key, &meta).await;
+                                    }
+                                    for i in 0..64u16 {
+                                        if (bitmap & (1u64 << i)) == 0 { continue; }
+                                        let b = start_block.saturating_add(i);
+                                        let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+                                        if start >= data.len() { break; }
+                                        let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                        let _ = transport.send_packet(&peer_key, &StreamPacket::AudioBlock {
+                                            session_id,
+                                            epoch,
+                                            seg_idx,
+                                            block_idx: b,
+                                            total_blocks,
+                                            data: data[start..end].to_vec(),
+                                        }).await;
+                                        if let Ok(mut c) = counters.lock() {
+                                            c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
+                                        }
+                                    }
+                                }
+                            } else if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
+                                if *c_ep != epoch { continue; }
+                                coord.on_peer_loss(&peer_key, now);
+                                let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                if start_block == 0 {
+                                    let meta = StreamPacket::SegmentMeta {
+                                        session_id,
+                                        epoch: *c_ep,
+                                        seg_idx,
+                                        total_len: data.len() as u32,
+                                        duration_ms: *duration_ms,
+                                        total_blocks,
+                                        sha256: *sha,
+                                        sig: *sig,
+                                    };
+                                    let _ = transport.send_packet(&peer_key, &meta).await;
+                                }
+                                for i in 0..64u16 {
+                                    if (bitmap & (1u64 << i)) == 0 { continue; }
+                                    let b = start_block.saturating_add(i);
+                                    let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+                                    if start >= data.len() { break; }
+                                    let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    let _ = transport.send_packet(&peer_key, &StreamPacket::Block {
+                                        session_id,
+                                        epoch,
+                                        seg_idx,
+                                        block_idx: b,
+                                        total_blocks,
+                                        data: data[start..end].to_vec(),
+                                    }).await;
+                                    if let Ok(mut c) = counters.lock() {
+                                        c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        transport.clear_inbound_tx();
+    });
+    (evt_tx, handle)
+}
+
+impl StreamHostController {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+            transport: std::sync::RwLock::new(None),
+            p2p_tx: Mutex::new(None),
+            p2p_task: Mutex::new(None),
+            audio_watch_task: Mutex::new(None),
+            audio_only_requesters: Arc::new(
+                std::sync::Mutex::new(std::collections::HashSet::new()),
+            ),
+            audio_only_branch_enabled: Arc::new(AtomicBool::new(false)),
+            prewarm: Mutex::new(None),
+            counters: Arc::new(std::sync::Mutex::new(HostSwarmCounters::default())),
+            data_mode: Arc::new(std::sync::RwLock::new(
+                epilod_core::p2p_stream::SwarmDataMode::Balanced,
+            )),
+            room_paused: Arc::new(AtomicBool::new(false)),
+            playhead_bits: Arc::new(AtomicU64::new(0.0f64.to_bits())),
+            active_epoch: Arc::new(AtomicU32::new(1)),
+            last_speed_milli: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn set_playhead_secs(&self, secs: f64) {
+        if secs.is_finite() && secs >= 0.0 {
+            self.playhead_bits.store(secs.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn playhead_secs(&self) -> f64 {
+        f64::from_bits(self.playhead_bits.load(Ordering::Relaxed))
+    }
+
+    pub async fn prewarm_next_episode(
+        &self,
+        ffmpeg_exe: PathBuf,
+        file_path: PathBuf,
+        target_kbps: u32,
+    ) -> StreamPrewarmDto {
+        let _ = probe_encoders_cached(&ffmpeg_exe).await;
+        let media = probe_media_file(&ffmpeg_exe, &file_path).await;
+        let (mode_str, remux_keyframes, remux_durations) =
+            if (!media.has_video && media.has_audio) || (target_kbps <= 112 && media.has_audio) {
+                ("audio_only", None, None)
+            } else if can_smart_remux(&file_path, &media, target_kbps) {
+                match extract_remux_keyframes(&file_path) {
+                    Ok(kfs) if !kfs.is_empty() => {
+                        let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
+                        ("remux", Some(kfs), Some(durs))
+                    }
+                    _ => ("transcode", None, None),
+                }
+            } else {
+                ("transcode", None, None)
+            };
+        let dto = StreamPrewarmDto {
+            file_path: file_path.to_string_lossy().into_owned(),
+            mode: mode_str.to_string(),
+            duration_secs: media.duration_secs,
+            has_hdr: media.is_hdr10 || media.is_hlg || media.is_dovi_p5,
+        };
+        *self.prewarm.lock().await = Some(PrewarmedEpisode {
+            file_path,
+            target_kbps,
+            media,
+            remux_keyframes,
+            remux_durations,
+            probed_at: std::time::Instant::now(),
+        });
+        dto
+    }
+
+    pub async fn set_audio_only_branch(
+        &self,
+        enabled: bool,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<bool, String> {
+        self.audio_only_branch_enabled
+            .store(enabled, Ordering::Release);
+        let mut guard = self.inner.lock().await;
+        let Some(session) = guard.as_mut() else {
+            return Ok(enabled);
+        };
+        if matches!(session.mode, HostEncodeMode::AudioOnly) || !session.media.has_audio {
+            return Ok(false);
+        }
+        if session.audio_branch_active == enabled {
+            return Ok(enabled);
+        }
+        let target_secs = if let Some(ref v) = viewer {
+            v.playhead_secs().await
+        } else {
+            self.playhead_secs()
+        };
+        Self::kill_child_and_pump(session).await;
+        let (seg_idx, aligned_secs) = if let Some(ref kfs) = session.remux_keyframes {
+            snap_seek_to_keyframe(kfs, target_secs)
+        } else {
+            align_seek_to_grid(target_secs, session.grid.seg_duration_secs)
+        };
+        let next_epoch = session.epoch.wrapping_add(1).max(1);
+        session.epoch = next_epoch;
+        self.active_epoch
+            .store(next_epoch as u32, Ordering::Release);
+        session.epoch_start_secs = aligned_secs;
+        session
+            .encoded_frontier_bits
+            .store(aligned_secs.to_bits(), Ordering::Relaxed);
+        session.audio_branch_active = enabled;
+        session.stop_flag = Arc::new(AtomicBool::new(false));
+        if let Some(ref v) = viewer {
+            v.begin_new_epoch(&session.session_id, next_epoch, seg_idx)
+                .await;
+        }
+        Self::spawn_epoch_locked(
+            session,
+            aligned_secs,
+            seg_idx,
+            viewer,
+            Arc::clone(&self.playhead_bits),
+            Arc::clone(&self.last_speed_milli),
+            self.p2p_tx.lock().await.clone(),
+            true,
+            enabled,
+        )?;
+        Ok(enabled)
+    }
+
+    pub fn set_data_mode(&self, mode: epilod_core::p2p_stream::SwarmDataMode) {
+        *self.data_mode.write().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+
+    pub fn set_room_paused(&self, paused: bool) {
+        self.room_paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn swarm_stats_snapshot(&self) -> StreamSwarmStatsDto {
+        let c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+        let mult = if c.total_unique_blocks > 0 {
+            ((c.host_blocks_sent as f64) / (c.total_unique_blocks as f64) * 100.0).round() / 100.0
+        } else {
+            1.0
+        };
+        let est_kbps = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.local_upload_kbps() as u32)
+            .unwrap_or(0);
+        let dm = *self.data_mode.read().unwrap_or_else(|e| e.into_inner());
+        let (epoch, epoch_start_secs) = self
+            .inner
+            .try_lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| (s.epoch, s.epoch_start_secs)))
+            .unwrap_or((0, 0.0));
+        StreamSwarmStatsDto {
+            role: "host".to_string(),
+            active_mirrors: c.active_mirrors,
+            relayed_peers: c.relayed_peers,
+            direct_peers: c.direct_peers,
+            upload_multiplier: mult,
+            est_upload_kbps: est_kbps,
+            data_mode: dm.as_wire().to_string(),
+            buffered_ahead_ms: 0,
+            epoch,
+            epoch_start_secs,
+        }
+    }
+
+    pub async fn probe_upload(&self, data_saver: bool) -> StreamUploadProbeDto {
+        use epilod_core::p2p_stream::{
+            recommend_profile_from_probe, StreamPacket, UPLOAD_PROBE_DURATION_MS,
+        };
+        let maybe_transport = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(t) = maybe_transport else {
+            let rec =
+                recommend_profile_from_probe(140_000, UPLOAD_PROBE_DURATION_MS as u32, data_saver);
+            return StreamUploadProbeDto {
+                measured_kbps: rec.measured_kbps,
+                recommended_kbps: rec.target_kbps,
+                recommended_height: rec.max_height,
+                direct_peer_used: false,
+            };
+        };
+        let peers = t.list_direct_peers();
+        let Some(peer) = peers.first().cloned() else {
+            let est = t.local_upload_kbps().max(300) as u32;
+            let bytes = ((est as u64) * UPLOAD_PROBE_DURATION_MS / 8) as u32;
+            let rec =
+                recommend_profile_from_probe(bytes, UPLOAD_PROBE_DURATION_MS as u32, data_saver);
+            return StreamUploadProbeDto {
+                measured_kbps: rec.measured_kbps,
+                recommended_kbps: rec.target_kbps,
+                recommended_height: rec.max_height,
+                direct_peer_used: false,
+            };
+        };
+
+        // Pre-flight multi-packet 1.5s probe when no active stream pump owns inbound_tx.
+        let can_own_rx = self.p2p_task.lock().await.is_none();
+        if can_own_rx {
+            let (rx_tx, mut rx) = tokio::sync::mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(64);
+            t.set_inbound_tx(rx_tx);
+            let probe_id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos()
+                | 1;
+            let total_pkts: u16 = 8;
+            let t0 = std::time::Instant::now();
+            let mut sent = 0u16;
+            for seq in 0..total_pkts {
+                let pkt = StreamPacket::UploadProbe {
+                    probe_id,
+                    seq,
+                    total_pkts,
+                    payload_len: 1_100,
+                    padding: vec![0u8; 1_100],
+                };
+                if t.send_packet(&peer, &pkt).await.is_ok() {
+                    sent = sent.saturating_add(1);
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let mut acked_pkts = 0u16;
+            let mut acked_bytes = 0u32;
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(UPLOAD_PROBE_DURATION_MS.saturating_sub(250));
+            while sent > 0 && acked_pkts < sent {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let remain = deadline - now;
+                match tokio::time::timeout(remain, rx.recv()).await {
+                    Ok(Some((src, raw))) => {
+                        if let Some((
+                            _,
+                            StreamPacket::UploadProbeAck {
+                                probe_id: rid,
+                                received_pkts,
+                                received_bytes,
+                                ..
+                            },
+                        )) = t.open_from_addr(src, &raw)
+                        {
+                            if rid == probe_id {
+                                acked_pkts = acked_pkts.saturating_add(received_pkts.max(1));
+                                acked_bytes = acked_bytes.saturating_add(received_bytes);
+                            }
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            t.clear_inbound_tx();
+            if acked_bytes > 0 {
+                let elapsed = (t0.elapsed().as_millis() as u32).max(50);
+                let rec = recommend_profile_from_probe(acked_bytes, elapsed, data_saver);
+                return StreamUploadProbeDto {
+                    measured_kbps: rec.measured_kbps,
+                    recommended_kbps: rec.target_kbps,
+                    recommended_height: rec.max_height,
+                    direct_peer_used: true,
+                };
+            }
+        }
+
+        let est = t.local_upload_kbps().max(400) as u32;
+        let bytes = ((est as u64) * UPLOAD_PROBE_DURATION_MS / 8) as u32;
+        let rec = recommend_profile_from_probe(bytes, UPLOAD_PROBE_DURATION_MS as u32, data_saver);
+        StreamUploadProbeDto {
+            measured_kbps: rec.measured_kbps,
+            recommended_kbps: rec.target_kbps,
+            recommended_height: rec.max_height,
+            direct_peer_used: false,
+        }
+    }
+
+    pub fn attach_transport(&self, transport: Arc<crate::p2p::StreamTransportHandle>) {
+        *self.transport.write().unwrap_or_else(|e| e.into_inner()) = Some(transport);
+    }
+
+    pub async fn active_session_id(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.session_id.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_p2p_stream(
+        self: &Arc<Self>,
+        ffmpeg_exe: PathBuf,
+        file_path: PathBuf,
+        target_kbps: u32,
+        max_height: u32,
+        audio_ff_index: Option<u32>,
+        start_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<(String, String, Option<f64>, u32, bool, u16, u16, String), String> {
+        self.stop().await;
+        if let Ok(mut set) = self.audio_only_requesters.lock() {
+            set.clear();
+        }
+        self.audio_only_branch_enabled
+            .store(false, Ordering::Release);
+        let p2p_stop = Arc::new(AtomicBool::new(false));
+        let maybe_transport = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(t) = maybe_transport {
+            if let Ok(mut c) = self.counters.lock() {
+                *c = HostSwarmCounters::default();
+            }
+            let (ab_tx, mut ab_rx) = tokio::sync::mpsc::channel::<bool>(4);
+            let (tx, task) = spawn_host_p2p_pump(
+                t,
+                target_kbps,
+                Arc::clone(&p2p_stop),
+                Arc::clone(&self.active_epoch),
+                Arc::clone(&self.counters),
+                Arc::clone(&self.data_mode),
+                Arc::clone(&self.audio_only_requesters),
+                ab_tx,
+            );
+            *self.p2p_tx.lock().await = Some(tx);
+            if let Some(old) = self.p2p_task.lock().await.replace(task) {
+                old.abort();
+            }
+            let host_watch = Arc::clone(self);
+            let viewer_watch = viewer.clone();
+            let watch_task = tokio::spawn(async move {
+                while let Some(enable) = ab_rx.recv().await {
+                    let _ = host_watch
+                        .set_audio_only_branch(enable, viewer_watch.clone())
+                        .await;
+                }
+            });
+            if let Some(old) = self.audio_watch_task.lock().await.replace(watch_task) {
+                old.abort();
+            }
+        }
+        let (session_id, epoch, port, url) = match self
+            .start_internal(
+                ffmpeg_exe,
+                file_path,
+                target_kbps,
+                max_height,
+                audio_ff_index,
+                start_secs,
+                viewer,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                p2p_stop.store(true, Ordering::Release);
+                self.stop().await;
+                return Err(e);
+            }
+        };
+        let (mode_str, dur_secs, seg_ms, has_hdr) = {
+            let guard = self.inner.lock().await;
+            let s = guard.as_ref().ok_or("stream session vanished")?;
+            let mode = match s.mode {
+                HostEncodeMode::SmartRemux => "remux",
+                HostEncodeMode::Transcode => "transcode",
+                HostEncodeMode::AudioOnly => "audio_only",
+            };
+            let (seg_dur_ms_out, has_hdr_out) = match s.mode {
+                HostEncodeMode::SmartRemux => {
+                    let avg_ms = s
+                        .remux_durations
+                        .as_ref()
+                        .filter(|d| !d.is_empty())
+                        .map(|d| (d.iter().sum::<f64>() / d.len() as f64 * 1000.0).round() as u32)
+                        .unwrap_or((s.grid.seg_duration_secs * 1000.0).round() as u32);
+                    (
+                        avg_ms,
+                        s.media.is_hdr10 || s.media.is_hlg || s.media.is_dovi_p5,
+                    )
+                }
+                _ => (
+                    (s.grid.seg_duration_secs * 1000.0).round() as u32,
+                    s.media.is_hdr10 || s.media.is_hlg || s.media.is_dovi_p5,
+                ),
+            };
+            (
+                mode.to_string(),
+                s.media.duration_secs,
+                seg_dur_ms_out,
+                has_hdr_out,
+            )
+        };
+        Ok((
+            session_id, mode_str, dur_secs, seg_ms, has_hdr, epoch, port, url,
+        ))
+    }
+
+    pub async fn seek_p2p_stream(
+        &self,
+        target_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<(u16, f64), String> {
+        self.seek_internal(target_secs, viewer).await
+    }
+
+    /// Restarts the host encoder ONLY when `target_secs` falls outside the encoded/retained window.
+    pub async fn seek_p2p_stream_if_needed(
+        &self,
+        target_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<Option<(u16, f64)>, String> {
+        let needs_restart = {
+            let guard = self.inner.lock().await;
+            let Some(s) = guard.as_ref() else {
+                return Ok(None);
+            };
+            let frontier = f64::from_bits(s.encoded_frontier_bits.load(Ordering::Relaxed));
+            let cur_ph = self.playhead_secs();
+            let t = target_secs.max(0.0);
+            t + 0.5 < s.epoch_start_secs || t > frontier + 1.0 || (t - cur_ph).abs() > 15.0
+        };
+        if !needs_restart {
+            return Ok(None);
+        }
+        self.seek_internal(target_secs, viewer).await.map(Some)
+    }
+
+    pub async fn start_local_loopback(
+        &self,
+        ffmpeg_exe: PathBuf,
+        file_path: PathBuf,
+        target_kbps: u32,
+        max_height: u32,
+        audio_ff_index: Option<u32>,
+        viewer: Arc<StreamViewerController>,
+    ) -> Result<(String, u16, u16, String), String> {
+        self.start_internal(
+            ffmpeg_exe,
+            file_path,
+            target_kbps,
+            max_height,
+            audio_ff_index,
+            0.0,
+            Some(viewer),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_internal(
+        &self,
+        ffmpeg_exe: PathBuf,
+        file_path: PathBuf,
+        target_kbps: u32,
+        max_height: u32,
+        audio_ff_index: Option<u32>,
+        start_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<(String, u16, u16, String), String> {
+        let mut guard = self.inner.lock().await;
+        Self::stop_locked(&mut guard).await;
+
+        let probe = probe_encoders_cached(&ffmpeg_exe).await;
+        let cached = self.prewarm.lock().await.take().filter(|p| {
+            p.file_path == file_path
+                && p.target_kbps == target_kbps
+                && p.probed_at.elapsed() < Duration::from_secs(120)
+        });
+        let (media, mode, remux_keyframes, remux_durations) = if let Some(p) = cached {
+            let mode = if (!p.media.has_video && p.media.has_audio)
+                || (target_kbps <= 112 && p.media.has_audio)
+            {
+                HostEncodeMode::AudioOnly
+            } else if p.remux_keyframes.is_some() {
+                HostEncodeMode::SmartRemux
+            } else {
+                HostEncodeMode::Transcode
+            };
+            (p.media, mode, p.remux_keyframes, p.remux_durations)
+        } else {
+            let media = probe_media_file(&ffmpeg_exe, &file_path).await;
+            let (mode, kfs, durs) = if (!media.has_video && media.has_audio)
+                || (target_kbps <= 112 && media.has_audio)
+            {
+                (HostEncodeMode::AudioOnly, None, None)
+            } else if can_smart_remux(&file_path, &media, target_kbps) {
+                match extract_remux_keyframes(&file_path) {
+                    Ok(kfs) if !kfs.is_empty() => {
+                        let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
+                        (HostEncodeMode::SmartRemux, Some(kfs), Some(durs))
+                    }
+                    _ => (HostEncodeMode::Transcode, None, None),
+                }
+            } else {
+                (HostEncodeMode::Transcode, None, None)
+            };
+            (media, mode, kfs, durs)
+        };
+        let grid = compute_transcode_grid(media.fps_num, media.fps_den);
+        let max_h = max_height.clamp(360, 1080);
+        let max_w = ((max_h as f64 * 16.0 / 9.0).round() as u32) & !1;
+
+        let mut id_bytes = [0u8; 16];
+        epilod_core::p2p::fill_random_bytes(&mut id_bytes);
+        let session_id = id_bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+
+        let (total_segments, is_vod) = if let Some(ref durs) = remux_durations {
+            (durs.len().max(1) as u32, true)
+        } else {
+            match media.duration_secs {
+                Some(dur) if dur > 0.0 => {
+                    let n = (dur / grid.seg_duration_secs).ceil().max(1.0) as u32;
+                    (n, true)
+                }
+                _ => (1, false),
+            }
+        };
+        let (start_seg_idx, aligned_start_secs) = if start_secs.is_finite() && start_secs > 0.5 {
+            if let Some(ref kfs) = remux_keyframes {
+                snap_seek_to_keyframe(kfs, start_secs)
+            } else {
+                align_seek_to_grid(start_secs, grid.seg_duration_secs)
+            }
+        } else {
+            (0, 0.0)
+        };
+        self.set_playhead_secs(aligned_start_secs);
+        let (port, url) = if let Some(ref v) = viewer {
+            let (p, _token) = v
+                .start_session(ViewerSessionMeta {
+                    session_id: session_id.clone(),
+                    epoch: 1,
+                    epoch_start_seg: start_seg_idx,
+                    seg_duration_secs: grid.seg_duration_secs,
+                    seg_durations_override: remux_durations.clone(),
+                    total_segments,
+                    is_vod,
+                })
+                .await?;
+            (p, format!("http://127.0.0.1:{p}/1/stream.m3u8"))
+        } else {
+            (0, String::new())
+        };
+
+        let frontier_bits = Arc::new(AtomicU64::new(aligned_start_secs.to_bits()));
+        let mut session = ActiveHostSession {
+            session_id: session_id.clone(),
+            ffmpeg_exe,
+            file_path,
+            media,
+            mode,
+            encoder: probe.selected,
+            vulkan_libplacebo: probe.vulkan_libplacebo,
+            target_kbps,
+            max_width: max_w,
+            max_height: max_h,
+            audio_ff_index,
+            grid,
+            remux_keyframes,
+            remux_durations,
+            epoch: 1,
+            epoch_start_secs: aligned_start_secs,
+            encoded_frontier_bits: frontier_bits,
+            audio_branch_active: false,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(None)),
+            pump_task: None,
+            _keep_awake: KeepAwakeGuard::acquire(),
+        };
+        let use_audio_branch = self.audio_only_branch_enabled.load(Ordering::Acquire);
+        session.audio_branch_active = use_audio_branch;
+        self.active_epoch.store(1, Ordering::Release);
+        Self::spawn_epoch_locked(
+            &mut session,
+            aligned_start_secs,
+            start_seg_idx,
+            viewer,
+            Arc::clone(&self.playhead_bits),
+            Arc::clone(&self.last_speed_milli),
+            self.p2p_tx.lock().await.clone(),
+            true,
+            use_audio_branch,
+        )?;
+        *guard = Some(session);
+        Ok((session_id, 1, port, url))
+    }
+
+    pub async fn seek_local_loopback(
+        &self,
+        target_secs: f64,
+        viewer: Arc<StreamViewerController>,
+    ) -> Result<(u16, f64), String> {
+        self.seek_internal(target_secs, Some(viewer)).await
+    }
+
+    async fn seek_internal(
+        &self,
+        target_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<(u16, f64), String> {
+        let mut guard = self.inner.lock().await;
+        let Some(session) = guard.as_mut() else {
+            return Err("No active stream host session".to_string());
+        };
+        Self::kill_child_and_pump(session).await;
+        let (seg_idx, aligned_secs) = if let Some(ref kfs) = session.remux_keyframes {
+            snap_seek_to_keyframe(kfs, target_secs)
+        } else {
+            align_seek_to_grid(target_secs, session.grid.seg_duration_secs)
+        };
+        let next_epoch = session.epoch.wrapping_add(1).max(1);
+        session.epoch = next_epoch;
+        self.active_epoch
+            .store(next_epoch as u32, Ordering::Release);
+        session.epoch_start_secs = aligned_secs;
+        session
+            .encoded_frontier_bits
+            .store(aligned_secs.to_bits(), Ordering::Relaxed);
+        self.set_playhead_secs(aligned_secs);
+        session.stop_flag = Arc::new(AtomicBool::new(false));
+        if let Some(ref v) = viewer {
+            v.begin_new_epoch(&session.session_id, next_epoch, seg_idx)
+                .await;
+        }
+        let use_audio_branch = session.audio_branch_active;
+        Self::spawn_epoch_locked(
+            session,
+            aligned_secs,
+            seg_idx,
+            viewer,
+            Arc::clone(&self.playhead_bits),
+            Arc::clone(&self.last_speed_milli),
+            self.p2p_tx.lock().await.clone(),
+            true,
+            use_audio_branch,
+        )?;
+        Ok((next_epoch, aligned_secs))
+    }
+
+    pub async fn stop(&self) {
+        // Abort audio_watch_task BEFORE locking self.inner so an in-flight set_audio_only_branch
+        // cannot race to respawn ffmpeg after teardown starts.
+        if let Some(task) = self.audio_watch_task.lock().await.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let mut guard = self.inner.lock().await;
+        Self::stop_locked(&mut guard).await;
+        *self.p2p_tx.lock().await = None;
+        if let Some(task) = self.p2p_task.lock().await.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Ok(mut set) = self.audio_only_requesters.lock() {
+            set.clear();
+        }
+        self.audio_only_branch_enabled
+            .store(false, Ordering::Release);
+        let maybe_transport = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(t) = maybe_transport {
+            t.clear_inbound_tx();
+        }
+    }
+
+    async fn stop_locked(slot: &mut Option<ActiveHostSession>) {
+        if let Some(mut session) = slot.take() {
+            Self::kill_child_and_pump(&mut session).await;
+        }
+    }
+
+    async fn kill_child_and_pump(session: &mut ActiveHostSession) {
+        session.stop_flag.store(true, Ordering::Release);
+        if let Some(mut child) = session.child.lock().await.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        if let Some(task) = session.pump_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(mut child) = session.child.lock().await.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_epoch_locked(
+        session: &mut ActiveHostSession,
+        aligned_start_secs: f64,
+        start_seg_idx: u32,
+        viewer: Option<Arc<StreamViewerController>>,
+        host_playhead_bits: Arc<AtomicU64>,
+        last_speed_milli: Arc<AtomicU64>,
+        p2p_tx: Option<tokio::sync::mpsc::Sender<HostP2pEvent>>,
+        initial_d3d11va: bool,
+        enable_audio_only_branch: bool,
+    ) -> Result<(), String> {
+        let ffmpeg_exe = session.ffmpeg_exe.clone();
+        let frontier_bits = Arc::clone(&session.encoded_frontier_bits);
+        let base_spec = FfmpegCommandSpec {
+            input_path: session.file_path.clone(),
+            mode: session.mode.clone(),
+            encoder: session.encoder,
+            use_d3d11va_decode: initial_d3d11va,
+            vulkan_libplacebo: session.vulkan_libplacebo,
+            target_kbps: session.target_kbps,
+            max_width: session.max_width,
+            max_height: session.max_height,
+            aligned_start_secs,
+            grid: session.grid,
+            audio_ff_index: session.audio_ff_index,
+            audio_only_tee_port: None,
+            media: session.media.clone(),
+        };
+        let stop_flag = Arc::clone(&session.stop_flag);
+        let child_slot = Arc::clone(&session.child);
+        let session_id = session.session_id.clone();
+        let epoch = session.epoch;
+        let seg_dur = session.grid.seg_duration_secs;
+        let remux_durations = session.remux_durations.clone();
+        let expected_dur = session.media.duration_secs;
+
+        let task = tokio::spawn(async move {
+            let mut seg_idx = start_seg_idx;
+            let mut encoded_secs = 0.0f64;
+            let mut attempt_spec = base_spec;
+
+            for attempt in 0..=1 {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                let attempt_start = attempt_spec.aligned_start_secs;
+                // Critical invariant: ALWAYS bind the loopback TcpListener BEFORE spawning ffmpeg -f tee.
+                let audio_branch_task = if enable_audio_only_branch
+                    && attempt_spec.media.has_audio
+                    && !matches!(attempt_spec.mode, HostEncodeMode::AudioOnly)
+                {
+                    if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await {
+                        if let Ok(addr) = listener.local_addr() {
+                            attempt_spec.audio_only_tee_port = Some(addr.port());
+                            let ab_stop = Arc::clone(&stop_flag);
+                            let ab_tx = p2p_tx.clone();
+                            let ab_sid = decode_session_id_16(&session_id);
+                            let ab_start = attempt_start;
+                            let ab_durs = remux_durations.clone();
+                            let ab_seg_dur = seg_dur;
+                            let mut ab_seg_idx = seg_idx;
+                            Some(tokio::spawn(async move {
+                                let accept = tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    listener.accept(),
+                                )
+                                .await;
+                                let Ok(Ok((mut sock, _))) = accept else {
+                                    return;
+                                };
+                                let mut a_splitter = Fmp4StreamSplitter::new();
+                                let mut a_ts: Vec<(u32, u32)> = Vec::new();
+                                let mut a_buf = vec![0u8; 16 * 1024];
+                                loop {
+                                    if ab_stop.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    let n = match sock.read(&mut a_buf).await {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => n,
+                                    };
+                                    let Ok(chunks) = a_splitter.push(&a_buf[..n]) else {
+                                        break;
+                                    };
+                                    for chunk in chunks {
+                                        match chunk {
+                                            Fmp4Chunk::Init(init_bytes) => {
+                                                if let Ok(ts) =
+                                                    parse_init_track_timescales(&init_bytes)
+                                                {
+                                                    a_ts = ts;
+                                                }
+                                                if let Some(ref tx) = ab_tx {
+                                                    send_p2p_evt(
+                                                        tx,
+                                                        &ab_stop,
+                                                        HostP2pEvent::AudioInit {
+                                                            session_id: ab_sid,
+                                                            bytes: init_bytes,
+                                                        },
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                            Fmp4Chunk::Segment(mut seg_bytes) => {
+                                                if !a_ts.is_empty() && ab_start > 0.001 {
+                                                    let _ = shift_moof_tfdt_in_place(
+                                                        &mut seg_bytes,
+                                                        &a_ts,
+                                                        ab_start,
+                                                    );
+                                                }
+                                                let this_dur = ab_durs
+                                                    .as_ref()
+                                                    .and_then(|d| {
+                                                        d.get(ab_seg_idx as usize).copied()
+                                                    })
+                                                    .unwrap_or(ab_seg_dur);
+                                                if let Some(ref tx) = ab_tx {
+                                                    send_p2p_evt(
+                                                        tx,
+                                                        &ab_stop,
+                                                        HostP2pEvent::AudioSegment {
+                                                            session_id: ab_sid,
+                                                            epoch: epoch as u32,
+                                                            seg_idx: ab_seg_idx,
+                                                            duration_ms: (this_dur * 1000.0).round()
+                                                                as u32,
+                                                            bytes: seg_bytes,
+                                                        },
+                                                    )
+                                                    .await;
+                                                }
+                                                ab_seg_idx = ab_seg_idx.saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                }
+                            }))
+                        } else {
+                            None
+                        }
+                    } else {
+                        attempt_spec.audio_only_tee_port = None;
+                        None
+                    }
+                } else {
+                    attempt_spec.audio_only_tee_port = None;
+                    None
+                };
+                let args = build_ffmpeg_args(&attempt_spec);
+                let mut cmd = Command::new(&ffmpeg_exe);
+                cmd.args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+
+                let Ok(mut child) = cmd.spawn() else {
+                    if attempt == 0 && !stop_flag.load(Ordering::Acquire) {
+                        attempt_spec.encoder = attempt_spec
+                            .encoder
+                            .fallback()
+                            .unwrap_or(StreamEncoderKind::Libx264);
+                        attempt_spec.use_d3d11va_decode = false;
+                        attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                        continue;
+                    }
+                    break;
+                };
+                #[cfg(windows)]
+                if let Some(pid) = child.id() {
+                    crate::job_object::assign_pid_to_kill_job(pid);
+                }
+
+                let Some(mut stdout) = child.stdout.take() else {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    break;
+                };
+                let stderr = child.stderr.take();
+                *child_slot.lock().await = Some(child);
+
+                if let Some(se) = stderr {
+                    let speed_slot = Arc::clone(&last_speed_milli);
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(se).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if let Some(spd) = parse_ffmpeg_speed(&line) {
+                                speed_slot.store((spd * 1000.0) as u64, Ordering::Relaxed);
+                            }
+                        }
+                    });
+                }
+
+                let mut splitter = Fmp4StreamSplitter::new();
+                let mut timescales: Vec<(u32, u32)> = Vec::new();
+                let mut buf = vec![0u8; 32 * 1024];
+
+                loop {
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    // OS pipe backpressure: measure distance from live playhead so encoding
+                    // resumes automatically once playback passes 2:00.
+                    let playhead = if let Some(ref v) = viewer {
+                        v.playhead_secs().await
+                    } else {
+                        f64::from_bits(host_playhead_bits.load(Ordering::Relaxed))
+                    };
+                    let ahead_secs =
+                        compute_encoded_ahead_secs(aligned_start_secs, encoded_secs, playhead);
+                    if ahead_secs >= MAX_ENCODED_AHEAD_SECS {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        continue;
+                    }
+                    if ahead_secs >= SOFT_PACE_AHEAD_SECS {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
+
+                    let n = match stdout.read(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(_) => break,
+                    };
+                    let chunks = match splitter.push(&buf[..n]) {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    };
+                    for chunk in chunks {
+                        match chunk {
+                            Fmp4Chunk::Init(init_bytes) => {
+                                if let Ok(ts) = parse_init_track_timescales(&init_bytes) {
+                                    timescales = ts;
+                                }
+                                if let Some(ref tx) = p2p_tx {
+                                    send_p2p_evt(
+                                        tx,
+                                        &stop_flag,
+                                        HostP2pEvent::Init {
+                                            session_id: decode_session_id_16(&session_id),
+                                            bytes: init_bytes.clone(),
+                                        },
+                                    )
+                                    .await;
+                                }
+                                if let Some(ref v) = viewer {
+                                    v.push_init(&session_id, epoch, init_bytes).await;
+                                }
+                            }
+                            Fmp4Chunk::Segment(mut seg_bytes) => {
+                                if !timescales.is_empty() && attempt_start > 0.001 {
+                                    let _ = shift_moof_tfdt_in_place(
+                                        &mut seg_bytes,
+                                        &timescales,
+                                        attempt_start,
+                                    );
+                                }
+                                let this_dur = remux_durations
+                                    .as_ref()
+                                    .and_then(|d| d.get(seg_idx as usize).copied())
+                                    .unwrap_or(seg_dur);
+                                if let Some(ref tx) = p2p_tx {
+                                    send_p2p_evt(
+                                        tx,
+                                        &stop_flag,
+                                        HostP2pEvent::Segment {
+                                            session_id: decode_session_id_16(&session_id),
+                                            epoch: epoch as u32,
+                                            seg_idx,
+                                            duration_ms: (this_dur * 1000.0).round() as u32,
+                                            bytes: seg_bytes.clone(),
+                                        },
+                                    )
+                                    .await;
+                                }
+                                if let Some(ref v) = viewer {
+                                    v.push_segment(&session_id, epoch, seg_idx, seg_bytes).await;
+                                }
+                                seg_idx = seg_idx.saturating_add(1);
+                                encoded_secs += this_dur;
+                                let frontier = aligned_start_secs + encoded_secs;
+                                frontier_bits.store(frontier.to_bits(), Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+
+                let exit_ok = if let Some(mut c) = child_slot.lock().await.take() {
+                    if stop_flag.load(Ordering::Acquire) {
+                        let _ = c.kill().await;
+                        let _ = c.wait().await;
+                        if let Some(ab) = audio_branch_task {
+                            ab.abort();
+                        }
+                        break;
+                    }
+                    c.wait().await.map(|s| s.success()).unwrap_or(false)
+                } else {
+                    false
+                };
+                if let Some(ab) = audio_branch_task {
+                    ab.abort();
+                }
+
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+
+                let near_end = expected_dur
+                    .map(|d| aligned_start_secs + encoded_secs >= (d - 6.0).max(0.0))
+                    .unwrap_or(exit_ok && encoded_secs > 0.0);
+                if near_end {
+                    if let Some(ref tx) = p2p_tx {
+                        send_p2p_evt(
+                            tx,
+                            &stop_flag,
+                            HostP2pEvent::Eof {
+                                session_id: decode_session_id_16(&session_id),
+                                epoch: epoch as u32,
+                                final_seg_idx: seg_idx.saturating_sub(1),
+                            },
+                        )
+                        .await;
+                    }
+                    if let Some(ref v) = viewer {
+                        v.mark_eof(&session_id, epoch).await;
+                    }
+                    break;
+                }
+                if attempt == 0 {
+                    // Single automatic early-crash fallback: step down encoder and disable d3d11va.
+                    if let Some(fb) = attempt_spec.encoder.fallback() {
+                        attempt_spec.encoder = fb;
+                    }
+                    attempt_spec.use_d3d11va_decode = false;
+                    attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                    continue;
+                }
+                break;
+            }
+        });
+
+        session.pump_task = Some(task);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_path_strips_verbatim_prefix_for_short_paths() {
+        let p = PathBuf::from(r"\\?\D:\Movies\film.mkv");
+        assert_eq!(normalize_ffmpeg_input_path(&p), r"D:\Movies\film.mkv");
+    }
+
+    #[test]
+    fn keyframes_to_seg_durations_and_seek_snapping_work() {
+        let kfs = vec![0.0, 2.5, 7.5, 11.0];
+        let durs = keyframes_to_seg_durations(&kfs, Some(15.2));
+        assert_eq!(durs.len(), 4);
+        assert!((durs[0] - 2.5).abs() < 1e-6);
+        assert!((durs[1] - 5.0).abs() < 1e-6);
+        assert!((durs[2] - 3.5).abs() < 1e-6);
+        assert!((durs[3] - 4.2).abs() < 1e-6);
+
+        assert_eq!(snap_seek_to_keyframe(&kfs, 0.0), (0, 0.0));
+        assert_eq!(snap_seek_to_keyframe(&kfs, 7.4), (1, 2.5));
+        assert_eq!(snap_seek_to_keyframe(&kfs, 7.5), (2, 7.5));
+        assert_eq!(snap_seek_to_keyframe(&kfs, 12.0), (3, 11.0));
+    }
+
+    #[test]
+    fn compute_encoded_ahead_secs_releases_backpressure_as_playhead_advances() {
+        assert!((compute_encoded_ahead_secs(0.0, 120.0, 0.0) - 120.0).abs() < 1e-6);
+        assert!((compute_encoded_ahead_secs(0.0, 120.0, 30.0) - 90.0).abs() < 1e-6);
+        assert!((compute_encoded_ahead_secs(0.0, 120.0, 150.0) - 0.0).abs() < 1e-6);
+        assert!((compute_encoded_ahead_secs(2700.0, 120.0, 2745.0) - 75.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn build_ffmpeg_args_transcode_respects_gpu_flags_bt709_cfr_gop_and_no_output_ts_offset() {
+        let spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"\\?\D:\Movies\film.mkv"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::HevcNvenc,
+            use_d3d11va_decode: true,
+            vulkan_libplacebo: false,
+            target_kbps: 950,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 2699.697,
+            grid: compute_transcode_grid(24_000, 1_001),
+            audio_ff_index: Some(2),
+            audio_only_tee_port: None,
+            media: ProbedMediaInfo {
+                has_video: true,
+                video_codec: Some("hevc".into()),
+                width: 1920,
+                height: 1080,
+                pix_fmt: Some("yuv420p".into()),
+                has_audio: true,
+                audio_channels: 6,
+                audio_lang: Some("jpn".into()),
+                ..Default::default()
+            },
+        };
+        let args = build_ffmpeg_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-hwaccel d3d11va"));
+        assert!(!joined.contains("-hwaccel_output_format"));
+        assert!(!joined.contains("-output_ts_offset"));
+        assert!(!joined.contains("-crf "));
+        assert!(joined.contains("-rc vbr -cq 28 -no-scenecut 1"));
+        assert!(joined.contains("-map 0:V:0 -map 0:2?"));
+        assert!(joined.contains("-color_primaries bt709"));
+        assert!(joined.contains("-r 24000/1001 -g 72 -keyint_min 72"));
+        assert!(joined.contains("-video_track_timescale 24000"));
+        assert!(joined.contains("-ar 48000 -b:a 64k"));
+        assert!(joined.contains("pan=stereo|"));
+        assert!(!joined.contains("dynaudnorm"));
+        assert!(joined.contains("-flags +global_header"));
+        assert!(joined.ends_with(" pipe:1"));
+    }
+
+    #[test]
+    fn build_ffmpeg_args_libx264_omits_zerolatency_and_smart_remux_uses_noaccurate_seek() {
+        let mut spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\show.mp4"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::Libx264,
+            use_d3d11va_decode: false,
+            vulkan_libplacebo: false,
+            target_kbps: 900,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(25, 1),
+            audio_ff_index: None,
+            audio_only_tee_port: None,
+            media: ProbedMediaInfo {
+                has_video: true,
+                has_audio: false,
+                ..Default::default()
+            },
+        };
+        let args = build_ffmpeg_args(&spec).join(" ");
+        assert!(args.contains("-crf 24 -sc_threshold 0"));
+        assert!(!args.contains("zerolatency"));
+        assert!(!args.contains("-c:a libopus"));
+
+        spec.mode = HostEncodeMode::SmartRemux;
+        spec.aligned_start_secs = 120.0;
+        let remux = build_ffmpeg_args(&spec).join(" ");
+        assert!(remux.contains("-ss 119.950 -noaccurate_seek"));
+        assert!(remux.contains("-c:v copy"));
+    }
+
+    #[test]
+    fn parses_ffmpeg_probe_stderr_hdr_dv_and_speed() {
+        let stderr = r#"
+  Duration: 01:42:10.50, start: 0.000000, bitrate: 4520 kb/s
+  Stream #0:0(eng): Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 3840x2160, 23.98 fps, 23.98 tbr
+  Stream #0:1(eng): Video: mjpeg, yuvj420p, 600x900 (attached pic)
+  Stream #0:2(eng): Audio: eac3, 48000 Hz, 5.1(side), 640 kb/s
+  DOVI configuration record: version: 1.0, profile: 5
+"#;
+        let info = parse_ffmpeg_probe_stderr(stderr);
+        assert!((info.duration_secs.unwrap() - 6130.5).abs() < 0.01);
+        assert_eq!(info.total_bitrate_kbps, Some(4520));
+        assert!(info.has_video);
+        assert_eq!(info.width, 3840);
+        assert_eq!(info.height, 2160);
+        assert_eq!(info.fps_num, 24_000);
+        assert_eq!(info.fps_den, 1_001);
+        assert!(info.is_hdr10);
+        assert!(info.is_dovi_p5);
+        assert!(info.has_audio);
+        assert_eq!(info.audio_channels, 6);
+        assert_eq!(info.audio_bitrate_kbps, Some(640));
+        assert!((parse_ffmpeg_speed("frame=120 speed=3.45x").unwrap() - 3.45).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_fmp4_pipe_silent_anamorphic_44100_and_tfdt_seek() {
+        let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("mpv")
+            .join("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            // Gracefully skip on CI runners without bundled ffmpeg.exe
+            return;
+        }
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=720x480:rate=24000/1001:duration=6,setsar=32/27",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=6",
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:a:0",
+            "-vf",
+            "scale='min(1280,trunc(oh*dar/2)*2)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=nv12",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-fps_mode",
+            "cfr",
+            "-r",
+            "24000/1001",
+            "-g",
+            "72",
+            "-keyint_min",
+            "72",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-sc_threshold",
+            "0",
+            "-video_track_timescale",
+            "24000",
+            "-c:a",
+            "libopus",
+            "-ar",
+            "48000",
+            "-b:a",
+            "64k",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-flags",
+            "+global_header",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd.output().await.expect("ffmpeg run failed");
+        assert!(out.status.success());
+
+        let mut splitter = Fmp4StreamSplitter::new();
+        let chunks = splitter.push(&out.stdout).expect("fMP4 split failed");
+        let mut got_init = None;
+        let mut segs = Vec::new();
+        for c in chunks {
+            match c {
+                Fmp4Chunk::Init(b) => got_init = Some(b),
+                Fmp4Chunk::Segment(b) => segs.push(b),
+            }
+        }
+        let init = got_init.expect("missing init.mp4");
+        let ts = parse_init_track_timescales(&init).expect("failed parsing timescales");
+        assert_eq!(ts.len(), 2);
+        assert!(
+            segs.len() >= 2,
+            "expected >= 2 segments, got {}",
+            segs.len()
+        );
+
+        // Shift first segment to 2699.697s and verify dual-traf in-place tfdt update
+        let pts = shift_moof_tfdt_in_place(&mut segs[0], &ts, 2699.697)
+            .expect("tfdt shift failed")
+            .expect("no traf shifted");
+        assert!(
+            (pts - 2699.697).abs() < 0.05,
+            "unexpected shifted pts={pts}"
+        );
+    }
+
+    #[test]
+    fn build_ffmpeg_args_audio_only_tee_branch_uses_select_a_and_loopback_tcp() {
+        let spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\film.mkv"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::Libx264,
+            use_d3d11va_decode: false,
+            vulkan_libplacebo: false,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(24, 1),
+            audio_ff_index: None,
+            audio_only_tee_port: Some(45_678),
+            media: ProbedMediaInfo {
+                has_video: true,
+                has_audio: true,
+                audio_channels: 2,
+                ..Default::default()
+            },
+        };
+        let args = build_ffmpeg_args(&spec).join(" ");
+        assert!(args.contains("-f tee"));
+        assert!(args.contains("pipe:1|[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof:frag_duration=3000000:select=a]tcp://127.0.0.1:45678"));
+    }
+
+    #[test]
+    fn build_ffmpeg_args_audio_only_maps_audio_stream_and_uses_3s_frag_duration() {
+        let spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\film.mkv"),
+            mode: HostEncodeMode::AudioOnly,
+            encoder: StreamEncoderKind::Libx264,
+            use_d3d11va_decode: false,
+            vulkan_libplacebo: false,
+            target_kbps: 96,
+            max_width: 640,
+            max_height: 360,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(24, 1),
+            audio_ff_index: None,
+            audio_only_tee_port: None,
+            media: ProbedMediaInfo {
+                has_video: true,
+                has_audio: true,
+                audio_channels: 2,
+                ..Default::default()
+            },
+        };
+        let args = build_ffmpeg_args(&spec).join(" ");
+        assert!(args.contains("-map 0:a:0?"), "got: {args}");
+        assert!(!args.contains("-map 0:0"), "must never map stream 0:0");
+        assert!(args.contains("-frag_duration 3000000"), "got: {args}");
+        assert!(
+            !args.contains("frag_keyframe"),
+            "must omit frag_keyframe for audio-only"
+        );
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_fmp4_tee_audio_only_branch_tcp_listener_before_spawn() {
+        let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("mpv")
+            .join("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            return;
+        }
+        // Always bind TcpListener BEFORE spawning ffmpeg -f tee.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback tee listener");
+        let port = listener.local_addr().unwrap().port();
+        let tee_target = format!(
+            "[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof]pipe:1|[f=mp4:movflags=frag_keyframe+empty_moov+default_base_moof:frag_duration=3000000:select=a]tcp://127.0.0.1:{port}"
+        );
+
+        let tcp_task = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .expect("tee tcp accept timeout")
+                .expect("tee tcp accept failed");
+            let mut raw = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), sock.read(&mut buf)).await {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => raw.extend_from_slice(&buf[..n]),
+                    Ok(Err(_)) => break,
+                }
+            }
+            raw
+        });
+
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=24:duration=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=6",
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "72",
+            "-keyint_min",
+            "72",
+            "-sc_threshold",
+            "0",
+            "-c:a",
+            "libopus",
+            "-ar",
+            "48000",
+            "-b:a",
+            "64k",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-flags",
+            "+global_header",
+            "-f",
+            "tee",
+            &tee_target,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd.output().await.expect("ffmpeg tee run failed");
+        assert!(
+            out.status.success(),
+            "ffmpeg tee failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let audio_raw = tcp_task.await.expect("tcp reader task panicked");
+        assert!(
+            !audio_raw.is_empty(),
+            "audio-only tee branch produced zero bytes"
+        );
+
+        let mut main_splitter = Fmp4StreamSplitter::new();
+        let main_chunks = main_splitter.push(&out.stdout).expect("main split failed");
+        let main_init = main_chunks
+            .iter()
+            .find_map(|c| match c {
+                Fmp4Chunk::Init(b) => Some(b),
+                _ => None,
+            })
+            .expect("missing main init");
+        let main_segs = main_chunks
+            .iter()
+            .filter(|c| matches!(c, Fmp4Chunk::Segment(_)))
+            .count();
+        assert_eq!(parse_init_track_timescales(main_init).unwrap().len(), 2);
+        assert!(main_segs >= 2, "expected >=2 main segs, got {main_segs}");
+
+        let mut audio_splitter = Fmp4StreamSplitter::new();
+        let audio_chunks = audio_splitter.push(&audio_raw).expect("audio split failed");
+        let audio_init = audio_chunks
+            .iter()
+            .find_map(|c| match c {
+                Fmp4Chunk::Init(b) => Some(b),
+                _ => None,
+            })
+            .expect("missing audio init");
+        let audio_segs = audio_chunks
+            .iter()
+            .filter(|c| matches!(c, Fmp4Chunk::Segment(_)))
+            .count();
+        assert_eq!(parse_init_track_timescales(audio_init).unwrap().len(), 1);
+        assert!(audio_segs >= 2, "expected >=2 audio segs, got {audio_segs}");
+        assert!(
+            audio_raw.len() < out.stdout.len(),
+            "audio-only ({}) must be smaller than video+audio ({})",
+            audio_raw.len(),
+            out.stdout.len()
+        );
+    }
+}

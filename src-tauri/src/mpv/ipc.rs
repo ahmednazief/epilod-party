@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::sync::{mpsc, oneshot};
@@ -164,6 +164,7 @@ where
         encode_observe(7, 7, "seeking"),
         encode_observe(8, 8, "vo-configured"),
         encode_observe(9, 9, "paused-for-cache"),
+        encode_observe(10, 10, "decoder-frame-drop-count"),
     ];
     for c in init_cmds {
         if writer_half.write_all(c.as_bytes()).await.is_err() {
@@ -246,6 +247,16 @@ where
                             }
                         };
                         if let Some(pos) = emit_pos {
+                            if let Some(sv) =
+                                app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                            {
+                                sv.set_playhead_secs_sync(pos);
+                            }
+                            if let Some(sh) =
+                                app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                            {
+                                sh.set_playhead_secs(pos);
+                            }
                             let _ = app.emit(
                                 "mpv://time",
                                 serde_json::json!({
@@ -309,6 +320,17 @@ where
                                 ui_time_throttle.reset();
                                 let _ = ui_time_throttle.should_emit(pos, Instant::now());
                                 snapshot.lock().unwrap_or_else(|e| e.into_inner()).position = pos;
+                                if let Some(sv) = app
+                                    .try_state::<Arc<crate::stream_viewer::StreamViewerController>>(
+                                    )
+                                {
+                                    sv.set_playhead_secs_sync(pos);
+                                }
+                                if let Some(sh) =
+                                    app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                {
+                                    sh.set_playhead_secs(pos);
+                                }
                                 let _ = app.emit(
                                     "mpv://time",
                                     serde_json::json!({
@@ -354,6 +376,28 @@ where
                     }
                     MpvEvent::PausedForCache(b) => {
                         buffering.store(b, Ordering::Release);
+                        if !stale_load && !loading_media.load(Ordering::SeqCst) {
+                            let _ = app.emit(
+                                "mpv://paused-for-cache",
+                                serde_json::json!({
+                                    "buffering": b,
+                                    "loadGen": active_ipc_load_gen,
+                                    "frontendGen": active_frontend_gen,
+                                }),
+                            );
+                        }
+                    }
+                    MpvEvent::DecoderFrameDropCount(count) => {
+                        if !stale_load && !loading_media.load(Ordering::SeqCst) {
+                            let _ = app.emit(
+                                "mpv://decoder-frame-drops",
+                                serde_json::json!({
+                                    "count": count,
+                                    "loadGen": active_ipc_load_gen,
+                                    "frontendGen": active_frontend_gen,
+                                }),
+                            );
+                        }
                     }
                     MpvEvent::EofReached(eof) => {
                         if !eof {

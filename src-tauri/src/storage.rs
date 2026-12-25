@@ -118,8 +118,8 @@ pub fn read_userdata_domain_in(root: &Path, domain: &str) -> Result<Option<Strin
     let path = resolve_domain_path(root, domain)?;
     let bak_path = path.with_extension("json.bak");
     if path.is_file() {
-        let meta =
-            fs::metadata(&path).map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
+        let meta = fs::metadata(&path)
+            .map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
         if meta.len() > MAX_DOMAIN_BYTES as u64 {
             return Err(format!("Domain '{domain}' file exceeds max size"));
         }
@@ -414,8 +414,10 @@ pub fn clear_storage_cache_with_dirs(
             }
             if let Some(local) = local_root {
                 freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("subs")));
-                freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("dm_media")));
-                freed = freed.saturating_add(clear_dir_contents(&local.join("cache").join("autosync")));
+                freed =
+                    freed.saturating_add(clear_dir_contents(&local.join("cache").join("dm_media")));
+                freed =
+                    freed.saturating_add(clear_dir_contents(&local.join("cache").join("autosync")));
                 freed = freed.saturating_add(clear_dir_contents(&local.join("updates")));
             }
         }
@@ -564,9 +566,7 @@ pub fn save_validated_file(
     }
     if let Ok(dest_meta) = fs::symlink_metadata(&p) {
         if is_symlink_or_reparse_point(&dest_meta) {
-            return Err(
-                "Destination cannot be a symbolic link or reparse point.".to_string(),
-            );
+            return Err("Destination cannot be a symbolic link or reparse point.".to_string());
         }
         if !dest_meta.is_file() {
             return Err("Destination is not a regular file.".to_string());
@@ -808,7 +808,10 @@ mod tests {
             root.join("wrong.exe"),
         ] {
             let s = bad.to_string_lossy().into_owned();
-            assert!(export_backup_file(&s, payload).is_err(), "export should reject {s}");
+            assert!(
+                export_backup_file(&s, payload).is_err(),
+                "export should reject {s}"
+            );
             assert!(import_backup_file(&s).is_err(), "import should reject {s}");
         }
 
@@ -822,8 +825,14 @@ mod tests {
             &format!("{}\\..\\evil.epilodbackup", root.display()),
             r"\rooted-without-drive.epilodbackup",
         ] {
-            assert!(export_backup_file(rel, payload).is_err(), "export should reject {rel}");
-            assert!(import_backup_file(rel).is_err(), "import should reject {rel}");
+            assert!(
+                export_backup_file(rel, payload).is_err(),
+                "export should reject {rel}"
+            );
+            assert!(
+                import_backup_file(rel).is_err(),
+                "import should reject {rel}"
+            );
         }
 
         // UNC paths, device paths, URL schemes, invalid chars, ADS, and bidi unicode

@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { formatUserError } from "../lib/errors";
-import { formatParticipantMatchBadge } from "../lib/fileMismatch";
+import { formatParticipantMatchBadge, formatReadableMediaName } from "../lib/fileMismatch";
 import { formatRoomCodeClipboardText } from "../lib/inviteLinks";
 import { toggleReadyStatus } from "../lib/playerActions";
 import { isIdentityTransform } from "../lib/sourceAlignment";
@@ -58,6 +58,7 @@ import {
   AppLockIcon,
   AppMicIcon,
   AppSeasonFolderIcon,
+  AppStreamBroadcastIcon,
   AppVoiceTuneIcon,
 } from "./ui/AppIcons";
 import { Button } from "./ui/Button";
@@ -93,6 +94,11 @@ export interface PartyVoiceStageProps {
   onChooseFolder: () => void;
   onToggleChat: () => void;
   onOpenSettings: () => void;
+  activeStreamMedia?: string | null;
+  activeStreamHost?: string | null;
+  peerHasMedia?: boolean;
+  onWatchStream?: () => void;
+  onRequestStream?: () => void;
 }
 
 interface StageMemberEntry {
@@ -128,6 +134,11 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   onChooseFolder,
   onToggleChat,
   onOpenSettings,
+  activeStreamMedia = null,
+  activeStreamHost = null,
+  peerHasMedia = false,
+  onWatchStream,
+  onRequestStream,
 }: PartyVoiceStageProps) {
   const username = useAppStore((s) => s.username);
   const literalRoom = useAppStore((s) => s.literalRoom);
@@ -874,7 +885,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           >
             <div
               dir={dir}
-              className={`max-w-lg w-full text-center flex flex-col items-center gap-4 ${
+              className={`max-w-2xl w-full text-center flex flex-col items-center gap-4 ${
                 idlePresence.exiting ? "ep-idle-hero-out pointer-events-none" : "ep-idle-hero-in"
               } ${
                 isDragActive
@@ -883,11 +894,41 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               }`}
             >
               <LogoMark variant="party" size={56} className="opacity-95" />
-              <p className="text-[16px] font-semibold tracking-tight text-white">
-                {isAr ? "اسحب فيلماً أو مجلد موسم هنا" : "Drop a movie or season folder"}
-              </p>
-              <div className="flex items-center justify-center gap-3 pt-1">
-                <div ref={mediaMenuRef} className="relative inline-flex">
+              <div className="space-y-1">
+                <p className="text-[16px] font-semibold tracking-tight text-white">
+                  {onWatchStream && activeStreamMedia
+                    ? isAr
+                      ? "بث مباشر جاهز للمشاهدة"
+                      : "Live stream ready"
+                    : isAr
+                      ? "اسحب فيلماً أو مجلد موسم هنا"
+                      : "Drop a movie or season folder"}
+                </p>
+                {onWatchStream && activeStreamMedia && activeStreamHost && (() => {
+                  const cleanStreamTitle =
+                    formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
+                  return (
+                    <p className="text-xs text-secondary max-w-md mx-auto truncate">
+                      {isAr ? (
+                        <>
+                          يبث{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                            {activeStreamHost}
+                          </span>{" "}
+                          الآن:{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
+                            {cleanStreamTitle}
+                          </span>
+                        </>
+                      ) : (
+                        `${activeStreamHost} is streaming ${cleanStreamTitle}`
+                      )}
+                    </p>
+                  );
+                })()}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <div ref={mediaMenuRef} className="relative inline-flex shrink-0">
                   <div className="ep-glass-primary-pill h-10 rounded-full inline-flex items-center overflow-hidden">
                     <button
                       type="button"
@@ -957,6 +998,17 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   )}
                 </div>
 
+                {onWatchStream && activeStreamMedia && (
+                  <button
+                    type="button"
+                    onClick={onWatchStream}
+                    className="ep-glass-stream-pill ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-[13px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
+                    <span>{t("stream.watchHost")}</span>
+                  </button>
+                )}
+
                 <GlassHoverTip
                   disabled={voiceEnabled}
                   label={isAr ? "المحادثة الصوتية معطّلة من الإعدادات" : "Voice is disabled in Settings"}
@@ -1006,6 +1058,15 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   </GlassHoverTip>
                 )}
               </div>
+              {!activeStreamMedia && peerHasMedia && !selectedFileName && onRequestStream && (
+                <button
+                  type="button"
+                  onClick={onRequestStream}
+                  className="ep-bar-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                >
+                  <span>{t("stream.request")}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1524,10 +1585,21 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 <OpenMediaIcon bare size={14} />
                 <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
               </Button>
-              <Button variant="secondary" size="sm" onClick={onChooseFolder} className="h-8 px-3">
-                <AppSeasonFolderIcon size={14} />
-                <span className="hidden sm:inline">{isAr ? "مجلد موسم" : "Season Folder"}</span>
-              </Button>
+              {onWatchStream && activeStreamMedia ? (
+                <button
+                  type="button"
+                  onClick={onWatchStream}
+                  className="ep-glass-stream-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
+                  <span>{t("stream.watchHost")}</span>
+                </button>
+              ) : (
+                <Button variant="secondary" size="sm" onClick={onChooseFolder} className="h-8 px-3">
+                  <AppSeasonFolderIcon size={14} />
+                  <span className="hidden sm:inline">{isAr ? "مجلد موسم" : "Season Folder"}</span>
+                </Button>
+              )}
             </div>
 
             {/* Unread Chat Toggle & Settings */}

@@ -86,6 +86,7 @@ pub struct LocalFileMeta {
     pub size_bytes: Option<u64>,
     pub duration_secs: f64,
     pub hash_identity: bool,
+    pub is_stream_viewer: bool,
 }
 
 pub enum SyncCommand {
@@ -221,6 +222,14 @@ pub enum SyncCommand {
         data_b64: String,
         waveform: Vec<u8>,
     },
+    StreamStart {
+        info: epilod_core::cloud_sync::CloudStreamInfo,
+        replace: bool,
+    },
+    StreamStop {
+        session_id: String,
+    },
+    StreamRequest,
     ManualRetry,
 }
 
@@ -1061,6 +1070,18 @@ impl SyncController {
             data_b64,
             waveform,
         });
+    }
+
+    pub fn stream_start(&self, info: epilod_core::cloud_sync::CloudStreamInfo, replace: bool) {
+        self.try_send(SyncCommand::StreamStart { info, replace });
+    }
+
+    pub fn stream_stop(&self, session_id: String) {
+        self.try_send(SyncCommand::StreamStop { session_id });
+    }
+
+    pub fn stream_request(&self) {
+        self.try_send(SyncCommand::StreamRequest);
     }
 
     pub fn send_chat(
@@ -2089,6 +2110,12 @@ where
         if let Some(ref vc) = *guard {
             vc.attach_p2p(Arc::clone(&p2p.voice));
         }
+    }
+    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+        sh.attach_transport(Arc::clone(&p2p.voice.stream));
+    }
+    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+        sv.attach_transport(Arc::clone(&p2p.voice.stream));
     }
 
     let result: Result<LoopExit, String> = loop {
@@ -3656,7 +3683,10 @@ where
                     }
                     SyncCommand::SetPartySpeed(_)
                     | SyncCommand::SendSpotPing { .. }
-                    | SyncCommand::SendRoomVoiceNote { .. } => {}
+                    | SyncCommand::SendRoomVoiceNote { .. }
+                    | SyncCommand::StreamStart { .. }
+                    | SyncCommand::StreamStop { .. }
+                    | SyncCommand::StreamRequest => {}
                     SyncCommand::SendChat {
                         id,
                         text,
@@ -4434,6 +4464,7 @@ mod tests {
                 size: None,
                 size_hash: None,
                 duration: Some(1200.0),
+                is_stream_viewer: false,
             }),
         }
     }
@@ -4520,6 +4551,7 @@ mod tests {
                     size: None,
                     size_hash: None,
                     duration: Some(1440.0),
+                    is_stream_viewer: false,
                 }),
             },
         );
@@ -4529,6 +4561,7 @@ mod tests {
             size_bytes: None,
             duration_secs: 1440.0,
             hash_identity: false,
+            is_stream_viewer: false,
         })));
 
         // Bob is still on S01E01 while we loaded S01E02 -> any_peer_has_file=true, compatible=false
@@ -4552,6 +4585,7 @@ mod tests {
                     size: None,
                     size_hash: None,
                     duration: Some(1440.0),
+                    is_stream_viewer: false,
                 }),
             },
         );

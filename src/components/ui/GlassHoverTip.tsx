@@ -213,13 +213,18 @@ export function GlassHoverTip({
           >
             <div
               ref={tipRef}
+              dir="auto"
               data-tinted={tintRgb ? "true" : "false"}
               style={
                 tintRgb
                   ? ({ "--ep-tip-accent": tintRgb } as CSSProperties)
                   : undefined
               }
-              className={`ep-glass-hover-tip max-w-[min(280px,calc(100vw-24px))] h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap ${
+              className={`ep-glass-hover-tip overflow-hidden ${
+                Boolean((detail && detail.length > 24) || label.length > 36)
+                  ? "max-w-[min(272px,calc(100vw-24px))] rounded-[14px] px-3 py-2 flex flex-col gap-0.5 text-start"
+                  : "max-w-[min(280px,calc(100vw-24px))] h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap"
+              } ${
                 payload.exiting
                   ? payload.value.resolvedPlacement === "top"
                     ? "ep-hover-tip-out-top"
@@ -229,17 +234,38 @@ export function GlassHoverTip({
                     : "ep-hover-tip-in-bottom"
               }`}
             >
-              {showDot && dotClass && (
-                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
-              )}
-              <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
-                {label}
-              </span>
-              {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
-              {detail && (
+              {Boolean((detail && detail.length > 24) || label.length > 36) ? (
                 <>
-                  <span className="text-[10px] text-white/30 shrink-0">·</span>
-                  <span className="text-[10px] font-medium text-white/60 shrink-0">{detail}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {showDot && dotClass && (
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
+                    )}
+                    <span className={`text-[11.5px] font-medium tracking-tight leading-snug text-white ${labelClassName}`}>
+                      {label}
+                    </span>
+                    {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
+                  </div>
+                  {detail && (
+                    <span className="text-[10.5px] font-normal text-white/65 leading-snug whitespace-normal break-words">
+                      {detail}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  {showDot && dotClass && (
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
+                  )}
+                  <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
+                    {label}
+                  </span>
+                  {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
+                  {detail && (
+                    <>
+                      <span className="text-[10px] text-white/30 shrink-0">·</span>
+                      <span className="text-[10px] font-medium text-white/60 truncate min-w-0">{detail}</span>
+                    </>
+                  )}
                 </>
               )}
             </div>

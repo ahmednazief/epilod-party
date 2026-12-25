@@ -1100,7 +1100,9 @@ pub fn encode_eph_highlight(packet: &HighlightPacket) -> Option<String> {
     if !packet.position_secs.is_finite() || packet.position_secs < 0.0 {
         return None;
     }
-    let pos_ms = (packet.position_secs * 1000.0).round().clamp(0.0, 86_400_000.0) as u32;
+    let pos_ms = (packet.position_secs * 1000.0)
+        .round()
+        .clamp(0.0, 86_400_000.0) as u32;
     let label = sanitize_poll_text(&packet.label, 48).unwrap_or_default();
     let id_b = id.as_bytes();
     let lbl_b = label.as_bytes();
@@ -2212,9 +2214,7 @@ impl P2pWireFrame {
                 let flags = rest[8];
                 let len = u16::from_be_bytes([rest[9], rest[10]]) as usize;
                 let end_of_talk = (flags & VOICE_FLAG_END_OF_TALK) != 0;
-                if len > MAX_VOICE_OPUS_BYTES
-                    || (len == 0 && !end_of_talk)
-                    || rest.len() < 12 + len
+                if len > MAX_VOICE_OPUS_BYTES || (len == 0 && !end_of_talk) || rest.len() < 12 + len
                 {
                     return None;
                 }
@@ -2634,6 +2634,40 @@ impl P2pIdentity {
             .expect("non-contributory X25519 peer public key")
     }
 
+    /// Derives a directional `StreamCrypto` session cipher for zero-cost direct P2P streaming,
+    /// reusing this peer's X25519 shared secret (optionally mixed with `room_psk`).
+    pub fn try_establish_stream_with_psk(
+        &self,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> Option<crate::p2p_stream::StreamCrypto> {
+        let shared = self.secret.diffie_hellman(&PublicKey::from(peer_pubkey));
+        if !shared.was_contributory() {
+            return None;
+        }
+        let mut mixed = [0u8; 32];
+        let mut h = Sha256::new();
+        if let Some(psk) = room_psk.as_ref() {
+            h.update(b"epilod-stream-x25519-psk-v1:");
+            h.update(shared.as_bytes());
+            h.update(psk);
+        } else {
+            h.update(b"epilod-stream-x25519-v1:");
+            h.update(shared.as_bytes());
+        }
+        mixed.copy_from_slice(&h.finalize());
+        let local_sid = format!("{:08x}", self.session_id);
+        let remote_sid = format!("{:08x}", peer_session_id);
+        Some(crate::p2p_stream::StreamCrypto::derive(
+            &mixed,
+            &self.pubkey,
+            &peer_pubkey,
+            &local_sid,
+            &remote_sid,
+        ))
+    }
+
     pub fn try_establish_voice_e2e_auth_with_psk(
         &self,
         wire_room: &str,
@@ -2698,8 +2732,13 @@ impl P2pIdentity {
         peer_session_id: u32,
         room_psk: Option<[u8; 32]>,
     ) -> VoiceE2eOriginAuth {
-        self.try_establish_voice_e2e_auth_with_psk(wire_room, peer_pubkey, peer_session_id, room_psk)
-            .expect("non-contributory X25519 peer public key")
+        self.try_establish_voice_e2e_auth_with_psk(
+            wire_room,
+            peer_pubkey,
+            peer_session_id,
+            room_psk,
+        )
+        .expect("non-contributory X25519 peer public key")
     }
 }
 
@@ -3947,7 +3986,10 @@ mod tests {
     #[test]
     fn epn_room_name_roundtrips_utf8_resets_and_rejects_invalid_packets() {
         let english = encode_epn_room_name("Movie Night");
-        assert_eq!(decode_epn_room_name(&english), Some("Movie Night".to_string()));
+        assert_eq!(
+            decode_epn_room_name(&english),
+            Some("Movie Night".to_string())
+        );
 
         let arabic_emoji = encode_epn_room_name("سهرة الجمعة 🍿");
         assert_eq!(
@@ -4100,7 +4142,8 @@ mod tests {
         .is_err());
 
         // Signature tampering rejected
-        let mut raw = decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
+        let mut raw =
+            decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
         let last = raw.len() - 1;
         raw[last] ^= 0x55;
         let tampered = format!("{EP2_V2_BEACON_PREFIX}{}", encode_base64_url(&raw));
@@ -4172,23 +4215,73 @@ mod tests {
         assert_eq!(decoded, frame);
 
         // 1. Legitimate relayed packet verifies
-        assert!(r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+        assert!(r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            10,
+            9600,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac
+        ));
 
         // 2. Replay of same (epoch, seq) rejected
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            10,
+            9600,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac
+        ));
 
         // 3. Mallory's forged MAC for Victim rejected
         let forged_mac = m_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 11, 10560, 0, &opus);
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 11, 10560, VOICE_FLAG_RELAYED, &opus, &forged_mac));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            11,
+            10560,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &forged_mac
+        ));
 
         // 4. Tampered opus rejected
         let mac12 = v_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 12, 11520, 0, &opus);
         let mut bad_opus = opus.clone();
         bad_opus[0] ^= 0xFF;
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &bad_opus, &mac12));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            12,
+            11520,
+            VOICE_FLAG_RELAYED,
+            &bad_opus,
+            &mac12
+        ));
 
         // 5. Cross-room replay rejected
-        assert!(!r_from_v.verify_and_accept("room-beta", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &opus, &mac12));
+        assert!(!r_from_v.verify_and_accept(
+            "room-beta",
+            "victim",
+            42,
+            1,
+            12,
+            11520,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac12
+        ));
     }
 
     #[test]
@@ -4222,10 +4315,30 @@ mod tests {
 
         // Rollback to epoch 2 AND arbitrary rollback to epoch 1 must both be rejected
         let mac_e2_stale = tx.sign_outgoing("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus, &mac_e2_stale));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            2,
+            1,
+            2880,
+            0,
+            &opus,
+            &mac_e2_stale
+        ));
 
         let mac_e1_replay = tx.sign_outgoing("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus, &mac_e1_replay));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            1,
+            2,
+            3840,
+            0,
+            &opus,
+            &mac_e1_replay
+        ));
 
         // Forward wraparound 255 -> 1 is still allowed
         let mac_e255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 1, 4800, 0, &opus);
@@ -4241,7 +4354,17 @@ mod tests {
 
         // After wrapping to 1, jumping back to 255 is rejected
         let mac_back_255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus, &mac_back_255));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            255,
+            2,
+            6720,
+            0,
+            &opus,
+            &mac_back_255
+        ));
     }
 
     #[test]
@@ -4251,15 +4374,16 @@ mod tests {
         let mut order_one = [0u8; 32];
         order_one[0] = 1;
         let low_order_eight: [u8; 32] = [
-            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae,
-            0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a,
-            0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd,
-            0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
         ];
 
         for bad_pk in [all_zero, order_one, low_order_eight] {
             assert!(local.try_establish_with_psk(bad_pk, 7, None).is_none());
-            assert!(local.try_establish_voice_with_psk(bad_pk, 7, None).is_none());
+            assert!(local
+                .try_establish_voice_with_psk(bad_pk, 7, None)
+                .is_none());
             assert!(local
                 .try_establish_voice_e2e_auth_with_psk("room", bad_pk, 7, None)
                 .is_none());
@@ -4310,14 +4434,10 @@ mod tests {
         assert!(!dec.deafened);
 
         // Wrong room, wrong sender, wrong key, expired timestamp must all fail
-        assert!(decode_and_verify_ep2_voice_state(
-            &msg,
-            "other-room",
-            "alice",
-            now_ms,
-            Some(&pk),
-        )
-        .is_err());
+        assert!(
+            decode_and_verify_ep2_voice_state(&msg, "other-room", "alice", now_ms, Some(&pk),)
+                .is_err()
+        );
         assert!(decode_and_verify_ep2_voice_state(
             &msg,
             "party-room-1",

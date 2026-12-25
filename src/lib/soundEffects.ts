@@ -55,7 +55,12 @@ export type SoundCue =
   | "roomLocked"
   | "roomUnlocked"
   | "subSyncPushed"
-  | "miniModeSnap";
+  | "miniModeSnap"
+  | "streamStarted"
+  | "streamStopped"
+  | "streamReadyLock"
+  | "streamRequestNudge"
+  | "streamSeekLanded";
 
 export interface PlaySoundOptions {
   /** Quiets and softens cues automatically when video is actively playing. */
@@ -1097,6 +1102,105 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
         delayMs: 0,
         durationMs: 90,
         gain: 0.026,
+      },
+    ],
+  },
+  // Warm velvet broadcast chime (G4 -> D5 shimmer)
+  streamStarted: {
+    cutoffHz: 1380,
+    ambienceWet: 0.18,
+    notes: [
+      {
+        startFreqHz: 369.99,
+        freqHz: 392.0,
+        harmonicFreqHz: 196.0,
+        harmonicRatio: 0.28,
+        pan: -0.12,
+        delayMs: 0,
+        durationMs: 170,
+        gain: 0.044,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 880.0,
+        harmonicRatio: 0.12,
+        pan: 0.12,
+        delayMs: 65,
+        durationMs: 240,
+        gain: 0.042,
+      },
+    ],
+  },
+  // Soft descending release (D4 -> A3)
+  streamStopped: {
+    cutoffHz: 980,
+    ambienceWet: 0.12,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 130,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 233.08,
+        freqHz: 220.0,
+        delayMs: 55,
+        durationMs: 170,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Subtle crystal lock when stream buffer hits ready threshold
+  streamReadyLock: {
+    cutoffHz: 1520,
+    ambienceWet: 0.12,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 523.25,
+        harmonicFreqHz: 1046.5,
+        harmonicRatio: 0.12,
+        delayMs: 0,
+        durationMs: 120,
+        gain: 0.028,
+      },
+    ],
+  },
+  // Gentle tap nudge when a guest requests a stream
+  streamRequestNudge: {
+    cutoffHz: 1280,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.03,
+      },
+      {
+        startFreqHz: 523.25,
+        freqHz: 554.37,
+        delayMs: 70,
+        durationMs: 135,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Whisper-soft landing thump after a big stream seek settles
+  streamSeekLanded: {
+    cutoffHz: 1120,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        startFreqHz: 246.94,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 110,
+        gain: 0.024,
       },
     ],
   },

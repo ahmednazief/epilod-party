@@ -53,9 +53,14 @@ pub fn setup_tray(app: &tauri::App, tray_state: &TrayState) -> Result<(), String
     let play_pause_item =
         MenuItem::with_id(app, "tray_play_pause", "Play / Pause", true, None::<&str>)
             .map_err(|e| e.to_string())?;
-    let mute_mic_item =
-        MenuItem::with_id(app, "tray_mute_mic", "Mute / Unmute Mic", true, None::<&str>)
-            .map_err(|e| e.to_string())?;
+    let mute_mic_item = MenuItem::with_id(
+        app,
+        "tray_mute_mic",
+        "Mute / Unmute Mic",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let quit_item = MenuItem::with_id(app, "tray_quit", "Quit Epilod Party", true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -99,14 +104,22 @@ pub fn setup_tray(app: &tauri::App, tray_state: &TrayState) -> Result<(), String
                 restore_main(handle);
             }
             "tray_play_pause" => {
-                let _ = handle.emit("app://tray-action", serde_json::json!({ "action": "play-pause" }));
+                let _ = handle.emit(
+                    "app://tray-action",
+                    serde_json::json!({ "action": "play-pause" }),
+                );
             }
             "tray_mute_mic" => {
-                let _ = handle.emit("app://tray-action", serde_json::json!({ "action": "toggle-mic" }));
+                let _ = handle.emit(
+                    "app://tray-action",
+                    serde_json::json!({ "action": "toggle-mic" }),
+                );
             }
             "tray_quit" => {
                 if let Some(state) = handle.try_state::<crate::windows_app::AppState>() {
-                    state.force_quit.store(true, std::sync::atomic::Ordering::Release);
+                    state
+                        .force_quit
+                        .store(true, std::sync::atomic::Ordering::Release);
                 }
                 handle.exit(0);
             }

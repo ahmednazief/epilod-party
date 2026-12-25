@@ -3403,3 +3403,76 @@ export function AppDynamicBadgeIcon({
     </svg>
   );
 }
+
+/**
+ * Custom faceted crystal diamond prism for stream sharpening (CAS/FSR).
+ */
+export function AppStreamSharpenIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 3.2L19.6 12L12 20.8L4.4 12Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M12 7.2L15.8 12L12 16.8L8.2 12Z"
+        stroke="currentColor"
+        strokeOpacity="0.55"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom sculpted celestial sparkle pair for Anime4K enhancement.
+ */
+export function AppStreamAnimeIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M11 3.2C11.4 8 13 9.6 17.8 10C13 10.4 11.4 12 11 16.8C10.6 12 9 10.4 4.2 10C9 9.6 10.6 8 11 3.2Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M18.2 14.2L18.9 16.3L21 17L18.9 17.7L18.2 19.8L17.5 17.7L15.4 17L17.5 16.3Z"
+        fill="currentColor"
+        fillOpacity="0.85"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Custom waveform + caption lines glyph for Audio & Subtitles Only mode.
+ */
+export function AppStreamAudioSubIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path d="M4.5 9.2V12.8M7.8 6.8V15.2M11.1 8.4V13.6" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M14.5 10.2H19.5M14.5 13.8H18" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M5.5 18.4H18.5" stroke="currentColor" strokeOpacity="0.72" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Custom live broadcast wave icon replacing heavy pulsing dots.
+ */
+export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="1.7" fill="currentColor" />
+      <path d="M8.5 8.8A4.8 4.8 0 0 0 8.5 15.2M15.5 8.8A4.8 4.8 0 0 1 15.5 15.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M5.6 6.2A8.5 8.5 0 0 0 5.6 17.8M18.4 6.2A8.5 8.5 0 0 1 18.4 17.8" stroke="currentColor" strokeOpacity="0.62" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}

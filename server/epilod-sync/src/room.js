@@ -18,7 +18,7 @@ const LIVENESS_ALARM_MS = 180_000;
 const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
-const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof"];
+const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof", "p2pstream1"];
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -34,6 +34,8 @@ const RATE_LIMITS = {
   voiceNote: { max: 4, windowMs: 15_000 },
   turnCreds: { max: 12, windowMs: 3_600_000 },
   diagToken: { max: 6, windowMs: 60_000 },
+  streamCtrl: { max: 6, windowMs: 10_000 },
+  streamRequest: { max: 1, windowMs: 30_000 },
 };
 
 function log(level, event, fields = {}) {
@@ -114,7 +116,60 @@ function sanitizeFile(raw) {
   const sizeHash =
     typeof raw.sizeHash === "string" ? clampString(raw.sizeHash, 64) || null : null;
   const duration = isFiniteNonNeg(raw.duration) ? raw.duration : null;
-  return { name, size, sizeHash, duration };
+  const out = { name, size, sizeHash, duration };
+  if (raw.isStreamViewer === true) {
+    out.isStreamViewer = true;
+  }
+  return out;
+}
+
+const VALID_STREAM_MODES = new Set(["remux", "transcode", "audio_only"]);
+
+function sanitizeStreamInfo(raw, hostUsername) {
+  if (!raw || typeof raw !== "object") return null;
+  const sessionId =
+    typeof raw.sessionId === "string" ? raw.sessionId.trim().toLowerCase() : "";
+  if (!/^[0-9a-f]{16,64}$/.test(sessionId)) return null;
+  const mode = typeof raw.mode === "string" ? raw.mode.trim().toLowerCase() : "";
+  if (!VALID_STREAM_MODES.has(mode)) return null;
+  const mediaName = clampString(raw.mediaName, MAX_FILENAME_CHARS);
+  if (!mediaName) return null;
+  const info = {
+    sessionId,
+    hostUsername: clampString(hostUsername, MAX_USERNAME_CHARS),
+    mode,
+    mediaName,
+  };
+  if (isFiniteNonNeg(raw.durationSecs)) {
+    info.durationSecs = raw.durationSecs;
+  }
+  if (
+    typeof raw.segDurationMs === "number" &&
+    Number.isFinite(raw.segDurationMs) &&
+    raw.segDurationMs >= 200 &&
+    raw.segDurationMs <= 15_000
+  ) {
+    info.segDurationMs = Math.round(raw.segDurationMs);
+  }
+  if (typeof raw.sizeHash === "string") {
+    const sh = clampString(raw.sizeHash, 64);
+    if (sh) info.sizeHash = sh;
+  }
+  if (
+    typeof raw.bitrateKbps === "number" &&
+    Number.isFinite(raw.bitrateKbps) &&
+    raw.bitrateKbps >= 32 &&
+    raw.bitrateKbps <= 20_000
+  ) {
+    info.bitrateKbps = Math.round(raw.bitrateKbps);
+  }
+  if (raw.hasHdr === true) {
+    info.hasHdr = true;
+  }
+  if (TEXT_ENCODER.encode(JSON.stringify(info)).byteLength >= 500) {
+    return null;
+  }
+  return info;
 }
 
 function defaultRoomState() {
@@ -141,6 +196,7 @@ function defaultRoomState() {
     kickedClients: {},
     admittedClientKeys: {},
     lastSubDelaySync: null,
+    activeStream: null,
   };
 }
 
@@ -579,8 +635,34 @@ export class RoomDO extends DurableObject {
       state.hostDisconnectedAt = null;
       state.admins = [];
       state.locked = false;
+      const expiredStreamId = state.activeStream?.sessionId || null;
+      state.activeStream = null;
       this.saveState(state);
       log("info", "host.expired", { room: roomName });
+      if (expiredStreamId) {
+        let clearedViewerFile = false;
+        const stopRaw = JSON.stringify({
+          type: "streamStop",
+          sessionId: expiredStreamId,
+          by: "hostExpired",
+        });
+        for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
+          if (peerAtt.file?.isStreamViewer) {
+            peerAtt.file = null;
+            this.saveAttachment(peerWs, peerAtt);
+            clearedViewerFile = true;
+          }
+          if (hasCap(peerAtt, "p2pstream1")) {
+            try {
+              peerWs.send(stopRaw);
+            } catch {}
+          }
+        }
+        if (clearedViewerFile && roomName) {
+          this.broadcastParticipants(roomName, state);
+        }
+        this.ctx.waitUntil(this.notifyWatchers().catch(() => {}));
+      }
       this.broadcastRoomControl(state, { kind: "hostAbsentUnlocked", actor: null });
       if (roomName) {
         this.broadcastParticipants(roomName, state);
@@ -743,6 +825,7 @@ export class RoomDO extends DurableObject {
         usernamesPreview: [],
         peersPreview: [],
         activeMediaHint: null,
+        isStreaming: false,
         locked: false,
       };
     }
@@ -764,6 +847,7 @@ export class RoomDO extends DurableObject {
         usernamesPreview: [],
         peersPreview: [],
         activeMediaHint: null,
+        isStreaming: false,
         locked,
       };
     }
@@ -785,6 +869,7 @@ export class RoomDO extends DurableObject {
       usernamesPreview,
       peersPreview,
       activeMediaHint,
+      isStreaming: Boolean(state.activeStream),
       locked,
     };
   }
@@ -1408,6 +1493,125 @@ export class RoomDO extends DurableObject {
         }
         this.broadcastParticipants(att.room, state);
         await this.notifyWatchers();
+        return;
+      }
+
+      case "streamStart": {
+        this.bumpUsage("room_lifecycle", 1);
+        if (!this.checkRateLimit(ws, "streamCtrl")) return;
+        const info = sanitizeStreamInfo(msg.info, att.username);
+        if (!info) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "BAD_STREAM_INFO",
+            message: "Invalid stream metadata.",
+          });
+          return;
+        }
+        const cur = state.activeStream;
+        if (cur && cur.sessionId !== info.sessionId) {
+          const curHostLower = (cur.hostUsername || "").toLowerCase();
+          const meLower = (att.username || "").toLowerCase();
+          const isCurStreamer = curHostLower === meLower;
+          const isHost = Boolean(
+            state.hostOnly &&
+              att.isHost &&
+              state.hostUsername &&
+              state.hostUsername.toLowerCase() === meLower
+          );
+          const isAdmin = state.admins.some((a) => a.toLowerCase() === meLower);
+          const curStillPresent = this.getActiveSockets().some(
+            ({ att: other }) => (other.username || "").toLowerCase() === curHostLower
+          );
+          const canReplace =
+            msg.replace === true && (isCurStreamer || isHost || isAdmin || !curStillPresent);
+          if (!canReplace) {
+            this.sendJson(ws, {
+              type: "error",
+              code: "STREAM_ACTIVE",
+              message: "Another stream is already active in this room.",
+            });
+            return;
+          }
+        }
+        state.activeStream = info;
+        this.saveState(state);
+        const startRaw = JSON.stringify({ type: "streamStart", info });
+        for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
+          if (!hasCap(peerAtt, "p2pstream1")) continue;
+          try {
+            peerWs.send(startRaw);
+          } catch {}
+        }
+        await this.notifyWatchers();
+        return;
+      }
+
+      case "streamStop": {
+        this.bumpUsage("room_lifecycle", 1);
+        if (!this.checkRateLimit(ws, "streamCtrl")) return;
+        const cur = state.activeStream;
+        if (!cur) return;
+        const sessionId =
+          typeof msg.sessionId === "string" ? msg.sessionId.trim().toLowerCase() : "";
+        if (!sessionId || sessionId !== cur.sessionId) return;
+        const meLower = (att.username || "").toLowerCase();
+        const isCurStreamer = (cur.hostUsername || "").toLowerCase() === meLower;
+        const isHost = Boolean(
+          state.hostOnly &&
+            att.isHost &&
+            state.hostUsername &&
+            state.hostUsername.toLowerCase() === meLower
+        );
+        const isAdmin = state.admins.some((a) => a.toLowerCase() === meLower);
+        if (!isCurStreamer && !isHost && !isAdmin) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "FORBIDDEN",
+            message: "Only the streamer, host, or an admin can stop this stream.",
+          });
+          return;
+        }
+        state.activeStream = null;
+        this.saveState(state);
+        let clearedAnyViewerFile = false;
+        const stopRaw = JSON.stringify({
+          type: "streamStop",
+          sessionId: cur.sessionId,
+          by: att.username,
+        });
+        for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
+          if (peerAtt.file?.isStreamViewer) {
+            peerAtt.file = null;
+            this.saveAttachment(peerWs, peerAtt);
+            clearedAnyViewerFile = true;
+          }
+          if (hasCap(peerAtt, "p2pstream1")) {
+            try {
+              peerWs.send(stopRaw);
+            } catch {}
+          }
+        }
+        if (clearedAnyViewerFile) {
+          this.broadcastParticipants(att.room, state);
+        }
+        await this.notifyWatchers();
+        return;
+      }
+
+      case "streamRequest": {
+        this.bumpUsage("room_lifecycle", 1);
+        if (!this.checkRateLimit(ws, "streamRequest")) return;
+        const reqRaw = JSON.stringify({
+          type: "streamRequest",
+          username: att.username,
+        });
+        for (const { ws: peerWs, att: peerAtt } of this.getActiveSockets()) {
+          if (peerWs === ws || !hasCap(peerAtt, "p2pstream1")) continue;
+          try {
+            peerWs.send(reqRaw);
+          } catch {}
+        }
         return;
       }
 
@@ -2534,6 +2738,7 @@ export class RoomDO extends DurableObject {
       },
       participants,
       roomControl: this.buildRoomControlFor(state, username, Boolean(att.isHost)),
+      ...(hasCap(att, "p2pstream1") ? { activeStream: state.activeStream || null } : {}),
     });
 
     for (const { ws: otherWs, att: otherAtt } of this.getActiveSockets()) {
@@ -2659,9 +2864,21 @@ export class RoomDO extends DurableObject {
     if (remaining.length === 0) {
       state.emptySince = nowMs;
       state.sessionStartedAt = null;
+      if (state.activeStream && !(wasHost && state.hostOnly)) {
+        state.activeStream = null;
+      }
       this.saveState(state);
       await this.ctx.storage.setAlarm(nowMs + EMPTY_CLEANUP_ALARM_MS);
     } else {
+      let stoppedStreamId = null;
+      if (
+        state.activeStream &&
+        (state.activeStream.hostUsername || "").toLowerCase() === departedLower &&
+        !(wasHost && state.hostOnly)
+      ) {
+        stoppedStreamId = state.activeStream.sessionId;
+        state.activeStream = null;
+      }
       const nextCoordinator = this.resolveCoordinatorUsername(state);
       const coordChanged = Boolean(nextCoordinator && (!state.hostOnly || nextCoordinator !== prevCoordinator));
       if (coordChanged) {
@@ -2669,6 +2886,24 @@ export class RoomDO extends DurableObject {
       }
       this.saveState(state);
       this.broadcastJson({ type: "peerLeft", username: departedUsername });
+      if (stoppedStreamId) {
+        const stopRaw = JSON.stringify({
+          type: "streamStop",
+          sessionId: stoppedStreamId,
+          by: departedUsername,
+        });
+        for (const { ws: peerWs, att: peerAtt } of remaining) {
+          if (peerAtt.file?.isStreamViewer) {
+            peerAtt.file = null;
+            this.saveAttachment(peerWs, peerAtt);
+          }
+          if (hasCap(peerAtt, "p2pstream1")) {
+            try {
+              peerWs.send(stopRaw);
+            } catch {}
+          }
+        }
+      }
       this.broadcastParticipants(roomName, state);
       if (coordChanged) {
         this.broadcastRoomControl(state);

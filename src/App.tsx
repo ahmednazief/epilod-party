@@ -792,6 +792,8 @@ export function App() {
             inRoom: nextInRoom,
             invisible: presencePrivacy === "invisible",
             mediaLabel: presencePrivacy === "public" ? debouncedProfile.mediaLabel : "",
+            availability: useFriendsStore.getState().availabilityMode,
+            customStatus: useFriendsStore.getState().customStatus,
             muted: invitesMuted,
             dmMuted,
           });

@@ -2672,10 +2672,13 @@ mod tests {
         );
         let receipt = read_receipt(&dst).unwrap();
         assert_eq!(receipt.version, "0.2.0");
-        assert!(receipt
-            .managed_files
-            .iter()
-            .any(|f| f.relative_path == "resources/mpv/mpv.exe" && f.component == ComponentId::Mpv));
+        assert!(
+            receipt
+                .managed_files
+                .iter()
+                .any(|f| f.relative_path == "resources/mpv/mpv.exe"
+                    && f.component == ComponentId::Mpv)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -2719,8 +2722,14 @@ mod tests {
             force_close_running: true,
             allow_downgrade: false,
         };
-        let err = run_install_pipeline(&pkg, &opts_junction, &MockIntegrator::default(), &cancel, |_| {})
-            .unwrap_err();
+        let err = run_install_pipeline(
+            &pkg,
+            &opts_junction,
+            &MockIntegrator::default(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
         assert!(err.contains("reparse point"), "Unexpected error: {err}");
         assert!(!real_target.join("Epilod Party.exe").exists());
 
@@ -2730,8 +2739,14 @@ mod tests {
             install_dir: ancestor_child.to_string_lossy().into_owned(),
             ..opts_junction.clone()
         };
-        let err2 = run_install_pipeline(&pkg, &opts_ancestor, &MockIntegrator::default(), &cancel, |_| {})
-            .unwrap_err();
+        let err2 = run_install_pipeline(
+            &pkg,
+            &opts_ancestor,
+            &MockIntegrator::default(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
         assert!(err2.contains("reparse point"), "Unexpected error: {err2}");
 
         // 3. Subdirectory (resources) is a junction
@@ -2754,8 +2769,9 @@ mod tests {
             install_dir: normal_app.to_string_lossy().into_owned(),
             ..opts_junction
         };
-        let err3 = run_install_pipeline(&pkg, &opts_sub, &MockIntegrator::default(), &cancel, |_| {})
-            .unwrap_err();
+        let err3 =
+            run_install_pipeline(&pkg, &opts_sub, &MockIntegrator::default(), &cancel, |_| {})
+                .unwrap_err();
         assert!(err3.contains("reparse point"), "Unexpected error: {err3}");
         assert!(!normal_app.join("Epilod Party.exe").exists());
 

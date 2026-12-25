@@ -844,9 +844,7 @@ pub async fn download_online_subtitle_impl(
         &tag,
     );
     let cached_dest_check = subtitle_cache_dir().join(&cached_name_check);
-    if cached_dest_check.is_file()
-        && fs::metadata(&cached_dest_check).is_ok_and(|m| m.len() > 0)
-    {
+    if cached_dest_check.is_file() && fs::metadata(&cached_dest_check).is_ok_and(|m| m.len() > 0) {
         return Ok(DownloadedSubtitleDto {
             subtitle_path: cached_dest_check.to_string_lossy().into_owned(),
             file_name: req

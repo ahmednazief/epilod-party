@@ -149,7 +149,10 @@ fn opening_start_limit(duration_secs: f64) -> f64 {
 
 fn closing_start_min(duration_secs: f64) -> f64 {
     if duration_secs.is_finite() && duration_secs > 0.0 {
-        (duration_secs * 0.55).max(duration_secs - 420.0).max(0.0)
+        let tail_window = if duration_secs > 4500.0 { 780.0 } else { 420.0 };
+        (duration_secs * 0.55)
+            .max(duration_secs - tail_window)
+            .max(0.0)
     } else {
         0.0
     }
@@ -344,7 +347,12 @@ fn is_explicit_outro_chapter_title(
     duration_secs: f64,
 ) -> bool {
     let trimmed = raw_title.trim();
-    if trimmed.is_empty() || !(15.0..=480.0).contains(&len_secs) {
+    let max_outro_len = if duration_secs.is_finite() && duration_secs > 4500.0 {
+        780.0
+    } else {
+        480.0
+    };
+    if trimmed.is_empty() || !(15.0..=max_outro_len).contains(&len_secs) {
         return false;
     }
     if duration_secs.is_finite()
@@ -1994,5 +2002,25 @@ Dialogue: 0,0:22:28.00,0:22:55.00,ED-Romaji,,0,0,0,,ED line 3
         assert_eq!(found.kind, IntroSegmentKind::Outro);
         assert!((found.start_secs - 1140.0).abs() <= 2.5);
         assert!((found.end_secs - 1225.0).abs() <= 2.5);
+    }
+
+    #[test]
+    fn test_long_movie_end_credits_detection_respects_episode_cap() {
+        let movie_chaps = vec![
+            chap(Some("Act 1"), 0.0),
+            chap(Some("Act 2"), 3600.0),
+            chap(Some("End Credits"), 8400.0),
+        ];
+        let movie_res = detect_intro_from_chapters(&movie_chaps, 9000.0);
+        assert!(movie_res.primary_intro.is_none());
+        let movie_outro = movie_res.outro.expect("10-min movie End Credits detected");
+        assert_eq!(movie_outro.kind, IntroSegmentKind::Outro);
+        assert_eq!(movie_outro.start_secs, 8400.0);
+        assert_eq!(movie_outro.end_secs, 9000.0);
+
+        let ep_chaps = vec![chap(Some("Main"), 0.0), chap(Some("End Credits"), 1500.0)];
+        assert!(detect_intro_from_chapters(&ep_chaps, 2100.0)
+            .outro
+            .is_none());
     }
 }

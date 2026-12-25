@@ -6,6 +6,8 @@ pub mod cloud_sync;
 pub mod dpdfnet_onnx;
 pub mod ed25519;
 #[cfg(feature = "full")]
+pub mod fmp4;
+#[cfg(feature = "full")]
 pub mod intro_detect;
 #[cfg(feature = "full")]
 pub mod logging;
@@ -19,6 +21,8 @@ pub mod mpv_ipc;
 pub mod opensubtitles;
 #[cfg(feature = "full")]
 pub mod p2p;
+#[cfg(feature = "full")]
+pub mod p2p_stream;
 #[cfg(feature = "full")]
 pub mod playlist;
 #[cfg(feature = "full")]

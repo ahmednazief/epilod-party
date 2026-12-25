@@ -2449,4 +2449,150 @@ describe("RoomDO baseline & hardening", () => {
     guestReconnect.close();
     host.close();
   });
+
+  it("P2P-STREAM-01: RoomDO manages activeStream lifecycle, cap gating, watcher isolation, and rate limits", async () => {
+    const room = `p2pstream-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.241" });
+    const hostWelcome = await hello(host, {
+      username: "Streamer",
+      room,
+      hostOnly: true,
+      claimEmpty: true,
+      caps: ["p2pstream1"],
+    });
+    expect(hostWelcome.serverCaps).toContain("p2pstream1");
+    expect(hostWelcome.activeStream).toBeNull();
+
+    const modern = await connect(room, { "CF-Connecting-IP": "203.0.113.242" });
+    await hello(modern, { username: "Viewer", room, caps: ["p2pstream1"] });
+
+    const legacy = await connect(room, { "CF-Connecting-IP": "203.0.113.243" });
+    const legacyWelcome = await hello(legacy, { username: "Legacy", room, caps: [] });
+    expect("activeStream" in legacyWelcome).toBe(false);
+
+    // Unauthorized watcher must NOT see isStreaming=true or sessionId.
+    const unauthResp = await SELF.fetch(
+      `https://epilod.test/watch?v=1&room=${encodeURIComponent(room)}`,
+      { headers: { Upgrade: "websocket", "CF-Connecting-IP": "203.0.113.249" } }
+    );
+    expect(unauthResp.status).toBe(101);
+    const unauthWs = unauthResp.webSocket;
+    const unauthMsgs = [];
+    unauthWs.addEventListener("message", (ev) => {
+      try {
+        unauthMsgs.push(JSON.parse(ev.data));
+      } catch {}
+    });
+    unauthWs.accept();
+    await new Promise((r) => setTimeout(r, 40));
+    const unauthWatcher = { ws: unauthWs, close: () => unauthWs.close() };
+    expect(unauthMsgs[0]?.isStreaming).toBe(false);
+    expect(unauthMsgs[0]?.activeStream).toBeUndefined();
+
+    // Start stream -> server stamps hostUsername and broadcasts ONLY to p2pstream1 clients.
+    const sid1 = "0123456789abcdef0123456789abcdef";
+    host.send({
+      type: "streamStart",
+      info: {
+        sessionId: sid1,
+        hostUsername: "SpoofedName",
+        mode: "transcode",
+        mediaName: "Cinema.mkv",
+        durationSecs: 3600,
+        segDurationMs: 3003,
+        bitrateKbps: 700,
+      },
+    });
+    const started = await modern.nextMsg("streamStart", 2500);
+    expect(started.info.sessionId).toBe(sid1);
+    expect(started.info.hostUsername).toBe("Streamer");
+
+    // Legacy client receives nothing (verify via short timeout).
+    let legacyGotStart = false;
+    try {
+      await legacy.nextMsg("streamStart", 200);
+      legacyGotStart = true;
+    } catch {}
+    expect(legacyGotStart).toBe(false);
+
+    // Atomic lock: non-replace attempt with a different sessionId is rejected.
+    const sid2 = "fedcba9876543210fedcba9876543210";
+    modern.send({
+      type: "streamStart",
+      info: { sessionId: sid2, mode: "remux", mediaName: "Other.mkv" },
+    });
+    const lockErr = await modern.nextMsg("error", 2500);
+    expect(lockErr.code).toBe("STREAM_ACTIVE");
+
+    // Hibernation round-trip: verify SQLite room_state persists activeStream and newcomer receives it.
+    const id = env.ROOMS.idFromName(room);
+    await runInDurableObject(env.ROOMS.get(id), async (instance) => {
+      instance.cachedState = null;
+      const loaded = instance.loadState();
+      expect(loaded.activeStream?.sessionId).toBe(sid1);
+    });
+    const lateViewer = await connect(room, { "CF-Connecting-IP": "203.0.113.244" });
+    const lateWelcome = await hello(lateViewer, { username: "Late", room, caps: ["p2pstream1"] });
+    expect(lateWelcome.activeStream?.sessionId).toBe(sid1);
+
+    // Mismatched streamStop is ignored.
+    host.send({ type: "streamStop", sessionId: sid2 });
+    await new Promise((r) => setTimeout(r, 80));
+    await runInDurableObject(env.ROOMS.get(id), async (instance) => {
+      expect(instance.loadState().activeStream?.sessionId).toBe(sid1);
+    });
+
+    // replace: true succeeds for host/streamer.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: { sessionId: sid2, mode: "remux", mediaName: "Ep02.mkv" },
+    });
+    const replaced = await modern.nextMsg("streamStart", 2500);
+    expect(replaced.info.sessionId).toBe(sid2);
+
+    // Watcher cannot send streamRequest; viewer can send 1/30s.
+    unauthWatcher.ws.send(JSON.stringify({ type: "streamRequest" }));
+    modern.send({ type: "streamRequest" });
+    const reqMsg = await host.nextMsg("streamRequest", 2500);
+    expect(reqMsg.username).toBe("Viewer");
+    modern.send({ type: "streamRequest" });
+    let secondReqGot = false;
+    try {
+      await host.nextMsg("streamRequest", 200);
+      secondReqGot = true;
+    } catch {}
+    expect(secondReqGot).toBe(false);
+
+    // Viewer sets isStreamViewer file; matching streamStop clears it automatically.
+    modern.send({
+      type: "file",
+      file: { name: "Ep02.mkv", size: null, sizeHash: null, duration: 3600, isStreamViewer: true },
+    });
+    await host.nextMsg("participants", 2500);
+    host.send({ type: "streamStop", sessionId: sid2 });
+    const stopped = await modern.nextMsg("streamStop", 2500);
+    expect(stopped.sessionId).toBe(sid2);
+    const hostStopped = await host.nextMsg("streamStop", 2500);
+    expect(hostStopped.sessionId).toBe(sid2);
+    const afterStopParts = await host.nextMsg("participants", 2500);
+    const viewerEntry = afterStopParts.participants.find((p) => p.username === "Viewer");
+    expect(viewerEntry?.file).toBeNull();
+
+    // Non-host streamer terminal disconnect clears activeStream; ghost eviction preserves it.
+    const sid3 = "aaaaaaaaaaaaaaaa1111111111111111";
+    modern.send({
+      type: "streamStart",
+      info: { sessionId: sid3, mode: "audio_only", mediaName: "Pod.mp3" },
+    });
+    await host.nextMsg("streamStart", 2500);
+    modern.close();
+    const stopOnLeave = await host.nextMsg("streamStop", 2500);
+    expect(stopOnLeave.sessionId).toBe(sid3);
+
+    unauthWatcher.close();
+    lateViewer.close();
+    legacy.close();
+    host.close();
+  });
 });

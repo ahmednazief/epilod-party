@@ -12,6 +12,7 @@ import {
   AppSignalBarsIcon,
   AppSlidersIcon,
   AppSpeakerVolumeIcon,
+  AppStreamBroadcastIcon,
   AppVoiceIcon,
   AppVoiceTuneIcon,
 } from "./ui/AppIcons";
@@ -113,6 +114,22 @@ import {
   toggleVoiceSession,
 } from "../lib/voiceActions";
 import { useVoiceStore } from "../store/useVoiceStore";
+import {
+  useStreamStore,
+  STREAM_QUALITY_PROFILES,
+  type StreamDataMode,
+  type StreamQualityPreset,
+} from "../store/useStreamStore";
+import {
+  streamExtractEmbeddedSubtitles,
+  streamHostStart,
+  streamHostStop,
+  streamProbeUpload,
+  streamRequestFromHost,
+  streamSetDataMode,
+  streamViewerLeave,
+} from "../lib/mpv";
+import { syncShareSubtitle } from "../lib/syncplay";
 
 function voiceTransportLabel(transport: string | undefined): string {
   const isAr = getLocale() === "ar";
@@ -139,6 +156,8 @@ interface RoomPanelProps {
   onChooseFolder?: () => void;
   onSwitchEpisode?: (index: number) => void;
   onOpenLocalMatch?: (candidate: LocalMatchCandidate) => void;
+  onWatchStream?: () => void | Promise<void>;
+  onLeaveStream?: () => void | Promise<void>;
 }
 
 const ParticipantDriftBadge = memo(function ParticipantDriftBadge({
@@ -271,6 +290,8 @@ export const RoomPanel = memo(function RoomPanel({
   onChooseFolder,
   onSwitchEpisode,
   onOpenLocalMatch,
+  onWatchStream,
+  onLeaveStream,
 }: RoomPanelProps) {
   const roomCode = useAppStore((s) => s.roomCode);
   const literalRoom = useAppStore((s) => s.literalRoom);
@@ -280,6 +301,27 @@ export const RoomPanel = memo(function RoomPanel({
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
+  const selectedFilePath = useAppStore((s) => s.selectedFilePath);
+  const streamRole = useStreamStore((s) => s.role);
+  const activeStream = useStreamStore((s) => s.activeStream);
+  const streamQuality = useStreamStore((s) => s.qualityPreset);
+  const streamDataMode = useStreamStore((s) => s.dataMode);
+  const streamDataSaver = useStreamStore((s) => s.dataSaver);
+  const streamSwarmStats = useStreamStore((s) => s.swarmStats);
+  const streamBitrateKbps = useStreamStore((s) => s.bitrateKbps);
+  const setStreamRole = useStreamStore((s) => s.setRole);
+  const setActiveStream = useStreamStore((s) => s.setActiveStream);
+  const setStreamQuality = useStreamStore((s) => s.setQualityPreset);
+  const setStreamDataMode = useStreamStore((s) => s.setDataMode);
+  const setStreamBitrateKbps = useStreamStore((s) => s.setBitrateKbps);
+  const resetStreamStore = useStreamStore((s) => s.reset);
+  const [streamBusy, setStreamBusy] = useState(false);
+  const [streamTuneOpen, setStreamTuneOpen] = useState(false);
+  useEffect(() => {
+    if (streamRole === "idle") {
+      setStreamTuneOpen(false);
+    }
+  }, [streamRole]);
   const setRoomCode = useAppStore((s) => s.setRoomCode);
   const setHostOnlyRoom = useAppStore((s) => s.setHostOnlyRoom);
   const setHideParticipants = useAppStore((s) => s.setHideParticipants);
@@ -1602,12 +1644,12 @@ export const RoomPanel = memo(function RoomPanel({
                   >
                     {currentRoomNickname}
                   </div>
-                  <div className="text-[11px] leading-tight tracking-[0.14em] text-muted num truncate">
+                  <div dir="ltr" className="text-[11px] leading-tight tracking-[0.14em] text-muted num truncate">
                     {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
                   </div>
                 </div>
               ) : (
-                <div className="text-[19px] leading-tight font-semibold tracking-[0.16em] text-white num truncate">
+                <div dir="ltr" className="text-[19px] leading-tight font-semibold tracking-[0.16em] text-white num truncate">
                   {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
                 </div>
               )}
@@ -2733,6 +2775,359 @@ export const RoomPanel = memo(function RoomPanel({
                 </button>
               </div>
             ))}
+
+          {/* Live P2P Swarm Streaming (progressive disclosure — quiet when idle) */}
+          {(() => {
+            const peerHasMediaNow = participants.some(
+              (p) =>
+                p.username.trim().toLowerCase() !== username.trim().toLowerCase() &&
+                Boolean(p.fileName),
+            );
+            const showStreamBlock =
+              streamRole !== "idle" ||
+              Boolean(activeStream) ||
+              Boolean(selectedFilePath) ||
+              peerHasMediaNow;
+            if (!showStreamBlock) return null;
+
+            return (
+              <div className="pt-1.5 space-y-2 px-1">
+                {streamRole === "idle" && activeStream && (
+                  <button
+                    type="button"
+                    disabled={streamBusy}
+                    onClick={() => {
+                      if (streamBusy || !onWatchStream) return;
+                      setStreamBusy(true);
+                      void Promise.resolve(onWatchStream()).finally(() => {
+                        setStreamBusy(false);
+                      });
+                    }}
+                    className="ep-glass-stream-pill ep-press w-full h-8.5 rounded-full inline-flex items-center justify-center gap-2 text-[11.5px] font-medium text-white cursor-pointer disabled:opacity-50"
+                  >
+                    <AppStreamBroadcastIcon size={13} className="shrink-0 text-emerald-200/95" />
+                    <span>{t("stream.watchHost")}</span>
+                  </button>
+                )}
+
+                {streamRole === "idle" && !activeStream && selectedFilePath && (
+                  <button
+                    type="button"
+                    disabled={streamBusy}
+                    onClick={() => {
+                      if (streamBusy || !selectedFilePath) return;
+                      setStreamBusy(true);
+                      void (async () => {
+                        try {
+                          let targetKbps = STREAM_QUALITY_PROFILES.medium.targetKbps;
+                          let maxHeight = STREAM_QUALITY_PROFILES.medium.maxHeight;
+                          if (streamQuality === "auto") {
+                            const probe = await streamProbeUpload(streamDataSaver);
+                            targetKbps = probe.recommendedKbps;
+                            maxHeight = probe.recommendedHeight;
+                          } else {
+                            const profile = STREAM_QUALITY_PROFILES[streamQuality];
+                            targetKbps = profile.targetKbps;
+                            maxHeight = profile.maxHeight;
+                          }
+                          const res = await streamHostStart({
+                            filePath: selectedFilePath,
+                            targetKbps,
+                            maxHeight,
+                            replace: false,
+                            startSecs: usePlayerStore.getState().positionSecs || 0,
+                          });
+                          setStreamRole("host");
+                          setStreamBitrateKbps(targetKbps);
+                          setActiveStream({
+                            sessionId: res.sessionId,
+                            hostUsername: username,
+                            mode: res.mode,
+                            mediaName: selectedFileName || "Stream",
+                            durationSecs: res.durationSecs,
+                            segDurationMs: res.segDurationMs,
+                            bitrateKbps: targetKbps,
+                            hasHdr: res.hasHdr,
+                          });
+                          playSoundCue("streamStarted");
+                          const hostFilePath = selectedFilePath;
+                          void streamExtractEmbeddedSubtitles(hostFilePath)
+                            .then(async (subs) => {
+                              let sharedCount = 0;
+                              for (const sub of subs) {
+                                try {
+                                  await syncShareSubtitle({
+                                    path: sub.path,
+                                    displayName: sub.title || sub.fileName,
+                                    lang: sub.lang ?? null,
+                                  });
+                                  sharedCount += 1;
+                                } catch {
+                                  // Decoupled subtitle sharing never disrupts active stream.
+                                }
+                              }
+                              if (sharedCount > 0) {
+                                pushNote("info", t("stream.subtitlesExtractedToast"));
+                              }
+                            })
+                            .catch(() => undefined);
+                        } catch {
+                          pushNote("error", t("stream.errorStart"));
+                          playSoundCue("errorTone");
+                        } finally {
+                          setStreamBusy(false);
+                        }
+                      })();
+                    }}
+                    className="ep-glass-stream-pill ep-press w-full h-8.5 rounded-full inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer disabled:opacity-50"
+                  >
+                    <PlayerPlayIcon size={12} />
+                    <span>{t("stream.start")}</span>
+                  </button>
+                )}
+
+                {streamRole === "idle" &&
+                  !activeStream &&
+                  !selectedFilePath &&
+                  peerHasMediaNow && (
+                    <button
+                      type="button"
+                      disabled={streamBusy}
+                      onClick={() => {
+                        if (streamBusy) return;
+                        setStreamBusy(true);
+                        void (async () => {
+                          try {
+                            await streamRequestFromHost();
+                            pushNote("info", t("stream.requestSent"));
+                            playSoundCue("streamRequestNudge");
+                          } catch {
+                            pushNote("error", t("err.rateLimited"));
+                          } finally {
+                            setStreamBusy(false);
+                          }
+                        })();
+                      }}
+                      className="ep-bar-pill ep-press w-full h-8 rounded-full inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer disabled:opacity-50"
+                    >
+                      <span>{t("stream.request")}</span>
+                    </button>
+                  )}
+
+                {streamRole !== "idle" && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AppStreamBroadcastIcon size={13} className="shrink-0 text-emerald-200/95" />
+                        <span className="text-[11px] font-semibold text-white/90 truncate">
+                          {t(
+                            streamRole === "host"
+                              ? "stream.hostingBadge"
+                              : "stream.watchingBadge",
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <GlassHoverTip
+                          placement="top"
+                          label={
+                            streamSwarmStats
+                              ? `${t("stream.swarmMirrors")}: ${streamSwarmStats.activeMirrors} · ${t("stream.swarmRelayed")}: ${streamSwarmStats.relayedPeers}`
+                              : t("stream.liveBadge")
+                          }
+                          detail={
+                            streamSwarmStats && streamSwarmStats.role === "host"
+                              ? `${t("stream.swarmUploadRatio")}: ${streamSwarmStats.uploadMultiplier.toFixed(2)}×`
+                              : undefined
+                          }
+                        >
+                          <div className="flex items-center gap-1 text-[10.5px] text-secondary">
+                            <AppSignalBarsIcon
+                              bars={
+                                streamBitrateKbps >= 900
+                                  ? 4
+                                  : streamBitrateKbps >= 500
+                                    ? 3
+                                    : 2
+                              }
+                              size={12}
+                            />
+                            <span dir="ltr" className="num inline-block">
+                              {`${Math.round(streamBitrateKbps || activeStream?.bitrateKbps || 0)} kbps`}
+                            </span>
+                          </div>
+                        </GlassHoverTip>
+                        <button
+                          type="button"
+                          onClick={() => setStreamTuneOpen((v) => !v)}
+                          aria-expanded={streamTuneOpen}
+                          aria-label={isAr ? "خيارات البث" : "Stream options"}
+                          className={`ep-bar-icon-btn ep-press h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer ${
+                            streamTuneOpen
+                              ? "bg-white/[0.12] text-white"
+                              : "text-muted hover:text-white"
+                          }`}
+                        >
+                          <AppSlidersIcon size={12} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <AnimatedCollapse open={streamTuneOpen} variant="liquid">
+                      <div className="space-y-2 pt-0.5 pb-1">
+                        {streamRole === "host" && (
+                          <SegmentedTabs
+                            ariaLabel={isAr ? "جودة البث" : "Stream quality"}
+                            size="xs"
+                            variant="subtle"
+                            fullWidth
+                            value={streamQuality}
+                            items={(
+                              [
+                                { value: "auto", label: t("stream.qualityAuto") },
+                                { value: "low", label: t("stream.qualityLow") },
+                                { value: "medium", label: t("stream.qualityMedium") },
+                                { value: "high", label: t("stream.qualityHigh") },
+                                { value: "audio", label: t("stream.qualityAudio") },
+                              ] as Array<{ value: StreamQualityPreset; label: string }>
+                            )}
+                            onChange={(preset) => {
+                              if (streamBusy) return;
+                              setStreamQuality(preset);
+                              if (!selectedFilePath) {
+                                const profile =
+                                  preset === "auto"
+                                    ? streamDataSaver
+                                      ? STREAM_QUALITY_PROFILES.low
+                                      : STREAM_QUALITY_PROFILES.medium
+                                    : STREAM_QUALITY_PROFILES[preset];
+                                setStreamBitrateKbps(profile.targetKbps);
+                                return;
+                              }
+                              setStreamBusy(true);
+                              void (async () => {
+                                try {
+                                  let targetKbps = STREAM_QUALITY_PROFILES.medium.targetKbps;
+                                  let maxHeight = STREAM_QUALITY_PROFILES.medium.maxHeight;
+                                  if (preset === "auto") {
+                                    const probe = await streamProbeUpload(streamDataSaver);
+                                    targetKbps = probe.recommendedKbps;
+                                    maxHeight = probe.recommendedHeight;
+                                  } else {
+                                    const profile = STREAM_QUALITY_PROFILES[preset];
+                                    targetKbps = profile.targetKbps;
+                                    maxHeight = profile.maxHeight;
+                                  }
+                                  const res = await streamHostStart({
+                                    filePath: selectedFilePath,
+                                    targetKbps,
+                                    maxHeight,
+                                    replace: true,
+                                    startSecs: usePlayerStore.getState().positionSecs || 0,
+                                  });
+                                  setStreamBitrateKbps(targetKbps);
+                                  setActiveStream({
+                                    sessionId: res.sessionId,
+                                    hostUsername: username,
+                                    mode: res.mode,
+                                    mediaName: selectedFileName || "Stream",
+                                    durationSecs: res.durationSecs,
+                                    segDurationMs: res.segDurationMs,
+                                    bitrateKbps: targetKbps,
+                                    hasHdr: res.hasHdr,
+                                  });
+                                } catch {
+                                  pushNote("error", t("stream.errorStart"));
+                                  playSoundCue("errorTone");
+                                } finally {
+                                  setStreamBusy(false);
+                                }
+                              })();
+                            }}
+                          />
+                        )}
+                        <GlassHoverTip className="block w-full" label={t("stream.dataSaverTip")} placement="top">
+                          <div>
+                            <SegmentedTabs
+                              ariaLabel={
+                                isAr ? "وضع مشاركة البيانات" : "Data sharing mode"
+                              }
+                              size="xs"
+                              variant="subtle"
+                              fullWidth
+                              value={streamDataMode}
+                              items={(
+                                [
+                                  {
+                                    value: "balanced",
+                                    label: t("stream.dataModeBalanced"),
+                                  },
+                                  { value: "saver", label: t("stream.dataModeSaver") },
+                                  { value: "full", label: t("stream.dataModeFull") },
+                                ] as Array<{ value: StreamDataMode; label: string }>
+                              )}
+                              onChange={(mode) => {
+                                setStreamDataMode(mode);
+                                void streamSetDataMode(mode).catch(() => undefined);
+                              }}
+                            />
+                          </div>
+                        </GlassHoverTip>
+                      </div>
+                    </AnimatedCollapse>
+
+                    {streamRole === "host" ? (
+                      <button
+                        type="button"
+                        disabled={streamBusy}
+                        onClick={() => {
+                          if (streamBusy) return;
+                          setStreamBusy(true);
+                          void (async () => {
+                            try {
+                              await streamHostStop();
+                              resetStreamStore();
+                              playSoundCue("streamStopped");
+                            } finally {
+                              setStreamBusy(false);
+                            }
+                          })();
+                        }}
+                        className="ep-bar-pill ep-press w-full h-8 rounded-full inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-bad hover:text-white hover:bg-bad/15 cursor-pointer disabled:opacity-50"
+                      >
+                        <span>{t("stream.stop")}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={streamBusy}
+                        onClick={() => {
+                          if (streamBusy) return;
+                          setStreamBusy(true);
+                          void Promise.resolve(
+                            onLeaveStream
+                              ? onLeaveStream()
+                              : streamViewerLeave().then(() => {
+                                  resetStreamStore();
+                                }),
+                          )
+                            .then(() => {
+                              playSoundCue("streamStopped");
+                            })
+                            .finally(() => {
+                              setStreamBusy(false);
+                            });
+                        }}
+                        className="ep-bar-pill ep-press w-full h-8 rounded-full inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-bad hover:text-white hover:bg-bad/15 cursor-pointer disabled:opacity-50"
+                      >
+                        <span>{t("stream.leave")}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

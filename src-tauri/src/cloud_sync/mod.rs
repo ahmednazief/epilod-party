@@ -241,6 +241,7 @@ fn client_caps() -> Vec<String> {
         "status".to_string(),
         "outbox".to_string(),
         "peekproof".to_string(),
+        "p2pstream1".to_string(),
     ]
 }
 
@@ -583,6 +584,7 @@ fn to_wire_file(meta: &LocalFileMeta) -> WireFileInfo {
             size: None,
             size_hash: meta.size_bytes.map(hash_filesize),
             duration: (meta.duration_secs > 0.0).then_some(meta.duration_secs),
+            is_stream_viewer: meta.is_stream_viewer,
         }
     } else {
         WireFileInfo {
@@ -590,6 +592,7 @@ fn to_wire_file(meta: &LocalFileMeta) -> WireFileInfo {
             size: meta.size_bytes,
             size_hash: None,
             duration: (meta.duration_secs > 0.0).then_some(meta.duration_secs),
+            is_stream_viewer: meta.is_stream_viewer,
         }
     }
 }
@@ -779,6 +782,12 @@ pub async fn run_cloud_sync_loop(
             vc.attach_p2p(Arc::clone(&p2p.voice));
         }
     }
+    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+        sh.attach_transport(Arc::clone(&p2p.voice.stream));
+    }
+    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+        sv.attach_transport(Arc::clone(&p2p.voice.stream));
+    }
 
     loop {
         let attempt = policy.attempt + 1;
@@ -863,6 +872,17 @@ pub async fn run_cloud_sync_loop(
                         }
                         p2p_gen = p2p_gen.wrapping_add(1).max(1);
                         active_p2p_gen.store(p2p_gen, std::sync::atomic::Ordering::Release);
+                        // Ensure live stream host/viewer stop cleanly when the cloud room session terminates.
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            sh.stop().await;
+                        }
+                        if let Some(sv) =
+                            app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                        {
+                            sv.stop().await;
+                        }
                         p2p.shutdown_and_wait().await;
                         p2p = P2pSessionHandle::spawn_with_gen(
                             app.clone(),
@@ -888,6 +908,16 @@ pub async fn run_cloud_sync_loop(
                             if let Some(ref vc) = *guard {
                                 vc.attach_p2p(Arc::clone(&p2p.voice));
                             }
+                        }
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            sh.attach_transport(Arc::clone(&p2p.voice.stream));
+                        }
+                        if let Some(sv) =
+                            app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                        {
+                            sv.attach_transport(Arc::clone(&p2p.voice.stream));
                         }
                         continue;
                     }
@@ -1101,6 +1131,13 @@ pub async fn run_cloud_sync_loop(
     }
 
     active_p2p_gen.store(0, std::sync::atomic::Ordering::Release);
+    // Ensure live stream host/viewer stop cleanly when the cloud room session terminates.
+    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+        sh.stop().await;
+    }
+    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+        sv.stop().await;
+    }
     p2p.shutdown_and_wait().await;
     if should_emit_disconnected_on_exit(emitted_terminal_error) {
         let _ = app.emit(
@@ -1202,9 +1239,15 @@ async fn run_single_cloud_session(
         peek_proof_hash: Some(peek_proof_hash),
         client_ms: Some(hello_sent_at_ms),
         client_id: Some(client_id.to_string()),
-        in_voice: p2p.voice.in_voice.load(std::sync::atomic::Ordering::Acquire),
+        in_voice: p2p
+            .voice
+            .in_voice
+            .load(std::sync::atomic::Ordering::Acquire),
         voice_muted: p2p.voice.muted.load(std::sync::atomic::Ordering::Acquire),
-        voice_deafened: p2p.voice.deafened.load(std::sync::atomic::Ordering::Acquire),
+        voice_deafened: p2p
+            .voice
+            .deafened
+            .load(std::sync::atomic::Ordering::Acquire),
     };
     if let Some(frame) = send_msg(&hello) {
         if let Err(message) = send_ws_bounded(&mut ws_tx, frame).await {
@@ -1357,6 +1400,11 @@ async fn run_single_cloud_session(
                                 message,
                                 was_connected,
                             };
+                        }
+                    }
+                    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                        if sh.active_session_id().await.is_some() {
+                            let _ = sh.seek_p2p_stream_if_needed(room_pos.max(0.0), None).await;
                         }
                     }
                 }
@@ -1514,8 +1562,23 @@ async fn run_single_cloud_session(
                         let _ = mpv.send_command(set_speed_cmd(req, base_speed));
                     }
                     if drift.abs() > 0.25 && !seek_on_cooldown {
-                        last_seek_dispatched_at = Some(Instant::now());
-                        let _ = mpv.dispatch_seek(target_local.max(0.0), false, None);
+                        let is_viewer = local_file
+                            .lock()
+                            .ok()
+                            .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                        let safe_seek = if is_viewer {
+                            if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                sv.is_buffered(target_local.max(0.0)).await
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+                        if safe_seek {
+                            last_seek_dispatched_at = Some(Instant::now());
+                            let _ = mpv.dispatch_seek(target_local.max(0.0), false, None);
+                        }
                     }
                     continue;
                 }
@@ -1536,22 +1599,54 @@ async fn run_single_cloud_session(
                                 let _ = mpv.send_command(set_speed_cmd(req, base_speed));
                             }
                             if !seek_on_cooldown {
-                                last_seek_dispatched_at = Some(Instant::now());
-                                let lead = mpv.seek_lead_secs();
-                                let _ = mpv.dispatch_seek((target_local + lead).max(0.0), false, None);
+                                let is_viewer = local_file
+                                    .lock()
+                                    .ok()
+                                    .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                                let seek_dest = (target_local + mpv.seek_lead_secs()).max(0.0);
+                                let safe_seek = if is_viewer {
+                                    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                        sv.is_buffered(seek_dest).await
+                                    } else {
+                                        true
+                                    }
+                                } else {
+                                    true
+                                };
+                                if safe_seek {
+                                    last_seek_dispatched_at = Some(Instant::now());
+                                    let _ = mpv.dispatch_seek(seek_dest, false, None);
+                                }
                             }
                         }
                     }
                     DriftAction::SetSpeed(speed) if !in_post_seek_settle => {
                         seek_breach_ticks = 0;
-                        drift_breach_ticks = drift_breach_ticks.saturating_add(1);
-                        if soft_speed_active || drift_breach_ticks >= 2 {
-                            soft_speed_active = true;
-                            last_speed = speed;
-                            let effective_speed = tx.effective_speed(party_speed * speed);
-                            last_applied_mpv_speed = effective_speed;
-                            let req = mpv.next_request_id();
-                            let _ = mpv.send_command(set_speed_cmd(req, effective_speed));
+                        let is_viewer = local_file
+                            .lock()
+                            .ok()
+                            .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                        let allow_catchup = if is_viewer && speed > 1.0 {
+                            if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                sv.buffered_ahead_ms(snap.position).await >= 9_000
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+                        if !allow_catchup {
+                            drift_breach_ticks = 0;
+                        } else {
+                            drift_breach_ticks = drift_breach_ticks.saturating_add(1);
+                            if soft_speed_active || drift_breach_ticks >= 2 {
+                                soft_speed_active = true;
+                                last_speed = speed;
+                                let effective_speed = tx.effective_speed(party_speed * speed);
+                                last_applied_mpv_speed = effective_speed;
+                                let req = mpv.next_request_id();
+                                let _ = mpv.send_command(set_speed_cmd(req, effective_speed));
+                            }
                         }
                     }
                     DriftAction::SetSpeed(_) => {
@@ -1585,6 +1680,20 @@ async fn run_single_cloud_session(
                 let cur_buf = mpv.is_buffering();
                 if cur_buf != last_buffering_sent {
                     if !cur_buf && !st.paused && drift.abs() >= 0.80 && !seek_on_cooldown {
+                        let is_viewer = local_file
+                            .lock()
+                            .ok()
+                            .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                        let seek_dest = (target_local + mpv.seek_lead_secs()).max(0.0);
+                        let safe_seek = if is_viewer {
+                            if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                sv.is_buffered(seek_dest).await
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
                         soft_speed_active = false;
                         last_speed = 1.0;
                         let base_speed = tx.effective_speed(party_speed);
@@ -1593,9 +1702,10 @@ async fn run_single_cloud_session(
                             let req = mpv.next_request_id();
                             let _ = mpv.send_command(set_speed_cmd(req, base_speed));
                         }
-                        last_seek_dispatched_at = Some(Instant::now());
-                        let lead = mpv.seek_lead_secs();
-                        let _ = mpv.dispatch_seek((target_local + lead).max(0.0), false, None);
+                        if safe_seek {
+                            last_seek_dispatched_at = Some(Instant::now());
+                            let _ = mpv.dispatch_seek(seek_dest, false, None);
+                        }
                     }
                     last_buffering_sent = cur_buf;
                     if server_caps.contains("status") {
@@ -1954,6 +2064,7 @@ async fn run_single_cloud_session(
                                 state,
                                 participants,
                                 room_control,
+                                active_stream,
                                 ..
                             } => {
                                 let local_wid = crate::presence::export_dpapi_identity_for_cloud()
@@ -1996,6 +2107,9 @@ async fn run_single_cloud_session(
                                     *persisted_host_token = Some(tok);
                                 }
                                 current_control = room_control.clone();
+                                if let Some(stream_info) = active_stream {
+                                    let _ = app.emit("stream://started", &stream_info);
+                                }
                                 last_participants = participants.clone();
                                 known_peers = participants
                                     .iter()
@@ -2003,6 +2117,9 @@ async fn run_single_cloud_session(
                                     .collect();
                                 last_state = Some(state.clone());
                                 *last_known_room_state = Some((state.position, state.paused));
+                                if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                    sh.set_room_paused(state.paused);
+                                }
                                 if let Some(sp) = state.speed {
                                     let clamped = sp.clamp(0.5, 2.0);
                                     if (clamped - party_speed).abs() > 0.01 {
@@ -2353,7 +2470,40 @@ async fn run_single_cloud_session(
                                             if seq_skipped || forced_snap {
                                                 state_to_apply.do_seek = true;
                                             }
-                                            if apply_remote_playback_state(
+                                            let mut hold_viewer_big_seek = false;
+                                            if state_to_apply.do_seek {
+                                                let is_viewer = local_file
+                                                    .lock()
+                                                    .ok()
+                                                    .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                                                let target_s = state_to_apply.position.max(0.0);
+                                                if is_viewer {
+                                                    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                                        if sv.session_snapshot().await.is_some()
+                                                            && !sv.is_buffered(target_s).await
+                                                        {
+                                                            if let Ok(mut lr) = local_ready.lock() {
+                                                                *lr = false;
+                                                            }
+                                                            let _ = app.emit(
+                                                                "stream://big-seek-start",
+                                                                serde_json::json!({ "targetSecs": target_s }),
+                                                            );
+                                                            hold_viewer_big_seek = true;
+                                                        }
+                                                    }
+                                                } else if let Some(sh) =
+                                                    app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                                {
+                                                    if sh.active_session_id().await.is_some() {
+                                                        let _ = sh.seek_p2p_stream_if_needed(target_s, None).await;
+                                                    }
+                                                }
+                                            }
+                                            if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                                sh.set_room_paused(state_to_apply.paused);
+                                            }
+                                            if !hold_viewer_big_seek && apply_remote_playback_state(
                                                 app,
                                                 mpv,
                                                 &state_to_apply,
@@ -2834,6 +2984,33 @@ async fn run_single_cloud_session(
                                     }),
                                 );
                             }
+                            CloudServerMsg::StreamStart { info } => {
+                                let _ = app.emit("stream://started", &info);
+                            }
+                            CloudServerMsg::StreamStop { session_id, by } => {
+                                if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                    if sh.active_session_id().await.as_deref() == Some(session_id.as_str()) {
+                                        sh.stop().await;
+                                    }
+                                }
+                                if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                    if let Some((cur_sid, _, _, _, _)) = sv.session_snapshot().await {
+                                        if cur_sid == session_id {
+                                            sv.stop().await;
+                                        }
+                                    }
+                                }
+                                let _ = app.emit(
+                                    "stream://stopped",
+                                    serde_json::json!({ "sessionId": session_id, "by": by }),
+                                );
+                            }
+                            CloudServerMsg::StreamRequest { username: requester } => {
+                                let _ = app.emit(
+                                    "stream://requested",
+                                    serde_json::json!({ "username": requester }),
+                                );
+                            }
                             CloudServerMsg::Error { code, message } => {
                                 if code == "ROOM_OCCUPIED" {
                                     break CloudSessionExit::RoomOccupiedCollision;
@@ -2886,6 +3063,9 @@ async fn run_single_cloud_session(
                 }
                 match cmd {
                     SyncCommand::SetFile(meta) => {
+                        if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                            sv.set_has_local_file(meta.as_ref().is_some_and(|m| !m.is_stream_viewer));
+                        }
                         if !(meta.is_none() && last_sent_file_none) {
                             let wire = meta.as_ref().map(to_wire_file);
                             if let Some(frame) = send_msg(&CloudClientMsg::File { file: wire }) {
@@ -3053,6 +3233,9 @@ async fn run_single_cloud_session(
                                 };
                             }
                         }
+                        if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                            sh.set_room_paused(false);
+                        }
                         if !last_sent_ready.is_some_and(|(r, _)| r) {
                             if let Some(frame) = send_msg(&CloudClientMsg::Ready {
                                 is_ready: true,
@@ -3098,6 +3281,9 @@ async fn run_single_cloud_session(
                         }
                         let cmd_load_origin = mpv.current_load_identity();
                         let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
+                        if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                            sh.set_room_paused(true);
+                        }
                         waiting_hold = false;
                         awaiting_self_echo = true;
                         last_local_action_at = Some(Instant::now());
@@ -3175,6 +3361,11 @@ async fn run_single_cloud_session(
                                         message,
                                         was_connected,
                                     };
+                                }
+                            }
+                            if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                if sh.active_session_id().await.is_some() {
+                                    let _ = sh.seek_p2p_stream_if_needed(room_pos.max(0.0), None).await;
                                 }
                             }
                         } else {
@@ -3650,6 +3841,21 @@ async fn run_single_cloud_session(
                             }) {
                                 let _ = send_ws_bounded(&mut ws_tx, frame).await;
                             }
+                        }
+                    }
+                    SyncCommand::StreamStart { info, replace } => {
+                        if let Some(frame) = send_msg(&CloudClientMsg::StreamStart { info, replace }) {
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                        }
+                    }
+                    SyncCommand::StreamStop { session_id } => {
+                        if let Some(frame) = send_msg(&CloudClientMsg::StreamStop { session_id }) {
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                        }
+                    }
+                    SyncCommand::StreamRequest => {
+                        if let Some(frame) = send_msg(&CloudClientMsg::StreamRequest) {
+                            let _ = send_ws_bounded(&mut ws_tx, frame).await;
                         }
                     }
                     SyncCommand::SendChat { id, text, avatar_id, reply_to_id } => {
@@ -4285,6 +4491,7 @@ mod tests {
             size_bytes: Some(1234),
             duration_secs: 120.0,
             hash_identity: true,
+            is_stream_viewer: false,
         })));
         outbox.push(SyncCommand::SetReady {
             is_ready: true,
@@ -4463,13 +4670,18 @@ mod tests {
         assert!(!card.pubkey_verified);
 
         // 3. Self watcher_id impersonation rejected
-        assert!(verify_signed_watcher_card(&valid, room, sender, now_ms, None, Some(&wid)).is_none());
+        assert!(
+            verify_signed_watcher_card(&valid, room, sender, now_ms, None, Some(&wid)).is_none()
+        );
 
         // 4. Wrong room / wrong sender / stale timestamp rejected
-        assert!(verify_signed_watcher_card(&valid, "other-room", sender, now_ms, None, None).is_none());
+        assert!(
+            verify_signed_watcher_card(&valid, "other-room", sender, now_ms, None, None).is_none()
+        );
         assert!(verify_signed_watcher_card(&valid, room, "Mallory", now_ms, None, None).is_none());
         assert!(
-            verify_signed_watcher_card(&valid, room, sender, now_ms + 360_000, None, None).is_none()
+            verify_signed_watcher_card(&valid, room, sender, now_ms + 360_000, None, None)
+                .is_none()
         );
 
         // 5. Pinned TrustedFriendsStore pubkey mismatch rejected, exact match -> pubkey_verified = true
@@ -4484,7 +4696,9 @@ mod tests {
             },
         );
         let tf_map = Arc::new(RwLock::new(store));
-        assert!(verify_signed_watcher_card(&valid, room, sender, now_ms, Some(&tf_map), None).is_none());
+        assert!(
+            verify_signed_watcher_card(&valid, room, sender, now_ms, Some(&tf_map), None).is_none()
+        );
 
         let mut store_ok = TrustedFriendsStore::default();
         store_ok.by_watcher_id.insert(
@@ -4529,9 +4743,8 @@ fn verify_signed_watcher_card(
     let pubkey_hex = parts.next()?.trim().to_ascii_lowercase();
     let sig_hex = parts.next()?.trim().to_ascii_lowercase();
 
-    let valid_wid = wid.len() == 26
-        && wid.starts_with("w_")
-        && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    let valid_wid =
+        wid.len() == 26 && wid.starts_with("w_") && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
     let valid_cap = cap.len() == 32 && cap.bytes().all(|b| b.is_ascii_hexdigit());
     if !valid_wid || !valid_cap || pubkey_hex.len() != 64 || sig_hex.len() != 128 {
         return None;

@@ -857,7 +857,8 @@ impl MpvController {
                                             .filter(|r| r.width > 1 && r.height > 1)
                                             .map(|r| (rt.app.clone(), rt.hwnd, r));
                                         if reveal_nudge_target.is_none() {
-                                            vo_nudge_in_flight_reveal.store(false, Ordering::Release);
+                                            vo_nudge_in_flight_reveal
+                                                .store(false, Ordering::Release);
                                         }
                                     }
                                 }
@@ -1123,8 +1124,8 @@ impl MpvController {
 
     pub fn set_visible(&self, visible: bool) -> Result<(), String> {
         self.ui_visible.store(visible, Ordering::SeqCst);
-        let effective =
-            visible && (self.has_media.load(Ordering::SeqCst) || self.vo_warming_up.load(Ordering::SeqCst));
+        let effective = visible
+            && (self.has_media.load(Ordering::SeqCst) || self.vo_warming_up.load(Ordering::SeqCst));
         let app_to_emit = {
             let guard = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref rt) = *guard {

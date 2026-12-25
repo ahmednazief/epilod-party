@@ -7,6 +7,7 @@ export interface FileAnnouncementInput {
   loaded: boolean;
   durationSecs: number;
   hashIdentity?: boolean;
+  isStreamViewer?: boolean;
 }
 
 /**
@@ -21,7 +22,7 @@ export function buildFileAnnouncementKey(input: FileAnnouncementInput): string |
     Number.isFinite(input.durationSecs) && input.durationSecs >= 0
       ? Math.round(input.durationSecs)
       : 0;
-  return `${input.endpoint}|${input.roomCode}|${input.username}|${input.fileName}|${roundedDuration}${input.hashIdentity ? "|h" : ""}`;
+  return `${input.endpoint}|${input.roomCode}|${input.username}|${input.fileName}|${roundedDuration}${input.hashIdentity ? "|h" : ""}${input.isStreamViewer ? "|sv" : ""}`;
 }
 
 export function shouldAnnounceFile(

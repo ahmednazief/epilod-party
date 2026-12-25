@@ -451,6 +451,8 @@ struct PresenceConfig {
     in_room: bool,
     invisible: bool,
     media_label: String,
+    availability: String,
+    custom_status: String,
 }
 
 enum PresenceCmd {
@@ -459,6 +461,8 @@ enum PresenceCmd {
         in_room: bool,
         invisible: Option<bool>,
         media_label: Option<String>,
+        availability: Option<String>,
+        custom_status: Option<String>,
         username: Option<String>,
         avatar_id: Option<String>,
     },
@@ -663,6 +667,8 @@ impl PresenceHandle {
         in_room: bool,
         invisible: bool,
         media_label: String,
+        availability: String,
+        custom_status: String,
         muted: bool,
         dm_muted: bool,
     ) {
@@ -687,6 +693,8 @@ impl PresenceHandle {
                 in_room,
                 invisible,
                 media_label,
+                availability,
+                custom_status,
             }));
         }
     }
@@ -709,6 +717,8 @@ impl PresenceHandle {
         in_room: bool,
         invisible: Option<bool>,
         media_label: Option<String>,
+        availability: Option<String>,
+        custom_status: Option<String>,
         username: Option<String>,
         avatar_id: Option<String>,
         muted: bool,
@@ -722,6 +732,8 @@ impl PresenceHandle {
                     in_room,
                     invisible,
                     media_label,
+                    availability,
+                    custom_status,
                     username,
                     avatar_id,
                 });
@@ -790,10 +802,7 @@ impl PresenceHandle {
                 .ok_or_else(|| "Presence channel is offline".to_string())?
         };
 
-        let is_media_rpc = obj
-            .get("type")
-            .and_then(|v| v.as_str())
-            == Some("sendDirectMedia");
+        let is_media_rpc = obj.get("type").and_then(|v| v.as_str()) == Some("sendDirectMedia");
         let max_rpc_bytes = if is_media_rpc { 245_760 } else { 6144 };
         let rpc_timeout_secs = if is_media_rpc { 15 } else { 6 };
 
@@ -1044,7 +1053,11 @@ fn handle_incoming_presence_message(
                             } else if hide_preview {
                                 "New direct message".to_string()
                             } else {
-                                let raw_txt = last.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                let raw_txt = last
+                                    .get("text")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim();
                                 if raw_txt.starts_with("__EP_E2EE_V1__:") {
                                     "Encrypted message".to_string()
                                 } else if raw_txt.starts_with("__EP_DM_STICKER__:") {
@@ -1068,12 +1081,26 @@ fn handle_incoming_presence_message(
                 }
             }
         }
-        "friendPresence" | "friendAccepted" | "friendRemoved" | "dmTyping" | "dmRead"
-        | "dmReaction" | "dmEdit" | "dmDelete" | "handleUpdated"
-        | "friendRequestCancelled" | "outboundRequestCancelled"
-        | "selfDirectMessageEcho" | "selfDmMutationEcho"
-        | "directMedia" | "selfDirectMediaEcho"
-        | "adminNotice" | "adminStatus" | "adminRestriction" | "adminKick" | "adminProfileReset" => {
+        "friendPresence"
+        | "friendAccepted"
+        | "friendRemoved"
+        | "dmTyping"
+        | "dmRead"
+        | "dmReaction"
+        | "dmEdit"
+        | "dmDelete"
+        | "handleUpdated"
+        | "friendRequestCancelled"
+        | "outboundRequestCancelled"
+        | "selfDirectMessageEcho"
+        | "selfDmMutationEcho"
+        | "directMedia"
+        | "selfDirectMediaEcho"
+        | "adminNotice"
+        | "adminStatus"
+        | "adminRestriction"
+        | "adminKick"
+        | "adminProfileReset" => {
             if msg_type == "friendPresence" {
                 if let Some(tf) = parse_trusted_friend_entry(val) {
                     let wid = tf.watcher_id.clone();
@@ -1093,7 +1120,8 @@ fn handle_incoming_presence_message(
                     if let Some(tf) = parse_trusted_friend_entry(f) {
                         let wid = tf.watcher_id.clone();
                         let ok = {
-                            let mut guard = trusted_friends.write().unwrap_or_else(|e| e.into_inner());
+                            let mut guard =
+                                trusted_friends.write().unwrap_or_else(|e| e.into_inner());
                             upsert_trusted_friend(&mut guard, tf)
                         };
                         if !ok {
@@ -1238,7 +1266,11 @@ fn handle_incoming_presence_message(
                         let clipped: String = text.chars().take(110).collect();
                         clipped
                     };
-                    let toast_kind = if kind == "partyInvite" { "invite" } else { "dm" };
+                    let toast_kind = if kind == "partyInvite" {
+                        "invite"
+                    } else {
+                        "dm"
+                    };
                     crate::win_toast::flash_main_window_if_unfocused(app);
                     crate::win_toast::show_rich_toast(
                         app,
@@ -1423,6 +1455,8 @@ async fn run_presence_loop(
                     "inRoom": cfg.in_room,
                     "invisible": cfg.invisible,
                     "mediaLabel": cfg.media_label,
+                    "availability": cfg.availability,
+                    "customStatus": cfg.custom_status,
                 });
 
                 let mut handshake_ready = false;
@@ -1511,6 +1545,8 @@ async fn run_presence_loop(
                                         let state_changed = next.in_room != conn_cfg.in_room
                                             || next.invisible != conn_cfg.invisible
                                             || next.media_label != conn_cfg.media_label
+                                            || next.availability != conn_cfg.availability
+                                            || next.custom_status != conn_cfg.custom_status
                                             || next.username != conn_cfg.username
                                             || next.avatar_id != conn_cfg.avatar_id;
                                         conn_cfg = next.clone();
@@ -1525,6 +1561,8 @@ async fn run_presence_loop(
                                                 "inRoom": conn_cfg.in_room,
                                                 "invisible": conn_cfg.invisible,
                                                 "mediaLabel": conn_cfg.media_label,
+                                                "availability": conn_cfg.availability,
+                                                "customStatus": conn_cfg.custom_status,
                                                 "username": conn_cfg.username,
                                                 "avatarId": conn_cfg.avatar_id,
                                             });
@@ -1533,20 +1571,26 @@ async fn run_presence_loop(
                                             }
                                         }
                                     }
-                                    Some(PresenceCmd::SetState { in_room, invisible, media_label, username, avatar_id }) => {
+                                    Some(PresenceCmd::SetState { in_room, invisible, media_label, availability, custom_status, username, avatar_id }) => {
                                         let next_invisible = invisible.unwrap_or(conn_cfg.invisible);
                                         let next_media = media_label.unwrap_or_else(|| conn_cfg.media_label.clone());
+                                        let next_availability = availability.unwrap_or_else(|| conn_cfg.availability.clone());
+                                        let next_custom_status = custom_status.unwrap_or_else(|| conn_cfg.custom_status.clone());
                                         let next_user = username.unwrap_or_else(|| conn_cfg.username.clone());
                                         let next_av = avatar_id.unwrap_or_else(|| conn_cfg.avatar_id.clone());
                                         if conn_cfg.in_room != in_room
                                             || conn_cfg.invisible != next_invisible
                                             || conn_cfg.media_label != next_media
+                                            || conn_cfg.availability != next_availability
+                                            || conn_cfg.custom_status != next_custom_status
                                             || conn_cfg.username != next_user
                                             || conn_cfg.avatar_id != next_av
                                         {
                                             conn_cfg.in_room = in_room;
                                             conn_cfg.invisible = next_invisible;
                                             conn_cfg.media_label = next_media;
+                                            conn_cfg.availability = next_availability;
+                                            conn_cfg.custom_status = next_custom_status;
                                             conn_cfg.username = next_user;
                                             conn_cfg.avatar_id = next_av;
                                             current_cfg = Some(conn_cfg.clone());
@@ -1555,6 +1599,8 @@ async fn run_presence_loop(
                                                 "inRoom": conn_cfg.in_room,
                                                 "invisible": conn_cfg.invisible,
                                                 "mediaLabel": conn_cfg.media_label,
+                                                "availability": conn_cfg.availability,
+                                                "customStatus": conn_cfg.custom_status,
                                                 "username": conn_cfg.username,
                                                 "avatarId": conn_cfg.avatar_id,
                                             });
@@ -1610,6 +1656,23 @@ async fn run_presence_loop(
                                             backoff_secs = 2;
                                             admin_restricted = false;
                                             auth_restricted = false;
+                                            // The live server's `hello` handler ignores availability & customStatus,
+                                            // so replay a `state` frame immediately after `ready` when non-default.
+                                            if conn_cfg.availability != "online" || !conn_cfg.custom_status.is_empty() {
+                                                let msg = serde_json::json!({
+                                                    "type": "state",
+                                                    "inRoom": conn_cfg.in_room,
+                                                    "invisible": conn_cfg.invisible,
+                                                    "mediaLabel": conn_cfg.media_label,
+                                                    "availability": conn_cfg.availability,
+                                                    "customStatus": conn_cfg.custom_status,
+                                                    "username": conn_cfg.username,
+                                                    "avatarId": conn_cfg.avatar_id,
+                                                });
+                                                if send_ws_bounded(&mut ws_tx, Message::Text(msg.to_string())).await.is_err() {
+                                                    break;
+                                                }
+                                            }
                                         }
                                         if val.get("type").and_then(|v| v.as_str()) == Some("adminRestriction") {
                                             admin_restricted = true;
@@ -1703,10 +1766,12 @@ async fn run_presence_loop(
                                 break;
                             }
                         }
-                        Some(PresenceCmd::SetState { in_room, media_label, username, avatar_id, invisible }) => {
+                        Some(PresenceCmd::SetState { in_room, media_label, availability, custom_status, username, avatar_id, invisible }) => {
                             if let Some(ref mut cfg_mut) = current_cfg {
                                 cfg_mut.in_room = in_room;
                                 if let Some(m) = media_label { cfg_mut.media_label = m; }
+                                if let Some(av) = availability { cfg_mut.availability = av; }
+                                if let Some(cs) = custom_status { cfg_mut.custom_status = cs; }
                                 if let Some(u) = username { cfg_mut.username = u; }
                                 if let Some(a) = avatar_id { cfg_mut.avatar_id = a; }
                                 if let Some(inv) = invisible { cfg_mut.invisible = inv; }
@@ -1803,8 +1868,8 @@ pub fn export_encrypted_cloud_vault_with_vault(
         return Err("Recovery passphrase must be at least 6 characters.".to_string());
     }
     validate_vault_identity(vault)?;
-    let vault_json =
-        serde_json::to_string(vault).map_err(|_| "Failed serializing watcher vault.".to_string())?;
+    let vault_json = serde_json::to_string(vault)
+        .map_err(|_| "Failed serializing watcher vault.".to_string())?;
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1846,7 +1911,8 @@ pub fn parse_encrypted_cloud_vault_to_dto(
     Ok(vault)
 }
 
-static PRE_RESTORE_VAULT_SLOT: std::sync::Mutex<Option<VaultWatcherIdentity>> = std::sync::Mutex::new(None);
+static PRE_RESTORE_VAULT_SLOT: std::sync::Mutex<Option<VaultWatcherIdentity>> =
+    std::sync::Mutex::new(None);
 
 pub fn validate_encrypted_cloud_vault(
     encrypted_vault_json: &str,
@@ -2076,10 +2142,8 @@ mod tests {
 
     #[test]
     fn legacy_v032_dpapi_encrypted_secret_migrates_without_losing_identity() {
-        let dir = std::env::temp_dir().join(format!(
-            "epilod-presence-migrate-test-{}",
-            random_hex(8)
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("epilod-presence-migrate-test-{}", random_hex(8)));
         let path = dir.join("identity.v2.dpapi");
         let legacy_id = "w_112233445566778899aabbcc";
         let legacy_secret = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -2124,24 +2188,60 @@ mod tests {
         let synced = Arc::new(AtomicBool::new(false));
 
         // Before preferences are synced from frontend, native toasts must fail closed
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::PartyInvite
+        ));
 
         // Once synced, defaults allow all categories
         synced.store(true, Ordering::Release);
-        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
-        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
-        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+        assert!(should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::PartyInvite
+        ));
 
         // Master switch off suppresses all native toast categories
         {
             let mut g = prefs.write().unwrap();
             g.enabled = false;
         }
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::PartyInvite
+        ));
 
         // Re-enable master, disable Windows Desktop channel
         {
@@ -2149,8 +2249,16 @@ mod tests {
             g.enabled = true;
             g.windows_desktop = false;
         }
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::PartyInvite
+        ));
 
         // Re-enable Windows Desktop, disable only party_invites
         {
@@ -2158,9 +2266,21 @@ mod tests {
             g.windows_desktop = true;
             g.party_invites = false;
         }
-        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::DirectMessage));
-        assert!(should_show_native_toast(&prefs, &synced, NativeToastCategory::FriendRequest));
-        assert!(!should_show_native_toast(&prefs, &synced, NativeToastCategory::PartyInvite));
+        assert!(should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::DirectMessage
+        ));
+        assert!(should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::FriendRequest
+        ));
+        assert!(!should_show_native_toast(
+            &prefs,
+            &synced,
+            NativeToastCategory::PartyInvite
+        ));
     }
 
     #[test]
@@ -2220,14 +2340,16 @@ mod tests {
         let vault_path = dir.join("identity.v2.dpapi");
 
         // 1. Fresh install creates persistent vault identity
-        let first = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
-            .expect("initial vault create");
+        let first =
+            load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+                .expect("initial vault create");
         let original_bytes = std::fs::read(&vault_path).expect("read original vault bytes");
 
         // 2. Repeated startups / simulated installer upgrade relaunches preserve exact identity & tag
         for _ in 0..3 {
-            let next = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
-                .expect("reload existing vault");
+            let next =
+                load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+                    .expect("reload existing vault");
             assert_eq!(next.watcher_id, first.watcher_id);
             assert_eq!(next.pubkey_hex, first.pubkey_hex);
             assert_eq!(next.invite_cap, first.invite_cap);
@@ -2249,8 +2371,9 @@ mod tests {
 
         // 4. Restoring original vault file recovers the exact original identity
         std::fs::write(&vault_path, &original_bytes).expect("restore original vault bytes");
-        let restored = load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
-            .expect("restore original identity");
+        let restored =
+            load_or_create_dpapi_identity_at_path(&vault_path, None, None, None, None, None)
+                .expect("restore original identity");
         assert_eq!(restored.watcher_id, first.watcher_id);
         assert_eq!(restored.friend_tag, first.friend_tag);
 
@@ -2272,24 +2395,34 @@ mod tests {
 
         let exported = export_encrypted_cloud_vault_with_vault(&vault, "secret-pass-2026", "0.4.3")
             .expect("export encrypted vault");
-        assert!(!exported.encrypted_vault_json.contains(&vault.ed25519_seed_hex));
-        assert!(parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "wrong-pass").is_err());
-        let decrypted = parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "secret-pass-2026")
-            .expect("decrypt with right passphrase");
+        assert!(!exported
+            .encrypted_vault_json
+            .contains(&vault.ed25519_seed_hex));
+        assert!(
+            parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "wrong-pass")
+                .is_err()
+        );
+        let decrypted =
+            parse_encrypted_cloud_vault_to_dto(&exported.encrypted_vault_json, "secret-pass-2026")
+                .expect("decrypt with right passphrase");
         assert_eq!(decrypted.watcher_id, vault.watcher_id);
         assert_eq!(decrypted.ed25519_seed_hex, vault.ed25519_seed_hex);
 
         // Domain signing rejects arbitrary prefixes
         assert!(sign_domain_payload_with_vault(&vault, "arbitrary:evil").is_err());
-        let signed = sign_domain_payload_with_vault(&vault, "epilod-squad-v1:create:sq_1:w_0123456789abcdef01234567:100")
-            .expect("sign allowed squad prefix");
+        let signed = sign_domain_payload_with_vault(
+            &vault,
+            "epilod-squad-v1:create:sq_1:w_0123456789abcdef01234567:100",
+        )
+        .expect("sign allowed squad prefix");
         assert_eq!(signed.pubkey_hex, vault.pubkey_hex);
         assert_eq!(signed.sig_hex.len(), 128);
 
         // Read-only cloud vault validation succeeds for right passphrase and fails for wrong passphrase
         assert!(validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "wrong").is_err());
-        let pub_dto = validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "secret-pass-2026")
-            .expect("validate read-only");
+        let pub_dto =
+            validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "secret-pass-2026")
+                .expect("validate read-only");
         assert_eq!(pub_dto.watcher_id, vault.watcher_id);
     }
 }

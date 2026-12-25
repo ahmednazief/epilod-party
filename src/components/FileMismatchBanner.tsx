@@ -13,6 +13,7 @@ import {
   AppFolderIcon,
   AppResetIcon,
   AppSeasonFolderIcon,
+  AppStreamBroadcastIcon,
 } from "./ui/AppIcons";
 import {
   PartyAlignSceneIcon,
@@ -36,6 +37,9 @@ interface FileMismatchBannerProps {
   onEnableAutoOpen?: () => void;
   onMatchFps?: (scale: number, label: string | null) => void;
   onAlignScene?: () => void;
+  onWatchStream?: () => void;
+  onRequestStream?: () => void;
+  activeStreamHost?: string | null;
   onDismiss: () => void;
 }
 
@@ -54,6 +58,9 @@ export function FileMismatchBanner({
   onEnableAutoOpen,
   onMatchFps,
   onAlignScene,
+  onWatchStream,
+  onRequestStream,
+  activeStreamHost = null,
   onDismiss,
 }: FileMismatchBannerProps) {
   const { dir, locale } = useI18n();
@@ -158,6 +165,26 @@ export function FileMismatchBanner({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {onWatchStream && activeStreamHost && (
+              <button
+                type="button"
+                onClick={onWatchStream}
+                className="ep-glass-stream-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
+              >
+                <AppStreamBroadcastIcon size={12} className="shrink-0 text-emerald-200/95" />
+                {isAr ? "مشاهدة البث" : "Watch Stream"}
+              </button>
+            )}
+            {!activeStreamHost && item.kind === "notOpenOnPc" && onRequestStream && (
+              <button
+                type="button"
+                onClick={onRequestStream}
+                className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-200/90 hover:text-white cursor-pointer whitespace-nowrap"
+              >
+                <AppStreamBroadcastIcon size={12} className="shrink-0 text-emerald-300/90" />
+                <span>{isAr ? "طلب بث" : "Request Stream"}</span>
+              </button>
+            )}
             {item.matchedPlaylistItem && onSwitchEpisode && (
               <button
                 type="button"

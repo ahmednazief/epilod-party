@@ -1132,72 +1132,73 @@ impl VoiceDenoiser {
         let mut downshift_to_dpdf2 = false;
         let mut lsnr: f32 = if allow_neural {
             if let Some(ref mut dpdf) = self.dpdf_engine {
-            let t0 = Instant::now();
-            // Run 16 kHz GTCRN dereverb specialist only in Strong mode (echoey rooms);
-            // Balanced mode stays pure 48 kHz DPDFNet for crystal vocal clarity and zero +32 ms buffering delay.
-            let use_gtcrn_now = mode == NoiseSuppressionMode::Strong;
-            let ok = if use_gtcrn_now {
-                if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
-                    if dpdf
-                        .process_frame(&self.in_scaled, &mut self.dereverb_scratch)
-                        .is_ok()
-                    {
-                        gtcrn.process_48k_frame(&self.dereverb_scratch, &mut self.out_scaled);
-                        true
+                let t0 = Instant::now();
+                // Run 16 kHz GTCRN dereverb specialist only in Strong mode (echoey rooms);
+                // Balanced mode stays pure 48 kHz DPDFNet for crystal vocal clarity and zero +32 ms buffering delay.
+                let use_gtcrn_now = mode == NoiseSuppressionMode::Strong;
+                let ok = if use_gtcrn_now {
+                    if let Some(ref mut gtcrn) = self.gtcrn_dereverb {
+                        if dpdf
+                            .process_frame(&self.in_scaled, &mut self.dereverb_scratch)
+                            .is_ok()
+                        {
+                            gtcrn.process_48k_frame(&self.dereverb_scratch, &mut self.out_scaled);
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        false
+                        dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
+                            .is_ok()
                     }
                 } else {
                     dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
                         .is_ok()
-                }
-            } else {
-                dpdf.process_frame(&self.in_scaled, &mut self.out_scaled)
-                    .is_ok()
-            };
-            let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
-            if ok {
-                if self.dpdf_variant == Some(DpdfModelVariant::DpdfNet8) {
-                    self.dpdf_avg_us = if self.dpdf_avg_us == 0.0 {
-                        elapsed_us
-                    } else {
-                        self.dpdf_avg_us * 0.95 + elapsed_us * 0.05
-                    };
-                    if self.dpdf_avg_us > 6500.0 {
-                        self.dpdf_overbudget_streak = self.dpdf_overbudget_streak.saturating_add(1);
-                        if self.dpdf_overbudget_streak >= 20 {
-                            downshift_to_dpdf2 = true;
+                };
+                let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
+                if ok {
+                    if self.dpdf_variant == Some(DpdfModelVariant::DpdfNet8) {
+                        self.dpdf_avg_us = if self.dpdf_avg_us == 0.0 {
+                            elapsed_us
+                        } else {
+                            self.dpdf_avg_us * 0.95 + elapsed_us * 0.05
+                        };
+                        if self.dpdf_avg_us > 6500.0 {
+                            self.dpdf_overbudget_streak =
+                                self.dpdf_overbudget_streak.saturating_add(1);
+                            if self.dpdf_overbudget_streak >= 20 {
+                                downshift_to_dpdf2 = true;
+                            }
+                        } else {
+                            self.dpdf_overbudget_streak = 0;
                         }
+                    }
+                    used_dpdf = true;
+                    if !self.aura_mode
+                        && mode == NoiseSuppressionMode::Balanced
+                        && self.noise_rms_env < 0.0038
+                        && dry_rms < 0.025
+                        && !had_click_transient
+                    {
+                        // In verified quiet rooms (< -48 dBFS noise floor) during Balanced Standard mode,
+                        // blend a protective floor so ultra-quiet steady signals are never over-suppressed.
+                        for (dst, &src) in self.out_scaled.iter_mut().zip(self.in_scaled.iter()) {
+                            *dst = *dst * 0.65 + src * 0.35;
+                        }
+                    }
+                    if self.aura_mode {
+                        4.0
                     } else {
-                        self.dpdf_overbudget_streak = 0;
+                        let out_rms = (self.out_scaled.iter().map(|s| s * s).sum::<f32>()
+                            / VOICE_FRAME_10MS as f32)
+                            .sqrt();
+                        let noise_ref = (self.noise_rms_env * dfn_pre_gain).max(0.0012);
+                        20.0 * (out_rms.max(1e-6) / noise_ref).log10()
                     }
-                }
-                used_dpdf = true;
-                if !self.aura_mode
-                    && mode == NoiseSuppressionMode::Balanced
-                    && self.noise_rms_env < 0.0038
-                    && dry_rms < 0.025
-                    && !had_click_transient
-                {
-                    // In verified quiet rooms (< -48 dBFS noise floor) during Balanced Standard mode,
-                    // blend a protective floor so ultra-quiet steady signals are never over-suppressed.
-                    for (dst, &src) in self.out_scaled.iter_mut().zip(self.in_scaled.iter()) {
-                        *dst = *dst * 0.65 + src * 0.35;
-                    }
-                }
-                if self.aura_mode {
-                    4.0
                 } else {
-                    let out_rms = (self.out_scaled.iter().map(|s| s * s).sum::<f32>()
-                        / VOICE_FRAME_10MS as f32)
-                        .sqrt();
-                    let noise_ref = (self.noise_rms_env * dfn_pre_gain).max(0.0012);
-                    20.0 * (out_rms.max(1e-6) / noise_ref).log10()
+                    self.out_scaled.copy_from_slice(&self.in_scaled);
+                    0.0
                 }
-            } else {
-                self.out_scaled.copy_from_slice(&self.in_scaled);
-                0.0
-            }
             } else {
                 self.out_scaled.copy_from_slice(&self.in_scaled);
                 0.0
@@ -2657,7 +2658,12 @@ impl AdaptiveBitrateController {
         est_upload_kbps: u32,
         raw_music_mode: bool,
     ) -> i32 {
-        Self::room_bitrate_cap_bps_with_saver(active_tx_peers, est_upload_kbps, raw_music_mode, false)
+        Self::room_bitrate_cap_bps_with_saver(
+            active_tx_peers,
+            est_upload_kbps,
+            raw_music_mode,
+            false,
+        )
     }
 
     /// Computes a per-stream bitrate ceiling with optional Data Saver cap (28 kbps max).

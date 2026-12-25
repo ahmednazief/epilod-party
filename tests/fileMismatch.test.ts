@@ -651,3 +651,46 @@ test("analyzePartyFileMismatch sets high confidence autoFixable for known FPS ra
   useSyncStore.getState().reset();
   assert.equal(useSyncStore.getState().undoneMismatchSigs.length, 0);
 });
+
+test("analyzePartyFileMismatch wraps Latin names and media titles in Unicode FSI/PDI isolates in Arabic", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-file-mismatch-ar-"));
+  const outFile = path.join(outDir, "bundle.mjs");
+  try {
+    buildSync({
+      stdin: {
+        contents: `
+          export * as fileMismatch from "./src/lib/fileMismatch.ts";
+          export { useAppStore } from "./src/store/useAppStore.ts";
+        `,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      outfile: outFile,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node22",
+    });
+    const mod = (await import(pathToFileURL(outFile).href)) as {
+      fileMismatch: typeof import("../src/lib/fileMismatch");
+      useAppStore: typeof import("../src/store/useAppStore")["useAppStore"];
+    };
+    mod.useAppStore.setState({ locale: "ar" });
+    const res = mod.fileMismatch.analyzePartyFileMismatch({
+      syncConnected: true,
+      localUsername: "Noor",
+      localLoaded: false,
+      localFileName: null,
+      participants: [
+        makeParticipant({ username: "Maya", fileName: "Breaking.Bad.S05E05.1080p.mkv" }),
+        makeParticipant({ username: "Tariq", fileName: "Breaking.Bad.S05E05.1080p.mkv" }),
+        makeParticipant({ username: "Omar", fileName: "Breaking.Bad.S05E05.1080p.mkv" }),
+      ],
+    });
+    assert.ok(res);
+    assert.equal(res.message.includes("\u2068Maya\u2069 و\u2068Tariq\u2069 و\u2068Omar\u2069"), true);
+    assert.equal(res.message.includes("«\u2068Breaking Bad · S05E05\u2069»"), true);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
