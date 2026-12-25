@@ -53,6 +53,14 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
     libRs.indexOf("async fn stream_probe_encoders"),
   );
   assert.equal(mpvLoadP2pBlock.includes("set_local_file(None)"), false, "mpv_load_p2p_stream must not clear LocalFileMeta");
+  assert.equal(mpvLoadP2pBlock.includes("reset_for_new_file()"), false, "mpv_load_p2p_stream must not wipe viewer LocalFileMeta");
+  const viewerJoinBlock = libRs.slice(
+    libRs.indexOf("async fn stream_viewer_join"),
+    libRs.indexOf("async fn stream_viewer_leave"),
+  );
+  const resetIdx = viewerJoinBlock.indexOf("reset_for_new_file()");
+  const setFileIdx = viewerJoinBlock.indexOf("set_local_file(Some(");
+  assert.equal(resetIdx >= 0 && setFileIdx > resetIdx, true, "stream_viewer_join must reset before setting is_stream_viewer file");
   assert.equal(mpvIpc.includes("set_playhead_secs_sync(pos)"), true);
   assert.equal(mpvIpc.includes("set_playhead_secs(pos)"), true);
   assert.equal(cloudSync.includes("seek_p2p_stream_if_needed"), true);
@@ -120,6 +128,19 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
   );
   assert.equal(lobbyStage.includes("formatReadableMediaName"), true);
   assert.equal(viewportPlaceholder.includes("formatReadableMediaName"), true);
+  assert.equal(lobbyStage.includes("bg-emerald-400"), false, "PartyVoiceStage stream hero must not render a green status dot");
+  assert.equal(viewportPlaceholder.includes("is streaming"), false, "ViewportPlaceholder must not use 'is streaming' copy");
+  const mismatchHook = fs.readFileSync(
+    path.join(REPO_ROOT, "src/hooks/usePartyFileMismatch.ts"),
+    "utf8",
+  );
+  assert.equal(mismatchHook.includes('streamRole === "viewer"'), true, "usePartyFileMismatch must suppress banner while watching a stream");
+  const transportBar = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
+    "utf8",
+  );
+  assert.equal(transportBar.includes("startOrUpdateHostStream"), true, "TransportBar must provide 1-click host stream trigger");
+  assert.equal(transportBar.includes("AppStreamBroadcastIcon"), true, "TransportBar must render stream broadcast icon");
 
   // 7. Stream viewer transition guard in WatchRoom onMpvEnded
   assert.equal(watchRoom.includes("streamEpochReloadAtRef"), true);

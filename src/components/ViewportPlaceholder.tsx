@@ -118,33 +118,28 @@ export function ViewportPlaceholder({
                   ? "أفلت الفيديو أو الترجمة أو مجلد الموسم هنا"
                   : "Drop video, subtitle, or season folder"
                 : activeStreamMedia && activeStreamHost
-                  ? isAr
-                    ? "بث مباشر جاهز للمشاهدة"
-                    : "Live stream ready"
+                  ? formatReadableMediaName(activeStreamMedia).label || activeStreamMedia
                   : isAr
                     ? "اسحب فيلماً أو مجلد موسم هنا"
                     : "Drop a movie or season folder"}
             </p>
             <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto truncate">
               {activeStreamMedia && activeStreamHost && !isDragActive
-                ? (() => {
-                    const cleanStreamTitle =
-                      formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
-                    return isAr ? (
-                      <>
-                        يبث{" "}
-                        <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
-                          {activeStreamHost}
-                        </span>{" "}
-                        الآن:{" "}
-                        <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
-                          {cleanStreamTitle}
-                        </span>
-                      </>
-                    ) : (
-                      `${activeStreamHost} is streaming ${cleanStreamTitle}`
-                    );
-                  })()
+                ? isAr ? (
+                    <>
+                      بث من{" "}
+                      <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                        {activeStreamHost}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      Shared by{" "}
+                      <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                        {activeStreamHost}
+                      </span>
+                    </>
+                  )
                 : isAr
                   ? <>يعمل مباشرة من جهازك — اسحب مجلد موسم كامل أو ملف ترجمة (<span dir="ltr" className="inline-block">.srt / .ass / .vtt</span>) في أي وقت.</>
                   : "Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime."}

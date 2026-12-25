@@ -261,6 +261,7 @@ import {
   loadSavedSourceAlignment,
 } from "../lib/sourceAlignment";
 import { playSoundCue, RoomSoundTracker } from "../lib/soundEffects";
+import { startOrUpdateHostStream } from "../lib/streamActions";
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { shouldShowRoomNotification } from "../lib/notificationPrefs";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
@@ -1299,7 +1300,25 @@ export function WatchRoom() {
         playSoundCue("streamRequestNudge", {
           moviePlaying: usePlayerStore.getState().loaded && !usePlayerStore.getState().paused,
         });
-        pushNote("info", tr("stream.requestedToast", { name: requester }));
+        const hasLocal = Boolean(useAppStore.getState().selectedFilePath);
+        const action = hasLocal
+          ? {
+              label: getLocale() === "ar" ? "بث الآن" : "Stream Now",
+              onClick: () => {
+                void startOrUpdateHostStream(
+                  useStreamStore.getState().qualityPreset,
+                  false,
+                  tr("stream.subtitlesExtractedToast"),
+                ).catch(() => {
+                  pushNote("error", tr("stream.errorStart"));
+                  playSoundCue("errorTone");
+                });
+              },
+            }
+          : undefined;
+        useNotificationStore
+          .getState()
+          .push("info", tr("stream.requestedToast", { name: requester }), 8000, "stream:request", action);
       }),
       onStreamBigSeekStart(({ targetSecs }) => {
         if (!active) return;
@@ -1411,11 +1430,18 @@ export function WatchRoom() {
           ) {
             return;
           }
+          const liveRoomPos = useSyncStore.getState().liveRoomPositionSecs;
+          const settledStartSecs =
+            Number.isFinite(liveRoomPos) &&
+            liveRoomPos >= pending.startSecs &&
+            liveRoomPos <= pending.startSecs + 6.0
+              ? Math.max(pending.startSecs, liveRoomPos)
+              : pending.startSecs;
           streamEpochReloadAtRef.current = Date.now();
           void loadP2pStreamIntoMpvRef.current?.({
             sessionId: pending.sessionId,
             epoch: pending.epoch,
-            startSecs: pending.startSecs,
+            startSecs: settledStartSecs,
             isEpochReload: true,
           });
         }, 160);
@@ -1531,7 +1557,7 @@ export function WatchRoom() {
             const durMs = (usePlayerStore.getState().durationSecs || 0) * 1000;
             const posMs = (usePlayerStore.getState().positionSecs || 0) * 1000;
             const remainingMs = durMs > 0 ? Math.max(0, durMs - posMs) : 60_000;
-            const minBufMs = Math.min(6_000, Math.max(500, remainingMs - 500));
+            const minBufMs = Math.min(2_500, Math.max(500, remainingMs - 500));
             const readyNow = isStreamReadyToPlay("viewer", stats.bufferedAheadMs ?? 0, minBufMs);
             if (readyNow && !useSyncStore.getState().localReady) {
               useSyncStore.getState().setLocalReady(true);
@@ -3940,7 +3966,14 @@ export function WatchRoom() {
                       const cur = useStreamStore.getState();
                       if (cur.role !== "viewer" || cur.activeStream?.sessionId !== sid) return;
                       const epoch = stats?.epoch && stats.epoch >= 1 ? stats.epoch : 1;
-                      const startSecs = Math.max(fallbackPos, stats?.epochStartSecs ?? 0);
+                      const durNow = usePlayerStore.getState().durationSecs || 0;
+                      const rawStart = Math.max(
+                        fallbackPos,
+                        useSyncStore.getState().liveRoomPositionSecs || 0,
+                        stats?.epochStartSecs ?? 0,
+                      );
+                      const startSecs =
+                        durNow > 0 ? Math.min(Math.max(0, durNow - 1), rawStart) : rawStart;
                       return loadP2pStreamIntoMpvRef.current?.({
                         sessionId: sid,
                         epoch,
@@ -6499,7 +6532,8 @@ export function WatchRoom() {
     !shortcutsOpen &&
     !fileMismatch.dismissed &&
     !autoOpenDecision.suppressBanner &&
-    !(lobbyStageActive && Boolean(activeStream) && streamRole === "idle")
+    streamRole !== "viewer" &&
+    !(Boolean(activeStream) && streamRole === "idle" && !selectedFilePath)
       ? fileMismatch.mismatch
       : null;
 
@@ -8243,6 +8277,7 @@ export function WatchRoom() {
           onCloseDrawer={() => setPanelOpen(false)}
           onChooseFile={() => void handleChooseFile()}
           onLeaveRoom={handleLeaveRoom}
+          onWatchStream={() => void handleWatchActiveStream()}
           onToggleFullscreen={toggleFullscreen}
           onPrevEpisode={handlePrevEpisode}
           onNextEpisode={handleNextEpisode}
@@ -8275,7 +8310,7 @@ export function WatchRoom() {
           width={effectiveChatWidth}
           topChromeOffset={!isFullscreen}
           suppressVoiceLounge={lobbyStageActive}
-          suppressStreamInvite={lobbyStageActive && !loaded}
+          suppressStreamInvite={Boolean(lobbyStageActive || (!loaded && !playerError))}
           soloFriendsOnly={!roomCode}
           onClose={() => {
             if (roomCode) {

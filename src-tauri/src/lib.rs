@@ -651,7 +651,6 @@ mod windows_app {
             return Err(e);
         }
         if !is_epoch_reload {
-            state.sync.reset_for_new_file();
             state.sync.set_local_media_path(None);
         }
         Ok(gen)
@@ -863,6 +862,7 @@ mod windows_app {
                 start_secs,
             )
             .await?;
+        state.sync.reset_for_new_file();
         state.sync.set_local_file(Some(LocalFileMeta {
             name: media_name,
             size_bytes: None,

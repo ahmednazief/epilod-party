@@ -898,30 +898,29 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 const cleanStreamTitle =
                   formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
                 return (
-                  <div className="space-y-2 max-w-md flex flex-col items-center">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200/95">
-                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <div className="space-y-1.5 max-w-md flex flex-col items-center">
+                    <p
+                      dir="auto"
+                      className="text-[18px] font-semibold tracking-tight text-white max-w-md mx-auto truncate"
+                    >
+                      {cleanStreamTitle}
+                    </p>
+                    <p className="text-[12px] font-medium text-secondary">
                       {isAr ? (
                         <>
-                          بث مباشر من{" "}
-                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/95">
+                          بث من{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
                             {activeStreamHost}
                           </span>
                         </>
                       ) : (
                         <>
-                          Live from{" "}
-                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/95">
+                          Shared by{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
                             {activeStreamHost}
                           </span>
                         </>
                       )}
-                    </span>
-                    <p
-                      dir="auto"
-                      className="text-[17px] font-semibold tracking-tight text-white max-w-md mx-auto truncate"
-                    >
-                      {cleanStreamTitle}
                     </p>
                   </div>
                 );

@@ -1497,7 +1497,7 @@ async fn run_single_cloud_session(
                                 let _ = mpv.apply_sync_pause_for_identity(app, true, load_origin);
                                 defer_welcome = true;
                             } else if !welcome_state.paused
-                                && sv.buffered_ahead_ms(target_local).await < 2_500
+                                && sv.buffered_ahead_ms(target_local).await < 1_200
                                 && !sv.is_eof().await
                             {
                                 welcome_state.paused = true;
@@ -1582,7 +1582,7 @@ async fn run_single_cloud_session(
                         if let Some(sv) =
                             app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
                         {
-                            sv.buffered_ahead_ms(snap.position).await < 2_500
+                            sv.buffered_ahead_ms(snap.position).await < 1_200
                                 && !sv.is_eof().await
                         } else {
                             false
@@ -1702,7 +1702,7 @@ async fn run_single_cloud_session(
                             .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
                         let allow_catchup = if is_viewer && speed > 1.0 {
                             if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
-                                sv.buffered_ahead_ms(snap.position).await >= 9_000
+                                sv.buffered_ahead_ms(snap.position).await >= 4_500
                             } else {
                                 true
                             }
@@ -2556,9 +2556,10 @@ async fn run_single_cloud_session(
                                             let segs = timeline_segments.lock().ok().map(|g| g.clone()).unwrap_or_default();
                                             let target_local = map_room_to_local_piecewise(proj_room_pos, tx, &segs).max(0.0);
                                             let seek_thr = drift_ctrl.seek_threshold_secs(clock.jitter_ms() / 1000.0);
+                                            let _ = seek_thr;
                                             if is_viewer {
                                                 let cur_snap = mpv.snapshot();
-                                                if state_to_apply.do_seek || (target_local - cur_snap.position).abs() >= seek_thr {
+                                                if state_to_apply.do_seek || (target_local - cur_snap.position).abs() >= 8.0 {
                                                     hold_viewer_big_seek = viewer_hold_if_unbuffered(
                                                         app,
                                                         mpv,
@@ -2568,9 +2569,13 @@ async fn run_single_cloud_session(
                                                     )
                                                     .await;
                                                 }
+                                                if hold_viewer_big_seek && state_to_apply.paused {
+                                                    let load_origin = mpv.current_load_identity();
+                                                    let _ = mpv.apply_sync_pause_for_identity(app, true, load_origin);
+                                                }
                                                 if !hold_viewer_big_seek && !state_to_apply.paused {
                                                     if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
-                                                        if sv.buffered_ahead_ms(cur_snap.position).await < 2_500
+                                                        if sv.buffered_ahead_ms(cur_snap.position).await < 1_200
                                                             && !sv.is_eof().await
                                                         {
                                                             state_to_apply.paused = true;
@@ -3179,7 +3184,7 @@ async fn run_single_cloud_session(
                             outbox.latest_seek = None;
                         }
                         if let Some(ref m) = meta {
-                            if m.duration_secs > 0.0 {
+                            if m.duration_secs > 0.0 || m.is_stream_viewer {
                                 let in_align_mode =
                                     align_mode.lock().ok().map(|g| *g).unwrap_or(false);
                                 let recent_local_action = last_local_action_at
@@ -3224,7 +3229,7 @@ async fn run_single_cloud_session(
                                                     needs_initial_media_sync = true;
                                                     defer_welcome = true;
                                                 } else if !welcome_state.paused
-                                                    && sv.buffered_ahead_ms(target_local).await < 2_500
+                                                    && sv.buffered_ahead_ms(target_local).await < 1_200
                                                     && !sv.is_eof().await
                                                 {
                                                     welcome_state.paused = true;

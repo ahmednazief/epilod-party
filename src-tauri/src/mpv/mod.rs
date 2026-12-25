@@ -83,6 +83,7 @@ fn reset_session_transient_fields(
     deferred_load: &Mutex<DeferredLoadState>,
     has_media: &AtomicBool,
     vo_warming_up: &AtomicBool,
+    vo_configured: &AtomicBool,
     buffering: &AtomicBool,
     vo_nudge_pending: &AtomicBool,
     vo_nudge_in_flight: &AtomicBool,
@@ -100,6 +101,7 @@ fn reset_session_transient_fields(
     }
     has_media.store(false, Ordering::SeqCst);
     vo_warming_up.store(false, Ordering::SeqCst);
+    vo_configured.store(false, Ordering::SeqCst);
     buffering.store(false, Ordering::Release);
     vo_nudge_pending.store(false, Ordering::SeqCst);
     vo_nudge_in_flight.store(false, Ordering::SeqCst);
@@ -142,6 +144,7 @@ pub struct MpvController {
     capture_busy: Arc<AtomicBool>,
     freeze_capture_busy: Arc<AtomicBool>,
     vo_warming_up: Arc<AtomicBool>,
+    vo_configured: Arc<AtomicBool>,
     vo_nudge_pending: Arc<AtomicBool>,
     vo_nudge_in_flight: Arc<AtomicBool>,
     buffering: Arc<AtomicBool>,
@@ -181,6 +184,7 @@ impl MpvController {
             capture_busy: Arc::new(AtomicBool::new(false)),
             freeze_capture_busy: Arc::new(AtomicBool::new(false)),
             vo_warming_up: Arc::new(AtomicBool::new(false)),
+            vo_configured: Arc::new(AtomicBool::new(false)),
             vo_nudge_pending: Arc::new(AtomicBool::new(false)),
             vo_nudge_in_flight: Arc::new(AtomicBool::new(false)),
             buffering: Arc::new(AtomicBool::new(false)),
@@ -387,6 +391,7 @@ impl MpvController {
             gen
         };
         self.vo_warming_up.store(false, Ordering::SeqCst);
+        self.vo_configured.store(false, Ordering::SeqCst);
         self.vo_nudge_pending.store(true, Ordering::SeqCst);
         {
             let mut def = self.deferred_load.lock().unwrap_or_else(|e| e.into_inner());
@@ -612,6 +617,7 @@ impl MpvController {
             &self.deferred_load,
             &self.has_media,
             &self.vo_warming_up,
+            &self.vo_configured,
             &self.buffering,
             &self.vo_nudge_pending,
             &self.vo_nudge_in_flight,
@@ -704,6 +710,8 @@ impl MpvController {
         let pending_resize_for_file_loaded = Arc::clone(&self.pending_resize);
         let vo_nudge_pending_for_file_loaded = Arc::clone(&self.vo_nudge_pending);
         let vo_warming_up_for_file_loaded = Arc::clone(&self.vo_warming_up);
+        let vo_configured_for_file_loaded = Arc::clone(&self.vo_configured);
+        let buffering_for_file_loaded = Arc::clone(&self.buffering);
         let app_for_file_loaded = app.clone();
         let file_loaded_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let ui_vis = ui_visible_for_file_loaded.load(Ordering::SeqCst);
@@ -751,9 +759,15 @@ impl MpvController {
             let ui_visible_fb = Arc::clone(&ui_visible_for_file_loaded);
             let vo_nudge_fb = Arc::clone(&vo_nudge_pending_for_file_loaded);
             let vo_warming_up_fb = Arc::clone(&vo_warming_up_for_file_loaded);
+            let vo_configured_fb = Arc::clone(&vo_configured_for_file_loaded);
+            let buffering_fb = Arc::clone(&buffering_for_file_loaded);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
-                if loading_fb.load(Ordering::SeqCst) || has_media_fb.load(Ordering::SeqCst) {
+                if loading_fb.load(Ordering::SeqCst)
+                    || has_media_fb.load(Ordering::SeqCst)
+                    || buffering_fb.load(Ordering::Acquire)
+                    || !vo_configured_fb.load(Ordering::Acquire)
+                {
                     return;
                 }
                 let ui_vis_now = ui_visible_fb.load(Ordering::SeqCst);
@@ -811,10 +825,13 @@ impl MpvController {
         let vo_nudge_pending_cb = Arc::clone(&self.vo_nudge_pending);
         let vo_nudge_in_flight_cb = Arc::clone(&self.vo_nudge_in_flight);
         let vo_warming_up_for_vo_ready = Arc::clone(&self.vo_warming_up);
+        let vo_configured_for_vo_ready = Arc::clone(&self.vo_configured);
+        let buffering_for_vo_ready = Arc::clone(&self.buffering);
         let vo_ready_cb: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |is_playback_restart| {
-            if is_playback_restart
-                && !has_media_for_vo_ready.load(Ordering::SeqCst)
+            vo_configured_for_vo_ready.store(true, Ordering::SeqCst);
+            if !has_media_for_vo_ready.load(Ordering::SeqCst)
                 && !loading_media_for_vo_ready.load(Ordering::SeqCst)
+                && !buffering_for_vo_ready.load(Ordering::Acquire)
             {
                 let app_reveal = app_for_vo_ready.clone();
                 let runtime_reveal = Arc::clone(&runtime_for_vo_ready);
@@ -963,6 +980,7 @@ impl MpvController {
         let buffering_for_ipc = Arc::clone(&self.buffering);
         let buffering_for_exit = Arc::clone(&self.buffering);
         let vo_warming_up_for_exit = Arc::clone(&self.vo_warming_up);
+        let vo_configured_for_exit = Arc::clone(&self.vo_configured);
         let vo_nudge_pending_for_exit = Arc::clone(&self.vo_nudge_pending);
         let vo_nudge_in_flight_for_exit = Arc::clone(&self.vo_nudge_in_flight);
         let seek_lead_for_ipc = Arc::clone(&self.seek_lead_ms);
@@ -1043,6 +1061,7 @@ impl MpvController {
                         &deferred_load_for_exit,
                         &has_media_clone,
                         &vo_warming_up_for_exit,
+                        &vo_configured_for_exit,
                         &buffering_for_exit,
                         &vo_nudge_pending_for_exit,
                         &vo_nudge_in_flight_for_exit,
@@ -1207,6 +1226,7 @@ impl MpvController {
             &self.deferred_load,
             &self.has_media,
             &self.vo_warming_up,
+            &self.vo_configured,
             &self.buffering,
             &self.vo_nudge_pending,
             &self.vo_nudge_in_flight,
@@ -1702,6 +1722,7 @@ mod tests {
             &ctrl.deferred_load,
             &ctrl.has_media,
             &ctrl.vo_warming_up,
+            &ctrl.vo_configured,
             &ctrl.buffering,
             &ctrl.vo_nudge_pending,
             &ctrl.vo_nudge_in_flight,
@@ -1751,12 +1772,40 @@ mod tests {
     fn prepare_for_load_clears_vo_warming_up_and_arms_vo_nudge() {
         let ctrl = MpvController::new();
         ctrl.vo_warming_up.store(true, Ordering::SeqCst);
+        ctrl.vo_configured.store(true, Ordering::SeqCst);
         let req = ctrl.next_request_id();
         let _gen = ctrl.prepare_for_load_with_req_and_frontend_gen(Some(req), Some(1));
         assert!(!ctrl.vo_warming_up.load(Ordering::SeqCst));
+        assert!(!ctrl.vo_configured.load(Ordering::SeqCst));
         assert!(ctrl.vo_nudge_pending.load(Ordering::SeqCst));
         ctrl.clear_loading_flag();
         assert!(!ctrl.is_loading_media());
         assert!(!ctrl.vo_warming_up.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn vo_configured_gate_resets_cleanly_on_crash_cleanup() {
+        let ctrl = MpvController::new();
+        ctrl.vo_configured.store(true, Ordering::SeqCst);
+        ctrl.buffering.store(true, Ordering::Release);
+        reset_session_transient_fields(
+            &ctrl.loading_media,
+            &ctrl.deferred_load,
+            &ctrl.has_media,
+            &ctrl.vo_warming_up,
+            &ctrl.vo_configured,
+            &ctrl.buffering,
+            &ctrl.vo_nudge_pending,
+            &ctrl.vo_nudge_in_flight,
+            &ctrl.last_seek_at,
+            &ctrl.pending_seek,
+            &ctrl.pending_replies,
+            &ctrl.pending_load_acks,
+            &ctrl.load_gen,
+            false,
+        );
+        assert!(!ctrl.vo_configured.load(Ordering::SeqCst));
+        assert!(!ctrl.is_buffering());
+        assert!(!ctrl.surface_state().surface_visible);
     }
 }

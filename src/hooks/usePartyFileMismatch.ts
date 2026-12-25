@@ -19,6 +19,7 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRecentRoomsStore } from "../store/useRecentRoomsStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 
 const localMatchCache = new Map<string, LocalMatchCandidate[]>();
@@ -123,6 +124,7 @@ export function usePartyFileMismatch(): {
 
   const playlistItems = usePlaylistStore((s) => s.items);
   const playlistIndex = usePlaylistStore((s) => s.currentIndex);
+  const streamRole = useStreamStore((s) => s.role);
 
   const syncConnected = syncStatus.state === "connected";
   const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
@@ -135,20 +137,23 @@ export function usePartyFileMismatch(): {
 
   const rawMismatch = useMemo(
     () =>
-      analyzePartyFileMismatch({
-        syncConnected,
-        participants,
-        localUsername: effectiveUsername,
-        localLoaded: loaded,
-        localFileName: selectedFileName,
-        localLoading,
-        hasPlayerError: Boolean(playerError),
-        aligned,
-        scaleCalibrated,
-        playlistItems,
-        currentPlaylistIndex: playlistIndex,
-      }),
+      streamRole === "viewer"
+        ? null
+        : analyzePartyFileMismatch({
+            syncConnected,
+            participants,
+            localUsername: effectiveUsername,
+            localLoaded: loaded,
+            localFileName: selectedFileName,
+            localLoading,
+            hasPlayerError: Boolean(playerError),
+            aligned,
+            scaleCalibrated,
+            playlistItems,
+            currentPlaylistIndex: playlistIndex,
+          }),
     [
+      streamRole,
       syncConnected,
       participants,
       effectiveUsername,

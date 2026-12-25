@@ -30,8 +30,8 @@ pub const MAX_STREAM_SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 
 pub const STREAM_MIN_BITRATE_KBPS: f64 = 120.0;
 pub const STREAM_MAX_PEER_BITRATE_KBPS: f64 = 8_000.0;
-pub const STREAM_DEFAULT_INITIAL_KBPS: f64 = 1_500.0;
-pub const STREAM_LEDBAT_TARGET_QUEUE_MS: f64 = 25.0;
+pub const STREAM_DEFAULT_INITIAL_KBPS: f64 = 2_500.0;
+pub const STREAM_LEDBAT_TARGET_QUEUE_MS: f64 = 75.0;
 pub const STREAM_CORRELATION_WINDOW_MS: u64 = 500;
 
 pub const MAX_SWARM_PEERS: usize = 16;
@@ -1673,7 +1673,7 @@ impl PerPeerLedbatPacer {
             let gain = ((STREAM_LEDBAT_TARGET_QUEUE_MS - queue_delay_ms)
                 / STREAM_LEDBAT_TARGET_QUEUE_MS)
                 .clamp(0.0, 1.0);
-            self.rate_kbps = (self.rate_kbps + 40.0 * gain)
+            self.rate_kbps = (self.rate_kbps + 100.0 * gain)
                 .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
             false
         }
@@ -2627,14 +2627,14 @@ mod tests {
 
         let p2_before = coord.peer_rate_kbps("p2").unwrap();
         // Only p1 spikes + 5% loss: global cap must NOT drop.
-        assert!(!coord.on_peer_rtt("p1", 100, 120.0));
+        assert!(!coord.on_peer_rtt("p1", 100, 140.0));
         coord.on_peer_loss("p1", 120);
         assert_eq!(coord.global_cap_kbps(), 800.0);
         assert!(coord.peer_rate_kbps("p1").unwrap() < p2_before);
         assert_eq!(coord.peer_rate_kbps("p2").unwrap(), p2_before);
 
         // Now p2 also jumps within 500ms -> 2/3 (>= 50% and >= 2) triggers global backoff!
-        assert!(coord.on_peer_rtt("p2", 250, 110.0));
+        assert!(coord.on_peer_rtt("p2", 250, 130.0));
         assert!((coord.global_cap_kbps() - 680.0).abs() < 0.01);
 
         // Repeated congestion never drops below 120 kbps floor.

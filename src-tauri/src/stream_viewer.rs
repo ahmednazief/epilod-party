@@ -218,10 +218,23 @@ impl StreamViewerBuffer {
         }
     }
 
+    pub fn seg_start_secs(&self, idx: u32) -> f64 {
+        if let Some(ref list) = self.seg_durations_override {
+            return list.iter().take(idx as usize).copied().sum();
+        }
+        idx as f64 * self.seg_duration_secs + self.epoch_tfdt_offset_secs
+    }
+
     pub fn buffered_ahead_ms(&self, playhead_secs: f64) -> u64 {
         let start_idx = self.seg_idx_for_time(playhead_secs);
-        let mut secs = 0.0;
-        let mut idx = start_idx;
+        if !self.segments.contains_key(&start_idx) {
+            return 0;
+        }
+        let first_start = self.seg_start_secs(start_idx);
+        let first_dur = self.seg_duration_at(start_idx);
+        let intra = (playhead_secs - first_start).clamp(0.0, first_dur);
+        let mut secs = (first_dur - intra).max(0.0);
+        let mut idx = start_idx.saturating_add(1);
         while self.segments.contains_key(&idx) {
             secs += self.seg_duration_at(idx);
             idx = idx.saturating_add(1);
@@ -231,9 +244,7 @@ impl StreamViewerBuffer {
 
     pub fn is_buffered(&self, target_secs: f64) -> bool {
         let idx = self.seg_idx_for_time(target_secs);
-        idx >= self.epoch_start_seg
-            && self.segments.contains_key(&idx)
-            && (idx == self.epoch_start_seg || self.segments.contains_key(&(idx - 1)))
+        self.init_mp4.is_some() && idx >= self.epoch_start_seg && self.segments.contains_key(&idx)
     }
 
     /// Updates `seg_duration_secs` (used when remux host reports exact duration).
@@ -728,9 +739,11 @@ impl StreamViewerController {
                 let mut warn_err_count: u8 = 0;
                 let mut latest_video_init: Option<Vec<u8>> = None;
                 let mut latest_audio_init: Option<Vec<u8>> = None;
+                let mut pending_epoch_reload: Option<(u16, u32)> = None;
+                let mut pending_epoch_reload_since_ms: u64 = 0;
                 let mut in_flight_segs = std::collections::BTreeMap::<u32, u64>::new();
                 let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
-                let mut nack_tick = tokio::time::interval(Duration::from_millis(350));
+                let mut nack_tick = tokio::time::interval(Duration::from_millis(200));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
                 let mut nat_blocked_emitted = false;
                 let mut failover_emitted = false;
@@ -832,6 +845,25 @@ impl StreamViewerController {
                         }
                         _ = nack_tick.tick() => {
                             let now = now_ms();
+                            if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                if now.saturating_sub(pending_epoch_reload_since_ms) >= 2_500
+                                    && me.has_init().await
+                                {
+                                    pending_epoch_reload = None;
+                                    if let Some(ref app) = app_handle {
+                                        use tauri::Emitter;
+                                        let start_secs = pend_start_seg as f64 * seg_dur;
+                                        let _ = app.emit(
+                                            "stream://epoch-reload",
+                                            serde_json::json!({
+                                                "sessionId": sid_str,
+                                                "epoch": pend_ep,
+                                                "startSecs": start_secs,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
                             if is_audio != active_track_audio {
                                 continue;
@@ -848,7 +880,7 @@ impl StreamViewerController {
                                 let last_ms = last_seg_nack_ms.get(&prev_seg).copied().unwrap_or(0);
                                 if host_adv_base.map_or(true, |b| prev_seg >= b)
                                     && !in_flight_segs.contains_key(&prev_seg)
-                                    && now.saturating_sub(last_ms) >= 500
+                                    && now.saturating_sub(last_ms) >= 300
                                 {
                                     last_seg_nack_ms.insert(prev_seg, now);
                                     probed_unstarted = true;
@@ -861,17 +893,16 @@ impl StreamViewerController {
                                     }).await;
                                 }
                             }
-                            // Probe at most one un-started segment ahead with a gentle 16-block window
-                            // so WAN routers never drop recovery bursts.
-                            if !probed_unstarted && in_flight_segs.len() < 2 {
+                            // Probe un-started segments ahead so WAN drops recover quickly.
+                            if !probed_unstarted && in_flight_segs.len() < 3 {
                                 let base_seg = (ph / seg_dur).floor().max(0.0) as u32;
                                 let have_bm = me.get_have_bitmap(base_seg).await;
-                                for offset in 0..2u32 {
+                                for offset in 0..3u32 {
                                     let cand = base_seg.saturating_add(offset);
                                     let last_ms = last_seg_nack_ms.get(&cand).copied().unwrap_or(0);
                                     if (have_bm & (1u64 << offset)) == 0
                                         && !in_flight_segs.contains_key(&cand)
-                                        && now.saturating_sub(last_ms) >= 500
+                                        && now.saturating_sub(last_ms) >= 300
                                     {
                                         last_seg_nack_ms.insert(cand, now);
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
@@ -885,13 +916,13 @@ impl StreamViewerController {
                                     }
                                 }
                             }
-                            for (&sidx, &first_ms) in in_flight_segs.iter().take(2) {
+                            for (&sidx, &first_ms) in in_flight_segs.iter().take(3) {
                                 let last_ms = last_seg_nack_ms.get(&sidx).copied().unwrap_or(0);
-                                if now.saturating_sub(last_ms) < 450 {
+                                if now.saturating_sub(last_ms) < 250 {
                                     continue;
                                 }
                                 if is_audio {
-                                    if let Some((start_block, bitmap)) = audio_seg_asm.missing_nack_bitmap_capped(sidx, 24) {
+                                    if let Some((start_block, bitmap)) = audio_seg_asm.missing_nack_bitmap_capped(sidx, 40) {
                                         last_seg_nack_ms.insert(sidx, now);
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
@@ -903,7 +934,7 @@ impl StreamViewerController {
                                     }
                                     continue;
                                 }
-                                let missing = seg_asm.missing_blocks(sidx, 24);
+                                let missing = seg_asm.missing_blocks(sidx, 40);
                                 if missing.is_empty() {
                                     continue;
                                 }
@@ -918,7 +949,7 @@ impl StreamViewerController {
                                     host_slot,
                                 );
                                 if pulls.is_empty() {
-                                    if let Some((start_block, bitmap)) = seg_asm.missing_nack_bitmap_capped(sidx, 24) {
+                                    if let Some((start_block, bitmap)) = seg_asm.missing_nack_bitmap_capped(sidx, 40) {
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
                                             epoch: active_epoch as u32,
@@ -978,11 +1009,14 @@ impl StreamViewerController {
                                             host_adv_base = Some(have_seg_base);
                                         }
                                         let cur_ep_start = me.epoch_start_seg().await;
-                                        if peer_key == host_lower && (adv_epoch as u16) > active_epoch {
+                                        if peer_key == host_lower
+                                            && (adv_epoch as u16) > active_epoch
+                                            && have_seg_bitmap != 0
+                                        {
                                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
                                             active_epoch = adv_epoch as u16;
                                             got_first_seg_meta = true;
-                                            host_adv_base = (have_seg_bitmap != 0).then_some(have_seg_base);
+                                            host_adv_base = Some(have_seg_base);
                                             init_asm.reset();
                                             audio_init_asm.reset();
                                             seg_asm.reset_epoch(adv_epoch);
@@ -997,19 +1031,9 @@ impl StreamViewerController {
                                             } else if let Some(ref init_b) = latest_video_init {
                                                 me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                             }
-                                            if let Some(tx) = boot_tx.take() {
-                                                let _ = tx.send(());
-                                            } else if let Some(ref app) = app_handle {
-                                                use tauri::Emitter;
-                                                let start_secs = have_seg_base as f64 * seg_dur;
-                                                let _ = app.emit(
-                                                    "stream://epoch-reload",
-                                                    serde_json::json!({
-                                                        "sessionId": sid_str,
-                                                        "epoch": active_epoch,
-                                                        "startSecs": start_secs,
-                                                    }),
-                                                );
+                                            if boot_tx.is_none() {
+                                                pending_epoch_reload = Some((active_epoch, have_seg_base));
+                                                pending_epoch_reload_since_ms = now;
                                             }
                                         } else if peer_key == host_lower
                                             && (adv_epoch as u16) == active_epoch
@@ -1025,19 +1049,9 @@ impl StreamViewerController {
                                                 .await
                                         {
                                             got_first_seg_meta = true;
-                                            if let Some(tx) = boot_tx.take() {
-                                                let _ = tx.send(());
-                                            } else if let Some(ref app) = app_handle {
-                                                use tauri::Emitter;
-                                                let start_secs = have_seg_base as f64 * seg_dur;
-                                                let _ = app.emit(
-                                                    "stream://epoch-reload",
-                                                    serde_json::json!({
-                                                        "sessionId": sid_str,
-                                                        "epoch": active_epoch,
-                                                        "startSecs": start_secs,
-                                                    }),
-                                                );
+                                            if boot_tx.is_none() {
+                                                pending_epoch_reload = Some((active_epoch, have_seg_base));
+                                                pending_epoch_reload_since_ms = now;
                                             }
                                         }
                                     }
@@ -1138,6 +1152,27 @@ impl StreamViewerController {
                                             init_asm.reset();
                                             latest_video_init = Some(init_bytes.clone());
                                             me.push_init(&sid_str, active_epoch, init_bytes).await;
+                                            if me.buffered_segment_count().await > 0 {
+                                                if let Some(tx) = boot_tx.take() {
+                                                    let _ = tx.send(());
+                                                } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                    if pend_ep == active_epoch {
+                                                        pending_epoch_reload = None;
+                                                        if let Some(ref app) = app_handle {
+                                                            use tauri::Emitter;
+                                                            let start_secs = pend_start_seg as f64 * seg_dur;
+                                                            let _ = app.emit(
+                                                                "stream://epoch-reload",
+                                                                serde_json::json!({
+                                                                    "sessionId": sid_str,
+                                                                    "epoch": pend_ep,
+                                                                    "startSecs": start_secs,
+                                                                }),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         Ok(None) => {}
                                         Err(e) => {
@@ -1179,19 +1214,9 @@ impl StreamViewerController {
                                         if let Some(ref init_b) = latest_video_init {
                                             me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                         }
-                                        if let Some(tx) = boot_tx.take() {
-                                            let _ = tx.send(());
-                                        } else if let Some(ref app) = app_handle {
-                                            use tauri::Emitter;
-                                            let start_secs = seg_idx as f64 * seg_dur;
-                                            let _ = app.emit(
-                                                "stream://epoch-reload",
-                                                serde_json::json!({
-                                                    "sessionId": sid_str,
-                                                    "epoch": active_epoch,
-                                                    "startSecs": start_secs,
-                                                }),
-                                            );
+                                        if boot_tx.is_none() {
+                                            pending_epoch_reload = Some((active_epoch, seg_idx));
+                                            pending_epoch_reload_since_ms = now;
                                         }
                                     } else if (epoch as u16) == active_epoch {
                                         if !got_first_seg_meta {
@@ -1206,44 +1231,19 @@ impl StreamViewerController {
                                                 if let Some(ref init_b) = latest_video_init {
                                                     me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                                 }
-                                                if let Some(tx) = boot_tx.take() {
-                                                    let _ = tx.send(());
-                                                } else if let Some(ref app) = app_handle {
-                                                    use tauri::Emitter;
-                                                    let start_secs = start_seg as f64 * seg_dur;
-                                                    let _ = app.emit(
-                                                        "stream://epoch-reload",
-                                                        serde_json::json!({
-                                                            "sessionId": sid_str,
-                                                            "epoch": active_epoch,
-                                                            "startSecs": start_secs,
-                                                        }),
-                                                    );
+                                                if boot_tx.is_none() {
+                                                    pending_epoch_reload = Some((active_epoch, start_seg));
+                                                    pending_epoch_reload_since_ms = now;
                                                 }
-                                            } else if let Some(tx) = boot_tx.take() {
-                                                let _ = tx.send(());
                                             }
                                         } else {
                                             let prev_start = me.epoch_start_seg().await;
-                                            if me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await {
-                                                // Only trigger mid-playback reload when the earlier segment jumps back
-                                                // by >= 2 segments so a single out-of-order UDP packet never tears down mpv.
-                                                if boot_tx.is_none()
-                                                    && prev_start.saturating_sub(seg_idx) >= 2
-                                                {
-                                                    if let Some(ref app) = app_handle {
-                                                        use tauri::Emitter;
-                                                        let start_secs = seg_idx as f64 * seg_dur;
-                                                        let _ = app.emit(
-                                                            "stream://epoch-reload",
-                                                            serde_json::json!({
-                                                                "sessionId": sid_str,
-                                                                "epoch": active_epoch,
-                                                                "startSecs": start_secs,
-                                                            }),
-                                                        );
-                                                    }
-                                                }
+                                            if me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await
+                                                && boot_tx.is_none()
+                                                && prev_start.saturating_sub(seg_idx) >= 2
+                                            {
+                                                pending_epoch_reload = Some((active_epoch, seg_idx));
+                                                pending_epoch_reload_since_ms = now;
                                             }
                                         }
                                     }
@@ -1302,6 +1302,27 @@ impl StreamViewerController {
                                             );
                                         }
                                         me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                        if me.has_init().await {
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                if pend_ep == done_ep as u16 {
+                                                    pending_epoch_reload = None;
+                                                    if let Some(ref app) = app_handle {
+                                                        use tauri::Emitter;
+                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                        let _ = app.emit(
+                                                            "stream://epoch-reload",
+                                                            serde_json::json!({
+                                                                "sessionId": sid_str,
+                                                                "epoch": pend_ep,
+                                                                "startSecs": start_secs,
+                                                            }),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 StreamPacket::AudioInitChunk {
@@ -1329,6 +1350,27 @@ impl StreamViewerController {
                                         audio_init_asm.reset();
                                         latest_audio_init = Some(init_bytes.clone());
                                         me.push_init(&sid_str, active_epoch, init_bytes).await;
+                                        if me.buffered_segment_count().await > 0 {
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                if pend_ep == active_epoch {
+                                                    pending_epoch_reload = None;
+                                                    if let Some(ref app) = app_handle {
+                                                        use tauri::Emitter;
+                                                        let start_secs = pend_start_seg as f64 * seg_dur;
+                                                        let _ = app.emit(
+                                                            "stream://epoch-reload",
+                                                            serde_json::json!({
+                                                                "sessionId": sid_str,
+                                                                "epoch": pend_ep,
+                                                                "startSecs": start_secs,
+                                                            }),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 StreamPacket::AudioSegmentMeta {
@@ -1358,19 +1400,9 @@ impl StreamViewerController {
                                         if let Some(ref init_b) = latest_audio_init {
                                             me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                         }
-                                        if let Some(tx) = boot_tx.take() {
-                                            let _ = tx.send(());
-                                        } else if let Some(ref app) = app_handle {
-                                            use tauri::Emitter;
-                                            let start_secs = seg_idx as f64 * seg_dur;
-                                            let _ = app.emit(
-                                                "stream://epoch-reload",
-                                                serde_json::json!({
-                                                    "sessionId": sid_str,
-                                                    "epoch": active_epoch,
-                                                    "startSecs": start_secs,
-                                                }),
-                                            );
+                                        if boot_tx.is_none() {
+                                            pending_epoch_reload = Some((active_epoch, seg_idx));
+                                            pending_epoch_reload_since_ms = now;
                                         }
                                     } else if (epoch as u16) == active_epoch {
                                         let prev_start = me.epoch_start_seg().await;
@@ -1378,18 +1410,8 @@ impl StreamViewerController {
                                             && boot_tx.is_none()
                                             && prev_start.saturating_sub(seg_idx) >= 2
                                         {
-                                            if let Some(ref app) = app_handle {
-                                                use tauri::Emitter;
-                                                let start_secs = seg_idx as f64 * seg_dur;
-                                                let _ = app.emit(
-                                                    "stream://epoch-reload",
-                                                    serde_json::json!({
-                                                        "sessionId": sid_str,
-                                                        "epoch": active_epoch,
-                                                        "startSecs": start_secs,
-                                                    }),
-                                                );
-                                            }
+                                            pending_epoch_reload = Some((active_epoch, seg_idx));
+                                            pending_epoch_reload_since_ms = now;
                                         }
                                     }
                                     if audio_seg_asm.accept_meta(
@@ -1422,6 +1444,27 @@ impl StreamViewerController {
                                         in_flight_segs.remove(&done_idx);
                                         last_seg_nack_ms.remove(&done_idx);
                                         me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                        if me.has_init().await {
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                if pend_ep == done_ep as u16 {
+                                                    pending_epoch_reload = None;
+                                                    if let Some(ref app) = app_handle {
+                                                        use tauri::Emitter;
+                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                        let _ = app.emit(
+                                                            "stream://epoch-reload",
+                                                            serde_json::json!({
+                                                                "sessionId": sid_str,
+                                                                "epoch": pend_ep,
+                                                                "startSecs": start_secs,
+                                                            }),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 StreamPacket::StreamEof { session_id: psid, epoch, .. } => {
@@ -1441,9 +1484,9 @@ impl StreamViewerController {
             }
         }
         if let Some(rx) = boot_rx {
-            // Brief settle wait so the initial mpv load targets the host's real (epoch, start_seg)
-            // in a single pass instead of immediately tearing down and reloading.
-            let _ = tokio::time::timeout(Duration::from_millis(450), rx).await;
+            // Wait up to 1.8s so the initial mpv load targets the host's real (epoch, start_seg)
+            // with init.mp4 + first segment already in RAM.
+            let _ = tokio::time::timeout(Duration::from_millis(1_800), rx).await;
         }
         let (settled_epoch, settled_start_secs) = {
             let guard = self.inner.lock().await;
@@ -2632,6 +2675,7 @@ mod tests {
             })
             .await
             .unwrap();
+        ctrl.push_init("bs1", 1, b"INIT".to_vec()).await;
         ctrl.push_segment("bs1", 1, 0, b"S0".to_vec()).await;
         ctrl.set_pending_big_seek(Some(4.0));
         assert_eq!(ctrl.pending_big_seek(), Some(4.0));
@@ -2643,5 +2687,31 @@ mod tests {
         assert!(ctrl.begin_new_epoch("bs1", 2, 4).await);
         assert_eq!(ctrl.pending_big_seek(), None);
         ctrl.stop().await;
+    }
+
+    #[test]
+    fn buffered_ahead_subtracts_intra_segment_offset_and_is_buffered_requires_init() {
+        let mut buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "buf1".into(),
+            epoch: 1,
+            epoch_start_seg: 2,
+            seg_duration_secs: 3.0,
+            seg_durations_override: None,
+            total_segments: 10,
+            is_vod: true,
+        });
+        buf.insert_segment(2, b"S2".to_vec());
+        buf.insert_segment(3, b"S3".to_vec());
+        // Missing init.mp4 must report not buffered so mpv never opens an uninitialized stream.
+        assert!(!buf.is_buffered(6.5));
+        buf.set_init(b"INIT".to_vec());
+        // Single segment present (no predecessor required) is buffered once init.mp4 is ready.
+        assert!(buf.is_buffered(6.5));
+        assert!(buf.is_buffered(9.1));
+        assert!(!buf.is_buffered(3.0));
+        // seg_2 covers [6.0, 9.0), seg_3 covers [9.0, 12.0). At 8.0s, 1.0s left in seg_2 + 3.0s in seg_3 = 4000ms.
+        assert_eq!(buf.buffered_ahead_ms(8.0), 4_000);
+        assert_eq!(buf.buffered_ahead_ms(9.5), 2_500);
+        assert_eq!(buf.buffered_ahead_ms(12.5), 0);
     }
 }
