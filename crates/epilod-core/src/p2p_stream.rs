@@ -1465,6 +1465,10 @@ impl StreamSegmentAssembler {
         self.in_flight.clear();
     }
 
+    pub fn set_host_pubkey(&mut self, host_pubkey: Option<[u8; 32]>) {
+        self.host_pubkey = host_pubkey;
+    }
+
     pub fn in_flight_count(&self) -> usize {
         self.in_flight.len()
     }
@@ -1580,9 +1584,17 @@ impl StreamSegmentAssembler {
 
     /// Returns `(start_block, bitmap)` where bit `i` is `1` when block `start_block + i` is missing.
     pub fn missing_nack_bitmap(&self, seg_idx: u32) -> Option<(u16, u64)> {
+        self.missing_nack_bitmap_capped(seg_idx, 64)
+    }
+
+    /// Same as `missing_nack_bitmap`, but caps the number of requested missing blocks to `max_bits` (`1..=64`)
+    /// so WAN recovery bursts stay router-friendly.
+    pub fn missing_nack_bitmap_capped(&self, seg_idx: u32, max_bits: usize) -> Option<(u16, u64)> {
         let seg = self.in_flight.get(&seg_idx)?;
         let first_missing = seg.received.iter().position(|&got| !got)?;
+        let cap = max_bits.clamp(1, 64);
         let mut bitmap = 0u64;
+        let mut set_count = 0usize;
         for i in 0..64 {
             let idx = first_missing + i;
             if idx >= seg.received.len() {
@@ -1590,6 +1602,10 @@ impl StreamSegmentAssembler {
             }
             if !seg.received[idx] {
                 bitmap |= 1u64 << i;
+                set_count += 1;
+                if set_count >= cap {
+                    break;
+                }
             }
         }
         Some((first_missing as u16, bitmap))

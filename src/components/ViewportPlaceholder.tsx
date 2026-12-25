@@ -151,30 +151,44 @@ export function ViewportPlaceholder({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button variant="primary" size="md" onClick={onChooseFile}>
-              <OpenMediaIcon bare size={16} />
-              {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
-            </Button>
-            {onWatchStream && activeStreamMedia && (
-              <button
-                type="button"
-                onClick={onWatchStream}
-                className="ep-glass-stream-pill ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
-              >
-                <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
-                <span>{isAr ? "مشاهدة البث" : "Watch Stream"}</span>
-              </button>
-            )}
-            {onChooseFolder && !activeStreamMedia && (
-              <Button variant="secondary" size="md" onClick={onChooseFolder}>
-                <AppFolderIcon size={16} />
-                {isAr ? "مجلد موسم" : "Season Folder"}
-              </Button>
-            )}
-            {!activeStreamMedia && peerHasMedia && onRequestStream && (
-              <Button variant="secondary" size="sm" onClick={onRequestStream}>
-                {isAr ? "طلب بث" : "Request Stream"}
-              </Button>
+            {onWatchStream && activeStreamMedia ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onWatchStream}
+                  className="ep-glass-stream-pill ep-press h-10 px-5 rounded-full inline-flex items-center justify-center gap-2 text-[13px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                >
+                  <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-100" />
+                  <span>{isAr ? "مشاهدة البث" : "Watch Stream"}</span>
+                </button>
+                <Button variant="secondary" size="md" onClick={onChooseFile}>
+                  <OpenMediaIcon bare size={15} />
+                  {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="primary" size="md" onClick={onChooseFile}>
+                  <OpenMediaIcon bare size={16} />
+                  {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
+                </Button>
+                {onChooseFolder && (
+                  <Button variant="secondary" size="md" onClick={onChooseFolder}>
+                    <AppFolderIcon size={16} />
+                    {isAr ? "مجلد موسم" : "Season Folder"}
+                  </Button>
+                )}
+                {peerHasMedia && onRequestStream && (
+                  <button
+                    type="button"
+                    onClick={onRequestStream}
+                    className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300" />
+                    <span>{isAr ? "طلب بث" : "Request Stream"}</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

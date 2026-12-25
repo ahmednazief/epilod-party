@@ -22,7 +22,8 @@ pub const MAX_VIEWER_RAM_BYTES: usize = 120 * 1024 * 1024;
 pub const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 pub const HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SEGMENT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(90);
-pub const INIT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(30);
+pub const INIT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(45);
+const STALE_EPOCH_GRACE: Duration = Duration::from_millis(300);
 const BACK_BUFFER_SEGMENTS: u32 = 40; // ~2 minutes at 3s segments
 
 #[derive(Debug, Clone)]
@@ -48,6 +49,8 @@ pub struct StreamViewerBuffer {
     pub eof_reached: bool,
     pub playhead_secs: f64,
     pub init_mp4: Option<Arc<[u8]>>,
+    pub init_timescales: Vec<(u32, u32)>,
+    pub epoch_tfdt_offset_secs: f64,
     pub segments: BTreeMap<u32, Arc<[u8]>>,
     pub total_bytes: usize,
     pub in_flight_bytes: usize,
@@ -70,6 +73,8 @@ impl StreamViewerBuffer {
             eof_reached: false,
             playhead_secs: meta.epoch_start_seg as f64 * meta.seg_duration_secs.max(0.1),
             init_mp4: None,
+            init_timescales: Vec::new(),
+            epoch_tfdt_offset_secs: 0.0,
             segments: BTreeMap::new(),
             total_bytes: 0,
             in_flight_bytes: 0,
@@ -111,10 +116,11 @@ impl StreamViewerBuffer {
             }
             return list.len().saturating_sub(1) as u32;
         }
-        (secs / self.seg_duration_secs).floor().max(0.0) as u32
+        let adj = (secs - self.epoch_tfdt_offset_secs).max(0.0);
+        (adj / self.seg_duration_secs).floor().max(0.0) as u32
     }
 
-    pub fn epoch_start_secs(&self) -> f64 {
+    pub fn playlist_epoch_start_secs(&self) -> f64 {
         if let Some(ref list) = self.seg_durations_override {
             return list
                 .iter()
@@ -125,7 +131,19 @@ impl StreamViewerBuffer {
         self.epoch_start_seg as f64 * self.seg_duration_secs
     }
 
+    pub fn epoch_start_secs(&self) -> f64 {
+        self.playlist_epoch_start_secs()
+            + if self.seg_durations_override.is_none() {
+                self.epoch_tfdt_offset_secs
+            } else {
+                0.0
+            }
+    }
+
     pub fn set_init(&mut self, data: Vec<u8>) {
+        if let Ok(ts) = epilod_core::fmp4::parse_init_track_timescales(&data) {
+            self.init_timescales = ts;
+        }
         if let Some(prev) = self.init_mp4.take() {
             self.total_bytes = self.total_bytes.saturating_sub(prev.len());
         }
@@ -138,6 +156,23 @@ impl StreamViewerBuffer {
     pub fn insert_segment(&mut self, seg_idx: u32, data: Vec<u8>) {
         if seg_idx < self.epoch_start_seg {
             return;
+        }
+        if seg_idx == self.epoch_start_seg
+            && self.seg_durations_override.is_none()
+            && !self.init_timescales.is_empty()
+        {
+            if let Some(actual_secs) =
+                epilod_core::fmp4::parse_moof_first_tfdt_secs(&data, &self.init_timescales)
+            {
+                if actual_secs.is_finite() && actual_secs >= 0.0 {
+                    let nominal = seg_idx as f64 * self.seg_duration_secs;
+                    self.epoch_tfdt_offset_secs = if (actual_secs - nominal).abs() > 0.25 {
+                        actual_secs - nominal
+                    } else {
+                        0.0
+                    };
+                }
+            }
         }
         if let Some(prev) = self.segments.remove(&seg_idx) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.len());
@@ -196,7 +231,9 @@ impl StreamViewerBuffer {
 
     pub fn is_buffered(&self, target_secs: f64) -> bool {
         let idx = self.seg_idx_for_time(target_secs);
-        self.segments.contains_key(&idx)
+        idx >= self.epoch_start_seg
+            && self.segments.contains_key(&idx)
+            && (idx == self.epoch_start_seg || self.segments.contains_key(&(idx - 1)))
     }
 
     /// Updates `seg_duration_secs` (used when remux host reports exact duration).
@@ -223,6 +260,7 @@ impl StreamViewerBuffer {
     pub fn begin_new_epoch(&mut self, epoch: u16, epoch_start_seg: u32) {
         self.epoch = epoch;
         self.epoch_start_seg = epoch_start_seg;
+        self.epoch_tfdt_offset_secs = 0.0;
         self.eof_reached = false;
         self.segments.clear();
         self.init_mp4 = None;
@@ -295,7 +333,29 @@ pub struct StreamViewerController {
     audio_only_mode: Arc<std::sync::atomic::AtomicBool>,
     active_host_peer: Arc<std::sync::RwLock<Option<String>>>,
     active_session_id: Arc<std::sync::RwLock<Option<[u8; 16]>>>,
+    pending_big_seek_secs: Arc<std::sync::Mutex<Option<f64>>>,
+    app_handle: Arc<std::sync::RwLock<Option<tauri::AppHandle>>>,
     counters: Arc<std::sync::Mutex<ViewerSwarmCounters>>,
+    logger: std::sync::RwLock<Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>>,
+}
+
+fn log_viewer(
+    logger: &Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>,
+    level: epilod_core::logging::LogLevel,
+    msg: &str,
+) {
+    if let Some(ref lg) = logger {
+        if let Ok(mut guard) = lg.lock() {
+            guard.log(
+                level,
+                "stream.viewer",
+                None,
+                msg,
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
+            );
+        }
+    }
 }
 
 impl Default for StreamViewerController {
@@ -334,8 +394,15 @@ impl StreamViewerController {
             audio_only_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             active_host_peer: Arc::new(std::sync::RwLock::new(None)),
             active_session_id: Arc::new(std::sync::RwLock::new(None)),
+            pending_big_seek_secs: Arc::new(std::sync::Mutex::new(None)),
+            app_handle: Arc::new(std::sync::RwLock::new(None)),
             counters: Arc::new(std::sync::Mutex::new(ViewerSwarmCounters::default())),
+            logger: std::sync::RwLock::new(None),
         }
+    }
+
+    pub fn attach_logger(&self, logger: Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>) {
+        *self.logger.write().unwrap_or_else(|e| e.into_inner()) = Some(logger);
     }
 
     pub fn is_p2p_viewer(&self) -> bool {
@@ -347,6 +414,32 @@ impl StreamViewerController {
         if secs.is_finite() && secs >= 0.0 {
             self.live_playhead_bits
                 .store(secs.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_pending_big_seek(&self, target: Option<f64>) {
+        let sanitized = target.filter(|v| v.is_finite() && *v >= 0.0);
+        *self
+            .pending_big_seek_secs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = sanitized;
+    }
+
+    pub fn pending_big_seek(&self) -> Option<f64> {
+        *self
+            .pending_big_seek_secs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub async fn is_eof(&self) -> bool {
+        let buf = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.buffer))
+        };
+        match buf {
+            Some(b) => b.read().await.eof_reached,
+            None => false,
         }
     }
 
@@ -368,7 +461,7 @@ impl StreamViewerController {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         if let (Some(t), Some(host), Some(session_id)) = (maybe_transport, maybe_host, maybe_sid) {
-            let _ = t
+            let res = t
                 .send_packet(
                     &host,
                     &epilod_core::p2p_stream::StreamPacket::AudioOnlyRequest {
@@ -377,6 +470,16 @@ impl StreamViewerController {
                     },
                 )
                 .await;
+            let lg = self
+                .logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            log_viewer(
+                &lg,
+                epilod_core::logging::LogLevel::Info,
+                &format!("set_audio_only_mode({enabled}) host={host} send_res={res:?}"),
+            );
         }
         Ok(())
     }
@@ -447,6 +550,17 @@ impl StreamViewerController {
         }
     }
 
+    pub async fn has_segment(&self, seg_idx: u32) -> bool {
+        let buf = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.buffer))
+        };
+        match buf {
+            Some(b) => b.read().await.segments.contains_key(&seg_idx),
+            None => false,
+        }
+    }
+
     pub async fn buffered_segment_count(&self) -> usize {
         let buf = {
             let guard = self.inner.lock().await;
@@ -485,7 +599,8 @@ impl StreamViewerController {
         duration_secs: Option<f64>,
         seg_duration_ms: Option<u32>,
         app_handle: Option<tauri::AppHandle>,
-    ) -> Result<(u16, String, String), String> {
+        initial_start_secs: Option<f64>,
+    ) -> Result<(u16, String, String, u16, f64), String> {
         let seg_dur = seg_duration_ms
             .map(|ms| (ms as f64 / 1000.0).clamp(0.5, 10.0))
             .unwrap_or(3.003);
@@ -495,11 +610,23 @@ impl StreamViewerController {
             }
             _ => (1, false),
         };
+        let initial_start_seg = initial_start_secs
+            .filter(|s| s.is_finite() && *s > 0.5)
+            .map(|s| {
+                let raw = (s / seg_dur).floor().max(0.0) as u32;
+                if is_vod {
+                    raw.min(total_segments.saturating_sub(1))
+                } else {
+                    raw
+                }
+            })
+            .unwrap_or(0);
+        let initial_playhead = initial_start_seg as f64 * seg_dur;
         let (port, token) = self
             .start_session(ViewerSessionMeta {
                 session_id: session_id.clone(),
                 epoch: 1,
-                epoch_start_seg: 0,
+                epoch_start_seg: initial_start_seg,
                 seg_duration_secs: seg_dur,
                 seg_durations_override: None,
                 total_segments,
@@ -522,13 +649,35 @@ impl StreamViewerController {
             .active_session_id
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(sid_bytes_save);
+        *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = app_handle.clone();
+        self.set_pending_big_seek(None);
         self.audio_only_mode
             .store(false, std::sync::atomic::Ordering::Release);
         self.is_p2p_viewer
             .store(true, std::sync::atomic::Ordering::Release);
-        self.live_playhead_bits
-            .store(0.0f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        self.live_playhead_bits.store(
+            initial_playhead.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let mut boot_rx: Option<tokio::sync::oneshot::Receiver<()>> = None;
         if let Some(t) = maybe_transport {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            boot_rx = Some(rx);
+            let mut boot_tx = Some(tx);
+            let logger_clone = self
+                .logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let direct_count = t.list_direct_peers().len();
+            let has_pk = t.peer_ed25519_key(&host_lower_save).is_some();
+            log_viewer(
+                &logger_clone,
+                epilod_core::logging::LogLevel::Info,
+                &format!(
+                    "Joined P2P stream (host={host_lower_save}, direct_peers={direct_count}, has_ed25519={has_pk})"
+                ),
+            );
             let (in_tx, mut in_rx) =
                 tokio::sync::mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(512);
             t.set_inbound_tx(in_tx);
@@ -552,7 +701,7 @@ impl StreamViewerController {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                let host_pk = t.peer_ed25519_key(&host_lower);
+                let mut host_pk = t.peer_ed25519_key(&host_lower);
                 let mut init_asm = InitSegmentAssembler::new(sid_bytes);
                 let mut seg_asm =
                     StreamSegmentAssembler::new(wire_room.clone(), sid_bytes, 1, host_pk);
@@ -573,9 +722,14 @@ impl StreamViewerController {
                 let mut active_epoch = 1u16;
                 let mut active_track_audio = false;
                 let mut got_first_seg_meta = false;
+                let mut host_adv_base: Option<u32> = None;
+                let mut init_ok_logged = false;
+                let mut first_seg_logged = false;
+                let mut warn_err_count: u8 = 0;
                 let mut latest_video_init: Option<Vec<u8>> = None;
                 let mut latest_audio_init: Option<Vec<u8>> = None;
                 let mut in_flight_segs = std::collections::BTreeMap::<u32, u64>::new();
+                let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
                 let mut nack_tick = tokio::time::interval(Duration::from_millis(350));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
                 let mut nat_blocked_emitted = false;
@@ -585,6 +739,13 @@ impl StreamViewerController {
                     tokio::select! {
                         _ = advert_tick.tick() => {
                             let now = now_ms();
+                            if host_pk.is_none() {
+                                if let Some(pk) = t.peer_ed25519_key(&host_lower) {
+                                    host_pk = Some(pk);
+                                    seg_asm.set_host_pubkey(Some(pk));
+                                    audio_seg_asm.set_host_pubkey(Some(pk));
+                                }
+                            }
                             sched.update_mirrors(now);
                             let direct_peers = t.list_direct_peers();
                             let mask = t.reachable_peers_mask();
@@ -637,6 +798,11 @@ impl StreamViewerController {
                             }
                             if !nat_blocked_emitted && check_nat_dead_end(1, direct_peers.len(), now) && direct_peers.is_empty() {
                                 nat_blocked_emitted = true;
+                                log_viewer(
+                                    &logger_clone,
+                                    epilod_core::logging::LogLevel::Warn,
+                                    &format!("NAT dead end detected (no direct peer to {host_lower} after {now}ms)"),
+                                );
                                 if let Some(ref app) = app_handle {
                                     use tauri::Emitter;
                                     let _ = app.emit(
@@ -667,42 +833,66 @@ impl StreamViewerController {
                         _ = nack_tick.tick() => {
                             let now = now_ms();
                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
+                            if is_audio != active_track_audio {
+                                continue;
+                            }
                             let ph = me.playhead_secs().await;
                             let ahead_secs = (me.buffered_ahead_ms(ph).await as f64) / 1000.0;
                             let mask = t.reachable_peers_mask();
                             let host_slot = t.peer_addrs_contains(&host_lower).then(|| t.assign_or_get_slot(&host_lower));
                             // Recover from a lost opening SegmentMeta of a new epoch (e.g. seg_3 arrived before seg_2).
                             let ep_start = me.epoch_start_seg().await;
+                            let mut probed_unstarted = false;
                             if ep_start > 0 && me.buffered_segment_count().await < 4 {
                                 let prev_seg = ep_start - 1;
-                                if !in_flight_segs.contains_key(&prev_seg) {
+                                let last_ms = last_seg_nack_ms.get(&prev_seg).copied().unwrap_or(0);
+                                if host_adv_base.map_or(true, |b| prev_seg >= b)
+                                    && !in_flight_segs.contains_key(&prev_seg)
+                                    && now.saturating_sub(last_ms) >= 500
+                                {
+                                    last_seg_nack_ms.insert(prev_seg, now);
+                                    probed_unstarted = true;
                                     let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                         session_id: sid_bytes,
                                         epoch: active_epoch as u32,
                                         seg_idx: prev_seg,
                                         start_block: 0,
-                                        bitmap: u64::MAX,
+                                        bitmap: 0x0000_0000_0000_FFFF,
                                     }).await;
                                 }
                             }
-                            // Recover from a lost SegmentMeta packet for the next 3 unbuffered segments ahead.
-                            let base_seg = (ph / seg_dur).floor().max(0.0) as u32;
-                            let have_bm = me.get_have_bitmap(base_seg).await;
-                            for offset in 0..3u32 {
-                                let cand = base_seg.saturating_add(offset);
-                                if (have_bm & (1u64 << offset)) == 0 && !in_flight_segs.contains_key(&cand) {
-                                    let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
-                                        session_id: sid_bytes,
-                                        epoch: active_epoch as u32,
-                                        seg_idx: cand,
-                                        start_block: 0,
-                                        bitmap: u64::MAX,
-                                    }).await;
+                            // Probe at most one un-started segment ahead with a gentle 16-block window
+                            // so WAN routers never drop recovery bursts.
+                            if !probed_unstarted && in_flight_segs.len() < 2 {
+                                let base_seg = (ph / seg_dur).floor().max(0.0) as u32;
+                                let have_bm = me.get_have_bitmap(base_seg).await;
+                                for offset in 0..2u32 {
+                                    let cand = base_seg.saturating_add(offset);
+                                    let last_ms = last_seg_nack_ms.get(&cand).copied().unwrap_or(0);
+                                    if (have_bm & (1u64 << offset)) == 0
+                                        && !in_flight_segs.contains_key(&cand)
+                                        && now.saturating_sub(last_ms) >= 500
+                                    {
+                                        last_seg_nack_ms.insert(cand, now);
+                                        let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
+                                            session_id: sid_bytes,
+                                            epoch: active_epoch as u32,
+                                            seg_idx: cand,
+                                            start_block: 0,
+                                            bitmap: 0x0000_0000_0000_FFFF,
+                                        }).await;
+                                        break;
+                                    }
                                 }
                             }
-                            for (&sidx, &first_ms) in in_flight_segs.iter().take(4) {
+                            for (&sidx, &first_ms) in in_flight_segs.iter().take(2) {
+                                let last_ms = last_seg_nack_ms.get(&sidx).copied().unwrap_or(0);
+                                if now.saturating_sub(last_ms) < 450 {
+                                    continue;
+                                }
                                 if is_audio {
-                                    if let Some((start_block, bitmap)) = audio_seg_asm.missing_nack_bitmap(sidx) {
+                                    if let Some((start_block, bitmap)) = audio_seg_asm.missing_nack_bitmap_capped(sidx, 24) {
+                                        last_seg_nack_ms.insert(sidx, now);
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
                                             epoch: active_epoch as u32,
@@ -713,10 +903,11 @@ impl StreamViewerController {
                                     }
                                     continue;
                                 }
-                                let missing = seg_asm.missing_blocks(sidx, 64);
+                                let missing = seg_asm.missing_blocks(sidx, 24);
                                 if missing.is_empty() {
                                     continue;
                                 }
+                                last_seg_nack_ms.insert(sidx, now);
                                 let pulls = sched.plan_viewer_pulls(
                                     sidx,
                                     &missing,
@@ -727,7 +918,7 @@ impl StreamViewerController {
                                     host_slot,
                                 );
                                 if pulls.is_empty() {
-                                    if let Some((start_block, bitmap)) = seg_asm.missing_nack_bitmap(sidx) {
+                                    if let Some((start_block, bitmap)) = seg_asm.missing_nack_bitmap_capped(sidx, 24) {
                                         let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
                                             session_id: sid_bytes,
                                             epoch: active_epoch as u32,
@@ -778,17 +969,26 @@ impl StreamViewerController {
                                             flags,
                                             now,
                                         );
-                                        // Late-joining viewer connecting to a paused host on Epoch 2+:
-                                        // sync active_epoch immediately from the host's SwarmAdvert.
+                                        // Late-joining viewer connecting to a host on Epoch 2+, OR on Epoch 1 after
+                                        // earlier segments were already evicted from the host cache:
+                                        if peer_key == host_lower
+                                            && have_seg_bitmap != 0
+                                            && (adv_epoch as u16) == active_epoch
+                                        {
+                                            host_adv_base = Some(have_seg_base);
+                                        }
+                                        let cur_ep_start = me.epoch_start_seg().await;
                                         if peer_key == host_lower && (adv_epoch as u16) > active_epoch {
                                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
                                             active_epoch = adv_epoch as u16;
                                             got_first_seg_meta = true;
+                                            host_adv_base = (have_seg_bitmap != 0).then_some(have_seg_base);
                                             init_asm.reset();
                                             audio_init_asm.reset();
                                             seg_asm.reset_epoch(adv_epoch);
                                             audio_seg_asm.reset_epoch(adv_epoch);
                                             in_flight_segs.clear();
+                                            last_seg_nack_ms.clear();
                                             me.begin_new_epoch(&sid_str, active_epoch, have_seg_base).await;
                                             if is_audio {
                                                 if let Some(ref init_b) = latest_audio_init {
@@ -797,7 +997,37 @@ impl StreamViewerController {
                                             } else if let Some(ref init_b) = latest_video_init {
                                                 me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                             }
-                                            if let Some(ref app) = app_handle {
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some(ref app) = app_handle {
+                                                use tauri::Emitter;
+                                                let start_secs = have_seg_base as f64 * seg_dur;
+                                                let _ = app.emit(
+                                                    "stream://epoch-reload",
+                                                    serde_json::json!({
+                                                        "sessionId": sid_str,
+                                                        "epoch": active_epoch,
+                                                        "startSecs": start_secs,
+                                                    }),
+                                                );
+                                            }
+                                        } else if peer_key == host_lower
+                                            && (adv_epoch as u16) == active_epoch
+                                            && have_seg_bitmap != 0
+                                            && have_seg_base > cur_ep_start
+                                            && !me.has_segment(cur_ep_start).await
+                                            && me
+                                                .advance_epoch_start_seg(
+                                                    &sid_str,
+                                                    active_epoch,
+                                                    have_seg_base,
+                                                )
+                                                .await
+                                        {
+                                            got_first_seg_meta = true;
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some(ref app) = app_handle {
                                                 use tauri::Emitter;
                                                 let start_secs = have_seg_base as f64 * seg_dur;
                                                 let _ = app.emit(
@@ -882,7 +1112,7 @@ impl StreamViewerController {
                                         continue;
                                     }
                                     let pk = t.peer_ed25519_key(&host_lower);
-                                    if let Ok(Some(init_bytes)) = init_asm.insert_chunk(
+                                    match init_asm.insert_chunk(
                                         &psid,
                                         total_len,
                                         chunk_idx,
@@ -892,9 +1122,34 @@ impl StreamViewerController {
                                         &wire_room,
                                         pk.as_ref(),
                                     ) {
-                                        init_asm.reset();
-                                        latest_video_init = Some(init_bytes.clone());
-                                        me.push_init(&sid_str, active_epoch, init_bytes).await;
+                                        Ok(Some(init_bytes)) => {
+                                            if !init_ok_logged {
+                                                init_ok_logged = true;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Info,
+                                                    &format!(
+                                                        "Received verified init.mp4 ({} bytes, elapsed={}ms)",
+                                                        init_bytes.len(),
+                                                        now
+                                                    ),
+                                                );
+                                            }
+                                            init_asm.reset();
+                                            latest_video_init = Some(init_bytes.clone());
+                                            me.push_init(&sid_str, active_epoch, init_bytes).await;
+                                        }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            if warn_err_count < 3 {
+                                                warn_err_count += 1;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Warn,
+                                                    &format!("init_asm error: {e}"),
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                                 StreamPacket::SegmentMeta {
@@ -914,15 +1169,19 @@ impl StreamViewerController {
                                         active_track_audio = false;
                                         active_epoch = (epoch as u16).max(active_epoch);
                                         got_first_seg_meta = true;
+                                        host_adv_base = None;
                                         init_asm.reset();
                                         seg_asm.reset_epoch(epoch);
                                         audio_seg_asm.reset_epoch(epoch);
                                         in_flight_segs.clear();
+                                        last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_video_init {
                                             me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                         }
-                                        if let Some(ref app) = app_handle {
+                                        if let Some(tx) = boot_tx.take() {
+                                            let _ = tx.send(());
+                                        } else if let Some(ref app) = app_handle {
                                             use tauri::Emitter;
                                             let start_secs = seg_idx as f64 * seg_dur;
                                             let _ = app.emit(
@@ -937,14 +1196,21 @@ impl StreamViewerController {
                                     } else if (epoch as u16) == active_epoch {
                                         if !got_first_seg_meta {
                                             got_first_seg_meta = true;
-                                            if seg_idx > 0 {
-                                                me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
+                                            let bump_start = if let Some(adv_base) = host_adv_base {
+                                                (adv_base > 0).then_some(adv_base.min(seg_idx))
+                                            } else {
+                                                (seg_idx >= 3).then_some(seg_idx)
+                                            };
+                                            if let Some(start_seg) = bump_start {
+                                                me.begin_new_epoch(&sid_str, active_epoch, start_seg).await;
                                                 if let Some(ref init_b) = latest_video_init {
                                                     me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                                 }
-                                                if let Some(ref app) = app_handle {
+                                                if let Some(tx) = boot_tx.take() {
+                                                    let _ = tx.send(());
+                                                } else if let Some(ref app) = app_handle {
                                                     use tauri::Emitter;
-                                                    let start_secs = seg_idx as f64 * seg_dur;
+                                                    let start_secs = start_seg as f64 * seg_dur;
                                                     let _ = app.emit(
                                                         "stream://epoch-reload",
                                                         serde_json::json!({
@@ -954,25 +1220,34 @@ impl StreamViewerController {
                                                         }),
                                                     );
                                                 }
+                                            } else if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
                                             }
-                                        } else if me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await {
-                                            // If an earlier opening segment arrived after a later segment bumped
-                                            // the epoch, emit an epoch-reload so mpv starts from the earlier frame.
-                                            if let Some(ref app) = app_handle {
-                                                use tauri::Emitter;
-                                                let start_secs = seg_idx as f64 * seg_dur;
-                                                let _ = app.emit(
-                                                    "stream://epoch-reload",
-                                                    serde_json::json!({
-                                                        "sessionId": sid_str,
-                                                        "epoch": active_epoch,
-                                                        "startSecs": start_secs,
-                                                    }),
-                                                );
+                                        } else {
+                                            let prev_start = me.epoch_start_seg().await;
+                                            if me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await {
+                                                // Only trigger mid-playback reload when the earlier segment jumps back
+                                                // by >= 2 segments so a single out-of-order UDP packet never tears down mpv.
+                                                if boot_tx.is_none()
+                                                    && prev_start.saturating_sub(seg_idx) >= 2
+                                                {
+                                                    if let Some(ref app) = app_handle {
+                                                        use tauri::Emitter;
+                                                        let start_secs = seg_idx as f64 * seg_dur;
+                                                        let _ = app.emit(
+                                                            "stream://epoch-reload",
+                                                            serde_json::json!({
+                                                                "sessionId": sid_str,
+                                                                "epoch": active_epoch,
+                                                                "startSecs": start_secs,
+                                                            }),
+                                                        );
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    if seg_asm.accept_meta(
+                                    match seg_asm.accept_meta(
                                         &psid,
                                         epoch,
                                         seg_idx,
@@ -981,8 +1256,21 @@ impl StreamViewerController {
                                         total_blocks,
                                         sha256,
                                         &sig,
-                                    ).unwrap_or(false) {
-                                        in_flight_segs.entry(seg_idx).or_insert(now);
+                                    ) {
+                                        Ok(true) => {
+                                            in_flight_segs.entry(seg_idx).or_insert(now);
+                                        }
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            if warn_err_count < 3 {
+                                                warn_err_count += 1;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Warn,
+                                                    &format!("seg_asm accept_meta error (seg={seg_idx}): {e}"),
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                                 StreamPacket::Block {
@@ -1000,6 +1288,19 @@ impl StreamViewerController {
                                         seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
                                     {
                                         in_flight_segs.remove(&done_idx);
+                                        last_seg_nack_ms.remove(&done_idx);
+                                        if !first_seg_logged {
+                                            first_seg_logged = true;
+                                            log_viewer(
+                                                &logger_clone,
+                                                epilod_core::logging::LogLevel::Info,
+                                                &format!(
+                                                    "First segment complete (seg={done_idx}, bytes={}, elapsed={}ms)",
+                                                    bytes.len(),
+                                                    now
+                                                ),
+                                            );
+                                        }
                                         me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
                                     }
                                 }
@@ -1047,15 +1348,19 @@ impl StreamViewerController {
                                         active_track_audio = true;
                                         active_epoch = (epoch as u16).max(active_epoch);
                                         got_first_seg_meta = true;
+                                        host_adv_base = None;
                                         audio_init_asm.reset();
                                         seg_asm.reset_epoch(epoch);
                                         audio_seg_asm.reset_epoch(epoch);
                                         in_flight_segs.clear();
+                                        last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_audio_init {
                                             me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                         }
-                                        if let Some(ref app) = app_handle {
+                                        if let Some(tx) = boot_tx.take() {
+                                            let _ = tx.send(());
+                                        } else if let Some(ref app) = app_handle {
                                             use tauri::Emitter;
                                             let start_secs = seg_idx as f64 * seg_dur;
                                             let _ = app.emit(
@@ -1067,20 +1372,24 @@ impl StreamViewerController {
                                                 }),
                                             );
                                         }
-                                    } else if (epoch as u16) == active_epoch
-                                        && me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await
-                                    {
-                                        if let Some(ref app) = app_handle {
-                                            use tauri::Emitter;
-                                            let start_secs = seg_idx as f64 * seg_dur;
-                                            let _ = app.emit(
-                                                "stream://epoch-reload",
-                                                serde_json::json!({
-                                                    "sessionId": sid_str,
-                                                    "epoch": active_epoch,
-                                                    "startSecs": start_secs,
-                                                }),
-                                            );
+                                    } else if (epoch as u16) == active_epoch {
+                                        let prev_start = me.epoch_start_seg().await;
+                                        if me.lower_epoch_start_seg(&sid_str, active_epoch, seg_idx).await
+                                            && boot_tx.is_none()
+                                            && prev_start.saturating_sub(seg_idx) >= 2
+                                        {
+                                            if let Some(ref app) = app_handle {
+                                                use tauri::Emitter;
+                                                let start_secs = seg_idx as f64 * seg_dur;
+                                                let _ = app.emit(
+                                                    "stream://epoch-reload",
+                                                    serde_json::json!({
+                                                        "sessionId": sid_str,
+                                                        "epoch": active_epoch,
+                                                        "startSecs": start_secs,
+                                                    }),
+                                                );
+                                            }
                                         }
                                     }
                                     if audio_seg_asm.accept_meta(
@@ -1111,6 +1420,7 @@ impl StreamViewerController {
                                         audio_seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
                                     {
                                         in_flight_segs.remove(&done_idx);
+                                        last_seg_nack_ms.remove(&done_idx);
                                         me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
                                     }
                                 }
@@ -1130,8 +1440,22 @@ impl StreamViewerController {
                 old.abort();
             }
         }
-        let url = format!("http://127.0.0.1:{port}/1/stream.m3u8");
-        Ok((port, token, url))
+        if let Some(rx) = boot_rx {
+            // Brief settle wait so the initial mpv load targets the host's real (epoch, start_seg)
+            // in a single pass instead of immediately tearing down and reloading.
+            let _ = tokio::time::timeout(Duration::from_millis(450), rx).await;
+        }
+        let (settled_epoch, settled_start_secs) = {
+            let guard = self.inner.lock().await;
+            if let Some(srv) = guard.as_ref() {
+                let r = srv.buffer.read().await;
+                (r.epoch.max(1), r.epoch_start_secs().max(0.0))
+            } else {
+                (1u16, initial_playhead.max(0.0))
+            }
+        };
+        let url = format!("http://127.0.0.1:{port}/{settled_epoch}/stream.m3u8");
+        Ok((port, token, url, settled_epoch, settled_start_secs))
     }
 
     pub async fn start_session(&self, meta: ViewerSessionMeta) -> Result<(u16, String), String> {
@@ -1234,8 +1558,28 @@ impl StreamViewerController {
                 w.playhead_secs = live_ph;
             }
             w.insert_segment(seg_idx, data);
+            let ready_target = self
+                .pending_big_seek()
+                .filter(|&target| w.is_buffered(target));
+            if ready_target.is_some() {
+                self.set_pending_big_seek(None);
+            }
             drop(w);
             notify.notify_waiters();
+            if let Some(target) = ready_target {
+                if let Some(app) = self
+                    .app_handle
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    use tauri::Emitter;
+                    let _ = app.emit(
+                        "stream://big-seek-ready",
+                        serde_json::json!({ "targetSecs": target }),
+                    );
+                }
+            }
         }
     }
 
@@ -1274,6 +1618,33 @@ impl StreamViewerController {
         false
     }
 
+    pub async fn advance_epoch_start_seg(
+        &self,
+        session_id: &str,
+        epoch: u16,
+        new_start_seg: u32,
+    ) -> bool {
+        let (buf, notify) = {
+            let guard = self.inner.lock().await;
+            let Some(srv) = guard.as_ref() else {
+                return false;
+            };
+            (Arc::clone(&srv.buffer), Arc::clone(&srv.notify))
+        };
+        let mut w = buf.write().await;
+        if w.session_id == session_id && w.epoch == epoch && new_start_seg > w.epoch_start_seg {
+            w.epoch_start_seg = new_start_seg;
+            let ep_start = w.epoch_start_secs();
+            w.playhead_secs = ep_start;
+            self.live_playhead_bits
+                .store(ep_start.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            drop(w);
+            notify.notify_waiters();
+            return true;
+        }
+        false
+    }
+
     pub async fn begin_new_epoch(
         &self,
         session_id: &str,
@@ -1296,6 +1667,7 @@ impl StreamViewerController {
             return false;
         }
         w.begin_new_epoch(epoch, epoch_start_seg);
+        self.set_pending_big_seek(None);
         let ep_start = w.epoch_start_secs();
         self.live_playhead_bits
             .store(ep_start.to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -1319,7 +1691,12 @@ impl StreamViewerController {
             return None;
         }
         let url = format!("http://127.0.0.1:{}/{}/stream.m3u8", srv.port, r.epoch);
-        Some((srv.port, srv.token.clone(), url, r.epoch_start_secs()))
+        Some((
+            srv.port,
+            srv.token.clone(),
+            url,
+            r.playlist_epoch_start_secs(),
+        ))
     }
 
     pub async fn session_snapshot(&self) -> Option<(String, u16, u16, f64, u64)> {
@@ -1415,6 +1792,8 @@ impl StreamViewerController {
             .active_session_id
             .write()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.set_pending_big_seek(None);
         if let Some(task) = self.p2p_task.lock().await.take() {
             task.abort();
             let _ = task.await;
@@ -1636,6 +2015,30 @@ fn parse_route(raw_path: &str) -> Route {
     Route::NotFound
 }
 
+async fn wait_stale_epoch_grace(cancel_rx: &mut watch::Receiver<u64>) {
+    if *cancel_rx.borrow() == u64::MAX {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + STALE_EPOCH_GRACE;
+    loop {
+        if *cancel_rx.borrow() == u64::MAX {
+            return;
+        }
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            return;
+        }
+        tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() == u64::MAX {
+                    return;
+                }
+            }
+            _ = tokio::time::sleep(rem) => return,
+        }
+    }
+}
+
 async fn handle_http_connection(
     mut stream: TcpStream,
     buffer: Arc<RwLock<StreamViewerBuffer>>,
@@ -1761,6 +2164,7 @@ async fn handle_http_connection(
                     (r.epoch, r.build_hls_playlist())
                 };
                 if req_epoch != cur_epoch {
+                    wait_stale_epoch_grace(&mut cancel_rx).await;
                     if write_simple_response(
                         &mut stream,
                         "410 Gone",
@@ -1795,26 +2199,28 @@ async fn handle_http_connection(
                     {
                         let r = buffer.read().await;
                         if r.epoch != req_epoch {
-                            break Err("410 Gone");
+                            break Err(("410 Gone", true));
                         }
                         if let Some(init) = r.init_mp4.clone() {
                             break Ok(init);
                         }
                     }
                     if *cancel_rx.borrow() != initial_gen {
-                        break Err("410 Gone");
+                        let wait_grace = *cancel_rx.borrow() != u64::MAX;
+                        break Err(("410 Gone", wait_grace));
                     }
                     let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if rem.is_zero() {
-                        break Err("404 Not Found");
+                        break Err(("404 Not Found", false));
                     }
                     tokio::select! {
                         _ = notified => {}
                         _ = cancel_rx.changed() => {
-                            break Err("410 Gone");
+                            let wait_grace = *cancel_rx.borrow() != u64::MAX;
+                            break Err(("410 Gone", wait_grace));
                         }
                         _ = tokio::time::sleep(rem) => {
-                            break Err("404 Not Found");
+                            break Err(("404 Not Found", false));
                         }
                     }
                 };
@@ -1834,7 +2240,10 @@ async fn handle_http_connection(
                             break;
                         }
                     }
-                    Err(status) => {
+                    Err((status, wait_grace)) => {
+                        if status == "410 Gone" && wait_grace {
+                            wait_stale_epoch_grace(&mut cancel_rx).await;
+                        }
                         if write_simple_response(
                             &mut stream,
                             status,
@@ -1857,30 +2266,35 @@ async fn handle_http_connection(
                     let notified = notify.notified();
                     {
                         let r = buffer.read().await;
-                        if r.epoch != req_epoch || seg_idx < r.epoch_start_seg {
-                            break Err("410 Gone");
+                        if r.epoch != req_epoch {
+                            break Err(("410 Gone", true));
+                        }
+                        if seg_idx < r.epoch_start_seg {
+                            break Err(("410 Gone", false));
                         }
                         if (r.is_vod || r.eof_reached) && seg_idx >= r.total_segments {
-                            break Err("404 Not Found");
+                            break Err(("404 Not Found", false));
                         }
                         if let Some(seg) = r.segments.get(&seg_idx).cloned() {
                             break Ok(seg);
                         }
                     }
                     if *cancel_rx.borrow() != initial_gen {
-                        break Err("410 Gone");
+                        let wait_grace = *cancel_rx.borrow() != u64::MAX;
+                        break Err(("410 Gone", wait_grace));
                     }
                     let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if rem.is_zero() {
-                        break Err("404 Not Found");
+                        break Err(("404 Not Found", false));
                     }
                     tokio::select! {
                         _ = notified => {}
                         _ = cancel_rx.changed() => {
-                            break Err("410 Gone");
+                            let wait_grace = *cancel_rx.borrow() != u64::MAX;
+                            break Err(("410 Gone", wait_grace));
                         }
                         _ = tokio::time::sleep(rem) => {
-                            break Err("404 Not Found");
+                            break Err(("404 Not Found", false));
                         }
                     }
                 };
@@ -1900,7 +2314,10 @@ async fn handle_http_connection(
                             break;
                         }
                     }
-                    Err(status) => {
+                    Err((status, wait_grace)) => {
+                        if status == "410 Gone" && wait_grace {
+                            wait_stale_epoch_grace(&mut cancel_rx).await;
+                        }
                         if write_simple_response(
                             &mut stream,
                             status,
@@ -2142,5 +2559,89 @@ mod tests {
         });
         buf.insert_segment(3, b"seg3".to_vec());
         assert_eq!(buf.total_segments, 4);
+    }
+
+    fn mk_box(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let len = (body.len() + 8) as u32;
+        let mut out = Vec::with_capacity(len as usize);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn mk_init_single_track(track_id: u32, timescale: u32) -> Vec<u8> {
+        let mut tkhd = vec![0u8; 84];
+        tkhd[12..16].copy_from_slice(&track_id.to_be_bytes());
+        let mut mdhd = vec![0u8; 24];
+        mdhd[12..16].copy_from_slice(&timescale.to_be_bytes());
+        let mut hdlr = vec![0u8; 24];
+        hdlr[8..12].copy_from_slice(b"vide");
+        let mut mdia = mk_box(b"mdhd", &mdhd);
+        mdia.extend_from_slice(&mk_box(b"hdlr", &hdlr));
+        let mut trak_body = mk_box(b"tkhd", &tkhd);
+        trak_body.extend_from_slice(&mk_box(b"mdia", &mdia));
+        mk_box(b"moov", &mk_box(b"trak", &trak_body))
+    }
+
+    fn mk_moof_tfdt_v1(track_id: u32, tfdt_ticks: u64) -> Vec<u8> {
+        let mut tfhd = vec![0u8; 8];
+        tfhd[4..8].copy_from_slice(&track_id.to_be_bytes());
+        let mut tfdt = vec![0u8; 12];
+        tfdt[0] = 1;
+        tfdt[4..12].copy_from_slice(&tfdt_ticks.to_be_bytes());
+        let mut traf_body = mk_box(b"tfhd", &tfhd);
+        traf_body.extend_from_slice(&mk_box(b"tfdt", &tfdt));
+        let mut out = mk_box(b"moof", &mk_box(b"traf", &traf_body));
+        out.extend_from_slice(&mk_box(b"mdat", b"DATA"));
+        out
+    }
+
+    #[test]
+    fn variable_gop_tfdt_offset_keeps_playlist_and_movie_time_accurate() {
+        let mut buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "remux1".into(),
+            epoch: 2,
+            epoch_start_seg: 200,
+            seg_duration_secs: 3.005,
+            seg_durations_override: None,
+            total_segments: 400,
+            is_vod: true,
+        });
+        buf.set_init(mk_init_single_track(1, 24_000));
+        buf.insert_segment(200, mk_moof_tfdt_v1(1, 712 * 24_000));
+        buf.insert_segment(201, mk_moof_tfdt_v1(1, 715 * 24_000));
+        assert!((buf.playlist_epoch_start_secs() - 601.0).abs() < 0.01);
+        assert!((buf.epoch_start_secs() - 712.0).abs() < 0.01);
+        assert!(buf.is_buffered(713.0));
+        assert!(buf.buffered_ahead_ms(712.5) >= 3_000);
+    }
+
+    #[tokio::test]
+    async fn pending_big_seek_clears_on_target_segment_and_epoch_bump() {
+        let ctrl = StreamViewerController::new();
+        let (_port, _token) = ctrl
+            .start_session(ViewerSessionMeta {
+                session_id: "bs1".into(),
+                epoch: 1,
+                epoch_start_seg: 0,
+                seg_duration_secs: 3.0,
+                seg_durations_override: None,
+                total_segments: 10,
+                is_vod: true,
+            })
+            .await
+            .unwrap();
+        ctrl.push_segment("bs1", 1, 0, b"S0".to_vec()).await;
+        ctrl.set_pending_big_seek(Some(4.0));
+        assert_eq!(ctrl.pending_big_seek(), Some(4.0));
+        // Pushing target segment (seg_1 covers 3..6s, predecessor seg_0 exists) clears pending seek.
+        ctrl.push_segment("bs1", 1, 1, b"S1".to_vec()).await;
+        assert_eq!(ctrl.pending_big_seek(), None);
+        // Epoch bump also clears any pending big seek.
+        ctrl.set_pending_big_seek(Some(12.0));
+        assert!(ctrl.begin_new_epoch("bs1", 2, 4).await);
+        assert_eq!(ctrl.pending_big_seek(), None);
+        ctrl.stop().await;
     }
 }

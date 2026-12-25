@@ -12,7 +12,6 @@ import {
   AppRepeatIcon,
   AppSeasonFolderIcon,
   AppSparkleIcon,
-  AppStreamBroadcastIcon,
 } from "./ui/AppIcons";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
 import {
@@ -137,6 +136,7 @@ import {
   mpvLoadP2pStream,
   onMpvPausedForCache,
   onStreamBigSeekStart,
+  onStreamBigSeekReady,
   onStreamRequested,
   onStreamStarted,
   onStreamStopped,
@@ -1168,13 +1168,32 @@ export function WatchRoom() {
   const activeStream = useStreamStore((s) => s.activeStream);
   const streamBufferingOverlay = useStreamStore((s) => s.isBufferingOverlay);
   const streamBigSeekSecs = useStreamStore((s) => s.bigSeekPendingSecs);
-  const streamStatusLabel =
-    streamRole === "viewer" && (streamBigSeekSecs !== null || streamBufferingOverlay)
+  const [bigSeekGraceReady, setBigSeekGraceReady] = useState(
+    () => showcaseCfg?.scene === "buffering" && streamBigSeekSecs !== null,
+  );
+  useEffect(() => {
+    if (streamBigSeekSecs === null) {
+      setBigSeekGraceReady(false);
+      return;
+    }
+    if (showcaseCfg?.scene === "buffering") {
+      setBigSeekGraceReady(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setBigSeekGraceReady(true), 320);
+    return () => window.clearTimeout(timer);
+  }, [streamBigSeekSecs, showcaseCfg?.scene]);
+  const streamWavePayload =
+    streamRole === "viewer" && (streamBufferingOverlay || (streamBigSeekSecs !== null && bigSeekGraceReady))
       ? streamBigSeekSecs !== null
-        ? tr("stream.bigSeekLabel", { time: formatClock(streamBigSeekSecs) })
-        : tr("stream.bufferingLabel")
+        ? { mode: "seek" as const, timeLabel: formatClock(streamBigSeekSecs) }
+        : { mode: "buffering" as const, timeLabel: null }
       : null;
-  const streamPillPresence = usePresencePayload(streamStatusLabel, 190);
+  const streamPillPresence = usePresencePayload(streamWavePayload, 240);
+  const alignPillPresence = useAnimatedPresence(
+    syncStatus.state === "connected" && alignMode && !panelOpen,
+    170,
+  );
   const loadP2pStreamIntoMpvRef = useRef<
     ((params: {
       sessionId: string;
@@ -1193,6 +1212,17 @@ export function WatchRoom() {
       Boolean(p.fileName),
   );
   const cacheDebounceTimerRef = useRef<number | null>(null);
+  const bigSeekClearTimerRef = useRef<number | null>(null);
+  const bufferVisibleSinceRef = useRef<number | null>(null);
+  const bufferHideTimerRef = useRef<number | null>(null);
+  const epochReloadTimerRef = useRef<number | null>(null);
+  const pendingEpochReloadRef = useRef<{ sessionId: string; epoch: number; startSecs: number } | null>(null);
+  const lastLoadedStreamEpochRef = useRef<{ sessionId: string; epoch: number; startSecs: number } | null>(null);
+  const streamEpochReloadAtRef = useRef<number>(0);
+  const streamErrorRecoveryRef = useRef<{ count: number; windowStartMs: number }>({
+    count: 0,
+    windowStartMs: 0,
+  });
   const prewarmedNextPathRef = useRef<string | null>(null);
   const hwdecWatchStartRef = useRef<{ startedAtMs: number; initialDrops: number | null }>({
     startedAtMs: 0,
@@ -1240,6 +1270,10 @@ export function WatchRoom() {
         }
         const playing = usePlayerStore.getState().loaded && !usePlayerStore.getState().paused;
         playSoundCue("streamStarted", { moviePlaying: playing });
+        // Skip duplicate toast when user is already looking at the lobby hero switching to Live Stream Ready.
+        if (!usePlayerStore.getState().loaded && Boolean(useAppStore.getState().roomCode)) {
+          return;
+        }
         const cleanMedia = formatReadableMediaName(info.mediaName).label || info.mediaName;
         pushNote(
           "info",
@@ -1269,6 +1303,7 @@ export function WatchRoom() {
       }),
       onStreamBigSeekStart(({ targetSecs }) => {
         if (!active) return;
+        streamEpochReloadAtRef.current = Date.now();
         useStreamStore.getState().setBigSeekPendingSecs(targetSecs);
         void captureStreamSeekFrame()
           .then((snap) => {
@@ -1276,6 +1311,27 @@ export function WatchRoom() {
             usePlayerStore.getState().setFrozenFrame(snap);
           })
           .catch(() => undefined);
+      }),
+      onStreamBigSeekReady(({ targetSecs }) => {
+        if (!active) return;
+        const st = useStreamStore.getState();
+        if (st.role !== "viewer" || st.bigSeekPendingSecs === null) return;
+        safeMpvCall(
+          mpvSeek(targetSecs, { preview: false, clientSeekSeq: nextClientSeekSeq() }),
+          "streamBigSeekReady:mpvSeek",
+        );
+        if (bigSeekClearTimerRef.current !== null) {
+          window.clearTimeout(bigSeekClearTimerRef.current);
+        }
+        bigSeekClearTimerRef.current = window.setTimeout(() => {
+          bigSeekClearTimerRef.current = null;
+          if (!active) return;
+          const nowSt = useStreamStore.getState();
+          if (nowSt.role === "viewer" && nowSt.bigSeekPendingSecs !== null) {
+            nowSt.setBigSeekPendingSecs(null);
+            usePlayerStore.getState().setFrozenFrame(null);
+          }
+        }, 1_500);
       }),
       onStreamFailoverPromote(() => {
         if (!active) return;
@@ -1327,18 +1383,42 @@ export function WatchRoom() {
       onStreamNatBlocked(() => {
         if (!active) return;
         useStreamStore.getState().setNatBlocked(true);
+        setLoadingMedia(false);
         pushNote("error", tr("stream.natBlockedToast"));
+        void handleLeaveActiveStreamRef.current?.();
       }),
       onStreamEpochReload(({ sessionId, epoch, startSecs }) => {
         if (!active) return;
         const st = useStreamStore.getState();
         if (st.role !== "viewer" || st.activeStream?.sessionId !== sessionId) return;
-        void loadP2pStreamIntoMpvRef.current?.({
-          sessionId,
-          epoch,
-          startSecs,
-          isEpochReload: true,
-        });
+        pendingEpochReloadRef.current = { sessionId, epoch, startSecs };
+        if (epochReloadTimerRef.current !== null) {
+          window.clearTimeout(epochReloadTimerRef.current);
+        }
+        epochReloadTimerRef.current = window.setTimeout(() => {
+          epochReloadTimerRef.current = null;
+          const pending = pendingEpochReloadRef.current;
+          pendingEpochReloadRef.current = null;
+          if (!active || !pending) return;
+          const cur = useStreamStore.getState();
+          if (cur.role !== "viewer" || cur.activeStream?.sessionId !== pending.sessionId) return;
+          const last = lastLoadedStreamEpochRef.current;
+          if (
+            last &&
+            last.sessionId === pending.sessionId &&
+            last.epoch === pending.epoch &&
+            Math.abs(last.startSecs - pending.startSecs) < 4.5
+          ) {
+            return;
+          }
+          streamEpochReloadAtRef.current = Date.now();
+          void loadP2pStreamIntoMpvRef.current?.({
+            sessionId: pending.sessionId,
+            epoch: pending.epoch,
+            startSecs: pending.startSecs,
+            isEpochReload: true,
+          });
+        }, 160);
       }),
       onMpvDecoderFrameDrops((count) => {
         if (!active) return;
@@ -1358,23 +1438,47 @@ export function WatchRoom() {
           pushNote("info", tr("stream.hwdecFallbackToast"));
         }
       }),
-      onMpvPausedForCache((pausedForCache) => {
-        if (!active) return;
+      onMpvPausedForCache((pausedForCache, loadGen, frontendGen) => {
+        if (
+          !active ||
+          !loadLifecycleGuardRef.current.acceptEvent("other", loadGen, undefined, frontendGen)
+        ) {
+          return;
+        }
         if (cacheDebounceTimerRef.current !== null) {
           window.clearTimeout(cacheDebounceTimerRef.current);
           cacheDebounceTimerRef.current = null;
         }
+        if (bufferHideTimerRef.current !== null) {
+          window.clearTimeout(bufferHideTimerRef.current);
+          bufferHideTimerRef.current = null;
+        }
         if (!pausedForCache) {
-          useStreamStore.getState().setIsBufferingOverlay(false);
+          const shownAt = bufferVisibleSinceRef.current;
+          const elapsed = shownAt !== null ? Date.now() - shownAt : 400;
+          if (shownAt !== null && elapsed < 400) {
+            bufferHideTimerRef.current = window.setTimeout(() => {
+              bufferHideTimerRef.current = null;
+              bufferVisibleSinceRef.current = null;
+              if (active) {
+                useStreamStore.getState().setIsBufferingOverlay(false);
+              }
+            }, 400 - elapsed);
+          } else {
+            bufferVisibleSinceRef.current = null;
+            useStreamStore.getState().setIsBufferingOverlay(false);
+          }
           return;
         }
         if (useStreamStore.getState().role !== "viewer") return;
+        if (useStreamStore.getState().isBufferingOverlay) return;
         cacheDebounceTimerRef.current = window.setTimeout(() => {
           cacheDebounceTimerRef.current = null;
           if (active && useStreamStore.getState().role === "viewer") {
+            bufferVisibleSinceRef.current = Date.now();
             useStreamStore.getState().setIsBufferingOverlay(true);
           }
-        }, 400);
+        }, 900);
       }),
     ]).then((fns) => {
       if (!active) {
@@ -1389,6 +1493,20 @@ export function WatchRoom() {
         window.clearTimeout(cacheDebounceTimerRef.current);
         cacheDebounceTimerRef.current = null;
       }
+      if (bufferHideTimerRef.current !== null) {
+        window.clearTimeout(bufferHideTimerRef.current);
+        bufferHideTimerRef.current = null;
+      }
+      if (epochReloadTimerRef.current !== null) {
+        window.clearTimeout(epochReloadTimerRef.current);
+        epochReloadTimerRef.current = null;
+      }
+      if (bigSeekClearTimerRef.current !== null) {
+        window.clearTimeout(bigSeekClearTimerRef.current);
+        bigSeekClearTimerRef.current = null;
+      }
+      pendingEpochReloadRef.current = null;
+      bufferVisibleSinceRef.current = null;
       cleanups.forEach((fn) => fn());
     };
   }, [pushNote]);
@@ -1458,22 +1576,29 @@ export function WatchRoom() {
     if (!info || streamActionInFlightRef.current) return;
     streamActionInFlightRef.current = true;
     try {
+      const roomPos = useSyncStore.getState().liveRoomPositionSecs;
+      const startSecs = Number.isFinite(roomPos) && roomPos > 0.5 ? roomPos : 0;
       const joined = await streamViewerJoin({
         sessionId: info.sessionId,
         hostUsername: info.hostUsername,
         mediaName: info.mediaName,
         durationSecs: info.durationSecs ?? null,
         segDurationMs: info.segDurationMs ?? null,
+        startSecs,
       });
       useStreamStore.getState().setRole("viewer");
       useStreamStore.getState().setBigSeekPendingSecs(null);
       useStreamStore.getState().setBufferedAheadMs(0);
-      const roomPos = useSyncStore.getState().liveRoomPositionSecs;
-      const startSecs = Number.isFinite(roomPos) && roomPos > 0.5 ? roomPos : 0;
+      lastLoadedStreamEpochRef.current = null;
+      const settledEpoch = joined.epoch && joined.epoch >= 1 ? joined.epoch : 1;
+      const settledStartSecs =
+        typeof joined.startSecs === "number" && Number.isFinite(joined.startSecs) && joined.startSecs > 0
+          ? joined.startSecs
+          : startSecs;
       await loadP2pStreamIntoMpvRef.current?.({
         sessionId: joined.sessionId,
-        epoch: 1,
-        startSecs,
+        epoch: settledEpoch,
+        startSecs: settledStartSecs,
         isEpochReload: false,
       });
       playSoundCue("streamStarted");
@@ -1493,6 +1618,16 @@ export function WatchRoom() {
     if (streamActionInFlightRef.current) return;
     streamActionInFlightRef.current = true;
     try {
+      if (epochReloadTimerRef.current !== null) {
+        window.clearTimeout(epochReloadTimerRef.current);
+        epochReloadTimerRef.current = null;
+      }
+      if (bigSeekClearTimerRef.current !== null) {
+        window.clearTimeout(bigSeekClearTimerRef.current);
+        bigSeekClearTimerRef.current = null;
+      }
+      pendingEpochReloadRef.current = null;
+      lastLoadedStreamEpochRef.current = null;
       await streamViewerLeave().catch(() => undefined);
       await enqueueMpvLifecycle(async () => {
         await mpvStop().catch(() => undefined);
@@ -2016,30 +2151,47 @@ export function WatchRoom() {
       startSecs: number;
       isEpochReload: boolean;
     }) => {
-      await ensureMpvStarted();
-      const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
-      let backendLoadGen = 0;
-      await enqueueMpvLifecycle(async () => {
-        backendLoadGen = await mpvLoadP2pStream({
-          sessionId: params.sessionId,
-          epoch: params.epoch,
-          startSecs: params.startSecs,
-          isEpochReload: params.isEpochReload,
-          frontendGen: lifecycleGen,
-        });
-      });
-      loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen);
-      if (backendLoadGen > activeBackendLoadGenRef.current) {
-        activeBackendLoadGenRef.current = backendLoadGen;
+      streamEpochReloadAtRef.current = Date.now();
+      lastLoadedStreamEpochRef.current = {
+        sessionId: params.sessionId,
+        epoch: params.epoch,
+        startSecs: params.startSecs,
+      };
+      if (!params.isEpochReload) {
+        setLoadingMedia(true);
+        usePlayerStore.getState().setPlayerError(null);
       }
-      if (params.isEpochReload) {
-        const s = useStreamStore.getState();
-        if (s.shaderCasFsr || s.shaderAnime4k) {
-          safeMpvCall(
-            mpvSetStreamShaders(s.shaderCasFsr, s.shaderAnime4k),
-            "streamEpochReload:shaders",
-          );
+      try {
+        await ensureMpvStarted();
+        const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
+        let backendLoadGen = 0;
+        await enqueueMpvLifecycle(async () => {
+          backendLoadGen = await mpvLoadP2pStream({
+            sessionId: params.sessionId,
+            epoch: params.epoch,
+            startSecs: params.startSecs,
+            isEpochReload: params.isEpochReload,
+            frontendGen: lifecycleGen,
+          });
+        });
+        loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen);
+        if (backendLoadGen > activeBackendLoadGenRef.current) {
+          activeBackendLoadGenRef.current = backendLoadGen;
         }
+        if (params.isEpochReload) {
+          const s = useStreamStore.getState();
+          if (s.shaderCasFsr || s.shaderAnime4k) {
+            safeMpvCall(
+              mpvSetStreamShaders(s.shaderCasFsr, s.shaderAnime4k),
+              "streamEpochReload:shaders",
+            );
+          }
+        }
+      } catch (err) {
+        if (!params.isEpochReload) {
+          setLoadingMedia(false);
+        }
+        throw err;
       }
     },
     [ensureMpvStarted],
@@ -3566,7 +3718,20 @@ export function WatchRoom() {
             );
           }),
           onMpvSeekSettled(() => {
-            if (active) setSeekSettledTick((t) => t + 1);
+            if (!active) return;
+            setSeekSettledTick((t) => t + 1);
+            const streamNow = useStreamStore.getState();
+            if (streamNow.role === "viewer" && streamNow.bigSeekPendingSecs !== null) {
+              if (bigSeekClearTimerRef.current !== null) {
+                window.clearTimeout(bigSeekClearTimerRef.current);
+                bigSeekClearTimerRef.current = null;
+              }
+              streamNow.setBigSeekPendingSecs(null);
+              usePlayerStore.getState().setFrozenFrame(null);
+              playSoundCue("streamSeekLanded", {
+                moviePlaying: !usePlayerStore.getState().paused,
+              });
+            }
           }),
           onMpvDuration((duration, loadGen, frontendGen) => {
             if (
@@ -3620,13 +3785,27 @@ export function WatchRoom() {
             usePlayerStore.getState().setLoaded(true);
             usePlayerStore.getState().setPlayerError(null);
             const streamNow = useStreamStore.getState();
+            streamErrorRecoveryRef.current = { count: 0, windowStartMs: 0 };
             if (streamNow.bigSeekPendingSecs !== null) {
+              if (bigSeekClearTimerRef.current !== null) {
+                window.clearTimeout(bigSeekClearTimerRef.current);
+                bigSeekClearTimerRef.current = null;
+              }
               streamNow.setBigSeekPendingSecs(null);
               usePlayerStore.getState().setFrozenFrame(null);
               playSoundCue("streamSeekLanded", {
                 moviePlaying: !usePlayerStore.getState().paused,
               });
             }
+            if (cacheDebounceTimerRef.current !== null) {
+              window.clearTimeout(cacheDebounceTimerRef.current);
+              cacheDebounceTimerRef.current = null;
+            }
+            if (bufferHideTimerRef.current !== null) {
+              window.clearTimeout(bufferHideTimerRef.current);
+              bufferHideTimerRef.current = null;
+            }
+            bufferVisibleSinceRef.current = null;
             streamNow.setIsBufferingOverlay(false);
             viewportTrackerRef.current.markInvalidated();
             setViewportTick((t) => t + 1);
@@ -3730,6 +3909,49 @@ export function WatchRoom() {
                 }
               }
             } else if (decision.kind === "error") {
+              const streamSt = useStreamStore.getState();
+              if (streamSt.role === "viewer" && streamSt.activeStream) {
+                const now = Date.now();
+                if (
+                  streamSt.bigSeekPendingSecs !== null ||
+                  now - streamEpochReloadAtRef.current < 3_500
+                ) {
+                  void logFrontendEvent(
+                    "warn",
+                    "player.ended.stream_transition",
+                    decision.message,
+                  );
+                  return;
+                }
+                const rec = streamErrorRecoveryRef.current;
+                if (now - rec.windowStartMs > 20_000) {
+                  rec.count = 0;
+                  rec.windowStartMs = now;
+                }
+                if (rec.count < 2) {
+                  rec.count += 1;
+                  streamEpochReloadAtRef.current = now;
+                  void logFrontendEvent("warn", "player.ended.stream_recover", decision.message);
+                  const sid = streamSt.activeStream.sessionId;
+                  const fallbackPos = usePlayerStore.getState().positionSecs || 0;
+                  void streamGetSwarmStats()
+                    .then((stats) => {
+                      if (!active) return;
+                      const cur = useStreamStore.getState();
+                      if (cur.role !== "viewer" || cur.activeStream?.sessionId !== sid) return;
+                      const epoch = stats?.epoch && stats.epoch >= 1 ? stats.epoch : 1;
+                      const startSecs = Math.max(fallbackPos, stats?.epochStartSecs ?? 0);
+                      return loadP2pStreamIntoMpvRef.current?.({
+                        sessionId: sid,
+                        epoch,
+                        startSecs,
+                        isEpochReload: true,
+                      });
+                    })
+                    .catch(() => undefined);
+                  return;
+                }
+              }
               loadInFlightRef.current = false;
               setLoadingMedia(false);
               mpvStartedRef.current = false;
@@ -6276,7 +6498,8 @@ export function WatchRoom() {
     !settingsOpen &&
     !shortcutsOpen &&
     !fileMismatch.dismissed &&
-    !autoOpenDecision.suppressBanner
+    !autoOpenDecision.suppressBanner &&
+    !(lobbyStageActive && Boolean(activeStream) && streamRole === "idle")
       ? fileMismatch.mismatch
       : null;
 
@@ -7557,12 +7780,12 @@ export function WatchRoom() {
           }}
           onAlignScene={() => void setSceneAlignMode(true)}
           onWatchStream={activeStream && streamRole === "idle" ? () => void handleWatchActiveStream() : undefined}
-          onRequestStream={!activeStream && streamRole === "idle" && peerHasMedia ? () => void handleRequestStream() : undefined}
+          onRequestStream={!lobbyStageActive && !activeStream && streamRole === "idle" && peerHasMedia ? () => void handleRequestStream() : undefined}
           activeStreamHost={activeStream?.hostUsername ?? null}
           onDismiss={fileMismatch.dismiss}
         />
-        {syncStatus.state === "connected" && alignMode && !panelOpen && (
-          <AlignModePill timelineScale={timelineScale} />
+        {alignPillPresence.mounted && (
+          <AlignModePill timelineScale={timelineScale} exiting={alignPillPresence.exiting} />
         )}
         <RatingOverlay
           inline
@@ -7600,13 +7823,31 @@ export function WatchRoom() {
         {streamPillPresence.mounted && streamPillPresence.value && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <div
-              data-glass-region="true"
-              className={`ep-glass-sheet ep-stream-live-rim rounded-full px-4 py-2 text-xs font-medium text-white flex items-center gap-2 ${
+              role="status"
+              aria-live="polite"
+              aria-label={
+                streamPillPresence.value.mode === "seek"
+                  ? tr("stream.bigSeekLabel", { time: streamPillPresence.value.timeLabel ?? "" })
+                  : tr("stream.bufferingLabel")
+              }
+              className={`flex flex-col items-center gap-2.5 ${
                 streamPillPresence.exiting ? "ep-stream-pill-out" : "ep-stream-pill-in"
               }`}
             >
-              <AppStreamBroadcastIcon size={13} className="shrink-0 text-emerald-300/90" />
-              <span>{streamPillPresence.value}</span>
+              <div className="flex items-center gap-[9px]">
+                <span aria-hidden="true" className="ep-stream-wave-orb" />
+                <span aria-hidden="true" className="ep-stream-wave-orb" />
+                <span aria-hidden="true" className="ep-stream-wave-orb" />
+              </div>
+              {streamPillPresence.value.timeLabel && (
+                <span
+                  dir="ltr"
+                  data-glass-region="true"
+                  className="ep-stream-seek-chip rounded-full px-2.5 py-0.5 text-[11px] font-medium num text-white/85 tracking-tight"
+                >
+                  {streamPillPresence.value.timeLabel}
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -7655,7 +7896,7 @@ export function WatchRoom() {
                     sessionId: stNow.activeStream.sessionId,
                     epoch: 1,
                     startSecs: usePlayerStore.getState().positionSecs || 0,
-                    isEpochReload: true,
+                    isEpochReload: false,
                   });
                 } else if (currentFile) {
                   const matchItem = usePlaylistStore
@@ -8034,6 +8275,7 @@ export function WatchRoom() {
           width={effectiveChatWidth}
           topChromeOffset={!isFullscreen}
           suppressVoiceLounge={lobbyStageActive}
+          suppressStreamInvite={lobbyStageActive && !loaded}
           soloFriendsOnly={!roomCode}
           onClose={() => {
             if (roomCode) {

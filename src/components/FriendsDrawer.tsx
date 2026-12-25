@@ -36,7 +36,7 @@ import {
 } from "../lib/voiceNoteUtils";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
-import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { filterWatchedTogetherSuggestions, formatWatchTogetherDuration } from "../lib/watchTogether";
 import { useAppStore } from "../store/useAppStore";
 import { getLocale, useI18n } from "../i18n";
@@ -541,6 +541,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   } | null>(null);
 
   const emojiPresence = useAnimatedPresence(emojiPickerOpen, 180);
+  const attachMenuPresence = useAnimatedPresence(attachMenuOpen, 170);
+  const contextMenuPresence = usePresencePayload(contextMenu, 170);
+  const friendContextMenuPresence = usePresencePayload(friendContextMenu, 170);
+  const externalLinkPresence = usePresencePayload(externalLinkConfirm, 200);
   const quietPresence = useAnimatedPresence(quietMenuOpen, 160);
   const privacyPresence = useAnimatedPresence(privacyMenuOpen, 220);
   const peerMenuPresence = useAnimatedPresence(peerMenuOpen, 160);
@@ -620,6 +624,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const recordTimerRef = useRef<number | null>(null);
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const stickerPresence = useAnimatedPresence(stickerPickerOpen, 180);
   const [pendingImage, setPendingImage] = useState<{
     dataB64: string;
     objectUrl: string;
@@ -631,6 +636,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const lightboxPresence = usePresencePayload(lightboxUrl, 200);
   const [mediaErr, setMediaErr] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [customStatusDraft, setCustomStatusDraft] = useState(customStatus);
@@ -2594,8 +2600,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           )}
 
-          {stickerPickerOpen && (
-            <div className="ep-glass-submenu anim-pop-in absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl">
+          {stickerPresence.mounted && (
+            <div
+              className={`ep-glass-submenu ${
+                stickerPresence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+              } absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl`}
+            >
               <div className="grid grid-cols-4 gap-1.5">
                 {DM_MOVIE_STICKERS.map((st) => (
                   <button
@@ -2757,8 +2767,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 >
                   <AppPlusIcon size={14} />
                 </button>
-                {attachMenuOpen && (
-                  <div className="ep-glass-submenu anim-pop-in absolute start-0 bottom-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl space-y-0.5">
+                {attachMenuPresence.mounted && (
+                  <div
+                    className={`ep-glass-submenu ${
+                      attachMenuPresence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+                    } absolute start-0 bottom-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl space-y-0.5`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -2910,15 +2924,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         )}
 
         {/* Right-click context menu */}
-        {contextMenu &&
+        {contextMenuPresence.mounted &&
+          contextMenuPresence.value &&
           createPortal(
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 190)),
-                top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 210)),
+                left: Math.max(8, Math.min(contextMenuPresence.value.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(contextMenuPresence.value.y, window.innerHeight - 210)),
               }}
-              className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
+              className={`ep-glass-submenu fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl ${
+                contextMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              }`}
             >
               <div className="flex items-center justify-between px-1.5 py-1">
                 {chatQuickReactions.slice(0, 5).map((em) => (
@@ -2926,7 +2943,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     key={em}
                     type="button"
                     onClick={() => {
-                      toggleDmReaction(activeFriend.watcherId, contextMenu.msg.id, em);
+                      if (!contextMenuPresence.value) return;
+                      toggleDmReaction(activeFriend.watcherId, contextMenuPresence.value.msg.id, em);
                       setContextMenu(null);
                     }}
                     className="h-6 w-6 rounded-full hover:bg-white/[0.12] text-[13px] flex items-center justify-center cursor-pointer"
@@ -2938,7 +2956,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   type="button"
                   aria-label={isAr ? "المزيد من التفاعلات" : "More reactions"}
                   onClick={() => {
-                    setReactingToMsgId(contextMenu.msg.id);
+                    if (!contextMenuPresence.value) return;
+                    setReactingToMsgId(contextMenuPresence.value.msg.id);
                     setContextMenu(null);
                   }}
                   className="h-6 w-6 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
@@ -2949,18 +2968,19 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
-                  toggleBookmark(activeFriend.watcherId, contextMenu.msg.id);
+                  if (!contextMenuPresence.value) return;
+                  toggleBookmark(activeFriend.watcherId, contextMenuPresence.value.msg.id);
                   setContextMenu(null);
                 }}
                 className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
                 <AppBookmarkStarIcon
                   size={12}
-                  active={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)}
-                  className={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id) ? "text-warn" : ""}
+                  active={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id)}
+                  className={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id) ? "text-warn" : ""}
                 />
                 <span>
-                  {(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)
+                  {(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id)
                     ? isAr
                       ? "إزالة من المحفوظات"
                       : "Remove bookmark"
@@ -2972,9 +2992,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
+                  if (!contextMenuPresence.value) return;
                   setEditingMsg(null);
                   setEditDraft("");
-                  setReplyingToMsg(contextMenu.msg);
+                  setReplyingToMsg(contextMenuPresence.value.msg);
                   setContextMenu(null);
                   composerRef.current?.focus();
                 }}
@@ -2983,11 +3004,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <PlayerReplyIcon size={12} />
                 <span>{isAr ? "رد" : "Reply"}</span>
               </button>
-              {Boolean(contextMenu.msg.text?.trim()) && (
+              {Boolean(contextMenuPresence.value.msg.text?.trim()) && (
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(contextMenu.msg.text);
+                    if (!contextMenuPresence.value) return;
+                    void navigator.clipboard?.writeText(contextMenuPresence.value.msg.text);
                     setContextMenu(null);
                     pushNote("info", isAr ? "تم نسخ الرسالة" : "Message copied");
                   }}
@@ -2997,21 +3019,24 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <span>{isAr ? "نسخ النص" : "Copy text"}</span>
                 </button>
               )}
-              {contextMenu.msg.isSelf && contextMenu.msg.kind === "text" && (
+              {contextMenuPresence.value.msg.isSelf && contextMenuPresence.value.msg.kind === "text" && (
                 <button
                   type="button"
-                  onClick={() => handleStartEdit(contextMenu.msg)}
+                  onClick={() => {
+                    if (contextMenuPresence.value) handleStartEdit(contextMenuPresence.value.msg);
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                 >
                   <AppEditIcon size={12} />
                   <span>{isAr ? "تعديل الرسالة" : "Edit message"}</span>
                 </button>
               )}
-              {contextMenu.msg.isSelf && (
+              {contextMenuPresence.value.msg.isSelf && (
                 <button
                   type="button"
                   onClick={() => {
-                    handleScheduleUndoDelete(activeFriend.watcherId, contextMenu.msg);
+                    if (!contextMenuPresence.value) return;
+                    handleScheduleUndoDelete(activeFriend.watcherId, contextMenuPresence.value.msg);
                     setContextMenu(null);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
@@ -3030,31 +3055,53 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           onClose={() => setProfileCardOpen(false)}
         />
 
-        {lightboxUrl &&
+        {lightboxPresence.mounted &&
+          lightboxPresence.value &&
           createPortal(
             <div
-              onPointerDown={() => setLightboxUrl(null)}
-              className="fixed inset-0 z-[115] bg-black/85 flex items-center justify-center p-6"
+              onPointerDown={() => {
+                if (!lightboxPresence.exiting) setLightboxUrl(null);
+              }}
+              className="fixed inset-0 z-[115] flex items-center justify-center p-6"
             >
+              <div
+                aria-hidden="true"
+                className={`fixed inset-0 bg-black/85 ${
+                  lightboxPresence.exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+                }`}
+              />
               <img
-                src={lightboxUrl}
+                src={lightboxPresence.value}
                 alt={isAr ? "صورة مكبّرة" : "Expanded photo"}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="max-w-full max-h-full rounded-2xl border border-white/15 shadow-2xl object-contain anim-pop-in"
+                className={`relative z-10 max-w-full max-h-full rounded-2xl border border-white/15 shadow-2xl object-contain ${
+                  lightboxPresence.exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+                }`}
               />
             </div>,
             document.body,
           )}
 
-        {externalLinkConfirm &&
+        {externalLinkPresence.mounted &&
+          externalLinkPresence.value &&
           createPortal(
             <div
-              onPointerDown={() => setExternalLinkConfirm(null)}
-              className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4"
+              onPointerDown={() => {
+                if (!externalLinkPresence.exiting) setExternalLinkConfirm(null);
+              }}
+              className="fixed inset-0 z-[110] flex items-center justify-center p-4"
             >
               <div
+                aria-hidden="true"
+                className={`fixed inset-0 bg-black/60 ${
+                  externalLinkPresence.exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+                }`}
+              />
+              <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="ep-glass-submenu anim-pop-in w-full max-w-[340px] rounded-2xl p-4 shadow-2xl space-y-3"
+                className={`ep-glass-submenu relative z-10 w-full max-w-[340px] rounded-2xl p-4 shadow-2xl space-y-3 ${
+                  externalLinkPresence.exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+                }`}
               >
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-white">
                   <AppExternalLinkSafeIcon size={15} className="text-accent-bright shrink-0" />
@@ -3062,17 +3109,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 </div>
                 <div className="rounded-xl bg-white/[0.05] px-3 py-2 space-y-0.5">
                   <div className="text-[11.5px] font-semibold text-accent-soft truncate">
-                    {externalLinkConfirm.host}
+                    {externalLinkPresence.value.host}
                   </div>
                   <div className="text-[11px] text-secondary break-all line-clamp-2">
-                    {externalLinkConfirm.url}
+                    {externalLinkPresence.value.url}
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(externalLinkConfirm.url);
+                      if (!externalLinkPresence.value) return;
+                      void navigator.clipboard?.writeText(externalLinkPresence.value.url);
                       setExternalLinkConfirm(null);
                       pushNote("info", isAr ? "تم نسخ الرابط" : "Link copied");
                     }}
@@ -3083,7 +3131,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <button
                     type="button"
                     onClick={() => {
-                      const targetUrl = externalLinkConfirm.url;
+                      if (!externalLinkPresence.value) return;
+                      const targetUrl = externalLinkPresence.value.url;
                       setExternalLinkConfirm(null);
                       window.open(targetUrl, "_blank", "noopener,noreferrer");
                     }}
@@ -4026,28 +4075,32 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         )}
 
         {/* Friend Row Right-Click Context Menu */}
-        {friendContextMenu &&
+        {friendContextMenuPresence.mounted &&
+          friendContextMenuPresence.value &&
           createPortal(
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.max(8, Math.min(friendContextMenu.x, window.innerWidth - 190)),
-                top: Math.max(8, Math.min(friendContextMenu.y, window.innerHeight - 180)),
+                left: Math.max(8, Math.min(friendContextMenuPresence.value.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(friendContextMenuPresence.value.y, window.innerHeight - 180)),
               }}
-              className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
+              className={`ep-glass-submenu fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl ${
+                friendContextMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              }`}
             >
               <button
                 type="button"
                 onClick={() => {
-                  const wid = friendContextMenu.friend.watcherId;
+                  if (!friendContextMenuPresence.value) return;
+                  const wid = friendContextMenuPresence.value.friend.watcherId;
                   setFriendPref(wid, { pinned: !friendPrefsByPeer[wid]?.pinned });
                   setFriendContextMenu(null);
                 }}
                 className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
-                <AppPinIcon size={12} pinned={Boolean(friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned)} />
+                <AppPinIcon size={12} pinned={Boolean(friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.pinned)} />
                 <span>
-                  {friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned
+                  {friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.pinned
                     ? isAr
                       ? "إلغاء التثبيت"
                       : "Unpin friend"
@@ -4059,15 +4112,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
-                  const wid = friendContextMenu.friend.watcherId;
+                  if (!friendContextMenuPresence.value) return;
+                  const wid = friendContextMenuPresence.value.friend.watcherId;
                   setFriendPref(wid, { muted: !friendPrefsByPeer[wid]?.muted });
                   setFriendContextMenu(null);
                 }}
                 className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
-                <AppMuteFriendIcon size={12} muted={!friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted} />
+                <AppMuteFriendIcon size={12} muted={!friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.muted} />
                 <span>
-                  {friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted
+                  {friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.muted
                     ? isAr
                       ? "إلغاء الكتم"
                       : "Unmute"
@@ -4079,7 +4133,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
-                  markThreadUnread(friendContextMenu.friend.watcherId);
+                  if (!friendContextMenuPresence.value) return;
+                  markThreadUnread(friendContextMenuPresence.value.friend.watcherId);
                   setFriendContextMenu(null);
                 }}
                 className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
@@ -4090,7 +4145,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
-                  clearFriendChat(friendContextMenu.friend.watcherId);
+                  if (!friendContextMenuPresence.value) return;
+                  clearFriendChat(friendContextMenuPresence.value.friend.watcherId);
                   setFriendContextMenu(null);
                   pushNote("info", isAr ? "تم مسح سجل الدردشة" : "Chat history cleared");
                 }}

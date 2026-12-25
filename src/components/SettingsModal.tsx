@@ -920,7 +920,7 @@ function SettingsModalContent({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[95] flex items-center justify-center p-4"
       role="dialog"
       dir={dir}
       aria-modal="true"

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { isDesktop } from "../../lib/bridge";
 import { readLinkedAccount, runOAuthAccountAction } from "../../lib/oauthRecovery";
 import { playSoundCue } from "../../lib/soundEffects";
@@ -43,14 +43,28 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
   const [hovered, setHovered] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [passphrase, setPassphrase] = useState("");
+  const dismissTimerRef = useRef<number | null>(null);
 
   const dismiss = useCallback(() => {
     markPromptSeen();
     setExiting(true);
-    window.setTimeout(() => {
+    if (dismissTimerRef.current !== null) {
+      window.clearTimeout(dismissTimerRef.current);
+    }
+    dismissTimerRef.current = window.setTimeout(() => {
+      dismissTimerRef.current = null;
       setVisible(false);
       setExiting(false);
     }, 220);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -155,7 +169,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <p className="text-[12.5px] font-semibold text-white leading-tight">
-              {isAr ? "احمِ بياناتك" : "Keep your data safe"}
+              {isAr ? "احفظ ملفك الشخصي" : "Save your profile"}
             </p>
             <button
               type="button"
@@ -169,8 +183,8 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
 
           <p className="mt-1 text-[11.5px] leading-snug text-white/68">
             {isAr
-              ? "اربط Discord لحفظ أصدقائك ومحادثاتك وإحصائياتك — يمكنك الربط أيضاً في أي وقت من الإعدادات."
-              : "Connect Discord to keep your friends, chats, and watch stats safe — you can also link anytime in Settings → Account."}
+              ? "تم إنشاء ملفك الشخصي الجديد. اربط Discord لحفظ أصدقائك ومحادثاتك وتقييماتك — أو لاستعادة حسابك السابق في أي وقت من الإعدادات."
+              : "Your new profile is ready. Connect Discord to keep your friends, chats, and ratings safe — or restore an existing account anytime in Settings."}
           </p>
 
           <input

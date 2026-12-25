@@ -9,6 +9,7 @@ import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { seedOfficialRatingsCache } from "./officialRatings";
 import { buildRatingKey } from "./ratings";
 import { useSubtitleStore } from "../store/useSubtitleStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { useIntroStore } from "../store/useIntroStore";
@@ -23,7 +24,9 @@ export type ShowcaseScene =
   | "voice"
   | "skip-intro"
   | "next-episode"
-  | "mismatch";
+  | "mismatch"
+  | "buffering"
+  | "stream-lobby";
 
 export interface ShowcaseConfig {
   scene: ShowcaseScene;
@@ -40,6 +43,8 @@ const VALID_SCENES = new Set<string>([
   "skip-intro",
   "next-episode",
   "mismatch",
+  "buffering",
+  "stream-lobby",
 ]);
 
 export function getActiveShowcaseConfig(): ShowcaseConfig | null {
@@ -80,7 +85,13 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
       initialTab: "reactions",
     };
   }
-  if (scene === "skip-intro" || scene === "next-episode" || scene === "mismatch") {
+  if (
+    scene === "skip-intro" ||
+    scene === "next-episode" ||
+    scene === "mismatch" ||
+    scene === "buffering" ||
+    scene === "stream-lobby"
+  ) {
     return {
       scene,
       initialTab: null,
@@ -121,6 +132,83 @@ async function paintVideoStill(url: string, focalX = 0.5): Promise<void> {
   const dx = Math.min(0, Math.max(w - dw, (w - dw) * focalX));
   const dy = (h - dh) / 2;
   ctx.drawImage(img, dx, dy, dw, dh);
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  usePlayerStore.setState({
+    loaded: true,
+    paused: false,
+    engineSurfaceVisible: false,
+    frozenFrame: {
+      width: w,
+      height: h,
+      rgba: imageData.data,
+    },
+  });
+}
+
+function paintCinematicMoodyFrame(): void {
+  const stage =
+    (document.querySelector('[data-showcase-stage="true"]') as HTMLElement | null) ||
+    document.documentElement;
+  const w = Math.max(480, stage.clientWidth || window.innerWidth);
+  const h = Math.max(480, stage.clientHeight || window.innerHeight);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Deep atmospheric night-cinema gradient
+  const base = ctx.createLinearGradient(0, 0, w, h);
+  base.addColorStop(0, "#090b16");
+  base.addColorStop(0.45, "#151226");
+  base.addColorStop(1, "#0b141c");
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft cinematic bokeh orbs (warm amber + cool teal + lavender horizon)
+  const bokehs: Array<[number, number, number, string]> = [
+    [0.24, 0.36, 0.28, "rgba(139, 92, 246, 0.24)"],
+    [0.52, 0.48, 0.34, "rgba(38, 128, 148, 0.26)"],
+    [0.72, 0.38, 0.22, "rgba(232, 162, 82, 0.22)"],
+    [0.36, 0.56, 0.16, "rgba(245, 198, 124, 0.18)"],
+    [0.64, 0.58, 0.20, "rgba(124, 58, 237, 0.20)"],
+    [0.16, 0.66, 0.14, "rgba(56, 189, 248, 0.14)"],
+    [0.82, 0.62, 0.18, "rgba(217, 119, 6, 0.14)"],
+  ];
+  for (const [bx, by, br, color] of bokehs) {
+    const cx = w * bx;
+    const cy = h * by;
+    const r = Math.min(w, h) * br;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Subtle widescreen horizon light band for depth behind frosted glass
+  const band = ctx.createLinearGradient(0, h * 0.36, 0, h * 0.64);
+  band.addColorStop(0, "rgba(255,255,255,0)");
+  band.addColorStop(0.5, "rgba(196,181,253,0.06)");
+  band.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = band;
+  ctx.fillRect(0, h * 0.36, w, h * 0.28);
+
+  // Cinematic letterbox-free vignette
+  const vig = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.48,
+    Math.min(w, h) * 0.24,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.72,
+  );
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(1, "rgba(4,4,8,0.68)");
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
 
   const imageData = ctx.getImageData(0, 0, w, h);
   usePlayerStore.setState({
@@ -505,15 +593,67 @@ export function initShowcaseMode(): void {
     },
   });
 
-  const bgUrl = defaultStillUrl(scene);
-  const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;
-  window.setTimeout(() => {
-    void paintVideoStill(bgUrl, focalX).catch(() => undefined);
-  }, 120);
+  if (scene === "stream-lobby") {
+    const isReq = new URLSearchParams(window.location.search).get("req") === "1";
+    useAppStore.setState({
+      selectedFileName: null,
+      selectedFilePath: null,
+    });
+    usePlaylistStore.setState({
+      folderName: null,
+      currentIndex: -1,
+      items: [],
+    });
+    usePlayerStore.setState({
+      loaded: false,
+      paused: true,
+      playerError: null,
+      engineSurfaceVisible: false,
+      frozenFrame: null,
+    });
+    useSyncStore.setState((s) => ({
+      participants: s.participants.map((p) =>
+        p.username === "Noor" ? { ...p, fileName: undefined, fileDuration: undefined, isReady: false } : p,
+      ),
+    }));
+    useChatStore.getState().setChatOpen(true);
+    useStreamStore.setState({
+      role: "idle",
+      activeStream: isReq
+        ? null
+        : {
+            sessionId: "0123456789abcdef0123456789abcdef",
+            hostUsername: "Maya",
+            mode: "remux",
+            mediaName: "Breaking.Bad.S05E05.Dead.Freight.1080p.mkv",
+            durationSecs: 3180,
+            segDurationMs: 3000,
+            bitrateKbps: 1450,
+          },
+    });
+  } else if (scene === "buffering") {
+    const seekRaw = new URLSearchParams(window.location.search).get("seek");
+    const seekSecs = seekRaw !== null && Number.isFinite(Number(seekRaw)) ? Number(seekRaw) : null;
+    useStreamStore.setState({
+      role: "viewer",
+      isBufferingOverlay: true,
+      bigSeekPendingSecs: seekSecs,
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+  } else {
+    const bgUrl = defaultStillUrl(scene);
+    const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;
+    window.setTimeout(() => {
+      void paintVideoStill(bgUrl, focalX).catch(() => undefined);
+    }, 120);
 
-  window.addEventListener("resize", () => {
-    void paintVideoStill(bgUrl, focalX).catch(() => undefined);
-  });
+    window.addEventListener("resize", () => {
+      void paintVideoStill(bgUrl, focalX).catch(() => undefined);
+    });
+  }
 
   seedOfficialRatingsCache({
     showKey: "stranger things",

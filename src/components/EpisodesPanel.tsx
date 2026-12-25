@@ -47,6 +47,7 @@ import {
   isLikelySeriesPlaylist,
 } from "../lib/seriesProgress";
 import { resolveEffectiveUsername } from "../lib/syncController";
+import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
@@ -123,6 +124,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
     personalScore: number | null;
   } | null>(null);
   const breakdownRef = useRef<HTMLDivElement | null>(null);
+  const breakdownPresence = usePresencePayload(breakdownPopover, 170);
 
   useEffect(() => {
     if (!breakdownPopover) return;
@@ -941,26 +943,28 @@ export const EpisodesPanel = memo(function EpisodesPanel({
         />
       )}
 
-      {breakdownPopover &&
+      {breakdownPresence.mounted &&
+        breakdownPresence.value &&
         typeof document !== "undefined" &&
         createPortal(
           (() => {
-            const consensus = computeConsensusBadge(breakdownPopover.summary.voters);
+            const activeBreakdown = breakdownPresence.value;
+            const consensus = computeConsensusBadge(activeBreakdown.summary.voters);
             const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
             const vh = typeof window !== "undefined" ? window.innerHeight : 768;
             const popW = 244;
-            const estH = Math.min(300, 110 + breakdownPopover.summary.voters.length * 32);
-            const left = Math.max(12, Math.min(vw - popW - 12, breakdownPopover.x));
-            const top = Math.max(12, Math.min(vh - estH - 116, breakdownPopover.y));
+            const estH = Math.min(300, 110 + activeBreakdown.summary.voters.length * 32);
+            const left = Math.max(12, Math.min(vw - popW - 12, activeBreakdown.x));
+            const top = Math.max(12, Math.min(vh - estH - 116, activeBreakdown.y));
             const openBreakdownRating = () => {
-              const targetMediaId = buildEpisodeRatingId(breakdownPopover.fileName);
+              const targetMediaId = buildEpisodeRatingId(activeBreakdown.fileName);
               const key =
-                buildRatingKey(breakdownPopover.fileName, 1800) ??
+                buildRatingKey(activeBreakdown.fileName, 1800) ??
                 targetMediaId ??
-                breakdownPopover.fileName;
+                activeBreakdown.fileName;
               useRatingStore
                 .getState()
-                .reopenForKey(key, breakdownPopover.title, breakdownPopover.fileName, {
+                .reopenForKey(key, activeBreakdown.title, activeBreakdown.fileName, {
                   username: effectiveUsername,
                   avatarId,
                 });
@@ -978,16 +982,18 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                   width: `${popW}px`,
                   backgroundColor: "rgba(10, 10, 16, 0.97)",
                 }}
-                className="ep-glass-submenu anim-pop-in fixed z-[80] rounded-2xl p-3 space-y-2.5 text-xs"
+                className={`ep-glass-submenu fixed z-[80] rounded-2xl p-3 space-y-2.5 text-xs ${
+                  breakdownPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[12px] font-semibold text-white truncate">
-                      {breakdownPopover.title}
+                      {activeBreakdown.title}
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] num">
                       <span className="text-amber-300 font-semibold">
-                        {breakdownPopover.summary.average.toFixed(1)}/10
+                        {activeBreakdown.summary.average.toFixed(1)}/10
                       </span>
                       <span aria-hidden="true" className="text-white/25">·</span>
                       <span
@@ -1014,7 +1020,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 </div>
 
                 <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1 pr-0.5">
-                  {breakdownPopover.summary.voters.map((voter, vIdx) => {
+                  {activeBreakdown.summary.voters.map((voter, vIdx) => {
                     const displayName = hideParticipants
                       ? isAr
                         ? `عضو ${vIdx + 1}`
@@ -1055,19 +1061,19 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     onClick={openBreakdownRating}
                     className="text-accent-soft hover:text-white font-medium transition-colors cursor-pointer"
                   >
-                    {breakdownPopover.personalScore !== null
+                    {activeBreakdown.personalScore !== null
                       ? isAr
-                        ? `تعديل تقييمك (★ ${breakdownPopover.personalScore})`
-                        : `Edit yours (★ ${breakdownPopover.personalScore})`
+                        ? `تعديل تقييمك (★ ${activeBreakdown.personalScore})`
+                        : `Edit yours (★ ${activeBreakdown.personalScore})`
                       : isAr
                         ? "أضف تقييمك"
                         : "Add your rating"}
                   </button>
-                  {breakdownPopover.officialScore !== null && (
-                    <span className={breakdownPopover.personalScore !== null ? "line-through text-white/35" : undefined}>
+                  {activeBreakdown.officialScore !== null && (
+                    <span className={activeBreakdown.personalScore !== null ? "line-through text-white/35" : undefined}>
                       {isAr
-                        ? `رسمي ${breakdownPopover.officialScore.toFixed(1)}`
-                        : `Official ${breakdownPopover.officialScore.toFixed(1)}`}
+                        ? `رسمي ${activeBreakdown.officialScore.toFixed(1)}`
+                        : `Official ${activeBreakdown.officialScore.toFixed(1)}`}
                     </span>
                   )}
                 </div>

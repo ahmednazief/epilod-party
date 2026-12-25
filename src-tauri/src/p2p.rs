@@ -133,6 +133,7 @@ pub struct StreamTransportHandle {
     sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     sock_v6: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     rx_tags: std::sync::RwLock<HashSet<[u8; 4]>>,
+    tag_to_peer: std::sync::RwLock<HashMap<[u8; 4], String>>,
     peer_addrs: std::sync::RwLock<HashMap<String, SocketAddr>>,
     peer_ed25519: std::sync::RwLock<HashMap<String, [u8; 32]>>,
     peer_cryptos: std::sync::RwLock<
@@ -155,6 +156,7 @@ impl StreamTransportHandle {
             sock_v4: std::sync::RwLock::new(None),
             sock_v6: std::sync::RwLock::new(None),
             rx_tags: std::sync::RwLock::new(HashSet::new()),
+            tag_to_peer: std::sync::RwLock::new(HashMap::new()),
             peer_addrs: std::sync::RwLock::new(HashMap::new()),
             peer_ed25519: std::sync::RwLock::new(HashMap::new()),
             peer_cryptos: std::sync::RwLock::new(HashMap::new()),
@@ -283,10 +285,14 @@ impl StreamTransportHandle {
             )
             .map(|old| old.lock().unwrap_or_else(|e| e.into_inner()).rx_tag());
         let mut tags = self.rx_tags.write().unwrap_or_else(|e| e.into_inner());
+        let mut tag_map = self.tag_to_peer.write().unwrap_or_else(|e| e.into_inner());
         if let Some(ot) = old_tag {
             tags.remove(&ot);
+            tag_map.remove(&ot);
         }
         tags.insert(rx_tag);
+        tag_map.insert(rx_tag, peer_key_lower.to_string());
+        drop(tag_map);
         drop(tags);
         if let Some(pk) = ed25519_pub {
             self.peer_ed25519
@@ -326,6 +332,10 @@ impl StreamTransportHandle {
             .map(|old| old.lock().unwrap_or_else(|e| e.into_inner()).rx_tag());
         if let Some(ot) = old_tag {
             self.rx_tags
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ot);
+            self.tag_to_peer
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&ot);
@@ -377,12 +387,19 @@ impl StreamTransportHandle {
         if !epilod_core::p2p_stream::is_stream_datagram(datagram) {
             return None;
         }
-        let peer_key = {
-            let addrs = self.peer_addrs.read().unwrap_or_else(|e| e.into_inner());
-            addrs
-                .iter()
-                .find_map(|(k, a)| (*a == src).then(|| k.clone()))
-        }?;
+        let tag: [u8; 4] = datagram[..4].try_into().ok()?;
+        let peer_key = self
+            .tag_to_peer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tag)
+            .cloned()
+            .or_else(|| {
+                let addrs = self.peer_addrs.read().unwrap_or_else(|e| e.into_inner());
+                addrs
+                    .iter()
+                    .find_map(|(k, a)| (*a == src).then(|| k.clone()))
+            })?;
         let cipher_arc = self
             .peer_cryptos
             .read()
@@ -394,6 +411,11 @@ impl StreamTransportHandle {
             .unwrap_or_else(|e| e.into_inner())
             .open(datagram)
             .ok()?;
+        // Only seed missing address after AEAD authentication succeeds; never let spoofed src hijack active addr.
+        {
+            let mut addrs = self.peer_addrs.write().unwrap_or_else(|e| e.into_inner());
+            addrs.entry(peer_key.clone()).or_insert(src);
+        }
         let pkt = epilod_core::p2p_stream::StreamPacket::decode(&pt).ok()?;
         Some((peer_key, pkt))
     }
@@ -22198,6 +22220,21 @@ mod tests {
         let (peer, decoded) = th_b.open_from_addr(rx_src, &raw).unwrap();
         assert_eq!(peer, "alice");
         assert_eq!(decoded, ping);
+
+        // Regression: NAT port-remapped authenticated stream packets still resolve via rx_tag + AEAD.
+        let remapped_src: SocketAddr = "127.0.0.1:49999".parse().unwrap();
+        let ping2 = epilod_core::p2p_stream::StreamPacket::DelayPing {
+            nonce: 8,
+            sender_tx_ms: 2345,
+        };
+        th_a.send_packet("bob", &ping2).await.unwrap();
+        let (n2, _) = tokio::time::timeout(Duration::from_secs(2), sock_b.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let (peer2, decoded2) = th_b.open_from_addr(remapped_src, &buf[..n2]).unwrap();
+        assert_eq!(peer2, "alice");
+        assert_eq!(decoded2, ping2);
 
         // Regression: unregistered P2P/voice datagrams starting with 0x80..=0xBF must NOT be hijacked.
         let mut fake_voice = [0u8; 48];

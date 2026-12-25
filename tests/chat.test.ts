@@ -789,7 +789,7 @@ test("chat image cache populates on base64ToObjectUrl, cleans up on unregister, 
     "utf8",
   );
   assert.match(chatSidebarSrc, /aria-label=(?:"Download image"|\{[^}]*"Download image"[^}]*\})/);
-  assert.match(chatSidebarSrc, /handleSaveChatImage\(lightboxImage\.objectUrl\)/);
+  assert.match(chatSidebarSrc, /handleSaveChatImage\(lightboxPresence\.value\.objectUrl\)/);
 });
 
 test("Phase 4 (4.1-4.12): idempotent message delivery, delete/edit/reaction race safety, and midnight/RTL grouping", async () => {

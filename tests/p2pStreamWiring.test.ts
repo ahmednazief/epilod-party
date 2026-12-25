@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { parseMpvPausedForCachePayload } from "../src/lib/mpvPayload.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -119,4 +120,35 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
   );
   assert.equal(lobbyStage.includes("formatReadableMediaName"), true);
   assert.equal(viewportPlaceholder.includes("formatReadableMediaName"), true);
+
+  // 7. Stream viewer transition guard in WatchRoom onMpvEnded
+  assert.equal(watchRoom.includes("streamEpochReloadAtRef"), true);
+  assert.equal(watchRoom.includes('streamSt.role === "viewer" && streamSt.activeStream'), true);
+  assert.equal(watchRoom.includes("player.ended.stream_transition"), true);
+  assert.equal(watchRoom.includes("player.ended.stream_recover"), true);
+
+  // 8. Short unbuffered big-seek auto-unfreeze, sync parity, and evicted host cache floor
+  assert.equal(watchRoom.includes("onStreamBigSeekReady"), true);
+  assert.equal(cloudSync.includes("viewer_hold_if_unbuffered"), true);
+  assert.equal(cloudSync.includes("stream://big-seek-ready"), true);
+  const streamHost = fs.readFileSync(
+    path.join(REPO_ROOT, "src-tauri/src/stream_host.rs"),
+    "utf8",
+  );
+  assert.equal(streamHost.includes("oldest_cached_seg"), true);
+});
+
+test("parseMpvPausedForCachePayload handles backend object and legacy boolean payloads", () => {
+  assert.deepEqual(
+    parseMpvPausedForCachePayload({ buffering: false, loadGen: 1, frontendGen: 1 }),
+    { buffering: false, loadGen: 1, frontendGen: 1 },
+  );
+  assert.deepEqual(
+    parseMpvPausedForCachePayload({ buffering: true, loadGen: 4, frontendGen: 2 }),
+    { buffering: true, loadGen: 4, frontendGen: 2 },
+  );
+  assert.deepEqual(parseMpvPausedForCachePayload(false), { buffering: false });
+  assert.deepEqual(parseMpvPausedForCachePayload(true), { buffering: true });
+  assert.deepEqual(parseMpvPausedForCachePayload(null), { buffering: false });
+  assert.deepEqual(parseMpvPausedForCachePayload(undefined), { buffering: false });
 });

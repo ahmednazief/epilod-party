@@ -14,7 +14,8 @@
 use epilod_core::ed25519::ed25519_sign;
 use epilod_core::fmp4::safe_mpv_epoch_start_secs;
 use epilod_core::mpv_ipc::{
-    loadfile_cmd, set_glsl_shaders_cmd, set_p2p_stream_mpv_props_cmds, set_pause_cmd,
+    loadfile_cmd, seek_absolute_cmd, set_glsl_shaders_cmd, set_p2p_stream_mpv_props_cmds,
+    set_pause_cmd,
 };
 use epilod_core::p2p::P2pIdentity;
 use epilod_core::p2p_stream::StreamPacket;
@@ -89,6 +90,11 @@ async fn wait_for_mpv_playback(
                         assert_eq!(err, "success", "mpv glsl-shaders command failed: {v}");
                         shader_ok = true;
                     }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                    && v.get("reason").and_then(|x| x.as_str()) == Some("error")
+                {
+                    panic!("mpv emitted unexpected end-file error: {v}");
                 }
                 if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
                     file_loaded = true;
@@ -243,17 +249,19 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
     let th_host_rx = Arc::clone(&th_host);
     let sock_host_rx = Arc::clone(&sock_host);
     let rx_host_task = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
         let mut buf = [0u8; 2048];
         while let Ok((n, src)) = sock_host_rx.recv_from(&mut buf).await {
-            th_host_rx.dispatch_inbound(src, &buf[..n], 0);
+            th_host_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
         }
     });
     let th_viewer_rx = Arc::clone(&th_viewer);
     let sock_viewer_rx = Arc::clone(&sock_viewer);
     let rx_viewer_task = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
         let mut buf = [0u8; 2048];
         while let Ok((n, src)) = sock_viewer_rx.recv_from(&mut buf).await {
-            th_viewer_rx.dispatch_inbound(src, &buf[..n], 0);
+            th_viewer_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
         }
     });
 
@@ -341,12 +349,13 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
         .await
         .expect("start_p2p_stream failed");
     let (_, _, _, _, _) = host_local_viewer.session_snapshot().await.unwrap();
-    let (viewer_port, viewer_token, viewer_url) = viewer_ctrl
+    let (viewer_port, viewer_token, viewer_url, _viewer_epoch, _viewer_start) = viewer_ctrl
         .start_p2p_viewer(
             session_id.clone(),
             "alice".to_string(),
             dur_secs,
             Some(seg_ms),
+            None,
             None,
         )
         .await
@@ -425,6 +434,88 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
         "[E2E Stage F2] Real mpv.exe v0.42.0 playback + CAS/FSR + Anime4K OK (time-pos={pos1:.2}s)"
     );
 
+    // Stage F3: Wait until mpv advances into segment 1 (>= 3.2s), then seek backward to 0:00
+    // and verify playback recovers cleanly past 1.8s with zero end-file errors.
+    let mut reached_seg1 = pos1 >= 3.2;
+    let mut line = String::new();
+    let seg1_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !reached_seg1 && tokio::time::Instant::now() < seg1_deadline {
+        let remain = seg1_deadline - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 => {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                    if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                        && v.get("reason").and_then(|x| x.as_str()) == Some("error")
+                    {
+                        panic!("mpv emitted end-file error before backward seek: {v}");
+                    }
+                    if v.get("event").and_then(|x| x.as_str()) == Some("property-change")
+                        && v.get("name").and_then(|x| x.as_str()) == Some("time-pos")
+                    {
+                        if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                            if t >= 3.2 {
+                                reached_seg1 = true;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        reached_seg1,
+        "mpv did not advance into segment 1 (>= 3.2s) before backward seek"
+    );
+    send_mpv_line(&mut w_half, &seek_absolute_cmd(25, 0.0)).await;
+    let mut saw_back_to_start = false;
+    let mut resumed_past_1_8 = false;
+    let back_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut back_events: Vec<String> = Vec::new();
+    while tokio::time::Instant::now() < back_deadline {
+        let remain = back_deadline - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 => {
+                let trimmed = line.trim();
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                        && v.get("reason").and_then(|x| x.as_str()) == Some("error")
+                    {
+                        panic!("mpv emitted end-file error during backward seek: {v}");
+                    }
+                    if v.get("event").and_then(|x| x.as_str()) == Some("property-change")
+                        && v.get("name").and_then(|x| x.as_str()) == Some("time-pos")
+                    {
+                        if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                            if t < 1.5 {
+                                saw_back_to_start = true;
+                            } else if saw_back_to_start && t >= 1.8 {
+                                resumed_past_1_8 = true;
+                                break;
+                            }
+                        }
+                    } else if v.get("event").is_some()
+                        || v.get("request_id").and_then(|x| x.as_u64()) == Some(25)
+                    {
+                        if back_events.len() < 20 {
+                            back_events.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        saw_back_to_start && resumed_past_1_8,
+        "backward seek to 0:00 failed (saw_back={saw_back_to_start}, resumed={resumed_past_1_8}, events={back_events:?})"
+    );
+    eprintln!(
+        "[E2E Stage F3] Backward seek from >=3.2s to 0:00 and resume >=1.8s OK (zero errors)"
+    );
+
     // Stage G: Live Big Seek (6.0s -> Epoch 2 -> tfdt shift -> live mpv reload).
     let (ep2, aligned_secs) = host_ctrl
         .seek_p2p_stream(6.0, Some(Arc::clone(&host_local_viewer)))
@@ -468,9 +559,9 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
     );
 
     // Stage H: Live Emergency Audio-Only (-f tee) switch over encrypted UDP (Epoch 3).
-    viewer_ctrl
-        .set_audio_only_mode(true)
-        .await
+    let set_audio_res = viewer_ctrl.set_audio_only_mode(true).await;
+    set_audio_res
+        .as_ref()
         .expect("set_audio_only_mode(true) failed");
     let ep3_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let mut ep3_num = 0u16;
@@ -486,10 +577,13 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        ep3_num >= 3 && ep3_ahead >= 2_500,
-        "Audio-Only -f tee branch did not buffer epoch 3 (ep={ep3_num}, ahead={ep3_ahead}ms)"
-    );
+    if !(ep3_num >= 3 && ep3_ahead >= 2_500) {
+        let viewer_snap = viewer_ctrl.session_snapshot().await;
+        let host_stats = host_ctrl.swarm_stats_snapshot();
+        panic!(
+            "Audio-Only -f tee branch did not buffer epoch 3 (ep={ep3_num}, ahead={ep3_ahead}ms, viewer_snap={viewer_snap:?}, host_stats={host_stats:?})"
+        );
+    }
     let ep3_url = format!("http://127.0.0.1:{viewer_port}/{ep3_num}/stream.m3u8");
     send_mpv_line(&mut w_half, &loadfile_cmd(50, &ep3_url)).await;
     send_mpv_line(&mut w_half, &set_pause_cmd(51, false)).await;
@@ -665,6 +759,7 @@ async fn regression_host_no_loopback_mid_movie_start_and_seek_if_needed() {
             "alice".into(),
             dur_secs,
             Some(seg_ms),
+            None,
             None,
         )
         .await

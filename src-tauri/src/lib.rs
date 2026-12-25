@@ -582,9 +582,14 @@ mod windows_app {
             if preview.unwrap_or(false) {
                 return Ok(());
             }
+            let target_secs = seconds.max(0.0);
+            state.stream_viewer.set_playhead_secs(target_secs).await;
+            state.stream_viewer.set_pending_big_seek(Some(target_secs));
+            let load_id = state.mpv.current_load_identity();
+            let _ = state.mpv.apply_sync_pause_for_identity(&app, true, load_id);
             let _ = app.emit(
                 "stream://big-seek-start",
-                serde_json::json!({ "targetSecs": seconds.max(0.0) }),
+                serde_json::json!({ "targetSecs": target_secs }),
             );
             state.sync.set_local_ready(false, false);
             return Ok(());
@@ -625,8 +630,10 @@ mod windows_app {
         for cmd in set_p2p_stream_mpv_props_cmds(first_req, &token, safe_start) {
             let _ = state.mpv.send_command(cmd);
         }
-        let pause_req = state.mpv.next_request_id();
-        let _ = state.mpv.send_command(set_pause_cmd(pause_req, true));
+        if !is_epoch_reload {
+            let pause_req = state.mpv.next_request_id();
+            let _ = state.mpv.send_command(set_pause_cmd(pause_req, true));
+        }
 
         let req = state.mpv.next_request_id();
         let gen = state
@@ -824,6 +831,8 @@ mod windows_app {
         session_id: String,
         port: u16,
         url: String,
+        epoch: u16,
+        start_secs: f64,
     }
 
     #[tauri::command]
@@ -836,13 +845,14 @@ mod windows_app {
         media_name: String,
         duration_secs: Option<f64>,
         seg_duration_ms: Option<u32>,
+        start_secs: Option<f64>,
     ) -> Result<StreamViewerJoinDto, String> {
         check_rate(&state, "p2p_stream", 8, Duration::from_secs(10))?;
         let clean_sid = session_id.trim().to_ascii_lowercase();
         if clean_sid.len() < 16 || !clean_sid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid stream session ID".to_string());
         }
-        let (port, _token, url) = state
+        let (port, _token, url, epoch, settled_start_secs) = state
             .stream_viewer
             .start_p2p_viewer(
                 clean_sid.clone(),
@@ -850,6 +860,7 @@ mod windows_app {
                 duration_secs,
                 seg_duration_ms,
                 Some(app),
+                start_secs,
             )
             .await?;
         state.sync.set_local_file(Some(LocalFileMeta {
@@ -863,6 +874,8 @@ mod windows_app {
             session_id: clean_sid,
             port,
             url,
+            epoch,
+            start_secs: settled_start_secs,
         })
     }
 
@@ -4311,6 +4324,8 @@ mod windows_app {
 
         let stream_host = Arc::new(crate::stream_host::StreamHostController::new());
         let stream_viewer = Arc::new(crate::stream_viewer::StreamViewerController::new());
+        stream_host.attach_logger(Arc::clone(&logger));
+        stream_viewer.attach_logger(Arc::clone(&logger));
         let stream_host_managed = Arc::clone(&stream_host);
         let stream_viewer_managed = Arc::clone(&stream_viewer);
 

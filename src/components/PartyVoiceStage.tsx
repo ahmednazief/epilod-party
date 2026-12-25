@@ -894,178 +894,307 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               }`}
             >
               <LogoMark variant="party" size={56} className="opacity-95" />
-              <div className="space-y-1">
-                <p className="text-[16px] font-semibold tracking-tight text-white">
-                  {onWatchStream && activeStreamMedia
-                    ? isAr
-                      ? "بث مباشر جاهز للمشاهدة"
-                      : "Live stream ready"
-                    : isAr
-                      ? "اسحب فيلماً أو مجلد موسم هنا"
-                      : "Drop a movie or season folder"}
-                </p>
-                {onWatchStream && activeStreamMedia && activeStreamHost && (() => {
-                  const cleanStreamTitle =
-                    formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
-                  return (
-                    <p className="text-xs text-secondary max-w-md mx-auto truncate">
+              {onWatchStream && activeStreamMedia && activeStreamHost ? (() => {
+                const cleanStreamTitle =
+                  formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
+                return (
+                  <div className="space-y-2 max-w-md flex flex-col items-center">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200/95">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
                       {isAr ? (
                         <>
-                          يبث{" "}
-                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                          بث مباشر من{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/95">
                             {activeStreamHost}
-                          </span>{" "}
-                          الآن:{" "}
-                          <span dir="ltr" className="inline-block [unicode-bidi:isolate]">
-                            {cleanStreamTitle}
                           </span>
                         </>
                       ) : (
-                        `${activeStreamHost} is streaming ${cleanStreamTitle}`
+                        <>
+                          Live from{" "}
+                          <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/95">
+                            {activeStreamHost}
+                          </span>
+                        </>
                       )}
+                    </span>
+                    <p
+                      dir="auto"
+                      className="text-[17px] font-semibold tracking-tight text-white max-w-md mx-auto truncate"
+                    >
+                      {cleanStreamTitle}
                     </p>
-                  );
-                })()}
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                <div ref={mediaMenuRef} className="relative inline-flex shrink-0">
-                  <div className="ep-glass-primary-pill h-10 rounded-full inline-flex items-center overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMediaMenuOpen(false);
-                        onChooseFile();
-                      }}
-                      className="h-full ps-4 pe-3 inline-flex items-center gap-2 text-[13px] font-medium text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
-                    >
-                      <OpenMediaIcon bare size={15} />
-                      <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
-                    </button>
-                    <span className="h-4.5 w-px bg-white/20 shrink-0" aria-hidden="true" />
-                    <button
-                      type="button"
-                      onClick={() => setMediaMenuOpen((v) => !v)}
-                      aria-label={isAr ? "خيارات الوسائط" : "More media options"}
-                      aria-expanded={mediaMenuOpen}
-                      aria-haspopup="menu"
-                      className="h-full ps-2 pe-3 inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
-                    >
-                      <AppChevronIcon
-                        direction="down"
-                        size={12}
-                        className={`transition-transform duration-200 ease-out ${
-                          mediaMenuOpen ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
                   </div>
-
-                  {mediaMenuPresence.mounted && (
-                    <div
-                      role="menu"
-                      style={{ transformOrigin: isAr ? "top right" : "top left" }}
-                      className={`ep-glass-submenu absolute start-0 top-full mt-2 z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
-                        mediaMenuPresence.exiting
-                          ? "ep-popover-drop-out pointer-events-none"
-                          : "ep-popover-drop"
-                      }`}
-                    >
+                );
+              })() : (
+                <div className="space-y-1">
+                  <p className="text-[16px] font-semibold tracking-tight text-white">
+                    {isAr
+                      ? "اسحب فيلماً أو مجلد موسم هنا"
+                      : "Drop a movie or season folder"}
+                  </p>
+                </div>
+              )}
+              {onWatchStream && activeStreamMedia ? (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={onWatchStream}
+                    className="ep-glass-stream-pill ep-press h-10 px-4.5 rounded-full inline-flex items-center justify-center gap-2 text-[13px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-100" />
+                    <span>{t("stream.watchHost")}</span>
+                  </button>
+                  <div ref={mediaMenuRef} className="relative inline-flex shrink-0">
+                    <div className="ep-glass-btn-media h-10 rounded-full inline-flex items-center overflow-hidden">
                       <button
                         type="button"
-                        role="menuitem"
                         onClick={() => {
                           setMediaMenuOpen(false);
                           onChooseFile();
                         }}
-                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        className="h-full ps-4 pe-3 inline-flex items-center gap-2 text-[13px] font-medium text-white/90 hover:text-white hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer whitespace-nowrap"
                       >
-                        <OpenMediaIcon bare size={14} className="shrink-0" />
+                        <OpenMediaIcon bare size={15} />
                         <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
                       </button>
+                      <span className="h-4.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
                       <button
                         type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMediaMenuOpen(false);
-                          onChooseFolder();
-                        }}
-                        className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        onClick={() => setMediaMenuOpen((v) => !v)}
+                        aria-label={isAr ? "خيارات الوسائط" : "More media options"}
+                        aria-expanded={mediaMenuOpen}
+                        aria-haspopup="menu"
+                        className="h-full ps-2 pe-3 inline-flex items-center justify-center text-white/75 hover:text-white hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
                       >
-                        <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
-                        <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
+                        <AppChevronIcon
+                          direction="down"
+                          size={12}
+                          className={`transition-transform duration-200 ease-out ${
+                            mediaMenuOpen ? "rotate-180" : ""
+                          }`}
+                        />
                       </button>
                     </div>
-                  )}
-                </div>
 
-                {onWatchStream && activeStreamMedia && (
-                  <button
-                    type="button"
-                    onClick={onWatchStream}
-                    className="ep-glass-stream-pill ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-[13px] font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
-                    <span>{t("stream.watchHost")}</span>
-                  </button>
-                )}
+                    {mediaMenuPresence.mounted && (
+                      <div
+                        role="menu"
+                        style={{ transformOrigin: isAr ? "top right" : "top left" }}
+                        className={`ep-glass-submenu absolute start-0 top-full mt-2 z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
+                          mediaMenuPresence.exiting
+                            ? "ep-popover-drop-out pointer-events-none"
+                            : "ep-popover-drop"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMediaMenuOpen(false);
+                            onChooseFile();
+                          }}
+                          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        >
+                          <OpenMediaIcon bare size={14} className="shrink-0" />
+                          <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMediaMenuOpen(false);
+                            onChooseFolder();
+                          }}
+                          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        >
+                          <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
+                          <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
-                <GlassHoverTip
-                  disabled={voiceEnabled}
-                  label={isAr ? "المحادثة الصوتية معطّلة من الإعدادات" : "Voice is disabled in Settings"}
-                  placement="top"
-                >
-                  <button
-                    ref={!inVoiceStage ? joinVoiceBtnRef : undefined}
-                    type="button"
-                    disabled={!voiceEnabled || voiceJoining}
-                    onClick={() => {
-                      setMediaMenuOpen(false);
-                      setInviteOpen(false);
-                      void handleJoinOrLeaveVoice(false, false);
-                    }}
-                    className="ep-glass-btn-white ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-white disabled:opacity-45 cursor-pointer"
-                  >
-                    <AppMicIcon size={14} />
-                    <span>
-                      {voiceJoining
-                        ? (isAr ? "جارٍ الدخول…" : "Joining…")
-                        : (isAr ? "الصوت" : "Voice")}
-                    </span>
-                  </button>
-                </GlassHoverTip>
-
-                {roomCode.trim() && (
                   <GlassHoverTip
-                    label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite people you watched with before"}
+                    disabled={voiceEnabled}
+                    label={isAr ? "المحادثة الصوتية معطّلة من الإعدادات" : "Voice is disabled in Settings"}
                     placement="top"
                   >
                     <button
-                      ref={modeAInviteBtnRef}
+                      ref={!inVoiceStage ? joinVoiceBtnRef : undefined}
                       type="button"
+                      disabled={!voiceEnabled || voiceJoining}
                       onClick={() => {
                         setMediaMenuOpen(false);
-                        setInviteOpen((cur) => !cur);
+                        setInviteOpen(false);
+                        void handleJoinOrLeaveVoice(false, false);
                       }}
-                      aria-label={isAr ? "دعوة الأصدقاء" : "Invite recent watchers"}
-                      aria-expanded={inviteOpen}
-                      className={`ep-glass-btn-media ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer ${
-                        inviteOpen ? "bg-white/15 text-white" : "text-primary hover:text-white"
-                      }`}
+                      className="ep-glass-btn-white ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-white disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <AppInviteFriendsIcon size={14} />
-                      <span>{isAr ? "دعوة" : "Invite"}</span>
+                      <AppMicIcon size={14} />
+                      <span>
+                        {voiceJoining
+                          ? (isAr ? "جارٍ الدخول…" : "Joining…")
+                          : (isAr ? "الصوت" : "Voice")}
+                      </span>
                     </button>
                   </GlassHoverTip>
-                )}
-              </div>
-              {!activeStreamMedia && peerHasMedia && !selectedFileName && onRequestStream && (
-                <button
-                  type="button"
-                  onClick={onRequestStream}
-                  className="ep-bar-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-secondary hover:text-white cursor-pointer"
-                >
-                  <span>{t("stream.request")}</span>
-                </button>
+
+                  {roomCode.trim() && (
+                    <GlassHoverTip
+                      label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite people you watched with before"}
+                      placement="top"
+                    >
+                      <button
+                        ref={modeAInviteBtnRef}
+                        type="button"
+                        onClick={() => {
+                          setMediaMenuOpen(false);
+                          setInviteOpen((cur) => !cur);
+                        }}
+                        aria-label={isAr ? "دعوة الأصدقاء" : "Invite recent watchers"}
+                        aria-expanded={inviteOpen}
+                        className={`ep-glass-btn-media ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                          inviteOpen ? "bg-white/15 text-white" : "text-primary hover:text-white"
+                        }`}
+                      >
+                        <AppInviteFriendsIcon size={14} />
+                        <span>{isAr ? "دعوة" : "Invite"}</span>
+                      </button>
+                    </GlassHoverTip>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <div ref={mediaMenuRef} className="relative inline-flex shrink-0">
+                    <div className="ep-glass-primary-pill h-10 rounded-full inline-flex items-center overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMediaMenuOpen(false);
+                          onChooseFile();
+                        }}
+                        className="h-full ps-4 pe-3 inline-flex items-center gap-2 text-[13px] font-medium text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                      >
+                        <OpenMediaIcon bare size={15} />
+                        <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
+                      </button>
+                      <span className="h-4.5 w-px bg-white/20 shrink-0" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => setMediaMenuOpen((v) => !v)}
+                        aria-label={isAr ? "خيارات الوسائط" : "More media options"}
+                        aria-expanded={mediaMenuOpen}
+                        aria-haspopup="menu"
+                        className="h-full ps-2 pe-3 inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer"
+                      >
+                        <AppChevronIcon
+                          direction="down"
+                          size={12}
+                          className={`transition-transform duration-200 ease-out ${
+                            mediaMenuOpen ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {mediaMenuPresence.mounted && (
+                      <div
+                        role="menu"
+                        style={{ transformOrigin: isAr ? "top right" : "top left" }}
+                        className={`ep-glass-submenu absolute start-0 top-full mt-2 z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
+                          mediaMenuPresence.exiting
+                            ? "ep-popover-drop-out pointer-events-none"
+                            : "ep-popover-drop"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMediaMenuOpen(false);
+                            onChooseFile();
+                          }}
+                          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        >
+                          <OpenMediaIcon bare size={14} className="shrink-0" />
+                          <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMediaMenuOpen(false);
+                            onChooseFolder();
+                          }}
+                          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+                        >
+                          <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
+                          <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {peerHasMedia && !selectedFileName && onRequestStream && (
+                    <button
+                      type="button"
+                      onClick={onRequestStream}
+                      className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-300" />
+                      <span>{t("stream.request")}</span>
+                    </button>
+                  )}
+
+                  <GlassHoverTip
+                    disabled={voiceEnabled}
+                    label={isAr ? "المحادثة الصوتية معطّلة من الإعدادات" : "Voice is disabled in Settings"}
+                    placement="top"
+                  >
+                    <button
+                      ref={!inVoiceStage ? joinVoiceBtnRef : undefined}
+                      type="button"
+                      disabled={!voiceEnabled || voiceJoining}
+                      onClick={() => {
+                        setMediaMenuOpen(false);
+                        setInviteOpen(false);
+                        void handleJoinOrLeaveVoice(false, false);
+                      }}
+                      className="ep-glass-btn-white ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-white disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <AppMicIcon size={14} />
+                      <span>
+                        {voiceJoining
+                          ? (isAr ? "جارٍ الدخول…" : "Joining…")
+                          : (isAr ? "الصوت" : "Voice")}
+                      </span>
+                    </button>
+                  </GlassHoverTip>
+
+                  {roomCode.trim() && (
+                    <GlassHoverTip
+                      label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite people you watched with before"}
+                      placement="top"
+                    >
+                      <button
+                        ref={modeAInviteBtnRef}
+                        type="button"
+                        onClick={() => {
+                          setMediaMenuOpen(false);
+                          setInviteOpen((cur) => !cur);
+                        }}
+                        aria-label={isAr ? "دعوة الأصدقاء" : "Invite recent watchers"}
+                        aria-expanded={inviteOpen}
+                        className={`ep-glass-btn-media ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                          inviteOpen ? "bg-white/15 text-white" : "text-primary hover:text-white"
+                        }`}
+                      >
+                        <AppInviteFriendsIcon size={14} />
+                        <span>{isAr ? "دعوة" : "Invite"}</span>
+                      </button>
+                    </GlassHoverTip>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -1581,24 +1710,32 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
             {/* Media Launcher */}
             <div className="flex items-center gap-1.5">
-              <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
-                <OpenMediaIcon bare size={14} />
-                <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
-              </Button>
               {onWatchStream && activeStreamMedia ? (
-                <button
-                  type="button"
-                  onClick={onWatchStream}
-                  className="ep-glass-stream-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium text-white cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-200/95" />
-                  <span>{t("stream.watchHost")}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onWatchStream}
+                    className="ep-glass-stream-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-100" />
+                    <span>{t("stream.watchHost")}</span>
+                  </button>
+                  <Button variant="secondary" size="sm" onClick={onChooseFile} className="h-8 px-3">
+                    <OpenMediaIcon bare size={13} />
+                    <span className="hidden sm:inline">{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
+                  </Button>
+                </>
               ) : (
-                <Button variant="secondary" size="sm" onClick={onChooseFolder} className="h-8 px-3">
-                  <AppSeasonFolderIcon size={14} />
-                  <span className="hidden sm:inline">{isAr ? "مجلد موسم" : "Season Folder"}</span>
-                </Button>
+                <>
+                  <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
+                    <OpenMediaIcon bare size={14} />
+                    <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={onChooseFolder} className="h-8 px-3">
+                    <AppSeasonFolderIcon size={14} />
+                    <span className="hidden sm:inline">{isAr ? "مجلد موسم" : "Season Folder"}</span>
+                  </Button>
+                </>
               )}
             </div>
 

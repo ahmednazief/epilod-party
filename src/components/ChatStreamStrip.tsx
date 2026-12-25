@@ -32,6 +32,7 @@ import { PlayerPlayIcon } from "./ui/PlayerIcons";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 
 interface ChatStreamStripProps {
+  suppressInvite?: boolean;
   onWatchStream?: () => void | Promise<void>;
   onLeaveStream?: () => void | Promise<void>;
 }
@@ -43,6 +44,7 @@ interface ChatStreamStripProps {
  * explicitly asks the host to stream.
  */
 export const ChatStreamStrip = memo(function ChatStreamStrip({
+  suppressInvite = false,
   onWatchStream,
   onLeaveStream,
 }: ChatStreamStripProps) {
@@ -77,7 +79,7 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
   }, [streamRole]);
 
   const showLiveInvite =
-    streamRole === "idle" && Boolean(activeStream) && !selectedFilePath;
+    !suppressInvite && streamRole === "idle" && Boolean(activeStream) && !selectedFilePath;
   const showRequestPrompt =
     streamRole === "idle" &&
     !activeStream &&

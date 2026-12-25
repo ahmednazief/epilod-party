@@ -176,6 +176,7 @@ interface ChatSidebarProps {
   width?: number;
   topChromeOffset: boolean;
   suppressVoiceLounge?: boolean;
+  suppressStreamInvite?: boolean;
   soloFriendsOnly?: boolean;
   onClose: () => void;
   onLeaveRoom?: () => void;
@@ -299,6 +300,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   width,
   topChromeOffset,
   suppressVoiceLounge = false,
+  suppressStreamInvite = false,
   soloFriendsOnly = false,
   onClose,
   onLeaveRoom,
@@ -597,6 +599,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     objectUrl: string;
     caption?: string;
   } | null>(null);
+  const lightboxPresence = usePresencePayload(lightboxImage, 200);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const [dockExpanded, setDockExpanded] = useState(() => !docked || (reducedMotion && !exiting));
@@ -2956,7 +2959,11 @@ export const ChatSidebar = memo(function ChatSidebar({
       <AnimatedCollapse open={!suppressVoiceLounge} variant="liquid">
         <div>
           <ChatVoiceStrip expanded={voiceExpanded} onExpandedChange={handleVoiceExpandedChange} />
-          <ChatStreamStrip onWatchStream={onWatchStream} onLeaveStream={onLeaveStream} />
+          <ChatStreamStrip
+            suppressInvite={suppressStreamInvite}
+            onWatchStream={onWatchStream}
+            onLeaveStream={onLeaveStream}
+          />
           <PartyViewersStrip />
         </div>
       </AnimatedCollapse>
@@ -4198,46 +4205,65 @@ export const ChatSidebar = memo(function ChatSidebar({
   );
 
   const lightboxPortal =
-    lightboxImage && typeof document !== "undefined"
+    lightboxPresence.mounted && lightboxPresence.value && typeof document !== "undefined"
       ? createPortal(
           <div
             role="dialog"
             aria-label={isAr ? "معاينة الصورة" : "Photo preview"}
-            onClick={() => setLightboxImage(null)}
-            className="fixed inset-0 z-[90] bg-black/82 flex flex-col items-center justify-center p-6 gap-3 anim-pop-in"
+            onClick={() => {
+              if (!lightboxPresence.exiting) setLightboxImage(null);
+            }}
+            className="fixed inset-0 z-[90] flex flex-col items-center justify-center p-6"
           >
-            <div className="absolute top-4 right-4 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleSaveChatImage(lightboxImage.objectUrl);
-                }}
-                aria-label={isAr ? "تنزيل الصورة" : "Download image"}
-                title={isAr ? "حفظ الصورة…" : "Save Image…"}
-                className="h-9 px-3.5 rounded-full bg-white/[0.12] hover:bg-white/[0.22] flex items-center gap-1.5 text-xs font-medium text-white cursor-pointer"
-              >
-                <AppDownloadIcon size={15} />
-                <span>{isAr ? "حفظ" : "Save"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                aria-label={isAr ? "إغلاق المعاينة" : "Close photo preview"}
-                className="h-9 w-9 rounded-full bg-white/[0.12] hover:bg-white/[0.22] flex items-center justify-center text-white cursor-pointer"
-              >
-                <AppCloseIcon size={16} />
-              </button>
-            </div>
-            <img
-              src={lightboxImage.objectUrl}
-              alt={lightboxImage.caption || (isAr ? "صورة مشتركة" : "Shared photo")}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[82vh] max-w-[88vw] rounded-2xl object-contain shadow-[0_24px_60px_rgba(0,0,0,0.75)]"
+            <div
+              aria-hidden="true"
+              className={`fixed inset-0 bg-black/82 ${
+                lightboxPresence.exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+              }`}
             />
-            {lightboxImage.caption && (
-              <p className="text-xs text-white/85 max-w-lg text-center">{lightboxImage.caption}</p>
-            )}
+            <div
+              className={`relative z-10 flex flex-col items-center justify-center gap-3 w-full h-full ${
+                lightboxPresence.exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+              }`}
+            >
+              <div className="absolute top-0 right-0 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (lightboxPresence.value) {
+                      handleSaveChatImage(lightboxPresence.value.objectUrl);
+                    }
+                  }}
+                  aria-label={isAr ? "تنزيل الصورة" : "Download image"}
+                  title={isAr ? "حفظ الصورة…" : "Save Image…"}
+                  className="h-9 px-3.5 rounded-full bg-white/[0.12] hover:bg-white/[0.22] flex items-center gap-1.5 text-xs font-medium text-white cursor-pointer"
+                >
+                  <AppDownloadIcon size={15} />
+                  <span>{isAr ? "حفظ" : "Save"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!lightboxPresence.exiting) setLightboxImage(null);
+                  }}
+                  aria-label={isAr ? "إغلاق المعاينة" : "Close photo preview"}
+                  className="h-9 w-9 rounded-full bg-white/[0.12] hover:bg-white/[0.22] flex items-center justify-center text-white cursor-pointer"
+                >
+                  <AppCloseIcon size={16} />
+                </button>
+              </div>
+              <img
+                src={lightboxPresence.value.objectUrl}
+                alt={lightboxPresence.value.caption || (isAr ? "صورة مشتركة" : "Shared photo")}
+                onClick={(e) => e.stopPropagation()}
+                className="max-h-[82vh] max-w-[88vw] rounded-2xl object-contain shadow-[0_24px_60px_rgba(0,0,0,0.75)]"
+              />
+              {lightboxPresence.value.caption && (
+                <p className="text-xs text-white/85 max-w-lg text-center">{lightboxPresence.value.caption}</p>
+              )}
+            </div>
           </div>,
           document.body,
         )

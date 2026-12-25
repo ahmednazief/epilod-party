@@ -3468,11 +3468,51 @@ export function AppStreamAudioSubIcon({ size = 14, className = "" }: AppIconProp
  * Custom live broadcast wave icon replacing heavy pulsing dots.
  */
 export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const fillGradId = `ep-stream-fill-${uid}`;
+  const strokeGradId = `ep-stream-stroke-${uid}`;
+  const cutMaskId = `ep-stream-cut-${uid}`;
+
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <circle cx="12" cy="12" r="1.7" fill="currentColor" />
-      <path d="M8.5 8.8A4.8 4.8 0 0 0 8.5 15.2M15.5 8.8A4.8 4.8 0 0 1 15.5 15.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-      <path d="M5.6 6.2A8.5 8.5 0 0 0 5.6 17.8M18.4 6.2A8.5 8.5 0 0 1 18.4 17.8" stroke="currentColor" strokeOpacity="0.62" strokeWidth="1.6" strokeLinecap="round" />
+      <defs>
+        <linearGradient id={fillGradId} x1="3" y1="4.5" x2="21" y2="17.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.12" />
+        </linearGradient>
+        <linearGradient id={strokeGradId} x1="3" y1="4.5" x2="21" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
+          <stop offset="100%" stopColor="#A7F3D0" stopOpacity="0.88" />
+        </linearGradient>
+        <mask id={cutMaskId}>
+          <rect x="0" y="0" width="24" height="24" fill="#FFFFFF" />
+          <circle cx="19.5" cy="5.5" r="3.6" fill="#000000" />
+        </mask>
+      </defs>
+      <rect
+        x="2.5"
+        y="4.8"
+        width="19"
+        height="12.8"
+        rx="3.3"
+        fill={`url(#${fillGradId})`}
+        stroke={`url(#${strokeGradId})`}
+        strokeWidth="1.65"
+        mask={`url(#${cutMaskId})`}
+      />
+      <path
+        d="M10.45 8.65C10.05 8.43 9.55 8.72 9.55 9.18V13.22C9.55 13.68 10.05 13.97 10.45 13.75L14.2 11.73C14.62 11.5 14.62 10.9 14.2 10.67L10.45 8.65Z"
+        fill="currentColor"
+      />
+      <path
+        d="M8.5 20.4H15.5"
+        stroke="currentColor"
+        strokeOpacity="0.72"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <circle cx="19.5" cy="5.5" r="2.2" fill="#34D399" />
+      <circle cx="19" cy="5" r="0.65" fill="#ECFDF5" fillOpacity="0.9" />
     </svg>
   );
 }

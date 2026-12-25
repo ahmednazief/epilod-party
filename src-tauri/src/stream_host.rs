@@ -897,8 +897,34 @@ pub struct StreamHostController {
     room_paused: Arc<AtomicBool>,
     playhead_bits: Arc<AtomicU64>,
     active_epoch: Arc<AtomicU32>,
+    oldest_cached_seg: Arc<AtomicU32>,
     pub last_speed_milli: Arc<AtomicU64>,
+    logger: std::sync::RwLock<Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>>,
 }
+
+fn log_host(
+    logger: &Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>,
+    level: epilod_core::logging::LogLevel,
+    msg: &str,
+) {
+    if let Some(ref lg) = logger {
+        if let Ok(mut guard) = lg.lock() {
+            guard.log(
+                level,
+                "stream.host",
+                None,
+                msg,
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
+            );
+        }
+    }
+}
+
+const MAX_RECOVERY_BLOCKS_PER_REQ: usize = 16;
+const MAX_RECOVERY_REQ_BUDGET_MS: u64 = 100;
+const RECOVERY_SEG_DEDUP_MS: u64 = 250;
+const LOSS_BACKOFF_COOLDOWN_MS: u64 = 1_000;
 
 impl Default for StreamHostController {
     fn default() -> Self {
@@ -982,10 +1008,12 @@ fn spawn_host_p2p_pump(
     target_kbps: u32,
     stop_flag: Arc<AtomicBool>,
     active_epoch: Arc<AtomicU32>,
+    oldest_cached_seg: Arc<AtomicU32>,
     counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
     data_mode: Arc<std::sync::RwLock<epilod_core::p2p_stream::SwarmDataMode>>,
     audio_only_requesters: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     audio_branch_req_tx: tokio::sync::mpsc::Sender<bool>,
+    logger: Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>,
 ) -> (tokio::sync::mpsc::Sender<HostP2pEvent>, JoinHandle<()>) {
     let (evt_tx, mut evt_rx) = tokio::sync::mpsc::channel::<HostP2pEvent>(64);
     let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(512);
@@ -1016,6 +1044,15 @@ fn spawn_host_p2p_pump(
         > = std::collections::BTreeMap::new();
         let mut current_audio_epoch = 0u32;
         let mut init_sent_to: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut meta_seeded_to: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut last_recovery_served_ms: std::collections::HashMap<(String, u32, u32), u64> =
+            std::collections::HashMap::new();
+        let mut last_loss_backoff_ms: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut first_rx_logged = false;
+        let mut open_fail_count = 0u32;
+        let mut rx_total = 0u64;
         let mut current_sid = [0u8; 16];
         let mut current_epoch = 1u32;
         let mut ping_tick = tokio::time::interval(Duration::from_millis(750));
@@ -1135,6 +1172,9 @@ fn spawn_host_p2p_pump(
                             current_epoch = epoch;
                             if is_new_epoch {
                                 seg_cache.clear();
+                                meta_seeded_to.clear();
+                                last_recovery_served_ms.clear();
+                                oldest_cached_seg.store(seg_idx, Ordering::Release);
                             }
                             let Ok(total_blocks) = expected_block_count(bytes.len() as u32) else { continue; };
                             let sha = sha256_32(&bytes);
@@ -1217,6 +1257,9 @@ fn spawn_host_p2p_pump(
                                 } else {
                                     break;
                                 }
+                            }
+                            if let Some(&oldest) = seg_cache.keys().next() {
+                                oldest_cached_seg.store(oldest, Ordering::Release);
                             }
                             let _ = cached_blocks_len;
                             let use_swarm = !sched.is_direct_fast_mode() && peers.len() >= 2;
@@ -1325,6 +1368,7 @@ fn spawn_host_p2p_pump(
                             if is_new_audio_epoch {
                                 current_audio_epoch = epoch;
                                 audio_seg_cache.clear();
+                                last_recovery_served_ms.clear();
                             }
                             let targets: Vec<String> = audio_only_requesters
                                 .lock()
@@ -1416,7 +1460,29 @@ fn spawn_host_p2p_pump(
                 }
                 maybe_in = in_rx.recv() => {
                     let Some((src, raw)) = maybe_in else { break; };
-                    let Some((peer_key, pkt)) = transport.open_from_addr(src, &raw) else { continue; };
+                    rx_total = rx_total.saturating_add(1);
+                    let Some((peer_key, pkt)) = transport.open_from_addr(src, &raw) else {
+                        open_fail_count = open_fail_count.saturating_add(1);
+                        if open_fail_count <= 3 {
+                            log_host(
+                                &logger,
+                                epilod_core::logging::LogLevel::Warn,
+                                &format!(
+                                    "open_from_addr failed #{open_fail_count} len={} src={src} rx_total={rx_total}",
+                                    raw.len()
+                                ),
+                            );
+                        }
+                        continue;
+                    };
+                    if !first_rx_logged {
+                        first_rx_logged = true;
+                        log_host(
+                            &logger,
+                            epilod_core::logging::LogLevel::Info,
+                            &format!("First inbound stream packet from {peer_key} via {src}"),
+                        );
+                    }
                     let now = now_ms();
                     match pkt {
                         StreamPacket::SwarmAdvert {
@@ -1499,6 +1565,46 @@ fn spawn_host_p2p_pump(
                                         }
                                     }
                                 }
+                                if have_seg_bitmap == 0
+                                    && !seg_cache.is_empty()
+                                    && !meta_seeded_to.contains(&peer_key)
+                                {
+                                    let wants_audio = audio_only_requesters
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .contains(&peer_key);
+                                    if !wants_audio {
+                                        let seed_entry = seg_cache
+                                            .get(&have_seg_base)
+                                            .map(|v| (have_seg_base, v))
+                                            .or_else(|| {
+                                                seg_cache
+                                                    .iter()
+                                                    .next()
+                                                    .map(|(&k, v)| (k, v))
+                                            });
+                                        if let Some((seed_idx, &(c_ep, duration_ms, sha, sig, ref data))) =
+                                            seed_entry
+                                        {
+                                            if let Ok(total_blocks) =
+                                                expected_block_count(data.len() as u32)
+                                            {
+                                                let meta = StreamPacket::SegmentMeta {
+                                                    session_id: current_sid,
+                                                    epoch: c_ep,
+                                                    seg_idx: seed_idx,
+                                                    total_len: data.len() as u32,
+                                                    duration_ms,
+                                                    total_blocks,
+                                                    sha256: sha,
+                                                    sig,
+                                                };
+                                                let _ = transport.send_packet(&peer_key, &meta).await;
+                                                meta_seeded_to.insert(peer_key.clone());
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         StreamPacket::DelayPing { nonce, sender_tx_ms } => {
@@ -1515,7 +1621,15 @@ fn spawn_host_p2p_pump(
                             sched.update_peer_metrics(slot, rtt, 0.0, now);
                         }
                         StreamPacket::AudioOnlyRequest { session_id, enabled } => {
-                            if session_id != current_sid {
+                            let sid_match = session_id == current_sid;
+                            if !sid_match {
+                                log_host(
+                                    &logger,
+                                    epilod_core::logging::LogLevel::Info,
+                                    &format!(
+                                        "AudioOnlyRequest sid_match=false enabled={enabled} peer={peer_key}"
+                                    ),
+                                );
                                 continue;
                             }
                             let (was_empty, is_empty) = {
@@ -1532,11 +1646,20 @@ fn spawn_host_p2p_pump(
                                 }
                                 (was_empty, set.is_empty())
                             };
-                            if was_empty && !is_empty {
-                                let _ = audio_branch_req_tx.try_send(true);
+                            let send_res = if was_empty && !is_empty {
+                                Some(audio_branch_req_tx.try_send(true))
                             } else if !was_empty && is_empty {
-                                let _ = audio_branch_req_tx.try_send(false);
-                            }
+                                Some(audio_branch_req_tx.try_send(false))
+                            } else {
+                                None
+                            };
+                            log_host(
+                                &logger,
+                                epilod_core::logging::LogLevel::Info,
+                                &format!(
+                                    "AudioOnlyRequest sid_match=true enabled={enabled} peer={peer_key} was_empty={was_empty} is_empty={is_empty} send_res={send_res:?}"
+                                ),
+                            );
                         }
                         StreamPacket::UploadProbe { probe_id, payload_len, .. } => {
                             let _ = transport.send_packet(&peer_key, &StreamPacket::UploadProbeAck {
@@ -1550,9 +1673,25 @@ fn spawn_host_p2p_pump(
                         }
                         StreamPacket::PullRequest { session_id, epoch, seg_idx, blocks } => {
                             if session_id != current_sid { continue; }
+                            let rec_key = (peer_key.clone(), epoch, seg_idx);
+                            if last_recovery_served_ms
+                                .get(&rec_key)
+                                .copied()
+                                .is_some_and(|prev| now.saturating_sub(prev) < RECOVERY_SEG_DEDUP_MS)
+                            {
+                                continue;
+                            }
                             if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
                                 if *c_ep != epoch { continue; }
-                                coord.on_peer_loss(&peer_key, now);
+                                last_recovery_served_ms.insert(rec_key, now);
+                                if last_loss_backoff_ms
+                                    .get(&peer_key)
+                                    .copied()
+                                    .is_none_or(|prev| now.saturating_sub(prev) >= LOSS_BACKOFF_COOLDOWN_MS)
+                                {
+                                    last_loss_backoff_ms.insert(peer_key.clone(), now);
+                                    coord.on_peer_loss(&peer_key, now);
+                                }
                                 let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                 // Always re-send SegmentMeta if block 0 is requested so a lost meta packet recovers cleanly.
                                 if blocks.contains(&0) {
@@ -1568,10 +1707,24 @@ fn spawn_host_p2p_pump(
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
+                                let req_start_ms = now_ms();
+                                let mut sent_in_req = 0usize;
                                 for b in blocks {
+                                    if sent_in_req >= MAX_RECOVERY_BLOCKS_PER_REQ
+                                        || now_ms().saturating_sub(req_start_ms) >= MAX_RECOVERY_REQ_BUDGET_MS
+                                        || stop_flag.load(Ordering::Acquire)
+                                        || epoch < active_epoch.load(Ordering::Acquire)
+                                    {
+                                        break;
+                                    }
                                     let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                     if start >= data.len() { continue; }
                                     let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    let mut tries = 0u8;
+                                    while !coord.try_consume_send(&peer_key, now_ms(), (end - start) + 48) && tries < 4 {
+                                        tokio::time::sleep(Duration::from_millis(3)).await;
+                                        tries += 1;
+                                    }
                                     let _ = transport.send_packet(&peer_key, &StreamPacket::Block {
                                         session_id,
                                         epoch,
@@ -1580,6 +1733,10 @@ fn spawn_host_p2p_pump(
                                         total_blocks,
                                         data: data[start..end].to_vec(),
                                     }).await;
+                                    sent_in_req += 1;
+                                    if sent_in_req % 4 == 0 {
+                                        tokio::time::sleep(Duration::from_millis(1)).await;
+                                    }
                                     if let Ok(mut c) = counters.lock() {
                                         c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
                                     }
@@ -1588,6 +1745,14 @@ fn spawn_host_p2p_pump(
                         }
                         StreamPacket::NackBitmap { session_id, epoch, seg_idx, start_block, bitmap } => {
                             if session_id != current_sid { continue; }
+                            let rec_key = (peer_key.clone(), epoch, seg_idx);
+                            if last_recovery_served_ms
+                                .get(&rec_key)
+                                .copied()
+                                .is_some_and(|prev| now.saturating_sub(prev) < RECOVERY_SEG_DEDUP_MS)
+                            {
+                                continue;
+                            }
                             let is_audio_peer = audio_only_requesters
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
@@ -1595,7 +1760,15 @@ fn spawn_host_p2p_pump(
                             if is_audio_peer {
                                 if let Some((c_ep, duration_ms, sha, sig, data)) = audio_seg_cache.get(&seg_idx) {
                                     if *c_ep != epoch { continue; }
-                                    coord.on_peer_loss(&peer_key, now);
+                                    last_recovery_served_ms.insert(rec_key, now);
+                                    if last_loss_backoff_ms
+                                        .get(&peer_key)
+                                        .copied()
+                                        .is_none_or(|prev| now.saturating_sub(prev) >= LOSS_BACKOFF_COOLDOWN_MS)
+                                    {
+                                        last_loss_backoff_ms.insert(peer_key.clone(), now);
+                                        coord.on_peer_loss(&peer_key, now);
+                                    }
                                     let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                     if start_block == 0 {
                                         let meta = StreamPacket::AudioSegmentMeta {
@@ -1610,12 +1783,26 @@ fn spawn_host_p2p_pump(
                                         };
                                         let _ = transport.send_packet(&peer_key, &meta).await;
                                     }
+                                    let req_start_ms = now_ms();
+                                    let mut sent_in_req = 0usize;
                                     for i in 0..64u16 {
                                         if (bitmap & (1u64 << i)) == 0 { continue; }
+                                        if sent_in_req >= MAX_RECOVERY_BLOCKS_PER_REQ
+                                            || now_ms().saturating_sub(req_start_ms) >= MAX_RECOVERY_REQ_BUDGET_MS
+                                            || stop_flag.load(Ordering::Acquire)
+                                            || epoch < active_epoch.load(Ordering::Acquire)
+                                        {
+                                            break;
+                                        }
                                         let b = start_block.saturating_add(i);
                                         let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                         if start >= data.len() { break; }
                                         let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                        let mut tries = 0u8;
+                                        while !coord.try_consume_send(&peer_key, now_ms(), (end - start) + 48) && tries < 4 {
+                                            tokio::time::sleep(Duration::from_millis(3)).await;
+                                            tries += 1;
+                                        }
                                         let _ = transport.send_packet(&peer_key, &StreamPacket::AudioBlock {
                                             session_id,
                                             epoch,
@@ -1624,6 +1811,10 @@ fn spawn_host_p2p_pump(
                                             total_blocks,
                                             data: data[start..end].to_vec(),
                                         }).await;
+                                        sent_in_req += 1;
+                                        if sent_in_req % 4 == 0 {
+                                            tokio::time::sleep(Duration::from_millis(1)).await;
+                                        }
                                         if let Ok(mut c) = counters.lock() {
                                             c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
                                         }
@@ -1631,7 +1822,15 @@ fn spawn_host_p2p_pump(
                                 }
                             } else if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
                                 if *c_ep != epoch { continue; }
-                                coord.on_peer_loss(&peer_key, now);
+                                last_recovery_served_ms.insert(rec_key, now);
+                                if last_loss_backoff_ms
+                                    .get(&peer_key)
+                                    .copied()
+                                    .is_none_or(|prev| now.saturating_sub(prev) >= LOSS_BACKOFF_COOLDOWN_MS)
+                                {
+                                    last_loss_backoff_ms.insert(peer_key.clone(), now);
+                                    coord.on_peer_loss(&peer_key, now);
+                                }
                                 let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                 if start_block == 0 {
                                     let meta = StreamPacket::SegmentMeta {
@@ -1646,12 +1845,26 @@ fn spawn_host_p2p_pump(
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
+                                let req_start_ms = now_ms();
+                                let mut sent_in_req = 0usize;
                                 for i in 0..64u16 {
                                     if (bitmap & (1u64 << i)) == 0 { continue; }
+                                    if sent_in_req >= MAX_RECOVERY_BLOCKS_PER_REQ
+                                        || now_ms().saturating_sub(req_start_ms) >= MAX_RECOVERY_REQ_BUDGET_MS
+                                        || stop_flag.load(Ordering::Acquire)
+                                        || epoch < active_epoch.load(Ordering::Acquire)
+                                    {
+                                        break;
+                                    }
                                     let b = start_block.saturating_add(i);
                                     let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                     if start >= data.len() { break; }
                                     let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    let mut tries = 0u8;
+                                    while !coord.try_consume_send(&peer_key, now_ms(), (end - start) + 48) && tries < 4 {
+                                        tokio::time::sleep(Duration::from_millis(3)).await;
+                                        tries += 1;
+                                    }
                                     let _ = transport.send_packet(&peer_key, &StreamPacket::Block {
                                         session_id,
                                         epoch,
@@ -1660,6 +1873,10 @@ fn spawn_host_p2p_pump(
                                         total_blocks,
                                         data: data[start..end].to_vec(),
                                     }).await;
+                                    sent_in_req += 1;
+                                    if sent_in_req % 4 == 0 {
+                                        tokio::time::sleep(Duration::from_millis(1)).await;
+                                    }
                                     if let Ok(mut c) = counters.lock() {
                                         c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
                                     }
@@ -1696,8 +1913,14 @@ impl StreamHostController {
             room_paused: Arc::new(AtomicBool::new(false)),
             playhead_bits: Arc::new(AtomicU64::new(0.0f64.to_bits())),
             active_epoch: Arc::new(AtomicU32::new(1)),
+            oldest_cached_seg: Arc::new(AtomicU32::new(0)),
             last_speed_milli: Arc::new(AtomicU64::new(0)),
+            logger: std::sync::RwLock::new(None),
         }
+    }
+
+    pub fn attach_logger(&self, logger: Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>) {
+        *self.logger.write().unwrap_or_else(|e| e.into_inner()) = Some(logger);
     }
 
     pub fn set_playhead_secs(&self, secs: f64) {
@@ -1754,16 +1977,41 @@ impl StreamHostController {
         enabled: bool,
         viewer: Option<Arc<StreamViewerController>>,
     ) -> Result<bool, String> {
+        let lg = self
+            .logger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        log_host(
+            &lg,
+            epilod_core::logging::LogLevel::Info,
+            &format!("set_audio_only_branch enter enabled={enabled}"),
+        );
         self.audio_only_branch_enabled
             .store(enabled, Ordering::Release);
         let mut guard = self.inner.lock().await;
         let Some(session) = guard.as_mut() else {
+            log_host(
+                &lg,
+                epilod_core::logging::LogLevel::Info,
+                "set_audio_only_branch early return: no_session",
+            );
             return Ok(enabled);
         };
         if matches!(session.mode, HostEncodeMode::AudioOnly) || !session.media.has_audio {
+            log_host(
+                &lg,
+                epilod_core::logging::LogLevel::Info,
+                "set_audio_only_branch early return: mode_or_no_audio",
+            );
             return Ok(false);
         }
         if session.audio_branch_active == enabled {
+            log_host(
+                &lg,
+                epilod_core::logging::LogLevel::Info,
+                "set_audio_only_branch early return: already_active",
+            );
             return Ok(enabled);
         }
         let target_secs = if let Some(ref v) = viewer {
@@ -1787,6 +2035,13 @@ impl StreamHostController {
             .store(aligned_secs.to_bits(), Ordering::Relaxed);
         session.audio_branch_active = enabled;
         session.stop_flag = Arc::new(AtomicBool::new(false));
+        log_host(
+            &lg,
+            epilod_core::logging::LogLevel::Info,
+            &format!(
+                "set_audio_only_branch epoch bump next_epoch={next_epoch} aligned_secs={aligned_secs:.3} seg_idx={seg_idx}"
+            ),
+        );
         if let Some(ref v) = viewer {
             v.begin_new_epoch(&session.session_id, next_epoch, seg_idx)
                 .await;
@@ -1991,6 +2246,7 @@ impl StreamHostController {
         }
         self.audio_only_branch_enabled
             .store(false, Ordering::Release);
+        self.oldest_cached_seg.store(0, Ordering::Release);
         let p2p_stop = Arc::new(AtomicBool::new(false));
         let maybe_transport = self
             .transport
@@ -2001,16 +2257,23 @@ impl StreamHostController {
             if let Ok(mut c) = self.counters.lock() {
                 *c = HostSwarmCounters::default();
             }
+            let logger_clone = self
+                .logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let (ab_tx, mut ab_rx) = tokio::sync::mpsc::channel::<bool>(4);
             let (tx, task) = spawn_host_p2p_pump(
                 t,
                 target_kbps,
                 Arc::clone(&p2p_stop),
                 Arc::clone(&self.active_epoch),
+                Arc::clone(&self.oldest_cached_seg),
                 Arc::clone(&self.counters),
                 Arc::clone(&self.data_mode),
                 Arc::clone(&self.audio_only_requesters),
                 ab_tx,
+                logger_clone,
             );
             *self.p2p_tx.lock().await = Some(tx);
             if let Some(old) = self.p2p_task.lock().await.replace(task) {
@@ -2048,7 +2311,7 @@ impl StreamHostController {
                 return Err(e);
             }
         };
-        let (mode_str, dur_secs, seg_ms, has_hdr) = {
+        let (mode_str, dur_secs, seg_ms, has_hdr, encoder_used) = {
             let guard = self.inner.lock().await;
             let s = guard.as_ref().ok_or("stream session vanished")?;
             let mode = match s.mode {
@@ -2079,8 +2342,28 @@ impl StreamHostController {
                 s.media.duration_secs,
                 seg_dur_ms_out,
                 has_hdr_out,
+                s.encoder,
             )
         };
+        let direct_count = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.list_direct_peers().len())
+            .unwrap_or(0);
+        let lg = self
+            .logger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        log_host(
+            &lg,
+            epilod_core::logging::LogLevel::Info,
+            &format!(
+                "Started P2P stream (mode={mode_str}, encoder={encoder_used:?}, kbps={target_kbps}, start={start_secs:.1}s, direct_peers={direct_count})"
+            ),
+        );
         Ok((
             session_id, mode_str, dur_secs, seg_ms, has_hdr, epoch, port, url,
         ))
@@ -2108,7 +2391,22 @@ impl StreamHostController {
             let frontier = f64::from_bits(s.encoded_frontier_bits.load(Ordering::Relaxed));
             let cur_ph = self.playhead_secs();
             let t = target_secs.max(0.0);
-            t + 0.5 < s.epoch_start_secs || t > frontier + 1.0 || (t - cur_ph).abs() > 15.0
+            let oldest_seg = self.oldest_cached_seg.load(Ordering::Acquire);
+            let oldest_secs = if oldest_seg > 0 {
+                if let Some(ref kfs) = s.remux_keyframes {
+                    kfs.get(oldest_seg as usize)
+                        .copied()
+                        .unwrap_or(oldest_seg as f64 * s.grid.seg_duration_secs)
+                } else {
+                    oldest_seg as f64 * s.grid.seg_duration_secs
+                }
+            } else {
+                0.0
+            };
+            t + 0.5 < s.epoch_start_secs
+                || (oldest_seg > 0 && t + 0.5 < oldest_secs)
+                || t > frontier + 1.0
+                || (t - cur_ph).abs() > 15.0
         };
         if !needs_restart {
             return Ok(None);
@@ -2350,6 +2648,7 @@ impl StreamHostController {
         }
         self.audio_only_branch_enabled
             .store(false, Ordering::Release);
+        self.oldest_cached_seg.store(0, Ordering::Release);
         let maybe_transport = self
             .transport
             .read()

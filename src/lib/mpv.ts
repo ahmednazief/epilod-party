@@ -7,6 +7,9 @@ import {
   getCachedCleanFreezeFrame,
   setCachedCleanFreezeFrame,
 } from "./freezeFrameLifecycle";
+import { parseMpvPausedForCachePayload } from "./mpvPayload";
+
+export { parseMpvPausedForCachePayload, type MpvPausedForCachePayload } from "./mpvPayload";
 
 export const enqueueMpvLifecycle = createSerialQueue();
 
@@ -907,6 +910,8 @@ export interface StreamViewerJoinResult {
   sessionId: string;
   port: number;
   url: string;
+  epoch?: number;
+  startSecs?: number;
 }
 
 export interface StreamEventPayload {
@@ -961,6 +966,7 @@ export async function streamViewerJoin(params: {
   mediaName: string;
   durationSecs?: number | null;
   segDurationMs?: number | null;
+  startSecs?: number | null;
 }): Promise<StreamViewerJoinResult> {
   return safeInvoke<StreamViewerJoinResult>("stream_viewer_join", {
     sessionId: params.sessionId,
@@ -968,6 +974,7 @@ export async function streamViewerJoin(params: {
     mediaName: params.mediaName,
     durationSecs: params.durationSecs ?? null,
     segDurationMs: params.segDurationMs ?? null,
+    startSecs: params.startSecs ?? null,
   });
 }
 
@@ -1023,10 +1030,24 @@ export async function onStreamBigSeekStart(
   });
 }
 
-export async function onMpvPausedForCache(cb: (paused: boolean) => void): Promise<UnlistenFn> {
+export async function onStreamBigSeekReady(
+  cb: (payload: { targetSecs: number }) => void,
+): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<boolean>("mpv://paused-for-cache", (e) => {
-    cb(Boolean(e.payload));
+  return listen<{ targetSecs: number }>("stream://big-seek-ready", (e) => {
+    if (e.payload && typeof e.payload.targetSecs === "number") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onMpvPausedForCache(
+  cb: (paused: boolean, loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<unknown>("mpv://paused-for-cache", (e) => {
+    const parsed = parseMpvPausedForCachePayload(e.payload);
+    cb(parsed.buffering, parsed.loadGen, parsed.frontendGen);
   });
 }
 

@@ -751,28 +751,6 @@ export function App() {
       void initWatcherIdentity()
         .then(async (identity) => {
           if (!active) return;
-          if (identity.newlyCreated) {
-            const hasLinked =
-              typeof localStorage !== "undefined" && Boolean(localStorage.getItem("ep.linkedAccount.v1"));
-            const seenKey = `ep.freshProfileNotice.${identity.watcherId}`;
-            const alreadyShown =
-              typeof localStorage !== "undefined" && Boolean(localStorage.getItem(seenKey));
-            if (!hasLinked && !alreadyShown) {
-              try {
-                localStorage.setItem(seenKey, "1");
-              } catch {}
-              useNotificationStore
-                .getState()
-                .push(
-                  "info",
-                  getLocale() === "ar"
-                    ? "يبدو أن هذا تثبيت جديد، لذا تم إنشاء ملف شخصي جديد لك. اربط Discord في الإعدادات للاحتفاظ بأصدقائك في المرة القادمة."
-                    : "This looks like a fresh install, so you have a new profile. Link Discord in Settings to keep your friends next time.",
-                  7500,
-                  "identity:fresh-install",
-                );
-            }
-          }
           if (!hasPresenceBootstrapCredentials(identity)) return;
           if (!active) return;
           const serializedNotif = JSON.stringify(notifPrefs);

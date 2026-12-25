@@ -9,8 +9,10 @@ import { useI18n } from "../i18n";
 
 export const AlignModePill = memo(function AlignModePill({
   timelineScale,
+  exiting = false,
 }: {
   timelineScale: number;
+  exiting?: boolean;
 }) {
   const positionSecs = usePlayerStore((s) => s.positionSecs);
   const liveRoomPositionSecs = useSyncStore((s) => s.liveRoomPositionSecs);
@@ -21,7 +23,9 @@ export const AlignModePill = memo(function AlignModePill({
     <div
       dir={dir}
       data-glass-region="true"
-      className="pointer-events-auto ep-glass-liquid-pill anim-pop-in px-3 py-1.5 rounded-full flex items-center gap-2.5 text-[11.5px]"
+      className={`ep-glass-liquid-pill px-3 py-1.5 rounded-full flex items-center gap-2.5 text-[11.5px] ${
+        exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in pointer-events-auto"
+      }`}
     >
       <span className="text-secondary whitespace-nowrap">
         {isAr ? "مزامنة محلية · صديقك" : "Aligning locally · Friend"}{" "}

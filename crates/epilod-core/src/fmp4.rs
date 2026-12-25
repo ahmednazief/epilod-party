@@ -382,6 +382,101 @@ pub fn shift_moof_tfdt_in_place(
     Ok(first_pts_secs)
 }
 
+/// Reads the first track's `tfdt` presentation timestamp (in seconds) from an fMP4 segment
+/// (`moof -> traf -> tfhd/tfdt`) without mutating the bytes.
+pub fn parse_moof_first_tfdt_secs(segment: &[u8], track_timescales: &[(u32, u32)]) -> Option<f64> {
+    let mut cur = 0usize;
+    while cur < segment.len() {
+        let hdr = parse_box_header(&segment[cur..]).ok()??;
+        let box_len = usize::try_from(hdr.total_size).ok()?;
+        let box_end = cur.checked_add(box_len)?;
+        if box_end > segment.len() {
+            return None;
+        }
+        if &hdr.fourcc != b"moof" {
+            cur = box_end;
+            continue;
+        }
+        let mut mc = cur + hdr.header_len;
+        while mc < box_end {
+            let mh = parse_box_header(&segment[mc..box_end]).ok()??;
+            let mlen = usize::try_from(mh.total_size).ok()?;
+            let mend = mc.checked_add(mlen)?;
+            if mend > box_end {
+                return None;
+            }
+            if &mh.fourcc != b"traf" {
+                mc = mend;
+                continue;
+            }
+            let mut tc = mc + mh.header_len;
+            let mut track_id: Option<u32> = None;
+            let mut tfdt_loc: Option<(usize, usize)> = None;
+            while tc < mend {
+                let th = parse_box_header(&segment[tc..mend]).ok()??;
+                let tlen = usize::try_from(th.total_size).ok()?;
+                let te = tc.checked_add(tlen)?;
+                if te > mend {
+                    return None;
+                }
+                let tp = tc + th.header_len;
+                if &th.fourcc == b"tfhd" && te - tp >= 8 {
+                    track_id = Some(u32::from_be_bytes([
+                        segment[tp + 4],
+                        segment[tp + 5],
+                        segment[tp + 6],
+                        segment[tp + 7],
+                    ]));
+                } else if &th.fourcc == b"tfdt" {
+                    tfdt_loc = Some((tp, te));
+                }
+                tc = te;
+            }
+            if let (Some(tid), Some((tp, te))) = (track_id, tfdt_loc) {
+                let Some(&(_, timescale)) = track_timescales.iter().find(|&&(id, _)| id == tid)
+                else {
+                    mc = mend;
+                    continue;
+                };
+                if timescale == 0 || te <= tp {
+                    mc = mend;
+                    continue;
+                }
+                let ver = segment[tp];
+                let raw = if ver == 1 {
+                    if te - tp < 12 {
+                        return None;
+                    }
+                    u64::from_be_bytes([
+                        segment[tp + 4],
+                        segment[tp + 5],
+                        segment[tp + 6],
+                        segment[tp + 7],
+                        segment[tp + 8],
+                        segment[tp + 9],
+                        segment[tp + 10],
+                        segment[tp + 11],
+                    ])
+                } else {
+                    if te - tp < 8 {
+                        return None;
+                    }
+                    u32::from_be_bytes([
+                        segment[tp + 4],
+                        segment[tp + 5],
+                        segment[tp + 6],
+                        segment[tp + 7],
+                    ]) as u64
+                };
+                return Some(raw as f64 / timescale as f64);
+            }
+            mc = mend;
+        }
+        cur = box_end;
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TranscodeGrid {
     pub fps_num: u32,
@@ -1109,6 +1204,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!((pts - 30.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn parse_moof_first_tfdt_secs_reads_shifted_timestamp_without_mutation() {
+        let init = mk_init(&[(1, 24_000, false), (2, 48_000, true)]);
+        let ts = parse_init_track_timescales(&init).unwrap();
+        let mut seg = mk_segment(vec![mk_traf(1, false, 1200), mk_traf(2, true, 2400)], true);
+        let orig = parse_moof_first_tfdt_secs(&seg, &ts).unwrap();
+        assert!((orig - 0.05).abs() < 1e-6);
+        let shifted_pts = shift_moof_tfdt_in_place(&mut seg, &ts, 712.0)
+            .unwrap()
+            .unwrap();
+        let parsed = parse_moof_first_tfdt_secs(&seg, &ts).unwrap();
+        assert!((parsed - shifted_pts).abs() < 1e-6);
+        assert!((parsed - 712.05).abs() < 0.001);
     }
 
     #[test]
