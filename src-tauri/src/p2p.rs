@@ -441,9 +441,20 @@ impl StreamTransportHandle {
         Ok(())
     }
 
+    #[inline]
+    pub fn matches_registered_stream_datagram(&self, data: &[u8]) -> bool {
+        if !epilod_core::p2p_stream::is_stream_datagram(data) {
+            return false;
+        }
+        let Ok(tag): Result<[u8; 4], _> = data[..4].try_into() else {
+            return false;
+        };
+        self.has_rx_tag(&tag)
+    }
+
     /// Dispatches an inbound `0x80..=0xBF` datagram without blocking the P2P actor loop.
     pub fn dispatch_inbound(&self, src: SocketAddr, data: &[u8], now_ms: u64) -> bool {
-        if !epilod_core::p2p_stream::is_stream_datagram(data) {
+        if !self.matches_registered_stream_datagram(data) {
             return false;
         }
         let allowed = self
@@ -4552,10 +4563,10 @@ async fn run_p2p_actor_inner(
                 ) {
                     continue;
                 }
-                if epilod_core::p2p_stream::is_stream_datagram(pkt_slice) {
-                    voice_handle
-                        .stream
-                        .dispatch_inbound(pkt_src, pkt_slice, epoch_ms(start_instant));
+                if voice_handle
+                    .stream
+                    .dispatch_inbound(pkt_src, pkt_slice, epoch_ms(start_instant))
+                {
                     continue;
                 }
                 if try_handle_voice_udp(
@@ -4707,7 +4718,10 @@ async fn run_p2p_actor_inner(
                     (raw, src_or_srv)
                 };
                 // Strictly block P2P stream datagrams from TURN relays ($0 Cloudflare invariant).
-                if epilod_core::p2p_stream::is_stream_datagram(&pkt_bytes) {
+                if voice_handle
+                    .stream
+                    .matches_registered_stream_datagram(&pkt_bytes)
+                {
                     continue;
                 }
                 if !admit_udp_packet(
@@ -4899,12 +4913,11 @@ async fn run_p2p_actor_inner(
                     ) {
                         continue;
                     }
-                    if epilod_core::p2p_stream::is_stream_datagram(&udp_buf_v6[..n]) {
-                        voice_handle.stream.dispatch_inbound(
-                            src,
-                            &udp_buf_v6[..n],
-                            epoch_ms(start_instant),
-                        );
+                    if voice_handle.stream.dispatch_inbound(
+                        src,
+                        &udp_buf_v6[..n],
+                        epoch_ms(start_instant),
+                    ) {
                         continue;
                     }
                     if try_handle_voice_udp(
@@ -22178,11 +22191,21 @@ mod tests {
             &mut bucket,
             100,
         ));
+        assert!(th_b.matches_registered_stream_datagram(&buf[..n]));
         assert!(th_b.dispatch_inbound(src, &buf[..n], 100));
         let (rx_src, raw) = in_rx.recv().await.unwrap();
         assert_eq!(rx_src, addr_a);
         let (peer, decoded) = th_b.open_from_addr(rx_src, &raw).unwrap();
         assert_eq!(peer, "alice");
         assert_eq!(decoded, ping);
+
+        // Regression: unregistered P2P/voice datagrams starting with 0x80..=0xBF must NOT be hijacked.
+        let mut fake_voice = [0u8; 48];
+        fake_voice[0] = 0x9A;
+        fake_voice[1] = 0x11;
+        fake_voice[2] = 0x22;
+        fake_voice[3] = 0x33;
+        assert!(!th_b.matches_registered_stream_datagram(&fake_voice));
+        assert!(!th_b.dispatch_inbound(addr_a, &fake_voice, 100));
     }
 }
