@@ -1754,6 +1754,33 @@ impl StreamSegmentAssembler {
         self.in_flight.len()
     }
 
+    /// Drops all in-flight entries strictly below `min_seg_idx` (e.g. stale pre-seek segments).
+    pub fn prune_below(&mut self, min_seg_idx: u32) -> usize {
+        let before = self.in_flight.len();
+        self.in_flight.retain(|&k, _| k >= min_seg_idx);
+        before.saturating_sub(self.in_flight.len())
+    }
+
+    /// Evicts the in-flight segment furthest from `focus_seg` ONLY if it is strictly farther
+    /// than `candidate_seg`, keeping the assembly window anchored around the active playhead.
+    pub fn evict_furthest_if_farther(
+        &mut self,
+        focus_seg: u32,
+        candidate_seg: u32,
+    ) -> Option<u32> {
+        let cand_dist = candidate_seg.abs_diff(focus_seg);
+        let (&victim, _) = self
+            .in_flight
+            .iter()
+            .max_by_key(|(&k, _)| k.abs_diff(focus_seg))?;
+        if victim.abs_diff(focus_seg) > cand_dist {
+            self.in_flight.remove(&victim);
+            Some(victim)
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn accept_meta(
         &mut self,
@@ -1785,8 +1812,13 @@ impl StreamSegmentAssembler {
             };
             verify_segment_header_for_track(pk, &hdr, self.track_kind, sig)?;
         }
-        if self.in_flight.contains_key(&seg_idx) {
-            return Ok(true);
+        if let Some(existing) = self.in_flight.get(&seg_idx) {
+            if existing.sha256 == sha256 && existing.total_len == total_len as usize {
+                return Ok(true);
+            }
+            // Authenticated same-epoch ABR handoff superseded this segment with a new
+            // bitrate/size — drop the stale in-flight buffer so incoming blocks match cleanly.
+            self.in_flight.remove(&seg_idx);
         }
         if self.in_flight.len() >= MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER {
             return Err("in-flight segment limit reached");
@@ -2039,6 +2071,7 @@ pub struct PerPeerLedbatPacer {
     next_window_min_rtt_ms: Option<f64>,
     window_started_ms: u64,
     smoothed_rtt_ms: Option<f64>,
+    rtt_var_ms: f64,
     target_queue_ms: f64,
     rate_kbps: f64,
     tokens_bytes: f64,
@@ -2054,6 +2087,7 @@ impl PerPeerLedbatPacer {
             next_window_min_rtt_ms: None,
             window_started_ms: now_ms,
             smoothed_rtt_ms: None,
+            rtt_var_ms: 0.0,
             target_queue_ms: STREAM_LEDBAT_TARGET_QUEUE_MS,
             rate_kbps: rate,
             tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64,
@@ -2078,6 +2112,11 @@ impl PerPeerLedbatPacer {
         self.last_congest_ms
     }
 
+    #[inline]
+    pub fn smoothed_rtt_ms(&self) -> f64 {
+        self.smoothed_rtt_ms.unwrap_or(100.0)
+    }
+
     /// Updates delay estimate. Returns `true` if queue delay exceeded `target_queue_ms` (`-15%` backoff).
     pub fn on_rtt_sample(&mut self, now_ms: u64, rtt_ms: f64) -> bool {
         if !rtt_ms.is_finite() || !(0.0..=30_000.0).contains(&rtt_ms) {
@@ -2099,28 +2138,49 @@ impl PerPeerLedbatPacer {
             None => rtt_ms,
             Some(prev) => prev.min(rtt_ms),
         });
+        if let Some(prev_s) = self.smoothed_rtt_ms {
+            let diff = (rtt_ms - prev_s).abs();
+            self.rtt_var_ms = self.rtt_var_ms * 0.75 + diff * 0.25;
+        }
         self.smoothed_rtt_ms = Some(match self.smoothed_rtt_ms {
             None => rtt_ms,
             Some(prev) => prev * 0.75 + rtt_ms * 0.25,
         });
         let queue_delay_ms = rtt_ms - base;
-        if queue_delay_ms > self.target_queue_ms {
+        let effective_target = self.target_queue_ms + (self.rtt_var_ms * 0.45).min(14.0);
+        if queue_delay_ms > effective_target {
             self.rate_kbps = (self.rate_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
             self.last_congest_ms = Some(now_ms);
             true
         } else {
-            let gain = ((self.target_queue_ms - queue_delay_ms) / self.target_queue_ms)
-                .clamp(0.0, 1.0);
-            self.rate_kbps = (self.rate_kbps + 150.0 * gain)
+            let gain = ((effective_target - queue_delay_ms) / effective_target).clamp(0.0, 1.0);
+            let step = (self.rate_kbps * 0.22).clamp(35.0, 180.0);
+            self.rate_kbps = (self.rate_kbps + step * gain)
                 .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
             false
         }
     }
 
-    /// Mild backoff on packet loss (e.g. NACK).
+    /// Backoff on confirmed packet loss (e.g. NACK).
     pub fn on_packet_loss(&mut self, now_ms: u64) {
-        self.rate_kbps = (self.rate_kbps * 0.90).max(STREAM_MIN_BITRATE_KBPS);
+        self.rate_kbps = (self.rate_kbps * 0.80).max(STREAM_MIN_BITRATE_KBPS);
         self.last_congest_ms = Some(now_ms);
+    }
+
+    /// Aggressive backoff when consecutive DelayPing/DelayPong probes vanish
+    /// (indicates flooded tail-drop queue where delay samples can no longer get through).
+    pub fn on_ping_timeout(&mut self, now_ms: u64) {
+        self.rate_kbps = (self.rate_kbps * 0.65).max(STREAM_MIN_BITRATE_KBPS);
+        self.last_congest_ms = Some(now_ms);
+    }
+
+    /// Gently restores pacing rate after a transient network blackout ends (healthy pong
+    /// received after >= 4 consecutive missed pings) so a 500k link doesn't crawl from 110k.
+    pub fn on_blackout_recovery(&mut self, floor_kbps: f64) {
+        let target = floor_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
+        if self.rate_kbps < target {
+            self.rate_kbps = target;
+        }
     }
 
     pub fn refill(&mut self, now_ms: u64, global_cap_kbps: f64) {
@@ -2220,6 +2280,19 @@ impl HostUplinkCoordinator {
         self.peers.get(peer_sid).map(|p| p.rate_kbps())
     }
 
+    pub fn peer_rtt_ms(&self, peer_sid: &str) -> f64 {
+        self.peers
+            .get(peer_sid)
+            .map_or(100.0, |p| p.smoothed_rtt_ms())
+    }
+
+    pub fn peer_recently_congested(&self, peer_sid: &str, now_ms: u64, window_ms: u64) -> bool {
+        self.peers.get(peer_sid).is_some_and(|p| {
+            p.last_congest_ms()
+                .is_some_and(|t| now_ms.saturating_sub(t) <= window_ms)
+        })
+    }
+
     /// Records an RTT sample for `peer_sid`. Returns `true` if correlated global backoff fired.
     pub fn on_peer_rtt(&mut self, peer_sid: &str, now_ms: u64, rtt_ms: f64) -> bool {
         let congested = self
@@ -2259,6 +2332,15 @@ impl HostUplinkCoordinator {
 
     pub fn on_peer_loss(&mut self, peer_sid: &str, now_ms: u64) {
         self.ensure_peer(peer_sid, now_ms).on_packet_loss(now_ms);
+    }
+
+    pub fn on_peer_ping_timeout(&mut self, peer_sid: &str, now_ms: u64) {
+        self.ensure_peer(peer_sid, now_ms).on_ping_timeout(now_ms);
+    }
+
+    pub fn on_peer_blackout_recovery(&mut self, peer_sid: &str, now_ms: u64, floor_kbps: f64) {
+        self.ensure_peer(peer_sid, now_ms)
+            .on_blackout_recovery(floor_kbps);
     }
 
     pub fn try_consume_send(&mut self, peer_sid: &str, now_ms: u64, bytes: usize) -> bool {
@@ -2429,6 +2511,14 @@ impl SwarmPeerState {
         (self.reachable_peers_mask & (1u16 << other_slot)) != 0
     }
 
+    pub fn is_healthy_seeder(&self, now_ms: u64) -> bool {
+        !self.is_on_battery()
+            && !self.is_data_saver()
+            && self.upload_kbps >= 400
+            && self.loss_pct <= 4.0
+            && now_ms.saturating_sub(self.last_seen_ms) < MIRROR_DISCONNECT_DEMOTE_MS
+    }
+
     pub fn is_mirror_eligible(&self, now_ms: u64) -> bool {
         !self.is_on_battery()
             && !self.is_data_saver()
@@ -2506,6 +2596,13 @@ impl SwarmScheduler {
         self.peers.remove(&peer_slot);
     }
 
+    /// Drops peers silent for longer than `max_silent_ms` so churned mirrors stop occupying
+    /// `relay_routes` or mesh coverage checks.
+    pub fn prune_stale_peers(&mut self, now_ms: u64, max_silent_ms: u64) {
+        self.peers
+            .retain(|_, p| now_ms.saturating_sub(p.last_seen_ms) <= max_silent_ms);
+    }
+
     pub fn peer_count(&self) -> usize {
         self.peers.len()
     }
@@ -2522,6 +2619,27 @@ impl SwarmScheduler {
     #[inline]
     pub fn is_direct_fast_mode(&self) -> bool {
         self.peers.len() <= 1
+    }
+
+    /// Returns `true` ONLY when >= 2 directly-reachable peers exist AND at least one
+    /// healthy seeder (`upload >= 400 kbps`, `loss <= 4%`, not battery/DataSaver, fresh)
+    /// can directly reach another direct peer. Prevents premature striping on CGNAT or
+    /// weak-link rooms where viewers cannot reliably forward blocks to each other.
+    pub fn has_healthy_mesh(&self, host_reachable_mask: u16, now_ms: u64) -> bool {
+        let direct_peers: Vec<&SwarmPeerState> = self
+            .peers
+            .values()
+            .filter(|p| (host_reachable_mask & (1u16 << p.peer_slot)) != 0)
+            .collect();
+        if direct_peers.len() < 2 {
+            return false;
+        }
+        direct_peers.iter().any(|seeder| {
+            seeder.is_healthy_seeder(now_ms)
+                && direct_peers.iter().any(|other| {
+                    other.peer_slot != seeder.peer_slot && seeder.can_reach(other.peer_slot)
+                })
+        })
     }
 
     /// Updates Mirror Super-Seeder promotion/demotion using asymmetric hysteresis:
@@ -2663,10 +2781,32 @@ impl SwarmScheduler {
             return out;
         }
 
-        // Build weighted ring favoring Mirror + FullSupport + Balanced; exclude DataSaver/Battery
-        // unless nobody else is reachable.
+        // Build weighted ring favoring full-coverage healthy seeders (can reach every other
+        // direct peer) so partially-connected peers never trigger extra Host copies; fall back
+        // to all healthy direct peers if no single peer has full coverage.
+        let full_coverage_seeders: Vec<&SwarmPeerState> = direct_peers
+            .iter()
+            .copied()
+            .filter(|p| {
+                p.upload_kbps >= 400
+                    && p.loss_pct <= 4.0
+                    && !p.is_data_saver()
+                    && !p.is_on_battery()
+                    && direct_peers
+                        .iter()
+                        .all(|o| o.peer_slot == p.peer_slot || p.can_reach(o.peer_slot))
+            })
+            .collect();
+        let ring_candidates: &[&SwarmPeerState] = if !full_coverage_seeders.is_empty() {
+            &full_coverage_seeders
+        } else {
+            &direct_peers
+        };
         let mut ring: Vec<u8> = Vec::new();
-        for p in &direct_peers {
+        for p in ring_candidates {
+            if p.upload_kbps < 400 || p.loss_pct > 4.0 {
+                continue;
+            }
             let mut w = p.seed_weight();
             if p.is_mirror {
                 w = w.saturating_add(if p.upload_kbps >= 1_200 { 3 } else { 2 });
@@ -2687,7 +2827,7 @@ impl SwarmScheduler {
             targets.push(primary);
 
             // Partial-mesh safety: guarantee every directly-reachable viewer has at least one
-            // peer holding this block that can reach it directly.
+            // healthy peer holding this block that can reach it directly.
             for viewer in &direct_peers {
                 let vslot = viewer.peer_slot;
                 if targets.contains(&vslot) {
@@ -2695,7 +2835,11 @@ impl SwarmScheduler {
                 }
                 let covered = targets.iter().any(|&holder| {
                     self.peers.get(&holder).is_some_and(|h| {
-                        h.can_reach(vslot) && !h.is_data_saver() && !h.is_on_battery()
+                        h.can_reach(vslot)
+                            && !h.is_data_saver()
+                            && !h.is_on_battery()
+                            && h.upload_kbps >= 400
+                            && h.loss_pct <= 4.0
                     })
                 });
                 if !covered {
@@ -4149,5 +4293,198 @@ mod tests {
         assert_eq!(sched.recommend_better_host(0, 1_500), None);
         // Host already at 1500 kbps -> 2x is 3000 > 2400 -> None.
         assert_eq!(sched.recommend_better_host(1_500, 1_500), None);
+    }
+
+    #[test]
+    fn ledbat_ping_timeout_and_proportional_aimd_prevent_220k_flooding() {
+        let mut pacer = PerPeerLedbatPacer::new(0, 600.0);
+        // Ping timeout drops aggressively (600 * 0.65 = 390)
+        pacer.on_ping_timeout(1_000);
+        assert!((pacer.rate_kbps() - 390.0).abs() < 0.01);
+        // Packet loss drops by 0.80 (390 * 0.80 = 312.0)
+        pacer.on_packet_loss(1_500);
+        assert!((pacer.rate_kbps() - 312.0).abs() < 0.05);
+
+        // On a 220 kbps link, proportional AIMD gain steps gently (~+48.4 kbps) instead of +150 kbps.
+        let mut slow = PerPeerLedbatPacer::new(0, 220.0);
+        assert!(!slow.on_rtt_sample(0, 40.0)); // baseline = 40, gain = 1.0, step = max(35, 220*0.22=48.4)
+        let after = slow.rate_kbps();
+        assert!(
+            (after - 268.4).abs() < 0.5,
+            "expected proportional ~268.4 kbps ramp, got {after}"
+        );
+    }
+
+    #[test]
+    fn swarm_has_healthy_mesh_gates_cgnat_and_weak_peers() {
+        let mut sched = SwarmScheduler::new();
+        let mask_1_2 = (1u16 << 1) | (1u16 << 2);
+
+        // Case 1: 2 healthy peers behind CGNAT with NO peer-to-peer reachability -> false.
+        sched.upsert_advert(1, "alice", 0, 0, 0, 1_200, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        sched.upsert_advert(2, "bob", 0, 0, 0, 1_200, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        sched.update_peer_metrics(1, 40.0, 0.5, 1_000);
+        sched.update_peer_metrics(2, 40.0, 0.5, 1_000);
+        assert!(!sched.has_healthy_mesh(mask_1_2, 1_000));
+
+        // Case 2: 2 reachable peers, but both are weak (220 kbps, 8% loss) -> false.
+        sched.upsert_advert(1, "alice", 1u16 << 2, 0, 0, 220, 0, 1_000);
+        sched.upsert_advert(2, "bob", 1u16 << 1, 0, 0, 220, 0, 1_000);
+        sched.update_peer_metrics(1, 180.0, 8.0, 1_000);
+        sched.update_peer_metrics(2, 180.0, 8.0, 1_000);
+        assert!(!sched.has_healthy_mesh(mask_1_2, 1_000));
+
+        // Case 3: Slot 1 is fast/healthy & reaches slot 2; slot 2 is weak (220 kbps, 8% loss).
+        sched.upsert_advert(1, "fast", 1u16 << 2, 0, 0, 1_200, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        sched.upsert_advert(2, "weak", 1u16 << 1, 0, 0, 220, 0, 1_000);
+        sched.update_peer_metrics(1, 40.0, 0.5, 1_000);
+        sched.update_peer_metrics(2, 190.0, 8.0, 1_000);
+        assert!(sched.has_healthy_mesh(mask_1_2, 1_000));
+        // assign_host_stripe_targets MUST send every block to slot 1 (fast never depends on weak).
+        let targets = sched.assign_host_stripe_targets(0, 12, mask_1_2);
+        for bt in &targets {
+            assert!(
+                bt.contains(&1),
+                "fast peer slot 1 must NEVER depend on weak peer slot 2: {bt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ledbat_jitter_adaptive_target_survives_cellular_jitter_but_backs_off_on_bloat() {
+        let mut p = PerPeerLedbatPacer::new(0, 220.0);
+        p.set_target_queue_ms(STREAM_LEDBAT_VOICE_TARGET_QUEUE_MS);
+        // Simulate normal 4G RTT oscillation between 150ms and 200ms (50ms jitter).
+        for i in 0..12u64 {
+            let rtt = if i % 2 == 0 { 150.0 } else { 200.0 };
+            p.on_rtt_sample(i * 500, rtt);
+        }
+        assert!(
+            p.rate_kbps() >= 180.0,
+            "normal 50ms cellular jitter must not collapse 220k pacer (got {})",
+            p.rate_kbps()
+        );
+        // Sustained queue bloat (+100ms above baseline = 250ms) MUST back off.
+        let before_bloat = p.rate_kbps();
+        assert!(p.on_rtt_sample(10_000, 250.0));
+        assert!(p.rate_kbps() < before_bloat);
+    }
+
+    #[test]
+    fn accept_meta_supersedes_stale_in_flight_segment_on_verified_same_epoch_abr_handoff() {
+        let seed = [0x91u8; 32];
+        let pk = ed25519_public_key_from_seed(&seed);
+        let sid = [0x44u8; 16];
+        let mut asm = StreamSegmentAssembler::new("room-abr".into(), sid, 1, Some(pk));
+
+        // Old high-bitrate seg=1 (3 blocks)
+        let old_data = vec![0xAAu8; 2 * STREAM_BLOCK_PAYLOAD_BYTES + 123];
+        let old_sha = sha256_bytes(&old_data);
+        let old_tb = expected_block_count(old_data.len() as u32).unwrap();
+        let old_hdr = StreamSegmentHeader {
+            wire_room: "room-abr".into(),
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 1,
+            byte_len: old_data.len() as u32,
+            duration_ms: 3000,
+            sha256: old_sha,
+        };
+        let old_sig = sign_segment_header(&seed, &old_hdr).unwrap();
+        assert!(asm
+            .accept_meta(&sid, 1, 1, old_data.len() as u32, 3000, old_tb, old_sha, &old_sig)
+            .unwrap());
+        asm.insert_block(&sid, 1, 1, 0, old_tb, &old_data[..STREAM_BLOCK_PAYLOAD_BYTES])
+            .unwrap();
+
+        // New low-bitrate post-ABR seg=1 (2 blocks, different sha256/size) in SAME epoch=1
+        let new_data = vec![0x55u8; STREAM_BLOCK_PAYLOAD_BYTES + 77];
+        let new_sha = sha256_bytes(&new_data);
+        let new_tb = expected_block_count(new_data.len() as u32).unwrap();
+        let new_hdr = StreamSegmentHeader {
+            wire_room: "room-abr".into(),
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 1,
+            byte_len: new_data.len() as u32,
+            duration_ms: 3000,
+            sha256: new_sha,
+        };
+        let new_sig = sign_segment_header(&seed, &new_hdr).unwrap();
+        assert!(asm
+            .accept_meta(&sid, 1, 1, new_data.len() as u32, 3000, new_tb, new_sha, &new_sig)
+            .unwrap());
+        let r0 = asm
+            .insert_block(&sid, 1, 1, 0, new_tb, &new_data[..STREAM_BLOCK_PAYLOAD_BYTES])
+            .unwrap();
+        assert_eq!(r0, AssembleResult::Pending);
+        let r1 = asm
+            .insert_block(&sid, 1, 1, 1, new_tb, &new_data[STREAM_BLOCK_PAYLOAD_BYTES..])
+            .unwrap();
+        assert!(matches!(r1, AssembleResult::Complete { bytes, .. } if bytes == new_data));
+    }
+
+    #[test]
+    fn assign_host_stripe_targets_prefers_full_coverage_seeders_over_partial_mesh_peers() {
+        let mut sched = SwarmScheduler::new();
+        let all_mask = (1u16 << 1) | (1u16 << 2) | (1u16 << 3) | (1u16 << 4);
+        // Slots 1 and 2 are full-coverage seeders reaching everyone (1..=4).
+        sched.upsert_advert(1, "s1", all_mask, 0, 0, 2_000, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        sched.upsert_advert(2, "s2", all_mask, 0, 0, 2_000, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        sched.update_peer_metrics(1, 30.0, 0.5, 1_000);
+        sched.update_peer_metrics(2, 30.0, 0.5, 1_000);
+        // Slots 3 and 4 are partially connected (reach s1/s2 only, NOT each other).
+        let partial_mask = (1u16 << 1) | (1u16 << 2);
+        sched.upsert_advert(3, "p3", partial_mask, 0, 0, 1_000, 0, 1_000);
+        sched.upsert_advert(4, "p4", partial_mask, 0, 0, 1_000, 0, 1_000);
+        sched.update_peer_metrics(3, 45.0, 1.0, 1_000);
+        sched.update_peer_metrics(4, 45.0, 1.0, 1_000);
+
+        let targets = sched.assign_host_stripe_targets(0, 16, all_mask);
+        assert_eq!(targets.len(), 16);
+        for bt in &targets {
+            assert_eq!(
+                bt.len(),
+                1,
+                "full-coverage seeders must keep Host stripe count at 1x: {bt:?}"
+            );
+            assert!(
+                bt[0] == 1 || bt[0] == 2,
+                "primary target must be a full-coverage seeder (got {})",
+                bt[0]
+            );
+        }
+    }
+
+    #[test]
+    fn segment_assembler_prunes_stale_pre_seek_segments_without_breaking_cap() {
+        let sid = [0x77u8; 16];
+        let payload = vec![0x33u8; STREAM_BLOCK_PAYLOAD_BYTES];
+        let sha = sha256_bytes(&payload);
+        let mut asm = StreamSegmentAssembler::new("room-prune".into(), sid, 1, None);
+        for s in 0..MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER as u32 {
+            assert!(asm
+                .accept_meta(&sid, 1, s, payload.len() as u32, 3000, 1, sha, &[0u8; 64])
+                .unwrap());
+        }
+        assert_eq!(asm.in_flight_count(), MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER);
+        // Raw cap still blocks when nothing is pruned.
+        assert!(asm
+            .accept_meta(&sid, 1, 20, payload.len() as u32, 3000, 1, sha, &[0u8; 64])
+            .is_err());
+
+        // Candidate closer to focus (20 vs 0..7 around focus=18) evicts furthest segment (0).
+        assert_eq!(asm.evict_furthest_if_farther(18, 20), Some(0));
+        assert_eq!(asm.in_flight_count(), MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER - 1);
+        // Candidate strictly farther than remaining segments (99 vs 1..7 around focus=2) does NOT evict.
+        assert_eq!(asm.evict_furthest_if_farther(2, 99), None);
+
+        // prune_below clears all stale pre-seek entries and unblocks seg=20.
+        let pruned = asm.prune_below(15);
+        assert_eq!(pruned, MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER - 1);
+        assert_eq!(asm.in_flight_count(), 0);
+        assert!(asm
+            .accept_meta(&sid, 1, 20, payload.len() as u32, 3000, 1, sha, &[0u8; 64])
+            .unwrap());
     }
 }

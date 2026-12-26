@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost blob: data: https://epilod-sync.ahmednazief.workers.dev https://api.tvmaze.com https://v3-cinemeta.strem.io; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://static.tvmaze.com https://images.metahub.space https://live.metahub.space https://m.media-amazon.com; font-src 'self'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost blob: data: https://epilod-sync.ahmednazief.workers.dev https://api.tvmaze.com https://v3-cinemeta.strem.io https://www.wikidata.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://static.tvmaze.com https://images.metahub.space https://live.metahub.space https://m.media-amazon.com; font-src 'self'"
     }
   },
   "bundle": {

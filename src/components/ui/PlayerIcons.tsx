@@ -922,8 +922,7 @@ export function PlayerReactionsIcon({
 }
 
 /**
- * Custom Smoked-Amethyst Auto-Next crystal glyph: open orbital advance arc
- * cradling a beveled play prism and glowing next-episode pillar.
+ * Carved frosted-crystal Auto-Next icon matching StreamPanel's optical icon language.
  */
 export function PlayerAutoNextIcon({
   active = false,
@@ -931,97 +930,54 @@ export function PlayerAutoNextIcon({
   className = "",
 }: PlayerIconProps & { active?: boolean }) {
   const uid = useId().replace(/:/g, "");
-  const arcId = `ep-autonext-arc-${uid}`;
-  const playId = `ep-autonext-play-${uid}`;
-  const barId = `ep-autonext-bar-${uid}`;
-  const glowId = `ep-autonext-glow-${uid}`;
-
-  const orbitArcPath = "M16.5 19.79A9 9 0 1 1 18.89 6.21";
-  const arrowTipPath = "M16.2 6.21H18.89V3.52";
-  const playPrismPath =
-    "M8.1 9.25C8.1 8.44 8.98 7.94 9.66 8.38L13.72 11.11C14.34 11.53 14.34 12.47 13.72 12.89L9.66 15.62C8.98 16.06 8.1 15.56 8.1 14.75V9.25Z";
+  const washId = `ep-autonext-wash-${uid}`;
 
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={arcId} x1="3" y1="3" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="50%" stopColor="#DDD6FE" />
-          <stop offset="100%" stopColor="#8B5CF6" />
+        <linearGradient id={washId} x1="7" y1="7" x2="17" y2="17" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity={active ? "0.30" : "0.14"} />
+          <stop offset="100%" stopColor={active ? "#8B5CF6" : "#FFFFFF"} stopOpacity={active ? "0.16" : "0.04"} />
         </linearGradient>
-        <linearGradient id={playId} x1="8" y1="8" x2="14.5" y2="16" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="65%" stopColor="#F5F3FF" />
-          <stop offset="100%" stopColor="#DDD6FE" />
-        </linearGradient>
-        <linearGradient id={barId} x1="15.1" y1="8.3" x2="17.1" y2="15.7" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#C4B5FD" />
-        </linearGradient>
-        <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#A78BFA" stopOpacity="0.42" />
-          <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0" />
-        </radialGradient>
       </defs>
-
-      <circle
-        cx="12.2"
-        cy="12"
-        r="6.2"
-        fill={`url(#${glowId})`}
-        style={{ opacity: active ? 1 : 0, transition: "opacity 160ms var(--ease-glass)" }}
+      <path
+        d="M17.73 17.73A8.1 8.1 0 1 1 17.73 6.27"
+        stroke={active ? "#C4B5FD" : "currentColor"}
+        strokeOpacity={active ? "0.95" : "0.52"}
+        strokeWidth="1.65"
+        strokeLinecap="round"
       />
-
-      <g style={{ opacity: active ? 0 : 1, transition: "opacity 150ms var(--ease-glass)" }}>
-        <path
-          d={orbitArcPath}
-          stroke="#CBD5E1"
-          strokeOpacity="0.68"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-        <path
-          d={arrowTipPath}
-          stroke="#E2E8F0"
-          strokeOpacity="0.78"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d={playPrismPath} fill="#E2E8F0" fillOpacity="0.86" />
-        <rect x="15.1" y="8.35" width="2" height="7.3" rx="1" fill="#CBD5E1" fillOpacity="0.82" />
-      </g>
-
-      <g style={{ opacity: active ? 1 : 0, transition: "opacity 160ms var(--ease-glass)" }}>
-        <path
-          d={orbitArcPath}
-          stroke={`url(#${arcId})`}
-          strokeWidth="1.85"
-          strokeLinecap="round"
-        />
-        <path
-          d={arrowTipPath}
-          stroke="#FFFFFF"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d={playPrismPath} fill={`url(#${playId})`} />
-        <path
-          d="M9.1 11.7V9.45C9.1 9.08 9.48 8.85 9.8 9.04L11.7 10.22"
-          stroke="#FFFFFF"
-          strokeOpacity="0.68"
-          strokeWidth="0.75"
-          strokeLinecap="round"
-        />
-        <rect x="15.1" y="8.35" width="2" height="7.3" rx="1" fill={`url(#${barId})`} />
-      </g>
+      <path
+        d="M15.1 6.27H17.73V3.64"
+        stroke={active ? "#C4B5FD" : "currentColor"}
+        strokeOpacity={active ? "0.95" : "0.52"}
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.5 9.28C8.5 8.72 9.11 8.39 9.57 8.7L13.55 11.42C13.96 11.7 13.96 12.3 13.55 12.58L9.57 15.3C9.11 15.61 8.5 15.28 8.5 14.72V9.28Z"
+        fill={`url(#${washId})`}
+        stroke="currentColor"
+        strokeOpacity={active ? "0.96" : "0.74"}
+        strokeWidth="1.45"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="14.9"
+        y="8.7"
+        width="1.8"
+        height="6.6"
+        rx="0.9"
+        fill="currentColor"
+        fillOpacity={active ? "0.92" : "0.68"}
+      />
     </svg>
   );
 }
 
 /**
- * Custom sky-cyan crystal Follow Party live-sync beacon icon.
+ * Carved frosted-crystal Follow Party live-sync beacon matching StreamPanel's optical icon language.
  */
 export function PlayerFollowIcon({
   active = false,
@@ -1029,56 +985,45 @@ export function PlayerFollowIcon({
   className = "",
 }: PlayerIconProps & { active?: boolean }) {
   const uid = useId().replace(/:/g, "");
-  const coreId = `ep-follow-core-${uid}`;
-  const outerId = `ep-follow-outer-${uid}`;
+  const washId = `ep-follow-wash-${uid}`;
 
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={coreId} x1="5.8" y1="5.8" x2="10.2" y2="10.2" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#BAE6FD" />
-        </linearGradient>
-        <linearGradient id={outerId} x1="1" y1="2" x2="15" y2="14" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#7DD3FC" />
-          <stop offset="100%" stopColor="#0284C7" />
+        <linearGradient id={washId} x1="8.8" y1="8.8" x2="15.2" y2="15.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity={active ? "0.34" : "0.14"} />
+          <stop offset="100%" stopColor={active ? "#7DD3FC" : "#FFFFFF"} stopOpacity={active ? "0.16" : "0.04"} />
         </linearGradient>
       </defs>
       <path
-        d="M3.26 3.26A6.7 6.7 0 0 0 3.26 12.74"
-        stroke={active ? `url(#${outerId})` : "#38BDF8"}
-        strokeOpacity={active ? "1" : "0.55"}
-        strokeWidth="1.6"
+        d="M6.48 6.48A7.8 7.8 0 0 0 6.48 17.52"
+        stroke={active ? "#7DD3FC" : "currentColor"}
+        strokeOpacity={active ? "0.9" : "0.44"}
+        strokeWidth="1.65"
         strokeLinecap="round"
       />
       <path
-        d="M12.74 3.26A6.7 6.7 0 0 1 12.74 12.74"
-        stroke={active ? `url(#${outerId})` : "#38BDF8"}
-        strokeOpacity={active ? "1" : "0.55"}
-        strokeWidth="1.6"
+        d="M17.52 6.48A7.8 7.8 0 0 1 17.52 17.52"
+        stroke={active ? "#7DD3FC" : "currentColor"}
+        strokeOpacity={active ? "0.9" : "0.44"}
+        strokeWidth="1.65"
         strokeLinecap="round"
       />
-      <path
-        d="M5.07 5.07A4.15 4.15 0 0 0 5.07 10.93"
-        stroke={active ? "#BAE6FD" : "#CBD5E1"}
-        strokeOpacity={active ? "1" : "0.75"}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M10.93 5.07A4.15 4.15 0 0 1 10.93 10.93"
-        stroke={active ? "#BAE6FD" : "#CBD5E1"}
-        strokeOpacity={active ? "1" : "0.75"}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      {active && <circle cx="8" cy="8" r="3.1" fill="#38BDF8" fillOpacity="0.28" />}
       <circle
-        cx="8"
-        cy="8"
-        r="2.1"
-        fill={active ? `url(#${coreId})` : "#E2E8F0"}
-        fillOpacity={active ? "1" : "0.86"}
+        cx="12"
+        cy="12"
+        r="3.2"
+        fill={`url(#${washId})`}
+        stroke="currentColor"
+        strokeOpacity={active ? "0.94" : "0.68"}
+        strokeWidth="1.5"
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r="1.15"
+        fill={active ? "#E0F2FE" : "currentColor"}
+        fillOpacity={active ? "1" : "0.78"}
       />
     </svg>
   );
@@ -1698,8 +1643,7 @@ export function PlayerWatchedCheckIcon({
   className = "",
 }: PlayerIconProps & { watched?: boolean }) {
   const uid = useId().replace(/:/g, "");
-  const bodyId = `ep-watched-body-${uid}`;
-  const rimId = `ep-watched-rim-${uid}`;
+  const washId = `ep-watched-wash-${uid}`;
 
   return (
     <svg
@@ -1711,13 +1655,9 @@ export function PlayerWatchedCheckIcon({
       className={className}
     >
       <defs>
-        <linearGradient id={bodyId} x1="5" y1="4" x2="19" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#A78BFA" stopOpacity="0.26" />
-          <stop offset="100%" stopColor="#7C3AED" stopOpacity="0.34" />
-        </linearGradient>
-        <linearGradient id={rimId} x1="5" y1="4" x2="19" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#EDE9FE" stopOpacity="0.46" />
-          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.24" />
+        <linearGradient id={washId} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.16" />
         </linearGradient>
       </defs>
       {watched ? (
@@ -1725,15 +1665,16 @@ export function PlayerWatchedCheckIcon({
           <circle
             cx="12"
             cy="12"
-            r="8.5"
-            fill={`url(#${bodyId})`}
-            stroke={`url(#${rimId})`}
-            strokeWidth="1.1"
+            r="8.2"
+            fill={`url(#${washId})`}
+            stroke="currentColor"
+            strokeOpacity="0.45"
+            strokeWidth="1.35"
           />
           <path
-            d="M8.6 12.15L10.85 14.4L15.5 9.6"
-            stroke="#F5F3FF"
-            strokeWidth="1.9"
+            d="M8.4 12.2L10.8 14.6L15.8 9.4"
+            stroke="currentColor"
+            strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -1743,14 +1684,14 @@ export function PlayerWatchedCheckIcon({
           <circle
             cx="12"
             cy="12"
-            r="8.5"
-            fill="rgba(255,255,255,0.035)"
+            r="8.2"
+            fill="rgba(255,255,255,0.03)"
             stroke="currentColor"
-            strokeOpacity="0.26"
-            strokeWidth="1.1"
+            strokeOpacity="0.28"
+            strokeWidth="1.35"
           />
           <path
-            d="M8.6 12.15L10.85 14.4L15.5 9.6"
+            d="M8.4 12.2L10.8 14.6L15.8 9.4"
             stroke="currentColor"
             strokeOpacity="0.58"
             strokeWidth="1.75"

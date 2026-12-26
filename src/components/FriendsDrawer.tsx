@@ -2061,10 +2061,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           )}
 
           {!activeThread?.loaded && activeMessages.length === 0 ? (
-            <div className="space-y-3 py-4 px-1 animate-pulse">
-              <div className="h-9 w-2/3 rounded-2xl bg-white/[0.05]" />
-              <div className="h-9 w-1/2 rounded-2xl bg-white/[0.07] ml-auto" />
-              <div className="h-12 w-3/4 rounded-2xl bg-white/[0.05]" />
+            <div className="space-y-3 py-4 px-1">
+              <div className="ep-glass-shimmer h-9 w-2/3 rounded-2xl bg-white/[0.055]" />
+              <div className="ep-glass-shimmer h-9 w-1/2 rounded-2xl bg-white/[0.07] ml-auto" />
+              <div className="ep-glass-shimmer h-12 w-3/4 rounded-2xl bg-white/[0.055]" />
             </div>
           ) : activeMessages.length === 0 ? (
             <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-8">
@@ -2880,7 +2880,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 onClick={() => void handleToggleVoiceRecord()}
                 className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
                   recordingVoice
-                    ? "text-bad bg-bad/20 animate-pulse"
+                    ? "text-bad bg-bad/20 ep-rec-halo"
                     : "text-muted hover:text-white hover:bg-white/[0.06]"
                 }`}
               >

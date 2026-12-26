@@ -729,8 +729,8 @@ impl StreamViewerController {
                 use epilod_core::p2p_stream::{
                     check_nat_dead_end, AssembleResult, FailoverCandidate, FailoverCoordinator,
                     InitSegmentAssembler, PerPeerLedbatPacer, StreamPacket, StreamSegmentAssembler,
-                    SwarmDataMode, SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES,
-                    STREAM_TRACK_AUDIO_ONLY,
+                    SwarmDataMode, SwarmScheduler, MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER,
+                    STREAM_BLOCK_PAYLOAD_BYTES, STREAM_TRACK_AUDIO_ONLY,
                 };
                 let wire_room = t
                     .wire_room
@@ -754,7 +754,7 @@ impl StreamViewerController {
                 let t0 = std::time::Instant::now();
                 let now_ms = || t0.elapsed().as_millis() as u64;
                 let mut failover = FailoverCoordinator::new(0);
-                let mut peer_pacer = PerPeerLedbatPacer::new(0, 1_200.0);
+                let mut peer_pacer = PerPeerLedbatPacer::new(0, 2_400.0);
                 let mut active_epoch = 1u16;
                 let mut active_track_audio = false;
                 let mut got_first_seg_meta = false;
@@ -768,7 +768,15 @@ impl StreamViewerController {
                 let mut pending_epoch_reload: Option<(u16, u32)> = None;
                 let mut pending_epoch_reload_since_ms: u64 = 0;
                 let mut in_flight_segs = std::collections::BTreeMap::<u32, (u64, u64)>::new();
+                let mut orphan_blocks: std::collections::BTreeMap<u32, Vec<(u16, u16, Vec<u8>)>> =
+                    std::collections::BTreeMap::new();
+                let mut orphan_total_bytes: usize = 0;
+                const MAX_ORPHAN_SEGS: usize = 2;
+                const MAX_ORPHAN_BYTES: usize = 512 * 1024;
+                let mut forwarded_blocks: std::collections::HashSet<(u32, u16)> =
+                    std::collections::HashSet::new();
                 let mut last_any_block_rx_ms: u64 = 0;
+                let mut last_quick_advert_ms: u64 = 0;
                 let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
                 let mut nack_tick = tokio::time::interval(Duration::from_millis(200));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
@@ -777,6 +785,48 @@ impl StreamViewerController {
                 let urgent_seek_flag = Arc::clone(&me.urgent_seek_flag);
                 let mut nat_blocked_emitted = false;
                 let mut failover_emitted = false;
+
+                macro_rules! maybe_send_quick_advert {
+                    ($now_q:expr) => {{
+                        let dm_q = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                        let on_bat_q = t.local_on_battery();
+                        let want_audio_q =
+                            audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
+                        if dm_q != SwarmDataMode::DataSaver
+                            && !on_bat_q
+                            && !want_audio_q
+                            && $now_q.saturating_sub(last_quick_advert_ms) >= 150
+                        {
+                            last_quick_advert_ms = $now_q;
+                            let direct_peers_q = t.list_direct_peers();
+                            let mask_q = t.reachable_peers_mask();
+                            let has_file_q = has_local.load(std::sync::atomic::Ordering::Relaxed);
+                            let base_seg_q = {
+                                let ph_q = me.playhead_secs().await;
+                                (ph_q / seg_dur).floor().max(0.0) as u32
+                            };
+                            let have_bm_q = me.get_have_bitmap(base_seg_q).await;
+                            let mut flags_q = dm_q.to_flags(on_bat_q, has_file_q, true)
+                                | epilod_core::p2p_stream::SWARM_FLAG_FEC_V1;
+                            if me.has_init().await {
+                                flags_q |= epilod_core::p2p_stream::SWARM_FLAG_HAS_INIT;
+                            }
+                            let advert_q = StreamPacket::SwarmAdvert {
+                                session_id: sid_bytes,
+                                epoch: active_epoch as u32,
+                                peer_slot: t.assign_or_get_slot(&host_lower),
+                                reachable_peers_mask: mask_q,
+                                have_seg_base: base_seg_q,
+                                have_seg_bitmap: have_bm_q,
+                                upload_kbps: t.local_upload_kbps(),
+                                flags: flags_q,
+                            };
+                            for peer_q in &direct_peers_q {
+                                let _ = t.send_packet(peer_q, &advert_q).await;
+                            }
+                        }
+                    }};
+                }
 
                 macro_rules! send_swarm_status {
                     () => {{
@@ -938,9 +988,24 @@ impl StreamViewerController {
                             }
                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
                             if is_audio != active_track_audio {
+                                orphan_blocks.clear();
+                                orphan_total_bytes = 0;
                                 continue;
                             }
                             let ph = me.playhead_secs().await;
+                            let pending_seek = me.pending_big_seek();
+                            let focus_secs = pending_seek.unwrap_or(ph);
+                            let focus_seg = me.seg_idx_for_time(focus_secs).await;
+                            let prune_floor = if pending_seek.is_some() {
+                                focus_seg
+                            } else {
+                                focus_seg.saturating_sub(1)
+                            };
+                            if prune_floor > 0 {
+                                seg_asm.prune_below(prune_floor);
+                                audio_seg_asm.prune_below(prune_floor);
+                                in_flight_segs.retain(|&k, _| k >= prune_floor);
+                            }
                             let ahead_secs = (me.buffered_ahead_ms(ph).await as f64) / 1000.0;
                             let mask = t.reachable_peers_mask();
                             let host_slot = t.peer_addrs_contains(&host_lower).then(|| t.assign_or_get_slot(&host_lower));
@@ -956,13 +1021,71 @@ impl StreamViewerController {
                                 {
                                     last_seg_nack_ms.insert(prev_seg, now);
                                     probed_unstarted = true;
-                                    let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
-                                        session_id: sid_bytes,
-                                        epoch: active_epoch as u32,
-                                        seg_idx: prev_seg,
-                                        start_block: 0,
-                                        bitmap: 0x0001,
-                                    }).await;
+                                    let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                        Some(host_lower.clone())
+                                    } else {
+                                        t.list_direct_peers().into_iter().next()
+                                    };
+                                    if let Some(target) = nack_target {
+                                        let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                            session_id: sid_bytes,
+                                            epoch: active_epoch as u32,
+                                            seg_idx: prev_seg,
+                                            start_block: 0,
+                                            bitmap: 0x0001,
+                                        }).await;
+                                    }
+                                }
+                            }
+                            // Active hole detector: runs even while later segments are in flight so a
+                            // missing SegmentMeta between received/in-flight segments is probed immediately.
+                            if !probed_unstarted {
+                                let target_secs = me.pending_big_seek().unwrap_or(ph);
+                                let base_seg = me.seg_idx_for_time(target_secs).await;
+                                let have_bm = me.get_have_bitmap(base_seg).await;
+                                let mut highest_known_offset: Option<u32> = None;
+                                for off in 0..8u32 {
+                                    if (have_bm & (1u64 << off)) != 0 {
+                                        highest_known_offset = Some(off);
+                                    }
+                                }
+                                for &sidx in in_flight_segs.keys() {
+                                    if sidx >= base_seg {
+                                        let off = sidx - base_seg;
+                                        if off < 8 {
+                                            highest_known_offset = Some(
+                                                highest_known_offset.map_or(off, |h| h.max(off)),
+                                            );
+                                        }
+                                    }
+                                }
+                                if let Some(max_off) = highest_known_offset {
+                                    for offset in 0..max_off {
+                                        let cand = base_seg.saturating_add(offset);
+                                        let last_ms = last_seg_nack_ms.get(&cand).copied().unwrap_or(0);
+                                        if (have_bm & (1u64 << offset)) == 0
+                                            && !in_flight_segs.contains_key(&cand)
+                                            && now.saturating_sub(last_ms) >= 500
+                                        {
+                                            last_seg_nack_ms.insert(cand, now);
+                                            probed_unstarted = true;
+                                            let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                                Some(host_lower.clone())
+                                            } else {
+                                                t.list_direct_peers().into_iter().next()
+                                            };
+                                            if let Some(target) = nack_target {
+                                                let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                                    session_id: sid_bytes,
+                                                    epoch: active_epoch as u32,
+                                                    seg_idx: cand,
+                                                    start_block: 0,
+                                                    bitmap: 0x0001,
+                                                }).await;
+                                            }
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             // Quiet-wire 1-block probe: only poke when nothing is in flight and wire
@@ -974,7 +1097,7 @@ impl StreamViewerController {
                                 let target_secs = me.pending_big_seek().unwrap_or(ph);
                                 let base_seg = me.seg_idx_for_time(target_secs).await;
                                 let have_bm = me.get_have_bitmap(base_seg).await;
-                                for offset in 0..2u32 {
+                                for offset in 0..4u32 {
                                     let cand = base_seg.saturating_add(offset);
                                     let last_ms = last_seg_nack_ms.get(&cand).copied().unwrap_or(0);
                                     if (have_bm & (1u64 << offset)) == 0
@@ -982,20 +1105,31 @@ impl StreamViewerController {
                                         && now.saturating_sub(last_ms) >= 800
                                     {
                                         last_seg_nack_ms.insert(cand, now);
-                                        let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
-                                            session_id: sid_bytes,
-                                            epoch: active_epoch as u32,
-                                            seg_idx: cand,
-                                            start_block: 0,
-                                            bitmap: 0x0001,
-                                        }).await;
+                                        let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                            Some(host_lower.clone())
+                                        } else {
+                                            t.list_direct_peers().into_iter().next()
+                                        };
+                                        if let Some(target) = nack_target {
+                                            let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                                session_id: sid_bytes,
+                                                epoch: active_epoch as u32,
+                                                seg_idx: cand,
+                                                start_block: 0,
+                                                bitmap: 0x0001,
+                                            }).await;
+                                        }
                                         break;
                                     }
                                 }
                             }
+                            let nack_interval_ms = if ahead_secs >= 2.0 { 420 } else { 340 };
                             for (&sidx, &(first_ms, last_rx_ms)) in in_flight_segs.iter().take(2) {
+                                if me.has_segment(sidx).await {
+                                    continue;
+                                }
                                 let last_ms = last_seg_nack_ms.get(&sidx).copied().unwrap_or(0);
-                                if now.saturating_sub(last_ms) < 250 {
+                                if now.saturating_sub(last_ms) < nack_interval_ms {
                                     continue;
                                 }
                                 let tail_stalled = now.saturating_sub(last_rx_ms) >= 650;
@@ -1037,20 +1171,36 @@ impl StreamViewerController {
                                     host_slot,
                                 );
                                 if pulls.is_empty() {
-                                    if let Some((start_block, bitmap)) =
-                                        seg_asm.missing_nack_bitmap_below_frontier(
-                                            sidx,
-                                            32,
-                                            tail_stalled,
-                                        )
-                                    {
-                                        let _ = t.send_packet(&host_lower, &StreamPacket::NackBitmap {
-                                            session_id: sid_bytes,
-                                            epoch: active_epoch as u32,
-                                            seg_idx: sidx,
-                                            start_block,
-                                            bitmap,
-                                        }).await;
+                                    let has_mesh_peers =
+                                        t.list_direct_peers().iter().any(|p| p != &host_lower);
+                                    let host_grace_active = has_mesh_peers
+                                        && t.peer_addrs_contains(&host_lower)
+                                        && ahead_secs >= 2.0
+                                        && now.saturating_sub(last_rx_ms) < 550
+                                        && now.saturating_sub(first_ms) < 1_400;
+                                    if !host_grace_active {
+                                        if let Some((start_block, bitmap)) =
+                                            seg_asm.missing_nack_bitmap_below_frontier(
+                                                sidx,
+                                                32,
+                                                tail_stalled,
+                                            )
+                                        {
+                                            let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                                Some(host_lower.clone())
+                                            } else {
+                                                t.list_direct_peers().into_iter().next()
+                                            };
+                                            if let Some(target) = nack_target {
+                                                let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                                    session_id: sid_bytes,
+                                                    epoch: active_epoch as u32,
+                                                    seg_idx: sidx,
+                                                    start_block,
+                                                    bitmap,
+                                                }).await;
+                                            }
+                                        }
                                     }
                                 } else {
                                     for (slot, blocks) in pulls {
@@ -1094,6 +1244,42 @@ impl StreamViewerController {
                                             flags,
                                             now,
                                         );
+                                        // 1-hop CGNAT advert relay: if a neighbor cannot reach Host
+                                        // directly, relay its SwarmAdvert to Host so Host discovers it
+                                        // and populates `relay_routes` immediately.
+                                        if peer_key != host_lower && t.peer_addrs_contains(&host_lower) {
+                                            let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                                            let host_slot_opt = t.peer_addrs_contains(&host_lower)
+                                                .then(|| t.assign_or_get_slot(&host_lower));
+                                            let host_reaches_peer = host_slot_opt
+                                                .and_then(|hs| sched.get_peer(hs))
+                                                .is_some_and(|h| h.can_reach(slot));
+                                            if !host_reaches_peer
+                                                && dm != SwarmDataMode::DataSaver
+                                                && !t.local_on_battery()
+                                            {
+                                                let fwd_adv = StreamPacket::SwarmAdvert {
+                                                    session_id: psid,
+                                                    epoch: adv_epoch,
+                                                    peer_slot: slot,
+                                                    reachable_peers_mask,
+                                                    have_seg_base,
+                                                    have_seg_bitmap,
+                                                    upload_kbps,
+                                                    flags,
+                                                };
+                                                if let Ok(payload) = fwd_adv.encode() {
+                                                    let _ = t.send_packet(
+                                                        &host_lower,
+                                                        &StreamPacket::RelayForward {
+                                                            target_slot: 0,
+                                                            origin_slot: slot,
+                                                            payload,
+                                                        },
+                                                    ).await;
+                                                }
+                                            }
+                                        }
                                         // Late-joining viewer connecting to a host on Epoch 2+, OR on Epoch 1 after
                                         // earlier segments were already evicted from the host cache:
                                         if peer_key == host_lower
@@ -1116,6 +1302,9 @@ impl StreamViewerController {
                                             seg_asm.reset_epoch(adv_epoch);
                                             audio_seg_asm.reset_epoch(adv_epoch);
                                             in_flight_segs.clear();
+                                            orphan_blocks.clear();
+                                            orphan_total_bytes = 0;
+                                            forwarded_blocks.clear();
                                             last_seg_nack_ms.clear();
                                             me.begin_new_epoch(&sid_str, active_epoch, have_seg_base).await;
                                             if is_audio {
@@ -1176,6 +1365,76 @@ impl StreamViewerController {
                                         max_rtt_ms: 40,
                                     }).await;
                                 }
+                                StreamPacket::NackBitmap {
+                                    session_id: psid,
+                                    epoch,
+                                    seg_idx,
+                                    start_block,
+                                    bitmap,
+                                } => {
+                                    let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                                    if psid == sid_bytes
+                                        && epoch as u16 == active_epoch
+                                        && !audio_only_mode.load(std::sync::atomic::Ordering::Acquire)
+                                        && dm != SwarmDataMode::DataSaver
+                                        && !t.local_on_battery()
+                                    {
+                                        if let Some(seg_arc) = me.get_buffered_segment(seg_idx).await {
+                                            let total_blocks = seg_arc.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                            let push_cap = (t.local_upload_kbps() as f64 * 0.75)
+                                                .clamp(600.0, 4_000.0);
+                                            let mut served = 0usize;
+                                            for i in 0..64u16 {
+                                                if (bitmap & (1u64 << i)) == 0 {
+                                                    continue;
+                                                }
+                                                let b = start_block.saturating_add(i);
+                                                let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+                                                if start >= seg_arc.len() {
+                                                    break;
+                                                }
+                                                let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_arc.len());
+                                                if !peer_pacer.try_consume(now, end - start + 48, push_cap) {
+                                                    break;
+                                                }
+                                                let _ = t.send_packet(&peer_key, &StreamPacket::Block {
+                                                    session_id: psid,
+                                                    epoch,
+                                                    seg_idx,
+                                                    block_idx: b,
+                                                    total_blocks,
+                                                    data: seg_arc[start..end].to_vec(),
+                                                }).await;
+                                                served += 1;
+                                                if served >= 32 {
+                                                    break;
+                                                }
+                                            }
+                                        } else if start_block == 0
+                                            && bitmap == 0x0001
+                                            && t.peer_addrs_contains(&host_lower)
+                                        {
+                                            let probe = StreamPacket::NackBitmap {
+                                                session_id: psid,
+                                                epoch,
+                                                seg_idx,
+                                                start_block,
+                                                bitmap,
+                                            };
+                                            if let Ok(payload) = probe.encode() {
+                                                let origin_slot = t.assign_or_get_slot(&peer_key);
+                                                let _ = t.send_packet(
+                                                    &host_lower,
+                                                    &StreamPacket::RelayForward {
+                                                        target_slot: 0,
+                                                        origin_slot,
+                                                        payload,
+                                                    },
+                                                ).await;
+                                            }
+                                        }
+                                    }
+                                }
                                 StreamPacket::PullRequest { session_id: psid, epoch, seg_idx, blocks } => {
                                     let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                                     if psid == sid_bytes
@@ -1186,11 +1445,13 @@ impl StreamViewerController {
                                     {
                                         if let Some(seg_arc) = me.get_buffered_segment(seg_idx).await {
                                             let total_blocks = seg_arc.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                            let push_cap = (t.local_upload_kbps() as f64 * 0.75)
+                                                .clamp(600.0, 4_000.0);
                                             for b in blocks {
                                                 let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                                 if start >= seg_arc.len() { continue; }
                                                 let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_arc.len());
-                                                if !peer_pacer.try_consume(now, end - start + 48, 2_000.0) {
+                                                if !peer_pacer.try_consume(now, end - start + 48, push_cap) {
                                                     break;
                                                 }
                                                 let _ = t.send_packet(&peer_key, &StreamPacket::Block {
@@ -1308,6 +1569,9 @@ impl StreamViewerController {
                                         seg_asm.reset_epoch(epoch);
                                         audio_seg_asm.reset_epoch(epoch);
                                         in_flight_segs.clear();
+                                        orphan_blocks.clear();
+                                        orphan_total_bytes = 0;
+                                        forwarded_blocks.clear();
                                         last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_video_init {
@@ -1348,6 +1612,31 @@ impl StreamViewerController {
                                             }
                                         }
                                     }
+                                    if (epoch as u16) == active_epoch && me.has_segment(seg_idx).await {
+                                        in_flight_segs.remove(&seg_idx);
+                                        if let Some(parked) = orphan_blocks.remove(&seg_idx) {
+                                            for (_, _, bdata) in parked {
+                                                orphan_total_bytes =
+                                                    orphan_total_bytes.saturating_sub(bdata.len());
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    if seg_asm.in_flight_count() >= MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER {
+                                        let pending_seek = me.pending_big_seek();
+                                        let focus_secs = match pending_seek {
+                                            Some(p) => p,
+                                            None => me.playhead_secs().await,
+                                        };
+                                        let focus_seg = me.seg_idx_for_time(focus_secs).await;
+                                        seg_asm.prune_below(focus_seg);
+                                        in_flight_segs.retain(|&k, _| k >= focus_seg);
+                                        if seg_asm.in_flight_count() >= MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER {
+                                            if let Some(victim) = seg_asm.evict_furthest_if_farther(focus_seg, seg_idx) {
+                                                in_flight_segs.remove(&victim);
+                                            }
+                                        }
+                                    }
                                     match seg_asm.accept_meta(
                                         &psid,
                                         epoch,
@@ -1360,6 +1649,80 @@ impl StreamViewerController {
                                     ) {
                                         Ok(true) => {
                                             in_flight_segs.entry(seg_idx).or_insert((now, now));
+                                            if let Some(parked) = orphan_blocks.remove(&seg_idx) {
+                                                let mut replayed_complete: Option<(u32, u32, Vec<u8>)> = None;
+                                                for (bidx, tblocks, bdata) in parked {
+                                                    orphan_total_bytes = orphan_total_bytes.saturating_sub(bdata.len());
+                                                    if tblocks != total_blocks {
+                                                        continue;
+                                                    }
+                                                    match seg_asm.insert_block(
+                                                        &psid,
+                                                        epoch,
+                                                        seg_idx,
+                                                        bidx,
+                                                        tblocks,
+                                                        &bdata,
+                                                    ) {
+                                                        Ok(AssembleResult::Pending) => {
+                                                            last_any_block_rx_ms = now;
+                                                            if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                                                entry.1 = now;
+                                                            }
+                                                        }
+                                                        Ok(AssembleResult::Complete {
+                                                            seg_idx: done_idx,
+                                                            epoch: done_ep,
+                                                            bytes,
+                                                            ..
+                                                        }) => {
+                                                            last_any_block_rx_ms = now;
+                                                            replayed_complete = Some((done_idx, done_ep, bytes));
+                                                            break;
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                                if let Some((done_idx, done_ep, bytes)) = replayed_complete {
+                                                    in_flight_segs.remove(&done_idx);
+                                                    last_seg_nack_ms.remove(&done_idx);
+                                                    if !first_seg_logged {
+                                                        first_seg_logged = true;
+                                                        log_viewer(
+                                                            &logger_clone,
+                                                            epilod_core::logging::LogLevel::Info,
+                                                            &format!(
+                                                                "First segment complete via orphan replay (seg={done_idx}, bytes={}, elapsed={}ms)",
+                                                                bytes.len(),
+                                                                now
+                                                            ),
+                                                        );
+                                                    }
+                                                    me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                                    maybe_send_quick_advert!(now);
+                                                    if me.has_init().await {
+                                                        if let Some(tx) = boot_tx.take() {
+                                                            let _ = tx.send(());
+                                                        } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                            if pend_ep == done_ep as u16 {
+                                                                pending_epoch_reload = None;
+                                                                if let Some(ref app) = app_handle {
+                                                                    use tauri::Emitter;
+                                                                    let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                                    let _ = app.emit(
+                                                                        "stream://epoch-reload",
+                                                                        serde_json::json!({
+                                                                            "sessionId": sid_str,
+                                                                            "epoch": pend_ep,
+                                                                            "startSecs": start_secs,
+                                                                        }),
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         Ok(false) => {}
                                         Err(e) => {
@@ -1385,47 +1748,193 @@ impl StreamViewerController {
                                     if audio_only_mode.load(std::sync::atomic::Ordering::Acquire) {
                                         continue;
                                     }
-                                    last_any_block_rx_ms = now;
-                                    if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
-                                        entry.1 = now;
-                                    }
-                                    if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
-                                        seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
+                                    let asm_res = seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data);
+                                    // Proactive 1-hop Swarm push: healthy viewers immediately relay
+                                    // fresh host blocks to directly-reachable mesh peers (zero NACK wait!).
+                                    if peer_key == host_lower
+                                        && matches!(
+                                            asm_res,
+                                            Ok(AssembleResult::Pending | AssembleResult::Complete { .. })
+                                        )
                                     {
-                                        in_flight_segs.remove(&done_idx);
-                                        last_seg_nack_ms.remove(&done_idx);
-                                        if !first_seg_logged {
-                                            first_seg_logged = true;
-                                            log_viewer(
-                                                &logger_clone,
-                                                epilod_core::logging::LogLevel::Info,
-                                                &format!(
-                                                    "First segment complete (seg={done_idx}, bytes={}, elapsed={}ms)",
-                                                    bytes.len(),
-                                                    now
-                                                ),
-                                            );
-                                        }
-                                        me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
-                                        if me.has_init().await {
-                                            if let Some(tx) = boot_tx.take() {
-                                                let _ = tx.send(());
-                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
-                                                if pend_ep == done_ep as u16 {
-                                                    pending_epoch_reload = None;
-                                                    if let Some(ref app) = app_handle {
-                                                        use tauri::Emitter;
-                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
-                                                        let _ = app.emit(
-                                                            "stream://epoch-reload",
-                                                            serde_json::json!({
-                                                                "sessionId": sid_str,
-                                                                "epoch": pend_ep,
-                                                                "startSecs": start_secs,
-                                                            }),
-                                                        );
+                                        let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                                        if dm != SwarmDataMode::DataSaver && !t.local_on_battery() {
+                                            if forwarded_blocks.len() > 2048 {
+                                                let min_keep = seg_idx.saturating_sub(4);
+                                                forwarded_blocks.retain(|&(s, _)| s >= min_keep);
+                                            }
+                                            if forwarded_blocks.insert((seg_idx, block_idx)) {
+                                                let push_cap = (t.local_upload_kbps() as f64 * 0.75)
+                                                    .clamp(400.0, 4_000.0);
+                                                let push_targets: Vec<String> = t
+                                                    .list_direct_peers()
+                                                    .into_iter()
+                                                    .filter(|p| {
+                                                        if p == &host_lower {
+                                                            return false;
+                                                        }
+                                                        let slot = t.assign_or_get_slot(p);
+                                                        !sched
+                                                            .get_peer(slot)
+                                                            .is_some_and(|st| st.has_segment(seg_idx))
+                                                    })
+                                                    .collect();
+                                                if !push_targets.is_empty() {
+                                                    let fwd_pkt = StreamPacket::Block {
+                                                        session_id: psid,
+                                                        epoch,
+                                                        seg_idx,
+                                                        block_idx,
+                                                        total_blocks,
+                                                        data: data.clone(),
+                                                    };
+                                                    let cost = data.len() + 48;
+                                                    for target in push_targets {
+                                                        if peer_pacer.try_consume(now, cost, push_cap) {
+                                                            let _ = t.send_packet(&target, &fwd_pkt).await;
+                                                        }
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                    match asm_res {
+                                        Ok(AssembleResult::Pending) => {
+                                            last_any_block_rx_ms = now;
+                                            if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                                entry.1 = now;
+                                            }
+                                        }
+                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) => {
+                                            last_any_block_rx_ms = now;
+                                            in_flight_segs.remove(&done_idx);
+                                            last_seg_nack_ms.remove(&done_idx);
+                                            if !first_seg_logged {
+                                                first_seg_logged = true;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Info,
+                                                    &format!(
+                                                        "First segment complete (seg={done_idx}, bytes={}, elapsed={}ms)",
+                                                        bytes.len(),
+                                                        now
+                                                    ),
+                                                );
+                                            }
+                                            me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                            maybe_send_quick_advert!(now);
+                                            if me.has_init().await {
+                                                if let Some(tx) = boot_tx.take() {
+                                                    let _ = tx.send(());
+                                                } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                    if pend_ep == done_ep as u16 {
+                                                        pending_epoch_reload = None;
+                                                        if let Some(ref app) = app_handle {
+                                                            use tauri::Emitter;
+                                                            let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                            let _ = app.emit(
+                                                                "stream://epoch-reload",
+                                                                serde_json::json!({
+                                                                    "sessionId": sid_str,
+                                                                    "epoch": pend_ep,
+                                                                    "startSecs": start_secs,
+                                                                }),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Ok(AssembleResult::Ignored) => {
+                                            // Do NOT update last_any_block_rx_ms when ignored.
+                                            // If this block belongs to an active-epoch segment missing SegmentMeta
+                                            // (and not already buffered), park it in the bounded orphan buffer and
+                                            // immediately ask the host to re-send SegmentMeta via block-0 NACK probe.
+                                            if psid == sid_bytes
+                                                && (epoch as u16) == active_epoch
+                                                && !me.has_segment(seg_idx).await
+                                            {
+                                                let can_insert_seg = orphan_blocks.contains_key(&seg_idx)
+                                                    || orphan_blocks.len() < MAX_ORPHAN_SEGS;
+                                                if can_insert_seg
+                                                    && orphan_total_bytes.saturating_add(data.len()) <= MAX_ORPHAN_BYTES
+                                                {
+                                                    let entry = orphan_blocks.entry(seg_idx).or_default();
+                                                    if !entry.iter().any(|(bi, _, _)| *bi == block_idx) {
+                                                        orphan_total_bytes = orphan_total_bytes.saturating_add(data.len());
+                                                        entry.push((block_idx, total_blocks, data));
+                                                    }
+                                                }
+                                                let last_ms = last_seg_nack_ms.get(&seg_idx).copied().unwrap_or(0);
+                                                if now.saturating_sub(last_ms) >= 300 {
+                                                    last_seg_nack_ms.insert(seg_idx, now);
+                                                    let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                                        Some(host_lower.clone())
+                                                    } else {
+                                                        t.list_direct_peers().into_iter().next()
+                                                    };
+                                                    if let Some(target) = nack_target {
+                                                        let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                                            session_id: sid_bytes,
+                                                            epoch,
+                                                            seg_idx,
+                                                            start_block: 0,
+                                                            bitmap: 0x0001,
+                                                        }).await;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            if e == "block_idx out of bounds"
+                                                && psid == sid_bytes
+                                                && (epoch as u16) == active_epoch
+                                                && !me.has_segment(seg_idx).await
+                                            {
+                                                // Same-epoch ABR handoff: new-bitrate blocks arrived before the new
+                                                // SegmentMeta superseded the stale in-flight geometry. Park blocks for
+                                                // the newest total_blocks and probe Host for the updated SegmentMeta.
+                                                let can_insert_seg = orphan_blocks.contains_key(&seg_idx)
+                                                    || orphan_blocks.len() < MAX_ORPHAN_SEGS;
+                                                if can_insert_seg {
+                                                    let entry = orphan_blocks.entry(seg_idx).or_default();
+                                                    if entry.first().is_some_and(|(_, tb, _)| *tb != total_blocks) {
+                                                        let dropped: usize = entry.iter().map(|(_, _, d)| d.len()).sum();
+                                                        orphan_total_bytes = orphan_total_bytes.saturating_sub(dropped);
+                                                        entry.clear();
+                                                    }
+                                                    if orphan_total_bytes.saturating_add(data.len()) <= MAX_ORPHAN_BYTES
+                                                        && !entry.iter().any(|(bi, _, _)| *bi == block_idx)
+                                                    {
+                                                        orphan_total_bytes = orphan_total_bytes.saturating_add(data.len());
+                                                        entry.push((block_idx, total_blocks, data));
+                                                    }
+                                                }
+                                                let last_ms = last_seg_nack_ms.get(&seg_idx).copied().unwrap_or(0);
+                                                if now.saturating_sub(last_ms) >= 300 {
+                                                    last_seg_nack_ms.insert(seg_idx, now);
+                                                    let nack_target = if t.peer_addrs_contains(&host_lower) {
+                                                        Some(host_lower.clone())
+                                                    } else {
+                                                        t.list_direct_peers().into_iter().next()
+                                                    };
+                                                    if let Some(target) = nack_target {
+                                                        let _ = t.send_packet(&target, &StreamPacket::NackBitmap {
+                                                            session_id: sid_bytes,
+                                                            epoch,
+                                                            seg_idx,
+                                                            start_block: 0,
+                                                            bitmap: 0x0001,
+                                                        }).await;
+                                                    }
+                                                }
+                                            } else if warn_err_count < 5 {
+                                                warn_err_count += 1;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Warn,
+                                                    &format!("seg_asm insert_block error (seg={seg_idx}, b={block_idx}, tb={total_blocks}): {e}"),
+                                                );
                                             }
                                         }
                                     }
@@ -1444,59 +1953,64 @@ impl StreamViewerController {
                                     if audio_only_mode.load(std::sync::atomic::Ordering::Acquire) {
                                         continue;
                                     }
-                                    last_any_block_rx_ms = now;
-                                    if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
-                                        entry.1 = now;
-                                    }
-                                    if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
-                                        seg_asm.insert_fec_block(
-                                            &psid,
-                                            epoch,
-                                            seg_idx,
-                                            start_block,
-                                            stride,
-                                            count,
-                                            total_blocks,
-                                            xor_len,
-                                            &data,
-                                        )
-                                    {
-                                        in_flight_segs.remove(&done_idx);
-                                        last_seg_nack_ms.remove(&done_idx);
-                                        if !first_seg_logged {
-                                            first_seg_logged = true;
-                                            log_viewer(
-                                                &logger_clone,
-                                                epilod_core::logging::LogLevel::Info,
-                                                &format!(
-                                                    "First segment complete via FEC (seg={done_idx}, bytes={}, elapsed={}ms)",
-                                                    bytes.len(),
-                                                    now
-                                                ),
-                                            );
+                                    match seg_asm.insert_fec_block(
+                                        &psid,
+                                        epoch,
+                                        seg_idx,
+                                        start_block,
+                                        stride,
+                                        count,
+                                        total_blocks,
+                                        xor_len,
+                                        &data,
+                                    ) {
+                                        Ok(AssembleResult::Pending) => {
+                                            last_any_block_rx_ms = now;
+                                            if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                                entry.1 = now;
+                                            }
                                         }
-                                        me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
-                                        if me.has_init().await {
-                                            if let Some(tx) = boot_tx.take() {
-                                                let _ = tx.send(());
-                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
-                                                if pend_ep == done_ep as u16 {
-                                                    pending_epoch_reload = None;
-                                                    if let Some(ref app) = app_handle {
-                                                        use tauri::Emitter;
-                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
-                                                        let _ = app.emit(
-                                                            "stream://epoch-reload",
-                                                            serde_json::json!({
-                                                                "sessionId": sid_str,
-                                                                "epoch": pend_ep,
-                                                                "startSecs": start_secs,
-                                                            }),
-                                                        );
+                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) => {
+                                            last_any_block_rx_ms = now;
+                                            in_flight_segs.remove(&done_idx);
+                                            last_seg_nack_ms.remove(&done_idx);
+                                            if !first_seg_logged {
+                                                first_seg_logged = true;
+                                                log_viewer(
+                                                    &logger_clone,
+                                                    epilod_core::logging::LogLevel::Info,
+                                                    &format!(
+                                                        "First segment complete via FEC (seg={done_idx}, bytes={}, elapsed={}ms)",
+                                                        bytes.len(),
+                                                        now
+                                                    ),
+                                                );
+                                            }
+                                            me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                            maybe_send_quick_advert!(now);
+                                            if me.has_init().await {
+                                                if let Some(tx) = boot_tx.take() {
+                                                    let _ = tx.send(());
+                                                } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                    if pend_ep == done_ep as u16 {
+                                                        pending_epoch_reload = None;
+                                                        if let Some(ref app) = app_handle {
+                                                            use tauri::Emitter;
+                                                            let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                            let _ = app.emit(
+                                                                "stream://epoch-reload",
+                                                                serde_json::json!({
+                                                                    "sessionId": sid_str,
+                                                                    "epoch": pend_ep,
+                                                                    "startSecs": start_secs,
+                                                                }),
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                        _ => {}
                                     }
                                 }
                                 StreamPacket::AudioInitChunk {
@@ -1569,6 +2083,9 @@ impl StreamViewerController {
                                         seg_asm.reset_epoch(epoch);
                                         audio_seg_asm.reset_epoch(epoch);
                                         in_flight_segs.clear();
+                                        orphan_blocks.clear();
+                                        orphan_total_bytes = 0;
+                                        forwarded_blocks.clear();
                                         last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_audio_init {
@@ -1587,6 +2104,10 @@ impl StreamViewerController {
                                             pending_epoch_reload = Some((active_epoch, seg_idx));
                                             pending_epoch_reload_since_ms = now;
                                         }
+                                    }
+                                    if (epoch as u16) == active_epoch && me.has_segment(seg_idx).await {
+                                        in_flight_segs.remove(&seg_idx);
+                                        continue;
                                     }
                                     if audio_seg_asm.accept_meta(
                                         &psid,

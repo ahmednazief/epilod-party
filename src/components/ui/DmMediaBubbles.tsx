@@ -18,6 +18,7 @@ import {
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useI18n } from "../../i18n";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
@@ -75,11 +76,12 @@ export function DmImageBubble({
   const isAr = locale === "ar";
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const [revealed, setRevealed] = useState(!mediaMeta.spoiler);
+  const spoilerOverlayPresence = useAnimatedPresence(!revealed, 220);
   const [saving, setSaving] = useState(false);
 
   if (loading) {
     return (
-      <div className="w-48 h-32 rounded-xl bg-white/[0.06] animate-pulse flex items-center justify-center text-[11px] text-muted">
+      <div className="ep-glass-shimmer w-48 h-32 rounded-xl bg-white/[0.06] flex items-center justify-center text-[11px] text-muted">
         {isAr ? "جارٍ تحميل الصورة…" : "Loading photo..."}
       </div>
     );
@@ -118,15 +120,19 @@ export function DmImageBubble({
           }
           onOpenLightbox?.(dataUrl);
         }}
-        className={`max-h-[240px] w-full object-cover cursor-pointer transition-all duration-300 ${
+        className={`max-h-[240px] w-full object-cover cursor-pointer transition-[filter,transform,opacity] duration-300 ease-out ${
           !revealed ? "blur-xl scale-105 brightness-75" : "hover:brightness-105"
         }`}
       />
-      {!revealed && (
+      {spoilerOverlayPresence.mounted && (
         <button
           type="button"
           onClick={() => setRevealed(true)}
-          className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 text-white text-[11px] font-medium cursor-pointer"
+          className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 text-white text-[11px] font-medium cursor-pointer transition-[opacity,transform] duration-200 ease-out ${
+            spoilerOverlayPresence.exiting
+              ? "opacity-0 scale-[0.97] pointer-events-none"
+              : "opacity-100 scale-100"
+          }`}
         >
           <AppSpoilerBlurIcon size={18} />
           <span>{isAr ? "حرق · اضغط للعرض" : "Spoiler · Click to reveal"}</span>
@@ -230,7 +236,7 @@ export function DmVoiceNoteBubble({
 
   if (loading && !ttlExpired) {
     return (
-      <div className="w-44 h-9 rounded-xl bg-white/[0.06] animate-pulse flex items-center px-3 text-[11px] text-muted">
+      <div className="ep-glass-shimmer w-44 h-9 rounded-xl bg-white/[0.06] flex items-center px-3 text-[11px] text-muted">
         {isAr ? "جارٍ تحميل الرسالة الصوتية…" : "Loading voice..."}
       </div>
     );

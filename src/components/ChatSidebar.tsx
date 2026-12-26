@@ -1134,6 +1134,14 @@ export const ChatSidebar = memo(function ChatSidebar({
       .filter(([, exp]) => exp > now)
       .map(([name]) => name);
   }, [typingPeers]);
+  const typingPresence = usePresencePayload(
+    activeTypingNames.length > 0 ? activeTypingNames : null,
+    170,
+  );
+  const jumpLatestPresence = usePresencePayload(
+    unseenBelow > 0 && !atBottom ? unseenBelow : null,
+    170,
+  );
 
   useEffect(() => {
     if (Object.keys(typingPeers).length === 0) return;
@@ -3615,8 +3623,12 @@ export const ChatSidebar = memo(function ChatSidebar({
           )}
 
           {/* Live Typing Indicator */}
-          {activeTypingNames.length > 0 && (
-            <div className="flex items-center gap-2 pt-2.5 anim-pop-in">
+          {typingPresence.mounted && typingPresence.value && (
+            <div
+              className={`flex items-center gap-2 pt-2.5 ${
+                typingPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              }`}
+            >
               <div className="ep-chat-bubble-in rounded-full px-3 py-1.5 inline-flex items-center gap-2">
                 <span className="inline-flex items-center gap-1">
                   <span className="ep-chat-typing-dot h-1.5 w-1.5 rounded-full bg-accent-soft" />
@@ -3632,9 +3644,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                 <span className="text-[11px] text-secondary max-w-[180px] truncate">
                   {hideParticipants
                     ? (isAr ? "شخص ما يكتب…" : "Someone is typing")
-                    : activeTypingNames.length === 1
-                      ? (isAr ? `${activeTypingNames[0]} يكتب…` : `${activeTypingNames[0]} is typing`)
-                      : (isAr ? `${activeTypingNames.length} أصدقاء يكتبون…` : `${activeTypingNames.length} friends typing`)}
+                    : typingPresence.value.length === 1
+                      ? (isAr ? `${typingPresence.value[0]} يكتب…` : `${typingPresence.value[0]} is typing`)
+                      : (isAr ? `${typingPresence.value.length} أصدقاء يكتبون…` : `${typingPresence.value.length} friends typing`)}
                 </span>
               </div>
             </div>
@@ -3642,16 +3654,20 @@ export const ChatSidebar = memo(function ChatSidebar({
         </div>
 
         {/* Jump to latest pill when scrolled up */}
-        {unseenBelow > 0 && !atBottom && (
+        {jumpLatestPresence.mounted && jumpLatestPresence.value !== null && (
           <div className="pointer-events-none absolute bottom-2 inset-x-0 flex justify-center z-10">
             <button
               type="button"
               onClick={() => scrollToBottom("smooth")}
-              className="pointer-events-auto ep-glass-pill ep-press anim-pop-in px-3 py-1 rounded-full text-[11px] font-medium text-white cursor-pointer"
+              className={`ep-glass-pill ep-press px-3 py-1 rounded-full text-[11px] font-medium text-white cursor-pointer ${
+                jumpLatestPresence.exiting
+                  ? "anim-pop-out pointer-events-none"
+                  : "anim-pop-in pointer-events-auto"
+              }`}
             >
-              {unseenBelow === 1
+              {jumpLatestPresence.value === 1
                 ? (isAr ? "رسالة جديدة ↓" : "New message ↓")
-                : (isAr ? `${unseenBelow} رسائل جديدة ↓` : `${unseenBelow} new messages ↓`)}
+                : (isAr ? `${jumpLatestPresence.value} رسائل جديدة ↓` : `${jumpLatestPresence.value} new messages ↓`)}
             </button>
           </div>
         )}
@@ -4181,7 +4197,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 type="button"
                 onClick={() => stopVoiceNoteRecording(true)}
                 aria-label={isAr ? "إيقاف وإرسال الرسالة الصوتية" : "Stop and send voice note"}
-                className="ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 text-bad bg-bad/20 animate-pulse cursor-pointer"
+                className="ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 text-bad bg-bad/20 ep-rec-halo cursor-pointer"
               >
                 <span key="composer-rec" className="anim-inline-label-in inline-flex items-center justify-center">
                   <AppVoiceNoteMicIcon size={18} />

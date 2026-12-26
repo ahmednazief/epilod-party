@@ -267,6 +267,11 @@ import {
 } from "../lib/sourceAlignment";
 import { playSoundCue, RoomSoundTracker } from "../lib/soundEffects";
 import { startOrUpdateHostStream } from "../lib/streamActions";
+import {
+  fetchStreamBackdrop,
+  getCachedStreamBackdrop,
+  preloadStreamBackdropImage,
+} from "../lib/streamBackdrop";
 import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { shouldShowRoomNotification } from "../lib/notificationPrefs";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
@@ -462,6 +467,7 @@ import { RatingOverlay } from "./RatingOverlay";
 import { FileMismatchBanner } from "./FileMismatchBanner";
 import { formatRoomCodeDisplay } from "./HomeScreen";
 import { FrozenVideoFrame } from "./FrozenVideoFrame";
+import { StreamLoadingCurtain } from "./StreamLoadingCurtain";
 import { clearAvatarHopSpots } from "./PartyLoungeShared";
 import { PartyVoiceStage } from "./PartyVoiceStage";
 import { PlaybackPanel } from "./PlaybackPanel";
@@ -766,6 +772,11 @@ export function WatchRoom() {
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceMuted = useVoiceStore((s) => s.muted);
   const micCue = useVoiceStore((s) => s.micCue);
+  const brbCountdownPresence = usePresencePayload(
+    brbResumeCount !== null && brbResumeCount > 0 ? brbResumeCount : null,
+    180,
+  );
+  const mutedSpeechHintPresence = useAnimatedPresence(mutedSpeechHint && voiceMuted, 170);
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const syncPhase = useSyncStore((s) => s.status.state);
@@ -1172,7 +1183,19 @@ export function WatchRoom() {
   }, []);
 
   const streamRole = useStreamStore((s) => s.role);
+  const streamDataMode = useStreamStore((s) => s.dataMode);
   const activeStream = useStreamStore((s) => s.activeStream);
+  const [joiningStream, setJoiningStream] = useState(false);
+  const [streamFirstFrameRevealed, setStreamFirstFrameRevealed] = useState(false);
+  const [streamBackdropUrls, setStreamBackdropUrls] = useState<string[]>([]);
+  const lastRevealedMediaNameRef = useRef<string | null>(null);
+  const lastCurtainStreamRef = useRef<{ mediaName: string; hostUsername: string } | null>(null);
+  if (activeStream) {
+    lastCurtainStreamRef.current = {
+      mediaName: activeStream.mediaName,
+      hostUsername: activeStream.hostUsername,
+    };
+  }
   const streamBufferingOverlay = useStreamStore((s) => s.isBufferingOverlay);
   const streamBigSeekSecs = useStreamStore((s) => s.bigSeekPendingSecs);
   const [bigSeekGraceReady, setBigSeekGraceReady] = useState(
@@ -1334,6 +1357,9 @@ export function WatchRoom() {
           void handleLeaveActiveStreamRef.current?.();
         } else if (!st.activeStream || matchedActive) {
           st.reset();
+          setJoiningStream(false);
+          setStreamFirstFrameRevealed(false);
+          lastRevealedMediaNameRef.current = null;
           usePlayerStore.getState().setFrozenFrame(null);
         }
         if (matchedActive) {
@@ -1753,10 +1779,62 @@ export function WatchRoom() {
     };
   }, [streamRole, durationSecs, playlistIndex, playlistItems]);
 
+  useEffect(() => {
+    const mediaName = activeStream?.mediaName;
+    if (!mediaName || streamRole === "host" || streamDataMode === "saver") {
+      setStreamBackdropUrls([]);
+      return;
+    }
+    const shouldPreloadPixels = !loaded && streamRole === "idle";
+    const cached = getCachedStreamBackdrop(mediaName);
+    const cachedUrls = cached ? [cached.url, ...cached.fallbackUrls] : [];
+    setStreamBackdropUrls(cachedUrls);
+    if (cached !== undefined) {
+      if (shouldPreloadPixels && cachedUrls[0]) {
+        preloadStreamBackdropImage(cachedUrls[0]);
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    void fetchStreamBackdrop(mediaName, controller.signal).then((art) => {
+      if (!controller.signal.aborted) {
+        const nextUrls = art ? [art.url, ...art.fallbackUrls] : [];
+        setStreamBackdropUrls(nextUrls);
+        if (shouldPreloadPixels && nextUrls[0]) {
+          preloadStreamBackdropImage(nextUrls[0]);
+        }
+      }
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [activeStream?.mediaName, streamRole, streamDataMode, loaded]);
+
+  useEffect(() => {
+    if (!activeStream || streamRole === "idle") {
+      if (!joiningStream) {
+        setStreamFirstFrameRevealed(false);
+        lastRevealedMediaNameRef.current = null;
+      }
+      return;
+    }
+    if (streamRole === "viewer") {
+      if (lastRevealedMediaNameRef.current === activeStream.mediaName) {
+        // Seamless replace (bitrate change / failover) on the same media: do not flash curtain.
+        return;
+      }
+      setStreamFirstFrameRevealed(false);
+    }
+  }, [activeStream?.sessionId, activeStream?.mediaName, streamRole, joiningStream]);
+
   const handleWatchActiveStream = useCallback(async () => {
     const info = useStreamStore.getState().activeStream;
     if (!info || streamActionInFlightRef.current) return;
     streamActionInFlightRef.current = true;
+    setJoiningStream(true);
+    setStreamFirstFrameRevealed(false);
+    lastRevealedMediaNameRef.current = null;
     try {
       const roomPos = useSyncStore.getState().liveRoomPositionSecs;
       const startSecs = Number.isFinite(roomPos) && roomPos > 0.5 ? roomPos : 0;
@@ -1786,12 +1864,15 @@ export function WatchRoom() {
       playSoundCue("streamStarted");
     } catch {
       useStreamStore.getState().setRole("idle");
+      setStreamFirstFrameRevealed(false);
+      lastRevealedMediaNameRef.current = null;
       pushNote(
         "error",
         getLocale() === "ar" ? "تعذر الانضمام إلى البث المباشر." : "Could not join the live stream.",
       );
       playSoundCue("errorTone");
     } finally {
+      setJoiningStream(false);
       streamActionInFlightRef.current = false;
     }
   }, [pushNote]);
@@ -1800,6 +1881,9 @@ export function WatchRoom() {
   const handleLeaveActiveStream = useCallback(async () => {
     if (streamActionInFlightRef.current) return;
     streamActionInFlightRef.current = true;
+    setJoiningStream(false);
+    setStreamFirstFrameRevealed(false);
+    lastRevealedMediaNameRef.current = null;
     try {
       if (epochReloadTimerRef.current !== null) {
         window.clearTimeout(epochReloadTimerRef.current);
@@ -5946,8 +6030,30 @@ export function WatchRoom() {
     return () => window.clearTimeout(timer);
   }, [isMediaLoadingPlaceholder]);
   const loadingSpinnerVisible = isMediaLoadingPlaceholder && spinnerGraceReady;
+  useEffect(() => {
+    if (
+      streamRole === "viewer" &&
+      activeStream &&
+      loaded &&
+      showVideoBackdrop &&
+      !streamFirstFrameRevealed
+    ) {
+      setStreamFirstFrameRevealed(true);
+      lastRevealedMediaNameRef.current = activeStream.mediaName;
+    }
+  }, [streamRole, activeStream, loaded, showVideoBackdrop, streamFirstFrameRevealed]);
+  const streamCurtainActive =
+    Boolean(activeStream) &&
+    !playerError &&
+    (joiningStream || (streamRole === "viewer" && !streamFirstFrameRevealed));
+  const streamCurtainPresence = useAnimatedPresence(streamCurtainActive, 420);
   const lobbyStageActive =
-    Boolean(roomCode) && !loaded && !isMediaLoadingPlaceholder && !playerError;
+    Boolean(roomCode) &&
+    !loaded &&
+    !isMediaLoadingPlaceholder &&
+    !joiningStream &&
+    !streamCurtainActive &&
+    !playerError;
   const lobbyStagePresence = useAnimatedPresence(lobbyStageActive, 240);
 
   useEffect(() => {
@@ -6015,11 +6121,13 @@ export function WatchRoom() {
     updatePosition();
     window.addEventListener("resize", updatePosition);
     const barEl = document.querySelector<HTMLElement>('[data-capsule-bar="true"]');
+    const sidebarEl = document.querySelector<HTMLElement>('[data-sidebar-surface="true"]');
     const ro =
-      barEl && typeof ResizeObserver !== "undefined"
+      (barEl || sidebarEl) && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(updatePosition)
         : null;
     if (barEl) ro?.observe(barEl);
+    if (sidebarEl) ro?.observe(sidebarEl);
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", updatePosition);
@@ -8045,7 +8153,22 @@ export function WatchRoom() {
               : null
           }
         />
-        {streamPillPresence.mounted && streamPillPresence.value && (
+        {streamCurtainPresence.mounted && lastCurtainStreamRef.current && (
+          <StreamLoadingCurtain
+            mediaName={activeStream?.mediaName ?? lastCurtainStreamRef.current.mediaName}
+            hostUsername={activeStream?.hostUsername ?? lastCurtainStreamRef.current.hostUsername}
+            artworkUrls={streamBackdropUrls}
+            exiting={streamCurtainPresence.exiting}
+            clearanceBottom={
+              showFloatingCapsule
+                ? panelOpen && sideTab === "room"
+                  ? "extended"
+                  : "bar"
+                : "none"
+            }
+          />
+        )}
+        {!streamCurtainActive && streamPillPresence.mounted && streamPillPresence.value && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <div
               role="status"
@@ -8175,17 +8298,26 @@ export function WatchRoom() {
           chatOpen={chatSidebarOpen}
           onOpenChat={() => setChatSidebarOpenSmooth(true)}
         />
-        {brbResumeCount !== null && brbResumeCount > 0 && (
+        {brbCountdownPresence.mounted && brbCountdownPresence.value !== null && (
           <div
             data-glass-region="true"
             className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
           >
-            <div className="ep-glass-pill flex h-24 w-24 items-center justify-center rounded-full border border-white/25 bg-[#0c0a14]/88 text-4xl font-bold text-white shadow-[0_0_40px_rgba(139,92,246,0.45)] animate-pulse">
-              {brbResumeCount}
+            <div
+              className={`ep-glass-pill flex h-24 w-24 items-center justify-center rounded-full border border-white/25 bg-[#0c0a14]/88 text-4xl font-bold text-white shadow-[0_0_40px_rgba(139,92,246,0.45)] ${
+                brbCountdownPresence.exiting ? "anim-pop-out" : "anim-pop-in"
+              }`}
+            >
+              <span
+                key={brbCountdownPresence.value}
+                className="ep-brb-tick-pop inline-block num"
+              >
+                {brbCountdownPresence.value}
+              </span>
             </div>
           </div>
         )}
-        {mutedSpeechHint && voiceMuted && (
+        {mutedSpeechHintPresence.mounted && (
           <button
             type="button"
             data-glass-region="true"
@@ -8195,9 +8327,13 @@ export function WatchRoom() {
                 toggleVoiceMute();
               }
             }}
-            className="ep-glass-pill pointer-events-auto absolute top-14 right-4 z-30 flex items-center gap-2 rounded-full border border-amber-400/35 bg-[#0c0a14]/90 px-3.5 py-1.5 text-xs font-medium text-amber-100 shadow-xl hover:bg-black/85 cursor-pointer"
+            className={`ep-glass-pill absolute top-14 right-4 z-30 flex items-center gap-2 rounded-full border border-amber-400/35 bg-[#0c0a14]/90 px-3.5 py-1.5 text-xs font-medium text-amber-100 shadow-xl hover:bg-black/85 cursor-pointer ${
+              mutedSpeechHintPresence.exiting
+                ? "anim-pop-out pointer-events-none"
+                : "anim-pop-in pointer-events-auto"
+            }`}
           >
-            <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping" />
+            <span className="h-2 w-2 rounded-full bg-amber-400 ep-glass-breath-dot shadow-[0_0_8px_rgba(251,191,36,0.75)]" />
             <span>
               {isAr
                 ? "الميكروفون مكتوم — اضغط لإلغاء الكتم"
@@ -8273,7 +8409,11 @@ export function WatchRoom() {
             popover.value.tab === "reactions"
               ? "pointer-events-none fixed z-[44] flex flex-col justify-end select-none overflow-visible"
               : `ep-glass-capsule ep-capsule-morph fixed z-[44] select-none${
-                  popover.value.tab === "stream" ? " ep-glass-stream-popover" : ""
+                  popover.value.tab === "stream"
+                    ? " ep-glass-stream-popover"
+                    : popover.value.tab === "episodes"
+                      ? " ep-glass-episodes-popover"
+                      : ""
                 }`
           } ${
             popover.exiting

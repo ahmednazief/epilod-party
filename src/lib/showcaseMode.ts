@@ -29,6 +29,7 @@ export type ShowcaseScene =
   | "mismatch"
   | "buffering"
   | "stream-lobby"
+  | "stream-curtain"
   | "stream-sidebar"
   | "notifications";
 
@@ -49,6 +50,7 @@ const VALID_SCENES = new Set<string>([
   "mismatch",
   "buffering",
   "stream-lobby",
+  "stream-curtain",
   "stream-sidebar",
   "notifications",
 ]);
@@ -103,6 +105,7 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
     scene === "mismatch" ||
     scene === "buffering" ||
     scene === "stream-lobby" ||
+    scene === "stream-curtain" ||
     scene === "notifications"
   ) {
     return {
@@ -669,6 +672,33 @@ export function initShowcaseMode(): void {
             bitrateKbps: 1450,
           },
     });
+  } else if (scene === "stream-curtain") {
+    const params = new URLSearchParams(window.location.search);
+    const isArLang = params.get("lang") === "ar";
+    const isSeries = params.get("media") === "series";
+    const mediaName = isSeries
+      ? "Breaking.Bad.S01E01.Pilot.1080p.BluRay.mkv"
+      : "Interstellar.2014.1080p.BluRay.mkv";
+    useAppStore.getState().setLocale(isArLang ? "ar" : "en");
+    syncDocumentLocale(isArLang ? "ar" : "en");
+    useAppStore.setState({ selectedFileName: mediaName });
+    usePlayerStore.setState({ loaded: false, playerError: null });
+    useStreamStore.setState({
+      role: "viewer",
+      dataMode: "balanced",
+      isBufferingOverlay: false,
+      bigSeekPendingSecs: null,
+      activeStream: {
+        sessionId: "showcase-curtain",
+        hostUsername: "Mkawy",
+        mode: "transcode",
+        mediaName,
+        durationSecs: isSeries ? 3480 : 10140,
+        segDurationMs: 3000,
+        bitrateKbps: 750,
+        hasHdr: false,
+      },
+    });
   } else if (scene === "buffering") {
     const seekRaw = new URLSearchParams(window.location.search).get("seek");
     const seekSecs = seekRaw !== null && Number.isFinite(Number(seekRaw)) ? Number(seekRaw) : null;
@@ -836,11 +866,11 @@ export function initShowcaseMode(): void {
     const bgUrl = defaultStillUrl(scene);
     const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;
     window.setTimeout(() => {
-      void paintVideoStill(bgUrl, focalX).catch(() => undefined);
+      void paintVideoStill(bgUrl, focalX).catch(() => paintCinematicMoodyFrame());
     }, 120);
 
     window.addEventListener("resize", () => {
-      void paintVideoStill(bgUrl, focalX).catch(() => undefined);
+      void paintVideoStill(bgUrl, focalX).catch(() => paintCinematicMoodyFrame());
     });
   }
 

@@ -229,6 +229,29 @@ impl StreamTransportHandle {
             .cloned()
     }
 
+    /// Assigns canonical slots `1..MAX_SWARM_PEERS` in deterministic order across Host
+    /// and all Viewers so `reachable_peers_mask` and `RelayForward { target_slot }`
+    /// refer to the exact same peer on every node.
+    pub fn set_canonical_peer_slots(&self, non_host_peers_ordered: &[String]) {
+        let mut by_peer = self.peer_slots.write().unwrap_or_else(|e| e.into_inner());
+        let mut by_slot = self.slot_to_peer.write().unwrap_or_else(|e| e.into_inner());
+        by_peer.clear();
+        by_slot.clear();
+        let mut next_slot: u8 = 1;
+        for name in non_host_peers_ordered {
+            if (next_slot as usize) >= epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                break;
+            }
+            let key = name.trim().to_ascii_lowercase();
+            if key.is_empty() || by_peer.contains_key(&key) {
+                continue;
+            }
+            by_peer.insert(key.clone(), next_slot);
+            by_slot.insert(next_slot, key);
+            next_slot = next_slot.saturating_add(1);
+        }
+    }
+
     pub fn reachable_peers_mask(&self) -> u16 {
         let direct = self.list_direct_peers();
         let mut mask = 0u16;
@@ -5027,6 +5050,15 @@ async fn run_p2p_actor_inner(
                     P2pControlCmd::UpdateLocalUsername(name) => {
                         if local_username != name {
                             local_username = name;
+                            if !participants.is_empty() {
+                                let active_keys: HashSet<String> = participants
+                                    .values()
+                                    .map(|p| p.username.to_ascii_lowercase())
+                                    .collect();
+                                let canonical_slots =
+                                    build_canonical_stream_slots(&active_keys, &local_username);
+                                voice_handle.stream.set_canonical_peer_slots(&canonical_slots);
+                            }
                             if local_raw_beacon.is_some() {
                                 sent_beacon_to_room = false;
                                 beacon_echo_pending = true;
@@ -5158,6 +5190,9 @@ async fn run_p2p_actor_inner(
                             active_keys.insert(key);
                             participants.insert(item.username.clone(), item);
                         }
+                        let canonical_slots =
+                            build_canonical_stream_slots(&active_keys, &local_username);
+                        voice_handle.stream.set_canonical_peer_slots(&canonical_slots);
                         for k in peers.keys() {
                             if !active_keys.contains(k) {
                                 absent_peers.entry(k.clone()).or_insert_with(Instant::now);
@@ -9125,6 +9160,24 @@ async fn send_reliable_payload_paced(
     send_reliable_payload_tracked(peer, payload, sock_v4, sock_v6, now_ms, pace_for_voice)
         .await
         .is_some()
+}
+
+fn build_canonical_stream_slots(
+    active_keys: &HashSet<String>,
+    local_username: &str,
+) -> Vec<String> {
+    let mut ordered: Vec<String> = active_keys
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    let local_key = local_username.trim().to_ascii_lowercase();
+    if !local_key.is_empty() {
+        ordered.push(local_key);
+    }
+    ordered.sort();
+    ordered.dedup();
+    ordered
 }
 
 fn update_all_peers_direct(
@@ -22254,5 +22307,71 @@ mod tests {
         fake_voice[3] = 0x33;
         assert!(!th_b.matches_registered_stream_datagram(&fake_voice));
         assert!(!th_b.dispatch_inbound(addr_a, &fake_voice, 100));
+    }
+
+    #[test]
+    fn canonical_stream_slots_agree_across_shuffled_nodes() {
+        let users = ["host", "v1", "v2", "v3", "v4", "v5", "v6", "v7"];
+        let handles: Vec<StreamTransportHandle> =
+            (0..users.len()).map(|_| StreamTransportHandle::new(0)).collect();
+
+        for (i, local) in users.iter().enumerate() {
+            // Feed participants in a different rotated/reversed order on each node.
+            let mut active: HashSet<String> = HashSet::new();
+            for offset in 0..users.len() {
+                let idx = if i % 2 == 0 {
+                    (i + offset) % users.len()
+                } else {
+                    (users.len() + i - (offset % users.len())) % users.len()
+                };
+                active.insert(users[idx].to_ascii_uppercase());
+            }
+            let canonical = build_canonical_stream_slots(&active, local);
+            assert_eq!(canonical.len(), users.len());
+            handles[i].set_canonical_peer_slots(&canonical);
+        }
+
+        // Every node must assign the exact same slot (1..=8) and peer_for_slot mapping.
+        for (slot_idx, expected_user) in users.iter().enumerate() {
+            let expected_slot = (slot_idx + 1) as u8;
+            for (node_idx, h) in handles.iter().enumerate() {
+                assert_eq!(
+                    h.assign_or_get_slot(expected_user),
+                    expected_slot,
+                    "node {node_idx} disagreed on slot for {expected_user}"
+                );
+                assert_eq!(
+                    h.peer_for_slot(expected_slot).as_deref(),
+                    Some(*expected_user),
+                    "node {node_idx} disagreed on peer_for_slot({expected_slot})"
+                );
+            }
+        }
+
+        // Verify reachable_peers_mask agrees for a CGNAT peer `v7` reachable via `v2` (not `host`).
+        let v7_addr: SocketAddr = "127.0.0.1:41007".parse().unwrap();
+        let host_handle = &handles[0];
+        let v2_handle = &handles[2];
+        let id_host = P2pIdentity::generate();
+        let id_v2 = P2pIdentity::generate();
+        let id_peer = P2pIdentity::generate();
+        for peer in ["v1", "v2", "v3"] {
+            let crypto = id_host
+                .try_establish_stream_with_psk(id_peer.pubkey, id_peer.session_id, None)
+                .unwrap();
+            host_handle.register_peer(peer, crypto, None);
+            host_handle.set_peer_addr(peer, "127.0.0.1:41001".parse().unwrap());
+        }
+        let v2_v7_crypto = id_v2
+            .try_establish_stream_with_psk(id_peer.pubkey, id_peer.session_id, None)
+            .unwrap();
+        v2_handle.register_peer("v7", v2_v7_crypto, None);
+        v2_handle.set_peer_addr("v7", v7_addr);
+
+        let v7_slot = host_handle.assign_or_get_slot("v7");
+        let host_mask = host_handle.reachable_peers_mask();
+        let v2_mask = v2_handle.reachable_peers_mask();
+        assert_eq!(host_mask & (1u16 << v7_slot), 0);
+        assert_ne!(v2_mask & (1u16 << v7_slot), 0);
     }
 }

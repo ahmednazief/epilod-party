@@ -63,10 +63,26 @@ export function AppCheckIcon({ size = 14, className = "" }: AppIconProps) {
 /**
  * Clean, softly-rounded 5-point cinema star for Ratings.
  */
-export function AppRatingsStarIcon({ size = 16, className = "" }: AppIconProps) {
+export function AppRatingsStarIcon({
+  size = 16,
+  filled = true,
+  className = "",
+}: AppIconProps & { filled?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M10.92 3.18a1.2 1.2 0 0 1 2.16 0l2.14 4.34a1.2 1.2 0 0 0 .9.66l4.79.7a1.2 1.2 0 0 1 .67 2.04l-3.47 3.38a1.2 1.2 0 0 0-.34 1.06l.82 4.77a1.2 1.2 0 0 1-1.74 1.27l-4.29-2.25a1.2 1.2 0 0 0-1.12 0l-4.29 2.25a1.2 1.2 0 0 1-1.74-1.27l.82-4.77a1.2 1.2 0 0 0-.34-1.06L2.42 10.92a1.2 1.2 0 0 1 .67-2.04l4.79-.7a1.2 1.2 0 0 0 .9-.66l2.14-4.34Z" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? "currentColor" : "none"}
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M10.92 3.18a1.2 1.2 0 0 1 2.16 0l2.14 4.34a1.2 1.2 0 0 0 .9.66l4.79.7a1.2 1.2 0 0 1 .67 2.04l-3.47 3.38a1.2 1.2 0 0 0-.34 1.06l.82 4.77a1.2 1.2 0 0 1-1.74 1.27l-4.29-2.25a1.2 1.2 0 0 0-1.12 0l-4.29 2.25a1.2 1.2 0 0 1-1.74-1.27l.82-4.77a1.2 1.2 0 0 0-.34-1.06L2.42 10.92a1.2 1.2 0 0 1 .67-2.04l4.79-.7a1.2 1.2 0 0 0 .9-.66l2.14-4.34Z"
+        stroke={filled ? undefined : "currentColor"}
+        strokeWidth={filled ? undefined : "1.75"}
+        strokeLinejoin={filled ? undefined : "round"}
+      />
     </svg>
   );
 }
@@ -189,27 +205,59 @@ export function AppArrowIcon({
 export function AppPlusIcon({ size = 14, className = "" }: AppIconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <path d="M5.5 12H18.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-      <path d="M12 5.5V18.5" stroke="#C4B5FD" strokeWidth="1.9" strokeLinecap="round" />
+      <path d="M5.5 12H18.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+      <path d="M12 5.5V18.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
     </svg>
   );
 }
 
 /**
- * Custom frosted crystal Folder icon with subtle amethyst pocket crease.
+ * Carved frosted-crystal Folder icon matching StreamPanel's optical icon language.
  */
 export function AppFolderIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const washId = `ep-folder-wash-${uid}`;
+
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={washId} x1="3.5" y1="5" x2="20.5" y2="19.3" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.20" />
+          <stop offset="100%" stopColor="#C4B5FD" stopOpacity="0.08" />
+        </linearGradient>
+      </defs>
       <path
         d="M3.5 7.5C3.5 6.12 4.62 5 6 5H9.6C10.35 5 11.06 5.34 11.54 5.92L12.7 7.3H18C19.38 7.3 20.5 8.42 20.5 9.8V16.8C20.5 18.18 19.38 19.3 18 19.3H6C4.62 19.3 3.5 18.18 3.5 16.8V7.5Z"
-        fill="currentColor"
-        fillOpacity="0.09"
+        fill={`url(#${washId})`}
         stroke="currentColor"
         strokeWidth="1.65"
         strokeLinejoin="round"
       />
-      <path d="M7.5 11.5H16.5" stroke="#C4B5FD" strokeOpacity="0.85" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M7.5 11.5H16.5" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.45" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * Carved frosted-crystal Queue-Add icon matching StreamPanel's optical icon language.
+ */
+export function AppQueueAddIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const washId = `ep-queue-wash-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={washId} x1="4" y1="6" x2="20" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#C4B5FD" stopOpacity="0.10" />
+        </linearGradient>
+      </defs>
+      <rect x="3.5" y="5.5" width="12.5" height="2.4" rx="1.2" fill={`url(#${washId})`} stroke="currentColor" strokeOpacity="0.72" strokeWidth="1.2" />
+      <rect x="3.5" y="10.8" width="9.5" height="2.4" rx="1.2" fill={`url(#${washId})`} stroke="currentColor" strokeOpacity="0.72" strokeWidth="1.2" />
+      <rect x="3.5" y="16.1" width="7.2" height="2.4" rx="1.2" fill={`url(#${washId})`} stroke="currentColor" strokeOpacity="0.58" strokeWidth="1.2" />
+      <path d="M17.2 12.2V18.8" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M13.9 15.5H20.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   );
 }

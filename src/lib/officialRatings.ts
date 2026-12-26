@@ -11,11 +11,33 @@ export interface ShowOfficialRatings {
   episodes: Record<string, number>;
   /** Keyed by canonical badge like "S02E04" */
   episodeTitles?: Record<string, string>;
+  /** Keyed by canonical badge like "S02E04" (CSP-whitelisted HTTPS image URLs) */
+  episodeStills?: Record<string, string>;
+  /** Keyed by canonical badge like "S02E04" (runtime in minutes) */
+  episodeRuntimes?: Record<string, number>;
   updatedAt: number;
   isMiss?: boolean;
 }
 
-const CACHE_KEY = "officialRatingsV4";
+const CACHE_KEY = "officialRatingsV5";
+const ALLOWED_STILL_PREFIXES = [
+  "https://static.tvmaze.com/",
+  "https://images.metahub.space/",
+  "https://live.metahub.space/",
+  "https://m.media-amazon.com/",
+] as const;
+
+function normalizeAllowedStillUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const upgraded = trimmed.startsWith("http://")
+    ? `https://${trimmed.slice("http://".length)}`
+    : trimmed;
+  return ALLOWED_STILL_PREFIXES.some((prefix) => upgraded.startsWith(prefix))
+    ? upgraded
+    : null;
+}
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_SHOWS = 80;
@@ -101,6 +123,8 @@ interface TvMazeEpisodeDto {
   season?: number;
   number?: number;
   name?: string;
+  runtime?: number | null;
+  image?: { medium?: string | null; original?: string | null } | null;
   rating?: { average?: number | null };
 }
 
@@ -166,6 +190,8 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
 
     const episodes: Record<string, number> = {};
     const episodeTitles: Record<string, string> = {};
+    const episodeStills: Record<string, string> = {};
+    const episodeRuntimes: Record<string, number> = {};
     for (const ep of epList) {
       const badge = buildEpisodeBadgeKey(ep.season, ep.number);
       const avg = ep.rating?.average;
@@ -175,6 +201,15 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
       if (badge && typeof ep.name === "string" && ep.name.trim()) {
         episodeTitles[badge] = ep.name.trim();
       }
+      if (badge) {
+        const still = normalizeAllowedStillUrl(ep.image?.medium || ep.image?.original);
+        if (still) {
+          episodeStills[badge] = still;
+        }
+        if (typeof ep.runtime === "number" && Number.isFinite(ep.runtime) && ep.runtime > 0) {
+          episodeRuntimes[badge] = Math.round(ep.runtime);
+        }
+      }
     }
 
     const showAvg =
@@ -182,7 +217,11 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
         ? Math.round(show.rating.average * 10) / 10
         : null;
 
-    if (Object.keys(episodes).length > 0 || Object.keys(episodeTitles).length > 0) {
+    if (
+      Object.keys(episodes).length > 0 ||
+      Object.keys(episodeTitles).length > 0 ||
+      Object.keys(episodeStills).length > 0
+    ) {
       return {
         showKey: showTitle.trim().toLowerCase(),
         showTitle: show.name?.trim() || showTitle,
@@ -190,6 +229,8 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
         showRating: showAvg,
         episodes,
         episodeTitles,
+        episodeStills,
+        episodeRuntimes,
         updatedAt: Date.now(),
       };
     }
@@ -211,6 +252,7 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
   const showRating = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 10) / 10 : null;
 
   const episodeTitles: Record<string, string> = {};
+  const episodeStills: Record<string, string> = {};
   const metaId = first.imdb_id || first.id;
   if (metaId) {
     try {
@@ -219,7 +261,13 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
       if (metaRes.ok) {
         const metaData = (await metaRes.json()) as {
           meta?: {
-            videos?: Array<{ season?: number; episode?: number; name?: string; title?: string }>;
+            videos?: Array<{
+              season?: number;
+              episode?: number;
+              name?: string;
+              title?: string;
+              thumbnail?: string;
+            }>;
           };
         };
         const videos = metaData.meta?.videos;
@@ -230,6 +278,12 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
             if (badge && rawName) {
               episodeTitles[badge] = rawName;
             }
+            if (badge) {
+              const still = normalizeAllowedStillUrl(v.thumbnail);
+              if (still) {
+                episodeStills[badge] = still;
+              }
+            }
           }
         }
       }
@@ -238,7 +292,13 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
     }
   }
 
-  if (showRating === null && Object.keys(episodeTitles).length === 0) return null;
+  if (
+    showRating === null &&
+    Object.keys(episodeTitles).length === 0 &&
+    Object.keys(episodeStills).length === 0
+  ) {
+    return null;
+  }
   return {
     showKey: showTitle.trim().toLowerCase(),
     showTitle: first.name?.trim() || showTitle,
@@ -246,6 +306,7 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
     showRating,
     episodes: {},
     episodeTitles,
+    episodeStills,
     updatedAt: Date.now(),
   };
 }
@@ -259,16 +320,32 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
 export async function fetchShowOfficialRatings(
   showTitle: string,
   _signal?: AbortSignal,
+  options?: { requireStills?: boolean },
 ): Promise<ShowOfficialRatings | null> {
   const cleanTitle = showTitle.trim();
   const key = cleanTitle.toLowerCase();
   if (!key) return null;
 
   const cached = getCachedShowRatings(cleanTitle);
-  if (cached !== undefined) return cached;
+  const needsBackfill = Boolean(options?.requireStills && cached && !cached.episodeStills);
+  if (cached !== undefined && !needsBackfill) return cached;
 
   const existingPromise = inFlightRequests.get(key);
   if (existingPromise) return existingPromise;
+
+  const mergeWithSeed = (fetched: ShowOfficialRatings): ShowOfficialRatings => {
+    if (!cached) return fetched;
+    return {
+      ...cached,
+      ...fetched,
+      showRating: cached.showRating ?? fetched.showRating,
+      episodes: { ...fetched.episodes, ...cached.episodes },
+      episodeTitles: { ...fetched.episodeTitles, ...cached.episodeTitles },
+      episodeStills: fetched.episodeStills ?? cached.episodeStills,
+      episodeRuntimes: fetched.episodeRuntimes ?? cached.episodeRuntimes,
+      updatedAt: Date.now(),
+    };
+  };
 
   const promise = (async () => {
     try {
@@ -283,16 +360,32 @@ export async function fetchShowOfficialRatings(
         .catch(() => null);
       if (tvmaze) {
         let finalEntry = tvmaze;
-        if (!finalEntry.episodeTitles || Object.keys(finalEntry.episodeTitles).length === 0) {
+        if (
+          !finalEntry.episodeTitles ||
+          Object.keys(finalEntry.episodeTitles).length === 0 ||
+          !finalEntry.episodeStills ||
+          Object.keys(finalEntry.episodeStills).length === 0
+        ) {
           const cinemeta = await fetchFromCinemeta(cleanTitle).catch(() => null);
-          if (cinemeta?.episodeTitles && Object.keys(cinemeta.episodeTitles).length > 0) {
-            finalEntry = { ...finalEntry, episodeTitles: cinemeta.episodeTitles };
+          if (cinemeta) {
+            finalEntry = {
+              ...finalEntry,
+              episodeTitles:
+                Object.keys(finalEntry.episodeTitles ?? {}).length > 0
+                  ? finalEntry.episodeTitles
+                  : cinemeta.episodeTitles,
+              episodeStills:
+                Object.keys(finalEntry.episodeStills ?? {}).length > 0
+                  ? finalEntry.episodeStills
+                  : cinemeta.episodeStills,
+            };
           }
         }
+        const merged = mergeWithSeed(finalEntry);
         const cache = loadCache();
-        cache[key] = finalEntry;
+        cache[key] = merged;
         saveCache(cache);
-        return finalEntry;
+        return merged;
       }
       const cinemeta = await fetchFromCinemeta(cleanTitle)
         .then((res) => {
@@ -301,12 +394,13 @@ export async function fetchShowOfficialRatings(
         })
         .catch(() => null);
       if (cinemeta) {
+        const merged = mergeWithSeed(cinemeta);
         const cache = loadCache();
-        cache[key] = cinemeta;
+        cache[key] = merged;
         saveCache(cache);
-        return cinemeta;
+        return merged;
       }
-      if (tvMazeCleanMiss && cinemetaCleanMiss) {
+      if (tvMazeCleanMiss && cinemetaCleanMiss && !cached) {
         const cache = loadCache();
         cache[key] = {
           showKey: key,
@@ -319,7 +413,7 @@ export async function fetchShowOfficialRatings(
         };
         saveCache(cache);
       }
-      return null;
+      return cached ?? null;
     } finally {
       inFlightRequests.delete(key);
     }

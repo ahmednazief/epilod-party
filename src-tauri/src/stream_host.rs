@@ -44,6 +44,48 @@ pub fn compute_lookahead_limits(paused: bool, data_saver: bool) -> (f64, f64) {
     }
 }
 
+/// Progressive deep-buffer banking: starts tight (`6` segs / `18s`) during initial boot
+/// and right after ABR adaptation so `handoff_seg` stays close, then opens up to `40` segs
+/// (`2 min`) while playing and `60` segs (`3 min`) while paused so spare download bandwidth
+/// (e.g. `1 Mbps` watching `450k` video) fills RAM and absorbs prolonged blackouts seamlessly.
+pub(crate) fn compute_per_peer_lookahead_segs(
+    paused: bool,
+    data_saver: bool,
+    elapsed_since_start_ms: u64,
+    elapsed_since_abr_ms: u64,
+) -> u32 {
+    if data_saver {
+        return 6;
+    }
+    if elapsed_since_start_ms < 10_000 || elapsed_since_abr_ms < 6_000 {
+        return 6;
+    }
+    if paused {
+        60
+    } else {
+        40
+    }
+}
+
+/// Smart buffer-hold fairness: in intimate 2–3 viewer rooms, hold for ANY starving peer.
+/// In larger >= 4 viewer rooms, stop holding indefinitely for a single chronic dead link
+/// (`strikes >= 2`) unless another viewer is also starving.
+pub(crate) fn evaluate_room_buffer_hold(
+    active_video_viewers: usize,
+    starving_with_strikes: &[(bool, u8)],
+) -> bool {
+    if active_video_viewers <= 3 {
+        return starving_with_strikes.iter().any(|&(s, _)| s);
+    }
+    let starving_count = starving_with_strikes.iter().filter(|&&(s, _)| s).count();
+    if starving_count >= 2 {
+        return true;
+    }
+    starving_with_strikes
+        .iter()
+        .any(|&(s, strikes)| s && strikes < 2)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StreamEncoderKind {
@@ -205,9 +247,9 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     let input_str = normalize_ffmpeg_input_path(&spec.input_path);
     let target_k = spec.target_kbps.clamp(100, 8_000);
     let (maxrate_mult, bufsize_mult) = if target_k <= 500 {
-        (1.15, 1.60)
+        (1.08, 1.00)
     } else {
-        (1.25, 2.20)
+        (1.12, 1.15)
     };
     let maxrate_k = ((target_k as f64) * maxrate_mult).round() as u32;
     let bufsize_k = ((target_k as f64) * bufsize_mult).round() as u32;
@@ -894,6 +936,7 @@ struct ActiveHostSession {
     epoch: u16,
     epoch_start_secs: f64,
     next_seg_idx: Arc<AtomicU32>,
+    last_abr_handoff_seg: u32,
     encoded_frontier_bits: Arc<AtomicU64>,
     audio_branch_active: bool,
     stop_flag: Arc<AtomicBool>,
@@ -1014,7 +1057,7 @@ fn log_host(
 
 const MAX_RECOVERY_BLOCKS_PER_REQ: usize = 40;
 const RECOVERY_SEG_DEDUP_MS: u64 = 150;
-const LOSS_BACKOFF_COOLDOWN_MS: u64 = 1_000;
+const LOSS_BACKOFF_COOLDOWN_MS: u64 = 500;
 const MAX_QUEUED_RECOVERY_BLOCKS: usize = 640;
 const MAX_HOST_SEG_CACHE: usize = 80;
 const VIEWER_HOLD_STARVE_MS: u64 = 1_500;
@@ -1095,6 +1138,73 @@ impl PerPeerSendQueues {
 
     fn is_empty(&self) -> bool {
         self.total_len == 0
+    }
+
+    fn peer_is_empty(&self, peer: &str) -> bool {
+        self.queues.get(peer).is_none_or(|q| q.is_empty())
+    }
+
+    fn contains_block(&self, peer: &str, epoch: u32, seg_idx: u32, block_idx: u16) -> bool {
+        self.queues.get(peer).is_some_and(|q| {
+            q.iter().any(|item| match &item.pkt {
+                epilod_core::p2p_stream::StreamPacket::Block {
+                    epoch: ep,
+                    seg_idx: si,
+                    block_idx: bi,
+                    ..
+                }
+                | epilod_core::p2p_stream::StreamPacket::AudioBlock {
+                    epoch: ep,
+                    seg_idx: si,
+                    block_idx: bi,
+                    ..
+                } => *ep == epoch && *si == seg_idx && *bi == block_idx,
+                _ => false,
+            })
+        })
+    }
+
+    fn clear_peer(&mut self, peer: &str) {
+        if let Some(q) = self.queues.remove(peer) {
+            self.total_len = self.total_len.saturating_sub(q.len());
+        }
+        if let Some(pos) = self.order.iter().position(|p| p == peer) {
+            self.order.remove(pos);
+            if !self.order.is_empty() {
+                self.cursor %= self.order.len();
+            } else {
+                self.cursor = 0;
+            }
+        }
+    }
+
+    fn retain_below_seg(&mut self, floor_seg: u32) {
+        let mut empty_peers = Vec::new();
+        for (peer, q) in self.queues.iter_mut() {
+            let before = q.len();
+            q.retain(|item| match &item.pkt {
+                epilod_core::p2p_stream::StreamPacket::Block { seg_idx, .. }
+                | epilod_core::p2p_stream::StreamPacket::FecBlock { seg_idx, .. }
+                | epilod_core::p2p_stream::StreamPacket::SegmentMeta { seg_idx, .. } => {
+                    *seg_idx < floor_seg
+                }
+                _ => true,
+            });
+            let removed = before.saturating_sub(q.len());
+            self.total_len = self.total_len.saturating_sub(removed);
+            if q.is_empty() {
+                empty_peers.push(peer.clone());
+            }
+        }
+        for peer in empty_peers {
+            self.queues.remove(&peer);
+            self.order.retain(|p| p != &peer);
+        }
+        if !self.order.is_empty() {
+            self.cursor %= self.order.len();
+        } else {
+            self.cursor = 0;
+        }
     }
 
     fn clear(&mut self) {
@@ -1325,7 +1435,7 @@ fn spawn_host_p2p_pump(
 
     let handle = tokio::spawn(async move {
         use epilod_core::p2p_stream::{
-            abr_step_up, abr_target_for_throughput, expected_block_count,
+            abr_step_down, abr_step_up, abr_target_for_throughput, expected_block_count,
             generate_interleaved_xor_fec, select_fec_group_size, sign_init_segment,
             sign_init_segment_for_track, sign_segment_header, sign_segment_header_for_track,
             HostUplinkCoordinator, StreamPacket, StreamSegmentHeader, SwarmDataMode,
@@ -1335,7 +1445,7 @@ fn spawn_host_p2p_pump(
         let t0 = std::time::Instant::now();
         let now_ms = || t0.elapsed().as_millis() as u64;
         let mut current_target_kbps = target_kbps.max(110);
-        let initial_peer_kbps = (current_target_kbps as f64 * 1.45).clamp(450.0, 1_800.0);
+        let initial_peer_kbps = (current_target_kbps as f64 * 1.25).clamp(360.0, 1_400.0);
         let mut coord = HostUplinkCoordinator::new_with_peer_initial(
             (current_target_kbps as f64 * 3.0).max(2_500.0),
             initial_peer_kbps,
@@ -1351,8 +1461,12 @@ fn spawn_host_p2p_pump(
             std::collections::BTreeMap::new();
         let mut normal_queue = PerPeerSendQueues::new();
         let mut recovery_queue = PerPeerSendQueues::new();
-        let mut next_send_seg: Option<u32> = None;
-        let mut epoch_first_meta_sent = false;
+        let mut peer_next_seg: std::collections::HashMap<String, u32> =
+            std::collections::HashMap::new();
+        let mut relay_next_seg: Option<u32> = None;
+        let mut epoch_first_meta_sent_to: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut relay_first_meta_sent = false;
         let mut current_audio_epoch = 0u32;
         let mut init_sent_to: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut relay_init_sent_to: std::collections::HashSet<u8> = std::collections::HashSet::new();
@@ -1361,20 +1475,34 @@ fn spawn_host_p2p_pump(
             std::collections::HashSet::new();
         let mut last_recovery_served_ms: std::collections::HashMap<(String, u32, u32), u64> =
             std::collections::HashMap::new();
+        let mut last_block_recovery_ms: std::collections::HashMap<(String, u32, u16), u64> =
+            std::collections::HashMap::new();
         let mut last_loss_backoff_ms: std::collections::HashMap<String, u64> =
             std::collections::HashMap::new();
-        let mut highest_sent_block: std::collections::HashMap<u32, u16> =
+        let mut highest_sent_block: std::collections::HashMap<(String, u32), u16> =
+            std::collections::HashMap::new();
+        let mut unacked_pings: std::collections::HashMap<String, u32> =
+            std::collections::HashMap::new();
+        let mut blocks_sent_peer_window: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut recovery_sent_peer_window: std::collections::HashMap<String, u64> =
             std::collections::HashMap::new();
         let mut viewer_status: std::collections::HashMap<String, ViewerStatusEntry> =
             std::collections::HashMap::new();
+        let mut hold_strikes: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
+        let mut prev_hold_active = false;
         let mut blocks_sent_window = 0u64;
         let mut recovery_sent_window = 0u64;
         let mut congestion_streak_ms = 0u64;
         let mut healthy_streak_ms = 0u64;
-        let mut last_abr_change_ms = 0u64;
+        let mut last_abr_change_ms: Option<u64> = None;
+        let mut last_abr_handoff_seg: Option<u32> = None;
         let mut fec_capable_peers: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut active_fec_group_size: Option<u8> = None;
+        let mut peer_active_fec_group_size: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
         let mut last_global_seek_req_ms = 0u64;
         let mut pending_urgent_seek: Option<(String, u32, u64)> = None;
         let mut first_rx_logged = false;
@@ -1387,9 +1515,220 @@ fn spawn_host_p2p_pump(
         let mut ping_tick = tokio::time::interval(Duration::from_millis(500));
         let mut ping_nonce = 1u32;
 
-        // Helper closure-style macro to send one next segment from seg_cache whenever normal_queue is empty.
+        // Keep `next_send_seg_atomic` at the MAX cursor across all active video peers
+        // so seamless ABR `handoff_seg` never reuses a seg_idx already started for a faster peer.
+        macro_rules! sync_next_send_seg_atomic {
+            () => {{
+                let max_c = peer_next_seg
+                    .values()
+                    .copied()
+                    .chain(relay_next_seg)
+                    .max()
+                    .unwrap_or_else(|| seg_cache.keys().next().copied().unwrap_or(0));
+                next_send_seg_atomic.fetch_max(max_c, Ordering::AcqRel);
+            }};
+        }
+
+        // Helper: enqueue init (if not yet sent) + SegmentMeta (+ spaced dup after block 4)
+        // + all blocks + per-peer XOR FEC for a single peer.
+        macro_rules! enqueue_seg_for_peer {
+            ($peer:expr, $sidx:expr) => {{
+                let peer_ref: &String = $peer;
+                let sidx_val: u32 = $sidx;
+                if let Some(&(c_ep, duration_ms, sha, sig, ref data)) = seg_cache.get(&sidx_val) {
+                    let latest_ep = active_epoch.load(Ordering::Acquire);
+                    if c_ep >= latest_ep {
+                        if let Ok(total_blocks) = expected_block_count(data.len() as u32) {
+                            let meta = StreamPacket::SegmentMeta {
+                                session_id: current_sid,
+                                epoch: c_ep,
+                                seg_idx: sidx_val,
+                                total_len: data.len() as u32,
+                                duration_ms,
+                                total_blocks,
+                                sha256: sha,
+                                sig,
+                            };
+                            let dup_meta_now = epoch_first_meta_sent_to.insert(peer_ref.clone());
+                            if let Some((sid, ref init_bytes, isig)) = cached_init {
+                                if sid == current_sid && !init_sent_to.contains(peer_ref) {
+                                    let total_chunks = init_bytes
+                                        .len()
+                                        .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
+                                        as u16;
+                                    for (idx, chunk) in init_bytes
+                                        .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
+                                        .enumerate()
+                                    {
+                                        let pkt = StreamPacket::InitChunk {
+                                            session_id: sid,
+                                            total_len: init_bytes.len() as u32,
+                                            chunk_idx: idx as u16,
+                                            total_chunks,
+                                            sig: isig,
+                                            data: chunk.to_vec(),
+                                        };
+                                        let _ = transport.send_packet(peer_ref, &pkt).await;
+                                        let _ = transport.send_packet(peer_ref, &pkt).await;
+                                    }
+                                    init_sent_to.insert(peer_ref.clone());
+                                }
+                            }
+                            let _ = transport.send_packet(peer_ref, &meta).await;
+                            if dup_meta_now {
+                                let _ = transport.send_packet(peer_ref, &meta).await;
+                            }
+                            let mut fec_by_last_block: std::collections::HashMap<
+                                usize,
+                                Vec<epilod_core::p2p_stream::FecParityGroup>,
+                            > = std::collections::HashMap::new();
+                            if total_blocks >= 8 && fec_capable_peers.contains(peer_ref) {
+                                let fec_sz = peer_active_fec_group_size
+                                    .get(peer_ref)
+                                    .copied()
+                                    .or(active_fec_group_size);
+                                if let Some(group_sz) = fec_sz {
+                                    for g in generate_interleaved_xor_fec(data, 4, group_sz) {
+                                        let last_block = (g.start_block as usize)
+                                            + ((g.count as usize) - 1) * (g.stride as usize);
+                                        fec_by_last_block
+                                            .entry(last_block)
+                                            .or_default()
+                                            .push(g);
+                                    }
+                                }
+                            }
+                            let spaced_dup_after = 4usize.min(total_blocks.saturating_sub(1) as usize);
+                            for (bidx, chunk) in
+                                data.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate()
+                            {
+                                if stop_flag.load(Ordering::Acquire)
+                                    || c_ep < active_epoch.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                let pkt = StreamPacket::Block {
+                                    session_id: current_sid,
+                                    epoch: c_ep,
+                                    seg_idx: sidx_val,
+                                    block_idx: bidx as u16,
+                                    total_blocks,
+                                    data: chunk.to_vec(),
+                                };
+                                normal_queue.push_back(
+                                    QueuedHostBlock {
+                                        peer: peer_ref.clone(),
+                                        epoch: c_ep,
+                                        approx_bytes: chunk.len() + 48,
+                                        pkt,
+                                    },
+                                    None,
+                                );
+                                if bidx == spaced_dup_after && total_blocks >= 2 {
+                                    normal_queue.push_back(
+                                        QueuedHostBlock {
+                                            peer: peer_ref.clone(),
+                                            epoch: c_ep,
+                                            approx_bytes: 180,
+                                            pkt: meta.clone(),
+                                        },
+                                        None,
+                                    );
+                                }
+                                if let Some(groups) = fec_by_last_block.remove(&bidx) {
+                                    for g in groups {
+                                        let approx_bytes = g.data.len() + 56;
+                                        normal_queue.push_back(
+                                            QueuedHostBlock {
+                                                peer: peer_ref.clone(),
+                                                epoch: c_ep,
+                                                approx_bytes,
+                                                pkt: StreamPacket::FecBlock {
+                                                    session_id: current_sid,
+                                                    epoch: c_ep,
+                                                    seg_idx: sidx_val,
+                                                    start_block: g.start_block,
+                                                    stride: g.stride,
+                                                    count: g.count,
+                                                    total_blocks,
+                                                    xor_len: g.xor_len,
+                                                    data: g.data,
+                                                },
+                                            },
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }};
+        }
+
+        // Feed a single direct peer independently when its own queue is empty.
+        macro_rules! feed_peer_if_idle {
+            ($peer:expr) => {{
+                let peer_key_f: String = $peer.clone();
+                let is_audio_f = audio_only_requesters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&peer_key_f);
+                if !is_audio_f && normal_queue.peer_is_empty(&peer_key_f) && !seg_cache.is_empty() {
+                    let oldest_k = seg_cache.keys().next().copied().unwrap_or(0);
+                    let mut cursor = peer_next_seg.get(&peer_key_f).copied().unwrap_or(oldest_k);
+                    if cursor < oldest_k {
+                        cursor = oldest_k;
+                    }
+                    // Skip segments this peer already advertised having.
+                    let slot_f = transport.assign_or_get_slot(&peer_key_f);
+                    if let Some(pstate) = sched.get_peer(slot_f) {
+                        while seg_cache.contains_key(&cursor) && pstate.has_segment(cursor) {
+                            cursor = cursor.saturating_add(1);
+                        }
+                    }
+                    let now_la = now_ms();
+                    let dm_la = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                    let is_saver_la = dm_la == SwarmDataMode::DataSaver;
+                    let since_abr_la = last_abr_change_ms
+                        .map_or(u64::MAX, |t| now_la.saturating_sub(t));
+                    let is_paused_la = room_paused.load(Ordering::Relaxed);
+                    let peer_healthy_for_deep_bank =
+                        viewer_status.get(&peer_key_f).is_some_and(|vs| {
+                            now_la.saturating_sub(vs.updated_ms) <= 6_000
+                                && !vs.buffering
+                                && vs.buffered_ahead_ms >= 4_500
+                        });
+                    let lookahead_segs = if peer_healthy_for_deep_bank || is_paused_la {
+                        compute_per_peer_lookahead_segs(
+                            is_paused_la,
+                            is_saver_la,
+                            now_la,
+                            since_abr_la,
+                        )
+                    } else {
+                        4
+                    };
+                    let within_lookahead = match viewer_status.get(&peer_key_f) {
+                        Some(vs) if now_la.saturating_sub(vs.updated_ms) <= 6_000 => {
+                            cursor <= vs.playhead_seg.saturating_add(lookahead_segs)
+                        }
+                        _ => true,
+                    };
+                    if within_lookahead && seg_cache.contains_key(&cursor) {
+                        peer_next_seg.insert(peer_key_f.clone(), cursor.saturating_add(1));
+                        sync_next_send_seg_atomic!();
+                        enqueue_seg_for_peer!(&peer_key_f, cursor);
+                    }
+                }
+            }};
+        }
+
+        // Helper macro: feed idle peers independently when no verified healthy mesh exists,
+        // or stripe across the healthy mesh when >= 2 peers can reliably forward to each other.
         macro_rules! feed_next_seg_if_idle {
             () => {{
+                let now_f = now_ms();
                 let peers: Vec<String> = transport
                     .list_direct_peers()
                     .into_iter()
@@ -1400,191 +1739,285 @@ fn spawn_host_p2p_pump(
                             .contains(p)
                     })
                     .collect();
-                if let Some(sidx) = select_next_segment_to_feed(
-                    normal_queue.is_empty(),
-                    !peers.is_empty() || !relay_routes.is_empty(),
-                    &mut next_send_seg,
-                    &seg_cache,
-                ) {
-                    next_send_seg_atomic.store(next_send_seg.unwrap_or(0), Ordering::Release);
-                    if let Some(&(c_ep, duration_ms, sha, sig, ref data)) = seg_cache.get(&sidx) {
-                        let latest_ep = active_epoch.load(Ordering::Acquire);
-                        if c_ep >= latest_ep {
-                            if let Ok(total_blocks) = expected_block_count(data.len() as u32) {
-                                let meta = StreamPacket::SegmentMeta {
-                                    session_id: current_sid,
-                                    epoch: c_ep,
-                                    seg_idx: sidx,
-                                    total_len: data.len() as u32,
-                                    duration_ms,
-                                    total_blocks,
-                                    sha256: sha,
-                                    sig,
-                                };
-                                let dup_meta = !epoch_first_meta_sent;
-                                epoch_first_meta_sent = true;
-                                for peer in &peers {
-                                    if let Some((sid, ref init_bytes, isig)) = cached_init {
-                                        if sid == current_sid && !init_sent_to.contains(peer) {
-                                            let total_chunks = init_bytes
-                                                .len()
-                                                .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
-                                                as u16;
-                                            for (idx, chunk) in init_bytes
-                                                .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
-                                                .enumerate()
-                                            {
-                                                let pkt = StreamPacket::InitChunk {
-                                                    session_id: sid,
-                                                    total_len: init_bytes.len() as u32,
-                                                    chunk_idx: idx as u16,
-                                                    total_chunks,
-                                                    sig: isig,
-                                                    data: chunk.to_vec(),
-                                                };
-                                                let _ = transport.send_packet(peer, &pkt).await;
-                                                let _ = transport.send_packet(peer, &pkt).await;
-                                            }
-                                            init_sent_to.insert(peer.clone());
-                                        }
-                                    }
-                                    let _ = transport.send_packet(peer, &meta).await;
-                                    if dup_meta {
-                                        let _ = transport.send_packet(peer, &meta).await;
-                                    }
-                                }
-                                if !relay_routes.is_empty() {
-                                    if let Ok(meta_bytes) = meta.encode() {
-                                        for (helper_name, target_slot) in &relay_routes {
-                                            let rf = StreamPacket::RelayForward {
-                                                target_slot: *target_slot,
-                                                origin_slot: 0,
-                                                payload: meta_bytes.clone(),
-                                            };
-                                            let _ = transport.send_packet(helper_name, &rf).await;
-                                            if dup_meta {
-                                                let _ = transport.send_packet(helper_name, &rf).await;
-                                            }
-                                        }
-                                    }
-                                }
-                                let host_mask = transport.reachable_peers_mask();
-                                let use_swarm = !sched.is_direct_fast_mode() && peers.len() >= 2;
-                                let stripe_targets = if use_swarm {
-                                    sched.assign_host_stripe_targets(sidx, total_blocks, host_mask)
-                                } else {
-                                    Vec::new()
-                                };
-                                let mut fec_peers: Vec<&String> = Vec::new();
-                                let mut fec_by_last_block: std::collections::HashMap<
-                                    usize,
-                                    Vec<epilod_core::p2p_stream::FecParityGroup>,
-                                > = std::collections::HashMap::new();
-                                if !use_swarm && total_blocks >= 8 {
-                                    if let Some(group_sz) = active_fec_group_size {
-                                        fec_peers = peers
-                                            .iter()
-                                            .filter(|p| fec_capable_peers.contains(*p))
-                                            .collect();
-                                        if !fec_peers.is_empty() {
-                                            for g in generate_interleaved_xor_fec(data, 4, group_sz) {
-                                                let last_block = (g.start_block as usize)
-                                                    + ((g.count as usize) - 1) * (g.stride as usize);
-                                                fec_by_last_block
-                                                    .entry(last_block)
-                                                    .or_default()
-                                                    .push(g);
-                                            }
-                                        }
-                                    }
-                                }
-                                for (bidx, chunk) in
-                                    data.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate()
-                                {
-                                    if stop_flag.load(Ordering::Acquire)
-                                        || c_ep < active_epoch.load(Ordering::Acquire)
+                let host_mask = transport.reachable_peers_mask();
+                let use_swarm = peers.len() >= 2 && sched.has_healthy_mesh(host_mask, now_f);
+                if !use_swarm {
+                    for peer in &peers {
+                        feed_peer_if_idle!(peer);
+                    }
+                    if !relay_routes.is_empty() {
+                        let oldest_k = seg_cache.keys().next().copied().unwrap_or(0);
+                        let mut r_cur = relay_next_seg.unwrap_or(oldest_k);
+                        if r_cur < oldest_k {
+                            r_cur = oldest_k;
+                        }
+                        let relay_idle = relay_routes
+                            .iter()
+                            .all(|(h, _)| normal_queue.peer_is_empty(h));
+                        if relay_idle && seg_cache.contains_key(&r_cur) {
+                            relay_next_seg = Some(r_cur.saturating_add(1));
+                            sync_next_send_seg_atomic!();
+                            if let Some(&(c_ep, duration_ms, sha, sig, ref data)) =
+                                seg_cache.get(&r_cur)
+                            {
+                                let latest_ep = active_epoch.load(Ordering::Acquire);
+                                if c_ep >= latest_ep {
+                                    if let Ok(total_blocks) = expected_block_count(data.len() as u32)
                                     {
-                                        break;
-                                    }
-                                    let pkt = StreamPacket::Block {
-                                        session_id: current_sid,
-                                        epoch: c_ep,
-                                        seg_idx: sidx,
-                                        block_idx: bidx as u16,
-                                        total_blocks,
-                                        data: chunk.to_vec(),
-                                    };
-                                    let approx_bytes = chunk.len() + 48;
-                                    if use_swarm {
-                                        if let Some(slots) = stripe_targets.get(bidx) {
-                                            for &slot in slots {
-                                                if let Some(peer) = transport.peer_for_slot(slot) {
-                                                    normal_queue.push_back(QueuedHostBlock {
-                                                        peer,
-                                                        epoch: c_ep,
-                                                        approx_bytes,
-                                                        pkt: pkt.clone(),
-                                                    }, None);
+                                        let meta = StreamPacket::SegmentMeta {
+                                            session_id: current_sid,
+                                            epoch: c_ep,
+                                            seg_idx: r_cur,
+                                            total_len: data.len() as u32,
+                                            duration_ms,
+                                            total_blocks,
+                                            sha256: sha,
+                                            sig,
+                                        };
+                                        let dup_r = !relay_first_meta_sent;
+                                        relay_first_meta_sent = true;
+                                        if let Ok(meta_bytes) = meta.encode() {
+                                            for (helper_name, target_slot) in &relay_routes {
+                                                let rf = StreamPacket::RelayForward {
+                                                    target_slot: *target_slot,
+                                                    origin_slot: 0,
+                                                    payload: meta_bytes.clone(),
+                                                };
+                                                let _ = transport.send_packet(helper_name, &rf).await;
+                                                if dup_r {
+                                                    let _ = transport.send_packet(helper_name, &rf).await;
                                                 }
                                             }
                                         }
-                                    } else {
-                                        for peer in &peers {
-                                            normal_queue.push_back(QueuedHostBlock {
-                                                peer: peer.clone(),
+                                        for (bidx, chunk) in
+                                            data.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate()
+                                        {
+                                            if stop_flag.load(Ordering::Acquire)
+                                                || c_ep < active_epoch.load(Ordering::Acquire)
+                                            {
+                                                break;
+                                            }
+                                            let pkt = StreamPacket::Block {
+                                                session_id: current_sid,
                                                 epoch: c_ep,
-                                                approx_bytes,
-                                                pkt: pkt.clone(),
-                                            }, None);
+                                                seg_idx: r_cur,
+                                                block_idx: bidx as u16,
+                                                total_blocks,
+                                                data: chunk.to_vec(),
+                                            };
+                                            if let Ok(payload) = pkt.encode() {
+                                                let rf_bytes = payload.len() + 56;
+                                                for (helper_name, target_slot) in &relay_routes {
+                                                    normal_queue.push_back(
+                                                        QueuedHostBlock {
+                                                            peer: helper_name.clone(),
+                                                            epoch: c_ep,
+                                                            approx_bytes: rf_bytes,
+                                                            pkt: StreamPacket::RelayForward {
+                                                                target_slot: *target_slot,
+                                                                origin_slot: 0,
+                                                                payload: payload.clone(),
+                                                            },
+                                                        },
+                                                        None,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Verified healthy mesh: non-blocking feeder checks only healthy seeders
+                    // (so 1 slow peer never stalls the other 7) and uses progressive deep banking.
+                    let dm_sw = *data_mode.read().unwrap_or_else(|e| e.into_inner());
+                    let since_abr_sw = last_abr_change_ms
+                        .map_or(u64::MAX, |t| now_f.saturating_sub(t));
+                    let sw_lookahead = compute_per_peer_lookahead_segs(
+                        room_paused.load(Ordering::Relaxed),
+                        dm_sw == SwarmDataMode::DataSaver,
+                        now_f,
+                        since_abr_sw,
+                    );
+                    let healthy_seeders_idle = peers
+                        .iter()
+                        .filter(|p| {
+                            let s = transport.assign_or_get_slot(p);
+                            sched.get_peer(s).is_some_and(|st| st.is_healthy_seeder(now_f))
+                        })
+                        .all(|p| normal_queue.peer_is_empty(p));
+                    let mut swarm_cur = relay_next_seg.or_else(|| {
+                        peers
+                            .iter()
+                            .filter_map(|p| peer_next_seg.get(p).copied())
+                            .min()
+                    });
+                    let min_healthy_ph = peers
+                        .iter()
+                        .filter(|p| {
+                            let s = transport.assign_or_get_slot(p);
+                            sched.get_peer(s).is_some_and(|st| st.is_healthy_seeder(now_f))
+                        })
+                        .filter_map(|p| {
+                            viewer_status
+                                .get(p)
+                                .filter(|vs| now_f.saturating_sub(vs.updated_ms) <= 6_000)
+                                .map(|vs| vs.playhead_seg)
+                        })
+                        .min();
+                    let sw_within_lookahead = match (swarm_cur, min_healthy_ph) {
+                        (Some(cur), Some(ph)) => cur <= ph.saturating_add(sw_lookahead),
+                        _ => true,
+                    };
+                    if let Some(sidx) = select_next_segment_to_feed(
+                        healthy_seeders_idle && sw_within_lookahead,
+                        !peers.is_empty() || !relay_routes.is_empty(),
+                        &mut swarm_cur,
+                        &seg_cache,
+                    ) {
+                        relay_next_seg = swarm_cur;
+                        for peer in &peers {
+                            peer_next_seg.insert(peer.clone(), swarm_cur.unwrap_or(sidx + 1));
+                        }
+                        sync_next_send_seg_atomic!();
+                        if let Some(&(c_ep, duration_ms, sha, sig, ref data)) = seg_cache.get(&sidx)
+                        {
+                            let latest_ep = active_epoch.load(Ordering::Acquire);
+                            if c_ep >= latest_ep {
+                                if let Ok(total_blocks) = expected_block_count(data.len() as u32) {
+                                    let meta = StreamPacket::SegmentMeta {
+                                        session_id: current_sid,
+                                        epoch: c_ep,
+                                        seg_idx: sidx,
+                                        total_len: data.len() as u32,
+                                        duration_ms,
+                                        total_blocks,
+                                        sha256: sha,
+                                        sig,
+                                    };
+                                    for peer in &peers {
+                                        let dup_meta = epoch_first_meta_sent_to.insert(peer.clone());
+                                        if let Some((sid, ref init_bytes, isig)) = cached_init {
+                                            if sid == current_sid && !init_sent_to.contains(peer) {
+                                                let total_chunks = init_bytes
+                                                    .len()
+                                                    .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    as u16;
+                                                for (idx, chunk) in init_bytes
+                                                    .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
+                                                    .enumerate()
+                                                {
+                                                    let pkt = StreamPacket::InitChunk {
+                                                        session_id: sid,
+                                                        total_len: init_bytes.len() as u32,
+                                                        chunk_idx: idx as u16,
+                                                        total_chunks,
+                                                        sig: isig,
+                                                        data: chunk.to_vec(),
+                                                    };
+                                                    let _ = transport.send_packet(peer, &pkt).await;
+                                                    let _ = transport.send_packet(peer, &pkt).await;
+                                                }
+                                                init_sent_to.insert(peer.clone());
+                                            }
+                                        }
+                                        let _ = transport.send_packet(peer, &meta).await;
+                                        if dup_meta {
+                                            let _ = transport.send_packet(peer, &meta).await;
                                         }
                                     }
                                     if !relay_routes.is_empty() {
-                                        if let Ok(payload) = pkt.encode() {
-                                            let rf_bytes = payload.len() + 56;
+                                        let dup_r = !relay_first_meta_sent;
+                                        relay_first_meta_sent = true;
+                                        if let Ok(meta_bytes) = meta.encode() {
                                             for (helper_name, target_slot) in &relay_routes {
-                                                normal_queue.push_back(
-                                                    QueuedHostBlock {
-                                                        peer: helper_name.clone(),
-                                                        epoch: c_ep,
-                                                        approx_bytes: rf_bytes,
-                                                        pkt: StreamPacket::RelayForward {
-                                                            target_slot: *target_slot,
-                                                            origin_slot: 0,
-                                                            payload: payload.clone(),
+                                                let rf = StreamPacket::RelayForward {
+                                                    target_slot: *target_slot,
+                                                    origin_slot: 0,
+                                                    payload: meta_bytes.clone(),
+                                                };
+                                                let _ = transport.send_packet(helper_name, &rf).await;
+                                                if dup_r {
+                                                    let _ = transport.send_packet(helper_name, &rf).await;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let stripe_targets =
+                                        sched.assign_host_stripe_targets(sidx, total_blocks, host_mask);
+                                    let spaced_dup_after =
+                                        4usize.min(total_blocks.saturating_sub(1) as usize);
+                                    for (bidx, chunk) in
+                                        data.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate()
+                                    {
+                                        if stop_flag.load(Ordering::Acquire)
+                                            || c_ep < active_epoch.load(Ordering::Acquire)
+                                        {
+                                            break;
+                                        }
+                                        let pkt = StreamPacket::Block {
+                                            session_id: current_sid,
+                                            epoch: c_ep,
+                                            seg_idx: sidx,
+                                            block_idx: bidx as u16,
+                                            total_blocks,
+                                            data: chunk.to_vec(),
+                                        };
+                                        let approx_bytes = chunk.len() + 48;
+                                        if let Some(slots) = stripe_targets.get(bidx) {
+                                            for &slot in slots {
+                                                if let Some(peer) = transport.peer_for_slot(slot) {
+                                                    normal_queue.push_back(
+                                                        QueuedHostBlock {
+                                                            peer,
+                                                            epoch: c_ep,
+                                                            approx_bytes,
+                                                            pkt: pkt.clone(),
                                                         },
-                                                    },
-                                                    None,
-                                                );
+                                                        None,
+                                                    );
+                                                }
                                             }
                                         }
-                                    }
-                                    if let Some(groups) = fec_by_last_block.remove(&bidx) {
-                                        for g in groups {
-                                            let approx_bytes = g.data.len() + 56;
-                                            let fec_pkt = StreamPacket::FecBlock {
-                                                session_id: current_sid,
-                                                epoch: c_ep,
-                                                seg_idx: sidx,
-                                                start_block: g.start_block,
-                                                stride: g.stride,
-                                                count: g.count,
-                                                total_blocks,
-                                                xor_len: g.xor_len,
-                                                data: g.data,
-                                            };
-                                            for peer in &fec_peers {
+                                        if bidx == spaced_dup_after && total_blocks >= 2 {
+                                            for peer in &peers {
                                                 normal_queue.push_back(
                                                     QueuedHostBlock {
-                                                        peer: (*peer).clone(),
+                                                        peer: peer.clone(),
                                                         epoch: c_ep,
-                                                        approx_bytes,
-                                                        pkt: fec_pkt.clone(),
+                                                        approx_bytes: 180,
+                                                        pkt: meta.clone(),
                                                     },
                                                     None,
                                                 );
                                             }
+                                            if !relay_routes.is_empty() {
+                                                if let Ok(meta_bytes) = meta.encode() {
+                                                    for (helper_name, target_slot) in &relay_routes {
+                                                        normal_queue.push_back(
+                                                            QueuedHostBlock {
+                                                                peer: helper_name.clone(),
+                                                                epoch: c_ep,
+                                                                approx_bytes: meta_bytes.len() + 56,
+                                                                pkt: StreamPacket::RelayForward {
+                                                                    target_slot: *target_slot,
+                                                                    origin_slot: 0,
+                                                                    payload: meta_bytes.clone(),
+                                                                },
+                                                            },
+                                                            None,
+                                                        );
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
+                                    // In verified healthy mesh mode, Host stripes 1 copy across
+                                    // healthy seeders and lets peers recover/FEC amongst themselves
+                                    // (including 1-hop relayed CGNAT peers) so Host upload stays
+                                    // near ~1.05–1.35x even at 8 peers.
                                 }
                             }
                         }
@@ -1601,21 +2034,38 @@ fn spawn_host_p2p_pump(
                 _ = pace_tick.tick(), if !recovery_queue.is_empty() || !normal_queue.is_empty() => {
                     let latest_ep = active_epoch.load(Ordering::Acquire);
                     let mut sent_this_tick = 0usize;
+                    let mut rec_burst = 0u8;
                     while sent_this_tick < 12 {
                         let now_tick = now_ms();
-                        let (from_recovery, next_item) =
-                            if let Some(item) = recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
+                        let prefer_normal = rec_burst >= 4 && !normal_queue.is_empty();
+                        let (from_recovery, next_item) = if prefer_normal {
+                            if let Some(item) = normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
                                 coord.try_consume_send(peer, now_tick, bytes)
                             }) {
-                                (true, Some(item))
+                                rec_burst = 0;
+                                (false, Some(item))
                             } else {
                                 (
-                                    false,
-                                    normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
+                                    true,
+                                    recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
                                         coord.try_consume_send(peer, now_tick, bytes)
                                     }),
                                 )
-                            };
+                            }
+                        } else if let Some(item) = recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
+                            coord.try_consume_send(peer, now_tick, bytes)
+                        }) {
+                            rec_burst = rec_burst.saturating_add(1);
+                            (true, Some(item))
+                        } else {
+                            rec_burst = 0;
+                            (
+                                false,
+                                normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
+                                    coord.try_consume_send(peer, now_tick, bytes)
+                                }),
+                            )
+                        };
                         let Some(item) = next_item else {
                             break;
                         };
@@ -1625,29 +2075,37 @@ fn spawn_host_p2p_pump(
                         } = &item.pkt
                         {
                             highest_sent_block
-                                .entry(*seg_idx)
+                                .entry((item.peer.clone(), *seg_idx))
                                 .and_modify(|h| *h = (*h).max(*block_idx))
                                 .or_insert(*block_idx);
                         }
                         sent_this_tick += 1;
                         blocks_sent_window = blocks_sent_window.saturating_add(1);
+                        *blocks_sent_peer_window.entry(item.peer.clone()).or_insert(0) += 1;
                         if from_recovery {
                             recovery_sent_window = recovery_sent_window.saturating_add(1);
+                            *recovery_sent_peer_window.entry(item.peer.clone()).or_insert(0) += 1;
                         }
-                        if let Ok(mut c) = counters.lock() {
-                            c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
+                        if matches!(
+                            item.pkt,
+                            StreamPacket::Block { .. }
+                                | StreamPacket::FecBlock { .. }
+                                | StreamPacket::RelayForward { .. }
+                        ) {
+                            if let Ok(mut c) = counters.lock() {
+                                c.host_blocks_sent = c.host_blocks_sent.saturating_add(1);
+                            }
                         }
-                        if normal_queue.is_empty() {
+                        if normal_queue.peer_is_empty(&item.peer) {
                             feed_next_seg_if_idle!();
                         }
                     }
-                    if normal_queue.is_empty() {
-                        feed_next_seg_if_idle!();
-                    }
+                    feed_next_seg_if_idle!();
                 }
                 _ = ping_tick.tick() => {
                     let now = now_ms();
                     let local_up = transport.local_upload_kbps();
+                    sched.prune_stale_peers(now, 8_000);
                     sched.update_mirrors_for_host_upload(now, local_up);
                     let peers = transport.list_direct_peers();
                     let host_mask = transport.reachable_peers_mask();
@@ -1700,6 +2158,7 @@ fn spawn_host_p2p_pump(
                         upload_kbps: transport.local_upload_kbps(),
                         flags: advert_flags,
                     };
+                    let peers_for_ping = peers.clone();
                     for peer in peers {
                         if let Some((sid, ref init_bytes, sig)) = cached_init {
                             if !init_sent_to.contains(&peer) {
@@ -1725,6 +2184,43 @@ fn spawn_host_p2p_pump(
                             sender_tx_ms: tx_ms,
                         }).await;
                         ping_nonce = ping_nonce.wrapping_add(1);
+                    }
+                    // Detect flooded tail-drop queues where DelayPing/DelayPong cannot get through.
+                    for peer in &peers_for_ping {
+                        let sent_p = blocks_sent_peer_window.get(peer).copied().unwrap_or(0);
+                        if sent_p > 0 {
+                            let missed = {
+                                let e = unacked_pings.entry(peer.clone()).or_insert(0);
+                                *e = e.saturating_add(1);
+                                *e
+                            };
+                            if missed >= 2 {
+                                coord.on_peer_ping_timeout(peer, now);
+                                let slot = transport.assign_or_get_slot(peer);
+                                let cur_rtt = sched.get_peer(slot).map(|p| p.rtt_ms).unwrap_or(200.0);
+                                sched.update_peer_metrics(slot, cur_rtt, 15.0, now);
+                            }
+                        }
+                        let rec_p = recovery_sent_peer_window.get(peer).copied().unwrap_or(0);
+                        let nack_p = (rec_p as f64) / ((sent_p + 1) as f64);
+                        let peer_congested_ms = if unacked_pings.get(peer).copied().unwrap_or(0) >= 2
+                            || coord.peer_recently_congested(peer, now, 2_000)
+                        {
+                            1_500
+                        } else if peers_for_ping.len() == 1 {
+                            congestion_streak_ms
+                        } else {
+                            viewer_status
+                                .get(peer)
+                                .and_then(|v| v.starving_since_ms)
+                                .map(|s| now.saturating_sub(s))
+                                .unwrap_or(0)
+                        };
+                        if let Some(sz) = select_fec_group_size(nack_p, peer_congested_ms, is_saver) {
+                            peer_active_fec_group_size.insert(peer.clone(), sz);
+                        } else {
+                            peer_active_fec_group_size.remove(peer);
+                        }
                     }
                     if !relay_routes.is_empty() {
                         if let Ok(adv_bytes) = advert.encode() {
@@ -1763,9 +2259,7 @@ fn spawn_host_p2p_pump(
                         }
                     }
                     // Ensure sequential feeder kicks in if a peer connected while segments waited in seg_cache.
-                    if normal_queue.is_empty() {
-                        feed_next_seg_if_idle!();
-                    }
+                    feed_next_seg_if_idle!();
 
                     // Flush coalesced Last-Write-Wins rapid urgent seek once settled and cooldown clears.
                     if let Some((pk, target_seg, rx_ms)) = pending_urgent_seek.clone() {
@@ -1786,10 +2280,10 @@ fn spawn_host_p2p_pump(
                                     if let Some(entry) = viewer_status.get_mut(&pk) {
                                         entry.last_urgent_seek_ms = now;
                                     }
-                                    normal_queue.clear();
-                                    next_send_seg = Some(target_seg);
-                                    next_send_seg_atomic.store(target_seg, Ordering::Release);
-                                    feed_next_seg_if_idle!();
+                                    normal_queue.clear_peer(&pk);
+                                    peer_next_seg.insert(pk.clone(), target_seg);
+                                    sync_next_send_seg_atomic!();
+                                    feed_peer_if_idle!(&pk);
                                 } else {
                                     let oldest_c = seg_cache.keys().next().copied().unwrap_or(0);
                                     let newest_c =
@@ -1812,34 +2306,62 @@ fn spawn_host_p2p_pump(
                         }
                     }
 
-                    // Prune stale viewer statuses (> 6s) and evaluate buffer-hold & live ABR.
+                    // Prune stale viewer statuses (> 6s) and evaluate smart buffer-hold & live ABR.
                     viewer_status.retain(|_, v| now.saturating_sub(v.updated_ms) <= 6_000);
-                    let active_video_viewers: Vec<&ViewerStatusEntry> = {
+                    let active_video_entries: Vec<(String, ViewerStatusEntry)> = {
                         let a_set = audio_only_requesters
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         viewer_status
                             .iter()
                             .filter(|(k, _)| !a_set.contains(*k))
-                            .map(|(_, v)| v)
+                            .map(|(k, v)| (k.clone(), v.clone()))
                             .collect()
                     };
-                    if active_video_viewers.is_empty() {
+                    if active_video_entries.is_empty() {
                         viewer_needs_buffer_hold.store(false, Ordering::Release);
+                        prev_hold_active = false;
                         congestion_streak_ms = 0;
                         healthy_streak_ms = 0;
                         active_fec_group_size = None;
                     } else {
-                        let any_starving = active_video_viewers.iter().any(|v| {
-                            v.starving_since_ms
-                                .is_some_and(|s| now.saturating_sub(s) >= VIEWER_HOLD_STARVE_MS)
-                        });
+                        for (k, v) in &active_video_entries {
+                            if !v.buffering && v.buffered_ahead_ms >= 6_000 {
+                                hold_strikes.remove(k);
+                            }
+                        }
+                        let starving_flags: Vec<(String, bool, u8)> = active_video_entries
+                            .iter()
+                            .map(|(k, v)| {
+                                let is_st = v
+                                    .starving_since_ms
+                                    .is_some_and(|s| now.saturating_sub(s) >= VIEWER_HOLD_STARVE_MS);
+                                let strikes = hold_strikes.get(k).copied().unwrap_or(0);
+                                (k.clone(), is_st, strikes)
+                            })
+                            .collect();
+                        let pairs: Vec<(bool, u8)> =
+                            starving_flags.iter().map(|(_, s, st)| (*s, *st)).collect();
+                        let any_starving =
+                            evaluate_room_buffer_hold(active_video_entries.len(), &pairs);
+                        let active_video_viewers: Vec<&ViewerStatusEntry> =
+                            active_video_entries.iter().map(|(_, v)| v).collect();
                         let all_recovered = active_video_viewers.iter().all(|v| {
                             !v.buffering && v.buffered_ahead_ms >= VIEWER_HOLD_RESUME_BUF_MS
                         });
                         if any_starving {
+                            if !prev_hold_active {
+                                for (k, is_st, _) in &starving_flags {
+                                    if *is_st {
+                                        let entry = hold_strikes.entry(k.clone()).or_insert(0);
+                                        *entry = entry.saturating_add(1);
+                                    }
+                                }
+                            }
+                            prev_hold_active = true;
                             viewer_needs_buffer_hold.store(true, Ordering::Release);
-                        } else if all_recovered {
+                        } else if all_recovered || !starving_flags.iter().any(|(_, s, _)| *s) {
+                            prev_hold_active = false;
                             viewer_needs_buffer_hold.store(false, Ordering::Release);
                         }
 
@@ -1890,41 +2412,65 @@ fn spawn_host_p2p_pump(
                             healthy_streak_ms = 0;
                         }
 
-                        if should_trigger_abr_downgrade(
-                            congestion_streak_ms,
-                            now.saturating_sub(last_abr_change_ms),
-                            min_buf_ms,
-                            any_starving,
-                            paused,
-                        ) {
-                            if let Some(next) = abr_target_for_throughput(
+                        let since_last_abr = last_abr_change_ms
+                            .map_or(u64::MAX, |t| now.saturating_sub(t));
+                        let cur_frontier_seg = next_send_seg_atomic.load(Ordering::Acquire);
+                        let abr_handoff_progressed = last_abr_handoff_seg.is_none_or(|prev_seg| {
+                            cur_frontier_seg > prev_seg.saturating_add(1)
+                                || since_last_abr >= 20_000
+                        });
+                        if abr_handoff_progressed
+                            && should_trigger_abr_downgrade(
+                                congestion_streak_ms,
+                                since_last_abr,
+                                min_buf_ms,
+                                any_starving,
+                                paused,
+                            )
+                        {
+                            if let Some(raw_next) = abr_target_for_throughput(
                                 current_target_kbps,
                                 min_peer_kbps,
                                 audio_k,
                                 is_saver,
                             ) {
-                                let host_ph =
-                                    f64::from_bits(host_playhead_bits.load(Ordering::Relaxed));
-                                let viewer_ph = (min_viewer_seg as f64) * seg_dur;
-                                let resume_secs = if viewer_ph.is_finite() && viewer_ph > 0.0 {
-                                    viewer_ph
+                                let effective_next = if (raw_next.target_kbps as f64)
+                                    > (current_target_kbps as f64) * 0.85
+                                {
+                                    if !paused && any_starving && min_buf_ms < 500 {
+                                        abr_step_down(raw_next.target_kbps, is_saver)
+                                    } else {
+                                        None
+                                    }
                                 } else {
-                                    host_ph.max(0.0)
+                                    Some(raw_next)
                                 };
-                                last_abr_change_ms = now;
-                                congestion_streak_ms = 0;
-                                healthy_streak_ms = 0;
-                                let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
-                                    target_kbps: next.target_kbps,
-                                    max_height: next.max_height,
-                                    resume_secs,
-                                });
+                                if let Some(next) = effective_next {
+                                    let host_ph =
+                                        f64::from_bits(host_playhead_bits.load(Ordering::Relaxed));
+                                    let viewer_ph = (min_viewer_seg as f64) * seg_dur;
+                                    let resume_secs = if viewer_ph.is_finite() && viewer_ph > 0.0 {
+                                        viewer_ph
+                                    } else {
+                                        host_ph.max(0.0)
+                                    };
+                                    last_abr_change_ms = Some(now);
+                                    last_abr_handoff_seg = Some(cur_frontier_seg);
+                                    congestion_streak_ms = 0;
+                                    healthy_streak_ms = 0;
+                                    let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
+                                        target_kbps: next.target_kbps,
+                                        max_height: next.max_height,
+                                        resume_secs,
+                                    });
+                                }
                             }
-                        } else if healthy_streak_ms >= ABR_UPGRADE_STREAK_MS
-                            && now.saturating_sub(last_abr_change_ms) >= ABR_UPGRADE_COOLDOWN_MS
+                        } else if !paused
+                            && healthy_streak_ms >= ABR_UPGRADE_STREAK_MS
+                            && since_last_abr >= ABR_UPGRADE_COOLDOWN_MS
                         {
                             if let Some(next) = abr_step_up(current_target_kbps, is_saver) {
-                                if min_peer_kbps >= (next.target_kbps as f64 + audio_k) * 1.50 {
+                                if min_peer_kbps >= (next.target_kbps as f64 + audio_k) * 1.75 {
                                     let host_ph = f64::from_bits(
                                         host_playhead_bits.load(Ordering::Relaxed),
                                     );
@@ -1934,7 +2480,7 @@ fn spawn_host_p2p_pump(
                                     } else {
                                         host_ph.max(0.0)
                                     };
-                                    last_abr_change_ms = now;
+                                    last_abr_change_ms = Some(now);
                                     healthy_streak_ms = 0;
                                     let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
                                         target_kbps: next.target_kbps,
@@ -1947,6 +2493,8 @@ fn spawn_host_p2p_pump(
                     }
                     blocks_sent_window = 0;
                     recovery_sent_window = 0;
+                    blocks_sent_peer_window.clear();
+                    recovery_sent_peer_window.clear();
                 }
                 maybe_evt = evt_rx.recv() => {
                     let Some(evt) = maybe_evt else { break; };
@@ -2002,14 +2550,28 @@ fn spawn_host_p2p_pump(
                                 relay_init_sent_to.clear();
                                 meta_seeded_to.clear();
                                 last_recovery_served_ms.clear();
+                                last_block_recovery_ms.clear();
                                 highest_sent_block.clear();
-                                next_send_seg = Some(seg_idx);
+                                peer_next_seg.clear();
+                                relay_next_seg = Some(seg_idx);
+                                epoch_first_meta_sent_to.clear();
+                                relay_first_meta_sent = false;
+                                congestion_streak_ms = 0;
+                                healthy_streak_ms = 0;
+                                last_abr_change_ms = Some(now_ms());
+                                last_abr_handoff_seg = None;
+                                viewer_status.clear();
+                                unacked_pings.clear();
                                 next_send_seg_atomic.store(seg_idx, Ordering::Release);
-                                epoch_first_meta_sent = false;
                                 oldest_cached_seg.store(seg_idx, Ordering::Release);
                             }
+                            let min_cursor = peer_next_seg
+                                .values()
+                                .copied()
+                                .chain(relay_next_seg)
+                                .min();
                             if !is_new_epoch
-                                && next_send_seg.is_some_and(|ns| seg_idx < ns)
+                                && min_cursor.is_some_and(|ns| seg_idx < ns)
                                 && seg_cache.contains_key(&seg_idx)
                             {
                                 continue;
@@ -2042,14 +2604,14 @@ fn spawn_host_p2p_pump(
                             if let Some(&oldest) = seg_cache.keys().next() {
                                 oldest_cached_seg.store(oldest, Ordering::Release);
                             }
-                            if next_send_seg.is_none() {
-                                next_send_seg = Some(seg_idx);
+                            if peer_next_seg.is_empty() && relay_next_seg.is_none() {
+                                relay_next_seg = Some(seg_idx);
                                 next_send_seg_atomic.store(seg_idx, Ordering::Release);
                             }
                             if let Ok(mut c) = counters.lock() {
                                 c.total_unique_blocks = c.total_unique_blocks.saturating_add(total_blocks as u64);
                             }
-                            // Demand-driven sequential feeder: enqueue ONLY 1 segment when normal_queue is empty.
+                            // Demand-driven per-peer sequential feeder.
                             feed_next_seg_if_idle!();
                         }
                         HostP2pEvent::Eof { session_id, epoch, final_seg_idx } => {
@@ -2099,14 +2661,32 @@ fn spawn_host_p2p_pump(
                         }
                         HostP2pEvent::PrioritizeSeg { seg_idx: target_seg } => {
                             normal_queue.clear();
-                            next_send_seg = Some(target_seg);
+                            peer_next_seg.clear();
+                            for p in transport.list_direct_peers() {
+                                peer_next_seg.insert(p, target_seg);
+                            }
+                            relay_next_seg = Some(target_seg);
                             next_send_seg_atomic.store(target_seg, Ordering::Release);
                             feed_next_seg_if_idle!();
                         }
                         HostP2pEvent::TruncateUnsentFrom { epoch, from_seg } => {
                             if epoch == current_epoch {
-                                let floor = from_seg.max(next_send_seg.unwrap_or(0));
-                                seg_cache.retain(|&k, _| k < floor);
+                                normal_queue.retain_below_seg(from_seg);
+                                recovery_queue.retain_below_seg(from_seg);
+                                seg_cache.retain(|&k, _| k < from_seg);
+                                highest_sent_block.retain(|(_, si), _| *si < from_seg);
+                                last_block_recovery_ms.retain(|(_, si, _), _| *si < from_seg);
+                                for (peer, cur) in peer_next_seg.iter_mut() {
+                                    if *cur > from_seg {
+                                        let slot = transport.assign_or_get_slot(peer);
+                                        let already_has = sched
+                                            .get_peer(slot)
+                                            .is_some_and(|p| p.has_segment(from_seg));
+                                        if !already_has {
+                                            *cur = from_seg;
+                                        }
+                                    }
+                                }
                                 if let Some(&oldest) = seg_cache.keys().next() {
                                     oldest_cached_seg.store(oldest, Ordering::Release);
                                 }
@@ -2122,6 +2702,7 @@ fn spawn_host_p2p_pump(
                                 current_audio_epoch = epoch;
                                 audio_seg_cache.clear();
                                 last_recovery_served_ms.clear();
+                                last_block_recovery_ms.clear();
                             }
                             let targets: Vec<String> = audio_only_requesters
                                 .lock()
@@ -2238,6 +2819,84 @@ fn spawn_host_p2p_pump(
                     }
                     let now = now_ms();
                     match pkt {
+                        StreamPacket::RelayForward {
+                            target_slot: 0,
+                            origin_slot,
+                            payload,
+                        } => {
+                            // 1-hop relayed control message from a CGNAT viewer (SwarmAdvert or Meta probe).
+                            match StreamPacket::decode(&payload) {
+                                Ok(StreamPacket::SwarmAdvert {
+                                    session_id: psid,
+                                    reachable_peers_mask,
+                                    have_seg_base,
+                                    have_seg_bitmap,
+                                    upload_kbps,
+                                    flags,
+                                    ..
+                                }) => {
+                                    if psid == current_sid {
+                                        if let Some(relayed_name) =
+                                            transport.peer_for_slot(origin_slot)
+                                        {
+                                            sched.upsert_advert(
+                                                origin_slot,
+                                                &relayed_name,
+                                                reachable_peers_mask,
+                                                have_seg_base,
+                                                have_seg_bitmap,
+                                                upload_kbps,
+                                                flags,
+                                                now,
+                                            );
+                                            if (flags & epilod_core::p2p_stream::SWARM_FLAG_HAS_INIT)
+                                                == 0
+                                            {
+                                                relay_init_sent_to.remove(&origin_slot);
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(StreamPacket::NackBitmap {
+                                    session_id: psid,
+                                    epoch,
+                                    seg_idx,
+                                    start_block: 0,
+                                    bitmap: 0x0001,
+                                }) => {
+                                    if psid == current_sid && epoch == current_epoch {
+                                        if let Some(&(c_ep, duration_ms, sha, sig, ref data)) =
+                                            seg_cache.get(&seg_idx)
+                                        {
+                                            if let Ok(total_blocks) =
+                                                expected_block_count(data.len() as u32)
+                                            {
+                                                let meta = StreamPacket::SegmentMeta {
+                                                    session_id: current_sid,
+                                                    epoch: c_ep,
+                                                    seg_idx,
+                                                    total_len: data.len() as u32,
+                                                    duration_ms,
+                                                    total_blocks,
+                                                    sha256: sha,
+                                                    sig,
+                                                };
+                                                if let Ok(meta_bytes) = meta.encode() {
+                                                    let rf = StreamPacket::RelayForward {
+                                                        target_slot: origin_slot,
+                                                        origin_slot: 0,
+                                                        payload: meta_bytes,
+                                                    };
+                                                    let _ =
+                                                        transport.send_packet(&peer_key, &rf).await;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         StreamPacket::SwarmAdvert {
                             session_id: psid,
                             reachable_peers_mask,
@@ -2360,14 +3019,25 @@ fn spawn_host_p2p_pump(
                                                 let _ = transport.send_packet(&peer_key, &meta).await;
                                                 meta_seeded_to.insert(peer_key.clone());
                                             }
-                                            if next_send_seg
-                                                .is_none_or(|ns| ns > seed_idx.saturating_add(2))
-                                            {
-                                                normal_queue.clear();
-                                                next_send_seg = Some(seed_idx);
-                                                next_send_seg_atomic.store(seed_idx, Ordering::Release);
+                                            let in_healthy_swarm =
+                                                transport.list_direct_peers().len() >= 2
+                                                    && sched.has_healthy_mesh(
+                                                        transport.reachable_peers_mask(),
+                                                        now,
+                                                    );
+                                            if !in_healthy_swarm {
+                                                let cur_p = peer_next_seg.get(&peer_key).copied();
+                                                if cur_p.is_none_or(|ns| {
+                                                    ns > seed_idx.saturating_add(2)
+                                                }) {
+                                                    normal_queue.clear_peer(&peer_key);
+                                                    peer_next_seg.insert(peer_key.clone(), seed_idx);
+                                                    sync_next_send_seg_atomic!();
+                                                }
+                                                feed_peer_if_idle!(&peer_key);
+                                            } else {
+                                                feed_next_seg_if_idle!();
                                             }
-                                            feed_next_seg_if_idle!();
                                         }
                                     }
                                 }
@@ -2446,7 +3116,9 @@ fn spawn_host_p2p_pump(
                                         init_sent_to.insert(peer_key.clone());
                                     }
                                 }
-                                let hint_seg = next_send_seg
+                                let hint_seg = peer_next_seg
+                                    .get(&peer_key)
+                                    .copied()
                                     .and_then(|ns| seg_cache.get(&ns).map(|v| (ns, v)))
                                     .or_else(|| seg_cache.iter().next().map(|(&k, v)| (k, v)));
                                 if let Some((sidx, &(c_ep, duration_ms, sha, sig, ref data))) =
@@ -2471,14 +3143,16 @@ fn spawn_host_p2p_pump(
                                 continue;
                             }
 
-                            // Urgent seek / Resync recovery with Last-Write-Wins rapid seek coalescing.
-                            let far_from_next = next_send_seg.is_some_and(|ns| {
+                            // Per-peer isolated resync: a buffering slow viewer only rewinds its OWN
+                            // cursor and queue; fast viewers are NEVER cleared or starved.
+                            let in_healthy_swarm = transport.list_direct_peers().len() >= 2
+                                && sched.has_healthy_mesh(transport.reachable_peers_mask(), now);
+                            let peer_cur = peer_next_seg.get(&peer_key).copied();
+                            let far_from_next = peer_cur.is_some_and(|ns| {
                                 ns > playhead_seg.saturating_add(2)
                                     || playhead_seg > ns.saturating_add(2)
                             });
-                            if is_urgent_seek
-                                || (buffered_ahead_ms == 0 && is_buffering && far_from_next)
-                            {
+                            if is_urgent_seek {
                                 let in_cache = seg_cache.contains_key(&playhead_seg);
                                 if evaluate_urgent_seek_dispatch(
                                     now,
@@ -2491,10 +3165,35 @@ fn spawn_host_p2p_pump(
                                         entry.last_urgent_seek_ms = now;
                                     }
                                     if in_cache {
-                                        normal_queue.clear();
-                                        next_send_seg = Some(playhead_seg);
-                                        next_send_seg_atomic.store(playhead_seg, Ordering::Release);
-                                        feed_next_seg_if_idle!();
+                                        if !in_healthy_swarm {
+                                            normal_queue.clear_peer(&peer_key);
+                                            peer_next_seg.insert(peer_key.clone(), playhead_seg);
+                                            sync_next_send_seg_atomic!();
+                                            feed_peer_if_idle!(&peer_key);
+                                        } else {
+                                            if let Some(&(c_ep, duration_ms, sha, sig, ref data)) =
+                                                seg_cache.get(&playhead_seg)
+                                            {
+                                                if let Ok(total_blocks) =
+                                                    expected_block_count(data.len() as u32)
+                                                {
+                                                    let meta = StreamPacket::SegmentMeta {
+                                                        session_id: current_sid,
+                                                        epoch: c_ep,
+                                                        seg_idx: playhead_seg,
+                                                        total_len: data.len() as u32,
+                                                        duration_ms,
+                                                        total_blocks,
+                                                        sha256: sha,
+                                                        sig,
+                                                    };
+                                                    let _ = transport
+                                                        .send_packet(&peer_key, &meta)
+                                                        .await;
+                                                }
+                                            }
+                                            feed_next_seg_if_idle!();
+                                        }
                                     } else {
                                         let oldest_c =
                                             seg_cache.keys().next().copied().unwrap_or(0);
@@ -2517,7 +3216,26 @@ fn spawn_host_p2p_pump(
                                     pending_urgent_seek =
                                         Some((peer_key.clone(), playhead_seg, now));
                                 }
-                            } else if normal_queue.is_empty() {
+                            } else if !in_healthy_swarm
+                                && buffered_ahead_ms == 0
+                                && is_buffering
+                                && far_from_next
+                                && !highest_sent_block.contains_key(&(peer_key.clone(), playhead_seg))
+                            {
+                                let in_cache = seg_cache.contains_key(&playhead_seg);
+                                if in_cache
+                                    && now.saturating_sub(prev_last_urgent)
+                                        >= URGENT_CACHE_SEEK_COOLDOWN_MS
+                                {
+                                    if let Some(entry) = viewer_status.get_mut(&peer_key) {
+                                        entry.last_urgent_seek_ms = now;
+                                    }
+                                    normal_queue.clear_peer(&peer_key);
+                                    peer_next_seg.insert(peer_key.clone(), playhead_seg);
+                                    sync_next_send_seg_atomic!();
+                                    feed_peer_if_idle!(&peer_key);
+                                }
+                            } else if normal_queue.peer_is_empty(&peer_key) {
                                 feed_next_seg_if_idle!();
                             }
                         }
@@ -2529,8 +3247,13 @@ fn spawn_host_p2p_pump(
                             }).await;
                         }
                         StreamPacket::DelayPong { sender_tx_ms, .. } => {
+                            let prev_unacked = unacked_pings.insert(peer_key.clone(), 0).unwrap_or(0);
                             let rtt = (now as u32).saturating_sub(sender_tx_ms) as f64;
-                            coord.on_peer_rtt(&peer_key, now, rtt);
+                            let congested = coord.on_peer_rtt(&peer_key, now, rtt);
+                            if prev_unacked >= 4 && !congested {
+                                let floor_kbps = (current_target_kbps as f64 * 0.85).clamp(220.0, 500.0);
+                                coord.on_peer_blackout_recovery(&peer_key, now, floor_kbps);
+                            }
                             let slot = transport.assign_or_get_slot(&peer_key);
                             sched.update_peer_metrics(slot, rtt, 0.0, now);
                         }
@@ -2599,11 +3322,16 @@ fn spawn_host_p2p_pump(
                                 if *c_ep != epoch { continue; }
                                 last_recovery_served_ms.insert(rec_key, now);
                                 let first_req_block = blocks.iter().copied().min().unwrap_or(0);
+                                let req_blocks = blocks.len();
+                                let sent_w = blocks_sent_peer_window.get(&peer_key).copied().unwrap_or(0);
+                                let rec_w = recovery_sent_peer_window.get(&peer_key).copied().unwrap_or(0);
+                                let high_loss = sent_w >= 12 && (rec_w as f64) / ((sent_w + 1) as f64) >= 0.14;
                                 let is_real_loss = blocks.len() > 1
                                     && highest_sent_block
-                                        .get(&seg_idx)
+                                        .get(&(peer_key.clone(), seg_idx))
                                         .is_some_and(|&hs| first_req_block <= hs);
                                 if is_real_loss
+                                    && (req_blocks >= 6 || high_loss)
                                     && last_loss_backoff_ms
                                         .get(&peer_key)
                                         .copied()
@@ -2629,6 +3357,8 @@ fn spawn_host_p2p_pump(
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
+                                let block_cooldown_ms =
+                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
                                 let mut enqueued_in_req = 0usize;
                                 for b in blocks {
                                     if enqueued_in_req >= MAX_RECOVERY_BLOCKS_PER_REQ
@@ -2637,9 +3367,21 @@ fn spawn_host_p2p_pump(
                                     {
                                         break;
                                     }
+                                    if recovery_queue.contains_block(&peer_key, epoch, seg_idx, b) {
+                                        continue;
+                                    }
+                                    let bkey = (peer_key.clone(), seg_idx, b);
+                                    if last_block_recovery_ms
+                                        .get(&bkey)
+                                        .copied()
+                                        .is_some_and(|t| now.saturating_sub(t) < block_cooldown_ms)
+                                    {
+                                        continue;
+                                    }
                                     let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                     if start >= data.len() { continue; }
                                     let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    last_block_recovery_ms.insert(bkey, now);
                                     recovery_queue.push_back(QueuedHostBlock {
                                         peer: peer_key.clone(),
                                         epoch,
@@ -2697,6 +3439,8 @@ fn spawn_host_p2p_pump(
                                         };
                                         let _ = transport.send_packet(&peer_key, &meta).await;
                                     }
+                                    let block_cooldown_ms =
+                                        (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
                                     let mut enqueued_in_req = 0usize;
                                     for i in 0..64u16 {
                                         if (bitmap & (1u64 << i)) == 0 { continue; }
@@ -2707,9 +3451,21 @@ fn spawn_host_p2p_pump(
                                             break;
                                         }
                                         let b = start_block.saturating_add(i);
+                                        if recovery_queue.contains_block(&peer_key, epoch, seg_idx, b) {
+                                            continue;
+                                        }
+                                        let bkey = (peer_key.clone(), seg_idx, b);
+                                        if last_block_recovery_ms
+                                            .get(&bkey)
+                                            .copied()
+                                            .is_some_and(|t| now.saturating_sub(t) < block_cooldown_ms)
+                                        {
+                                            continue;
+                                        }
                                         let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                         if start >= data.len() { break; }
                                         let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                        last_block_recovery_ms.insert(bkey, now);
                                         recovery_queue.push_back(QueuedHostBlock {
                                             peer: peer_key.clone(),
                                             epoch,
@@ -2730,11 +3486,18 @@ fn spawn_host_p2p_pump(
                                 if *c_ep != epoch { continue; }
                                 last_recovery_served_ms.insert(rec_key, now);
                                 let is_single_probe = start_block == 0 && bitmap == 1;
-                                let is_real_loss = !is_single_probe
-                                    && highest_sent_block
-                                        .get(&seg_idx)
-                                        .is_some_and(|&hs| start_block <= hs);
+                                let req_blocks = bitmap.count_ones() as usize;
+                                let sent_w = blocks_sent_peer_window.get(&peer_key).copied().unwrap_or(0);
+                                let rec_w = recovery_sent_peer_window.get(&peer_key).copied().unwrap_or(0);
+                                let high_loss = sent_w >= 12 && (rec_w as f64) / ((sent_w + 1) as f64) >= 0.14;
+                                let already_sent_seg = highest_sent_block
+                                    .get(&(peer_key.clone(), seg_idx))
+                                    .copied();
+                                let is_real_loss = already_sent_seg.is_some_and(|hs| {
+                                    is_single_probe || start_block <= hs
+                                });
                                 if is_real_loss
+                                    && (req_blocks >= 6 || high_loss || (is_single_probe && already_sent_seg.is_some()))
                                     && last_loss_backoff_ms
                                         .get(&peer_key)
                                         .copied()
@@ -2759,6 +3522,8 @@ fn spawn_host_p2p_pump(
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
+                                let block_cooldown_ms =
+                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
                                 let mut enqueued_in_req = 0usize;
                                 for i in 0..64u16 {
                                     if (bitmap & (1u64 << i)) == 0 { continue; }
@@ -2769,9 +3534,21 @@ fn spawn_host_p2p_pump(
                                         break;
                                     }
                                     let b = start_block.saturating_add(i);
+                                    if recovery_queue.contains_block(&peer_key, epoch, seg_idx, b) {
+                                        continue;
+                                    }
+                                    let bkey = (peer_key.clone(), seg_idx, b);
+                                    if last_block_recovery_ms
+                                        .get(&bkey)
+                                        .copied()
+                                        .is_some_and(|t| now.saturating_sub(t) < block_cooldown_ms)
+                                    {
+                                        continue;
+                                    }
                                     let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                     if start >= data.len() { break; }
                                     let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                                    last_block_recovery_ms.insert(bkey, now);
                                     recovery_queue.push_back(QueuedHostBlock {
                                         peer: peer_key.clone(),
                                         epoch,
@@ -2941,6 +3718,7 @@ impl StreamHostController {
         };
         let next_epoch = session.epoch.wrapping_add(1).max(1);
         session.epoch = next_epoch;
+        session.last_abr_handoff_seg = 0;
         self.active_epoch
             .store(next_epoch as u32, Ordering::Release);
         session.epoch_start_secs = aligned_secs;
@@ -3078,17 +3856,22 @@ impl StreamHostController {
                 Self::kill_child_and_pump(session).await;
                 let encoded_next = session.next_seg_idx.load(Ordering::Acquire);
                 let unsent_next = self.next_send_seg_atomic.load(Ordering::Acquire);
-                let handoff_seg = if unsent_next > 0 && unsent_next <= encoded_next {
+                let raw_handoff_seg = if unsent_next > 0 && unsent_next <= encoded_next {
                     unsent_next
                 } else {
                     encoded_next
+                };
+                let handoff_seg = if session.last_abr_handoff_seg > 0 {
+                    raw_handoff_seg.max(session.last_abr_handoff_seg.saturating_add(1))
+                } else {
+                    raw_handoff_seg
                 };
                 let handoff_secs = (handoff_seg as f64) * session.grid.seg_duration_secs;
                 let past_eof = session
                     .media
                     .duration_secs
                     .is_some_and(|d| handoff_secs >= (d - 0.5).max(0.0));
-                if handoff_seg > 0 && !past_eof && handoff_secs <= resume_secs.max(0.0) + 30.0 {
+                if handoff_seg > 0 && !past_eof && handoff_secs <= resume_secs.max(0.0) + 135.0 {
                     let p2p_tx_opt = self.p2p_tx.lock().await.clone();
                     if let Some(ref tx) = p2p_tx_opt {
                         let _ = tx
@@ -3099,6 +3882,7 @@ impl StreamHostController {
                             .await;
                     }
                     session.next_seg_idx.store(handoff_seg, Ordering::Release);
+                    session.last_abr_handoff_seg = handoff_seg;
                     session.stop_flag = Arc::new(AtomicBool::new(false));
                     let ep = session.epoch;
                     Self::spawn_epoch_locked(
@@ -3754,6 +4538,7 @@ impl StreamHostController {
             epoch: 1,
             epoch_start_secs: aligned_start_secs,
             next_seg_idx: Arc::new(AtomicU32::new(start_seg_idx)),
+            last_abr_handoff_seg: 0,
             encoded_frontier_bits: frontier_bits,
             audio_branch_active: false,
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -3821,6 +4606,7 @@ impl StreamHostController {
         };
         let next_epoch = session.epoch.wrapping_add(1).max(1);
         session.epoch = next_epoch;
+        session.last_abr_handoff_seg = 0;
         self.active_epoch
             .store(next_epoch as u32, Ordering::Release);
         session.epoch_start_secs = aligned_secs;
@@ -4868,6 +5654,27 @@ mod tests {
     }
 
     #[test]
+    fn progressive_deep_buffer_banking_and_smart_hold_fairness() {
+        // Startup (< 10s) and post-ABR (< 6s) keep tight 6-seg lookahead.
+        assert_eq!(compute_per_peer_lookahead_segs(false, false, 5_000, 99_000), 6);
+        assert_eq!(compute_per_peer_lookahead_segs(false, false, 20_000, 3_000), 6);
+        // Once settled, bank 40 segs (2 min) playing and 60 segs (3 min) paused.
+        assert_eq!(compute_per_peer_lookahead_segs(false, false, 20_000, 10_000), 40);
+        assert_eq!(compute_per_peer_lookahead_segs(true, false, 20_000, 10_000), 60);
+        // Data saver always stays capped at 6 segs (18s).
+        assert_eq!(compute_per_peer_lookahead_segs(true, true, 60_000, 60_000), 6);
+
+        // Intimate rooms (<= 3 viewers) hold for any starving peer regardless of strikes.
+        assert!(evaluate_room_buffer_hold(2, &[(true, 5), (false, 0)]));
+        assert!(evaluate_room_buffer_hold(3, &[(true, 3), (false, 0), (false, 0)]));
+        // Large rooms (>= 4 viewers) stop holding for 1 chronic dead link (strikes >= 2),
+        // unless another viewer is also starving.
+        assert!(!evaluate_room_buffer_hold(8, &[(true, 2), (false, 0), (false, 0), (false, 0)]));
+        assert!(evaluate_room_buffer_hold(8, &[(true, 1), (false, 0), (false, 0), (false, 0)]));
+        assert!(evaluate_room_buffer_hold(8, &[(true, 3), (true, 2), (false, 0), (false, 0)]));
+    }
+
+    #[test]
     fn build_ffmpeg_args_enables_nvenc_spatial_aq_and_adaptive_x264_crf() {
         let base_media = ProbedMediaInfo {
             has_video: true,
@@ -4957,6 +5764,7 @@ mod tests {
             epoch: 1,
             epoch_start_secs: 0.0,
             next_seg_idx: Arc::new(AtomicU32::new(30)),
+            last_abr_handoff_seg: 0,
             encoded_frontier_bits: Arc::new(AtomicU64::new(90.0f64.to_bits())),
             audio_branch_active: false,
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -5007,5 +5815,86 @@ mod tests {
         // Out-of-cache jump uses 1200ms global cooldown.
         assert!(!evaluate_urgent_seek_dispatch(2_000, 0, 1_000, false));
         assert!(evaluate_urgent_seek_dispatch(2_200, 0, 1_000, false));
+    }
+
+    #[test]
+    fn per_peer_send_queues_clear_peer_and_retain_below_seg_isolate_slow_peer() {
+        let mut q = PerPeerSendQueues::new();
+        let make_block = |seg_idx: u32, block_idx: u16| epilod_core::p2p_stream::StreamPacket::Block {
+            session_id: [1u8; 16],
+            epoch: 1,
+            seg_idx,
+            block_idx,
+            total_blocks: 4,
+            data: vec![0u8; 8],
+        };
+        let make_meta = |seg_idx: u32| epilod_core::p2p_stream::StreamPacket::SegmentMeta {
+            session_id: [1u8; 16],
+            epoch: 1,
+            seg_idx,
+            total_len: 100,
+            duration_ms: 3000,
+            total_blocks: 1,
+            sha256: [0u8; 32],
+            sig: [0u8; 64],
+        };
+        q.push_back(
+            QueuedHostBlock { peer: "fast".into(), epoch: 1, approx_bytes: 64, pkt: make_block(1, 0) },
+            None,
+        );
+        q.push_back(
+            QueuedHostBlock { peer: "fast".into(), epoch: 1, approx_bytes: 64, pkt: make_block(3, 0) },
+            None,
+        );
+        q.push_back(
+            QueuedHostBlock { peer: "slow".into(), epoch: 1, approx_bytes: 64, pkt: make_meta(0) },
+            None,
+        );
+        q.push_back(
+            QueuedHostBlock { peer: "slow".into(), epoch: 1, approx_bytes: 64, pkt: make_block(0, 0) },
+            None,
+        );
+
+        assert!(!q.peer_is_empty("fast"));
+        assert!(!q.peer_is_empty("slow"));
+
+        // Clearing slow peer must NOT disturb fast peer.
+        q.clear_peer("slow");
+        assert!(q.peer_is_empty("slow"));
+        assert!(!q.peer_is_empty("fast"));
+
+        // Truncating unsent >= seg 2 drops seg 3 while keeping seg 1 intact.
+        q.retain_below_seg(2);
+        let p = q.pop_next_ready(1, |_, _| true).expect("seg 1 remains");
+        assert_eq!(p.peer, "fast");
+        if let epilod_core::p2p_stream::StreamPacket::Block { seg_idx, .. } = p.pkt {
+            assert_eq!(seg_idx, 1);
+        } else {
+            panic!("expected block");
+        }
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn per_peer_send_queues_contains_block_prevents_duplicate_recovery() {
+        let mut q = PerPeerSendQueues::new();
+        let make_block = |epoch: u32, seg_idx: u32, block_idx: u16| {
+            epilod_core::p2p_stream::StreamPacket::Block {
+                session_id: [2u8; 16],
+                epoch,
+                seg_idx,
+                block_idx,
+                total_blocks: 10,
+                data: vec![0u8; 8],
+            }
+        };
+        q.push_back(
+            QueuedHostBlock { peer: "viewer_b".into(), epoch: 1, approx_bytes: 64, pkt: make_block(1, 0, 5) },
+            None,
+        );
+        assert!(q.contains_block("viewer_b", 1, 0, 5));
+        assert!(!q.contains_block("viewer_b", 1, 0, 6));
+        assert!(!q.contains_block("viewer_b", 2, 0, 5));
+        assert!(!q.contains_block("viewer_a", 1, 0, 5));
     }
 }

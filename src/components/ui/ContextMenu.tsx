@@ -2,6 +2,7 @@ import { AppCheckIcon, AppChevronIcon, AppPlusIcon } from "./AppIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { getOpenChatSidebarLeftEdge, POPOVER_SIDEBAR_GAP } from "../../lib/watchRoomLayout";
 import { useI18n } from "../../i18n";
 
 export interface ContextMenuItemEntry {
@@ -172,7 +173,14 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       ? scrollEl.scrollHeight + chromeHeight
       : el?.scrollHeight || el?.offsetHeight || 340;
 
-    const left = Math.max(pad, Math.min(position.x, vw - width - pad));
+    const sidebarLeft = getOpenChatSidebarLeftEdge(vw);
+    const maxRight =
+      sidebarLeft !== null &&
+      position.x < sidebarLeft &&
+      sidebarLeft - POPOVER_SIDEBAR_GAP - pad >= width
+        ? sidebarLeft - POPOVER_SIDEBAR_GAP
+        : vw - pad;
+    const left = Math.max(pad, Math.min(position.x, maxRight - width));
     const maxHeight = Math.max(140, Math.floor(maxBottom - minTop));
     const clampedHeight = Math.min(height, maxHeight);
     const top = Math.max(minTop, Math.floor(Math.min(position.y, maxBottom - clampedHeight)));
@@ -203,7 +211,16 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       : el?.scrollHeight || el?.offsetHeight || 220;
     const r = openSubmenu.rect;
 
-    const fitsRight = r.right + 8 + width <= vw - pad;
+    const sidebarLeft = getOpenChatSidebarLeftEdge(vw);
+    const maxRight =
+      position &&
+      sidebarLeft !== null &&
+      position.x < sidebarLeft &&
+      sidebarLeft - POPOVER_SIDEBAR_GAP - pad >= width
+        ? sidebarLeft - POPOVER_SIDEBAR_GAP
+        : vw - pad;
+
+    const fitsRight = r.right + 8 + width <= maxRight;
     const fitsLeft = r.left - 8 - width >= pad;
     const preferredLeft = isRtl
       ? fitsLeft
@@ -212,7 +229,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       : fitsRight
         ? r.right + 8
         : r.left - width - 8;
-    const left = Math.max(pad, Math.min(preferredLeft, vw - width - pad));
+    const left = Math.max(pad, Math.min(preferredLeft, maxRight - width));
 
     const maxHeight = Math.max(140, Math.floor(maxBottom - minTop));
     const clampedHeight = Math.min(height, maxHeight);

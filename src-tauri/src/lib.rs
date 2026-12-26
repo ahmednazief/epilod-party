@@ -27,6 +27,8 @@ pub mod sparse_align;
 pub mod storage;
 #[cfg(all(test, windows))]
 mod stream_e2e;
+#[cfg(all(test, windows))]
+mod stream_soak;
 #[cfg(windows)]
 pub mod stream_host;
 #[cfg(windows)]

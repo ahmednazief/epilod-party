@@ -3266,7 +3266,7 @@ function SettingsModalContent({
                         <div className="pt-2 flex items-center justify-between gap-3">
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-white">
-                              {isAr ? "تصدير التقييمات فقط" : "Export Ratings Only"}
+                              {isAr ? "حفظ التقييمات فقط" : "Export Ratings Only"}
                             </div>
                             <div className="text-[11px] text-secondary">
                               {ratedCount > 0
@@ -3305,7 +3305,7 @@ function SettingsModalContent({
                                   if (isDesktop()) {
                                     const path = await saveDialog({
                                       title: isAr
-                                        ? "تصدير تقييمات Epilod"
+                                        ? "حفظ تقييمات Epilod"
                                         : "Export Epilod Ratings",
                                       defaultPath: defaultName,
                                       filters: [{ name: "JSON", extensions: ["json"] }],
@@ -3328,7 +3328,7 @@ function SettingsModalContent({
                                   pushNote(
                                     "success",
                                     isAr
-                                      ? "تم تصدير التقييمات بنجاح."
+                                      ? "تم حفظ التقييمات بنجاح."
                                       : "Ratings exported cleanly.",
                                     3400,
                                     "settings-backup",
@@ -3339,7 +3339,7 @@ function SettingsModalContent({
                                     formatUserError(
                                       err,
                                       isAr
-                                        ? "تعذّر تصدير التقييمات."
+                                        ? "تعذّر حفظ التقييمات."
                                         : "Could not export ratings.",
                                     ),
                                     5000,
@@ -3350,7 +3350,7 @@ function SettingsModalContent({
                                 }
                               }}
                             >
-                              {isAr ? "تصدير" : "Export"}
+                              {isAr ? "حفظ" : "Export"}
                             </Button>
                           </div>
                         </div>

@@ -586,7 +586,7 @@ const SeriesRatingGroup = memo(function SeriesRatingGroup({
                     {!epInfo.hasNamedTitle && titlesLoading ? (
                       <span
                         aria-hidden="true"
-                        className="inline-block w-24 h-3 rounded bg-white/[0.06] animate-pulse"
+                        className="ep-glass-shimmer inline-block w-24 h-3 rounded bg-white/[0.06]"
                       />
                     ) : (
                       <span className="text-[12.5px] text-white/85 truncate">
