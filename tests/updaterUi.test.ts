@@ -203,6 +203,19 @@ test("TitleBar, SettingsModal, HomeScreen, and App expose TitleBar update pill &
   assert.equal(/Update [Aa]vailable/.test(titleBarSrc), true);
   assert.equal(titleBarSrc.includes("Updating"), true);
   assert.equal(titleBarSrc.includes("applyAndRestartUpdate"), true);
+  assert.match(titleBarSrc, /const showUpdatePill = screen === "home";/);
+  assert.match(titleBarSrc, /\{showUpdatePill && \(\s*isDownloadingUpdate \?/);
+
+  const appIconsSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/AppIcons.tsx"),
+    "utf8",
+  );
+  const progressIconStart = appIconsSrc.indexOf("export function AppUpdateProgressIcon");
+  const progressIconEnd = appIconsSrc.indexOf("export function AppUpdateArrowIcon");
+  assert.ok(progressIconStart !== -1 && progressIconEnd > progressIconStart);
+  const progressIconSlice = appIconsSrc.slice(progressIconStart, progressIconEnd);
+  assert.equal(progressIconSlice.includes("M8 5.4L9.75 8L8 10.6L6.25 8L8 5.4Z"), false);
+  assert.equal(progressIconSlice.includes("#8B5CF6"), false);
 
   const homeSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/HomeScreen.tsx"),

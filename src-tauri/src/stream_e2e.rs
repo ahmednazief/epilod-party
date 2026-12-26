@@ -799,3 +799,459 @@ async fn regression_host_no_loopback_mid_movie_start_and_seek_if_needed() {
     rx_v.abort();
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
+    let mpv_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("mpv");
+    let ffmpeg = mpv_dir.join("ffmpeg.exe");
+    let mpv = mpv_dir.join("mpv.exe");
+    if !ffmpeg.is_file() || !mpv.is_file() {
+        eprintln!("Skipping seamless ABR E2E: ffmpeg.exe or mpv.exe missing.");
+        return;
+    }
+
+    let unique = format!(
+        "epilod-e2e-abr-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let tmp_dir = std::env::temp_dir().join(&unique);
+    fs::create_dir_all(&tmp_dir).expect("create abr e2e temp dir");
+    let mkv_path = tmp_dir.join("hd_movie.mkv");
+
+    // Generate a 24s 720p MKV at ~2500kbps so host deterministically picks Transcode mode for 750k target
+    // and cannot hit EOF before mid-stream adapt_bitrate_in_place runs.
+    let mux_out = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=1280x720:rate=24:duration=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-b:v",
+            "2500k",
+            "-g",
+            "48",
+            "-keyint_min",
+            "48",
+            "-sc_threshold",
+            "0",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+        ])
+        .arg(&mkv_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .expect("mux hd movie failed");
+    assert!(
+        mux_out.status.success(),
+        "mux stderr: {}",
+        String::from_utf8_lossy(&mux_out.stderr)
+    );
+
+    let sock_h = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_v = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_h = sock_h.local_addr().unwrap();
+    let addr_v = sock_v.local_addr().unwrap();
+    let id_h = P2pIdentity::generate();
+    let id_v = P2pIdentity::generate();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
+    let host_seed = [0x44u8; 32];
+    let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-abr");
+
+    let th_h = Arc::new(StreamTransportHandle::new(0));
+    let th_v = Arc::new(StreamTransportHandle::new(0));
+    *th_h.wire_room.write().unwrap() = "e2e-abr-room".to_string();
+    *th_v.wire_room.write().unwrap() = "e2e-abr-room".to_string();
+    *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
+    th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
+    th_v.set_sock_v4(Some(Arc::clone(&sock_v)));
+    th_h.register_peer("bob", c_h, None);
+    th_h.set_peer_addr("bob", addr_v);
+    th_v.register_peer("alice", c_v, Some(host_pub));
+    th_v.set_peer_addr("alice", addr_h);
+
+    let th_h_rx = Arc::clone(&th_h);
+    let sock_h_rx = Arc::clone(&sock_h);
+    let rx_h = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h_rx.recv_from(&mut buf).await {
+            th_h_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+    let th_v_rx = Arc::clone(&th_v);
+    let sock_v_rx = Arc::clone(&sock_v);
+    let rx_v = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_v_rx.recv_from(&mut buf).await {
+            th_v_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host_ctrl = Arc::new(StreamHostController::new());
+    let viewer_ctrl = Arc::new(StreamViewerController::new());
+    host_ctrl.attach_transport(Arc::clone(&th_h));
+    viewer_ctrl.attach_transport(Arc::clone(&th_v));
+
+    let (sid, mode, dur_secs, seg_ms, _has_hdr, ep, _port, _url) = host_ctrl
+        .start_p2p_stream(ffmpeg.clone(), mkv_path.clone(), 750, 720, None, 0.0, None)
+        .await
+        .expect("start_p2p_stream abr failed");
+    assert_eq!(mode, "transcode", "ABR seamless test requires transcode mode");
+    assert_eq!(ep, 1);
+
+    let (_vp, v_token, v_url, _vep, _vstart) = viewer_ctrl
+        .start_p2p_viewer(sid.clone(), "alice".into(), dur_secs, Some(seg_ms), None, None)
+        .await
+        .expect("start_p2p_viewer abr failed");
+
+    // Wait for init + at least 1 segment on viewer before launching mpv.
+    let buf_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < buf_deadline {
+        if viewer_ctrl.has_init().await && viewer_ctrl.buffered_ahead_ms(0.0).await >= 2_500 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert!(viewer_ctrl.has_init().await, "viewer never received init.mp4");
+
+    // Trigger mid-stream ABR switch from 750k/720p -> 280k/360p while epoch stays 1!
+    host_ctrl
+        .adapt_bitrate_in_place(280, 360, 2.0, None)
+        .await
+        .expect("adapt_bitrate_in_place failed");
+    assert_eq!(
+        host_ctrl.swarm_stats_snapshot().epoch,
+        1,
+        "seamless ABR continuation must keep epoch == 1"
+    );
+
+    let pipe_name = format!("epilod-e2e-abr-mpv-{}", std::process::id());
+    let mut mpv_child = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            &format!(r"--input-ipc-server=\\.\pipe\{pipe_name}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn mpv for abr e2e failed");
+
+    let pipe_client = connect_mpv_pipe(&pipe_name).await;
+    let (r_half, mut w_half) = tokio::io::split(pipe_client);
+    let mut reader = BufReader::new(r_half);
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#,
+    )
+    .await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
+        send_mpv_line(&mut w_half, &cmd).await;
+    }
+    send_mpv_line(&mut w_half, &loadfile_cmd(20, &v_url)).await;
+    send_mpv_line(&mut w_half, &set_pause_cmd(21, false)).await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut file_loaded_count = 0usize;
+    let mut max_time = -1.0f64;
+    let mut line = String::new();
+    while tokio::time::Instant::now() < deadline {
+        let remain = deadline - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                    && v.get("reason").and_then(|x| x.as_str()) == Some("error")
+                {
+                    panic!("mpv emitted end-file error across seamless ABR switch: {v}");
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    file_loaded_count += 1;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("property-change")
+                    && v.get("name").and_then(|x| x.as_str()) == Some("time-pos")
+                {
+                    if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                        if t > max_time {
+                            max_time = t;
+                        }
+                    }
+                }
+                if file_loaded_count >= 1 && max_time >= 7.5 {
+                    break;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "[E2E ABR] file_loaded_count={file_loaded_count}, max_time={max_time:.2}s, epoch={}",
+        host_ctrl.swarm_stats_snapshot().epoch
+    );
+    assert_eq!(file_loaded_count, 1, "mpv must NOT reload across seamless ABR switch");
+    assert!(
+        max_time >= 7.5,
+        "mpv stalled before crossing seamless ABR handoff boundary (max_time={max_time:.2}s)"
+    );
+    assert_eq!(
+        host_ctrl.swarm_stats_snapshot().epoch,
+        1,
+        "host epoch must remain 1 across seamless ABR switch"
+    );
+
+    let _ = mpv_child.kill().await;
+    host_ctrl.stop().await;
+    viewer_ctrl.stop().await;
+    rx_h.abort();
+    rx_v.abort();
+
+    // Stage 2: Deterministic splice proof using production `build_ffmpeg_args`
+    // (750k/720p seg0 + 280k/360p seg1 on same init.mp4) verified inside real mpv.exe
+    // for BOTH height transitions (720 AND 360), single file-loaded, and ZERO decode errors.
+    use crate::stream_host::{
+        build_ffmpeg_args, FfmpegCommandSpec, HostEncodeMode, ProbedMediaInfo, StreamEncoderKind,
+    };
+    use crate::stream_viewer::ViewerSessionMeta;
+    use epilod_core::fmp4::{compute_transcode_grid, Fmp4Chunk, Fmp4StreamSplitter};
+
+    let media_720 = ProbedMediaInfo {
+        duration_secs: Some(6.0),
+        has_video: true,
+        video_codec: Some("h264".into()),
+        width: 1280,
+        height: 720,
+        fps_num: 24,
+        fps_den: 1,
+        has_audio: true,
+        audio_codec: Some("aac".into()),
+        audio_channels: 2,
+        ..Default::default()
+    };
+    let grid = compute_transcode_grid(24, 1);
+
+    let encode_fmp4 = |target_kbps: u32, max_w: u32, max_h: u32| {
+        let ffmpeg = ffmpeg.clone();
+        let mkv_path = mkv_path.clone();
+        let media = media_720.clone();
+        async move {
+            let spec = FfmpegCommandSpec {
+                input_path: mkv_path,
+                mode: HostEncodeMode::Transcode,
+                encoder: StreamEncoderKind::Libx264,
+                use_d3d11va_decode: false,
+                vulkan_libplacebo: false,
+                target_kbps,
+                max_width: max_w,
+                max_height: max_h,
+                aligned_start_secs: 0.0,
+                grid,
+                audio_ff_index: None,
+                audio_only_tee_port: None,
+                media,
+            };
+            let mut args = build_ffmpeg_args(&spec);
+            // Cap input duration to 6s so we deterministically emit 2 complete 3s segments.
+            if let Some(pos) = args.iter().position(|a| a == "-i") {
+                args.insert(pos, "6".into());
+                args.insert(pos, "-t".into());
+            }
+            let out = Command::new(&ffmpeg)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .await
+                .expect("production build_ffmpeg_args encode failed");
+            assert!(
+                out.status.success(),
+                "ffmpeg failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let mut splitter = Fmp4StreamSplitter::new();
+            let chunks = splitter.push(&out.stdout).expect("split fmp4 failed");
+            let mut init = None;
+            let mut segs = Vec::new();
+            for c in chunks {
+                match c {
+                    Fmp4Chunk::Init(b) => init = Some(b),
+                    Fmp4Chunk::Segment(b) => segs.push(b),
+                }
+            }
+            (init.expect("missing init.mp4"), segs)
+        }
+    };
+
+    let (hi_init, hi_segs) = encode_fmp4(750, 1280, 720).await;
+    let (_lo_init, lo_segs) = encode_fmp4(280, 640, 360).await;
+    assert!(hi_segs.len() >= 1 && lo_segs.len() >= 2, "expected hi>=1, lo>=2 segs");
+
+    let splice_viewer = Arc::new(StreamViewerController::new());
+    let splice_sid = "abrsplice00000000000000000000001".to_string();
+    let (sp_port, sp_token) = splice_viewer
+        .start_session(ViewerSessionMeta {
+            session_id: splice_sid.clone(),
+            epoch: 1,
+            epoch_start_seg: 0,
+            seg_duration_secs: grid.seg_duration_secs,
+            seg_durations_override: None,
+            total_segments: 2,
+            is_vod: true,
+        })
+        .await
+        .expect("start_session splice failed");
+    splice_viewer.push_init(&splice_sid, 1, hi_init).await;
+    splice_viewer
+        .push_segment(&splice_sid, 1, 0, hi_segs[0].clone())
+        .await;
+    splice_viewer
+        .push_segment(&splice_sid, 1, 1, lo_segs[1].clone())
+        .await;
+    splice_viewer.mark_eof(&splice_sid, 1).await;
+
+    let sp_url = format!("http://127.0.0.1:{sp_port}/1/stream.m3u8");
+    let sp_pipe = format!("epilod-e2e-abr-splice-{}", std::process::id());
+    let mut sp_mpv = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            "--untimed",
+            "--msg-level=vd=v,ffmpeg=warn,cplayer=info",
+            &format!(r"--input-ipc-server=\\.\pipe\{sp_pipe}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn splice mpv failed");
+
+    let sp_stderr = sp_mpv.stderr.take().expect("stderr piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(sp_stderr).lines();
+        let mut errs = Vec::new();
+        while let Ok(Some(l)) = lines.next_line().await {
+            let lower = l.to_ascii_lowercase();
+            if lower.contains("error while decoding") || lower.contains("cabac decode") {
+                errs.push(l);
+            }
+        }
+        errs
+    });
+
+    let sp_client = connect_mpv_pipe(&sp_pipe).await;
+    let (sp_r, mut sp_w) = tokio::io::split(sp_client);
+    let mut sp_reader = BufReader::new(sp_r);
+    send_mpv_line(
+        &mut sp_w,
+        r#"{"command":["observe_property",1,"video-params/h"],"request_id":101}"#,
+    )
+    .await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &sp_token, 0.0) {
+        send_mpv_line(&mut sp_w, &cmd).await;
+    }
+    send_mpv_line(&mut sp_w, &loadfile_cmd(20, &sp_url)).await;
+    send_mpv_line(&mut sp_w, &set_pause_cmd(21, false)).await;
+
+    let mut sp_file_loaded = 0usize;
+    let mut observed_heights: Vec<i64> = Vec::new();
+    let sp_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut sp_line = String::new();
+    while tokio::time::Instant::now() < sp_deadline {
+        let remain = sp_deadline - tokio::time::Instant::now();
+        sp_line.clear();
+        match tokio::time::timeout(remain, sp_reader.read_line(&mut sp_line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(sp_line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    sp_file_loaded += 1;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("property-change")
+                    && v.get("name").and_then(|x| x.as_str()) == Some("video-params/h")
+                {
+                    if let Some(h) = v.get("data").and_then(|x| x.as_i64()) {
+                        if !observed_heights.contains(&h) {
+                            observed_heights.push(h);
+                        }
+                    }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                    && v.get("reason").and_then(|x| x.as_str()) == Some("eof")
+                {
+                    break;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file")
+                    && v.get("reason").and_then(|x| x.as_str()) == Some("error")
+                {
+                    panic!("splice mpv emitted end-file error: {v}");
+                }
+            }
+        }
+    }
+    let _ = sp_mpv.kill().await;
+    let decode_errs = stderr_task.await.unwrap_or_default();
+    eprintln!(
+        "[E2E ABR SPLICE] file_loaded={sp_file_loaded}, heights={observed_heights:?}, decode_errs={}",
+        decode_errs.len()
+    );
+    assert_eq!(sp_file_loaded, 1, "splice must NOT reload mpv");
+    assert!(
+        observed_heights.contains(&720) && observed_heights.contains(&360),
+        "expected mpv to decode BOTH 720 and 360 across splice, got {observed_heights:?}"
+    );
+    assert!(
+        decode_errs.is_empty(),
+        "expected ZERO decoder errors across 720p->360p splice, got: {decode_errs:?}"
+    );
+    splice_viewer.stop().await;
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

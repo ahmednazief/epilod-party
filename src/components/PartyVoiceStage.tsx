@@ -29,12 +29,12 @@ import {
   useAnimatedPresence,
   usePresencePayload,
 } from "../lib/useAnimatedPresence";
+import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
 import { useI18n } from "../i18n";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
-import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { formatRoomCodeDisplay } from "./HomeScreen";
@@ -163,22 +163,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
   const localLoaded = usePlayerStore((s) => s.loaded);
   const playerError = usePlayerStore((s) => s.playerError);
-  const autoJoinRequestedAtMs = useStreamStore((s) => s.autoJoinRequestedAtMs);
-  const clearStreamRequestPending = useStreamStore((s) => s.clearStreamRequestPending);
+  const reqState = useStreamRequestState();
   const pushNote = useNotificationStore((s) => s.push);
-  const requestPending =
-    autoJoinRequestedAtMs !== null && Date.now() - autoJoinRequestedAtMs < 90_000;
-
-  useEffect(() => {
-    if (autoJoinRequestedAtMs === null) return;
-    const remaining = 90_000 - (Date.now() - autoJoinRequestedAtMs);
-    if (remaining <= 0) {
-      clearStreamRequestPending();
-      return;
-    }
-    const timer = window.setTimeout(() => clearStreamRequestPending(), remaining);
-    return () => window.clearTimeout(timer);
-  }, [autoJoinRequestedAtMs, clearStreamRequestPending]);
 
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
@@ -1151,18 +1137,38 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                   </div>
 
                   {peerHasMedia && !selectedFileName && onRequestStream && (
-                    <button
-                      type="button"
-                      onClick={onRequestStream}
-                      className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-300" />
-                      <span>
-                        {requestPending
-                          ? (isAr ? "بانتظار البث…" : "Waiting for stream…")
-                          : t("stream.request")}
-                      </span>
-                    </button>
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={reqState.disabled}
+                        onClick={onRequestStream}
+                        className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-65 disabled:cursor-default"
+                      >
+                        <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-300" />
+                        <span>
+                          {reqState.requestPending
+                            ? isAr
+                              ? "بانتظار البث…"
+                              : "Waiting for stream…"
+                            : reqState.cooldownSecs > 0
+                              ? isAr
+                                ? `طلب بث (${reqState.cooldownSecs}ث)`
+                                : `Request (${reqState.cooldownSecs}s)`
+                              : t("stream.request")}
+                        </span>
+                      </button>
+                      {reqState.requestPending && (
+                        <button
+                          type="button"
+                          onClick={reqState.cancelPending}
+                          aria-label={isAr ? "إلغاء انتظار البث" : "Cancel waiting for stream"}
+                          title={isAr ? "إلغاء انتظار البث" : "Cancel waiting for stream"}
+                          className="ep-bar-icon-btn ep-press h-8 w-8 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0"
+                        >
+                          <AppCloseIcon size={12} />
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <GlassHoverTip

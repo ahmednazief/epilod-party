@@ -1665,11 +1665,39 @@ fn apply_sync_actions(
                 );
             }
             SyncAction::SetPaused(p) => {
+                if let Some(sh) =
+                    app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                {
+                    sh.set_room_paused(p);
+                }
+                if !p {
+                    if let Some(sv) =
+                        app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                    {
+                        if sv.is_p2p_viewer() && sv.pending_big_seek().is_some() {
+                            continue;
+                        }
+                    }
+                }
                 let action_load_origin = mpv.current_load_identity();
                 let _ = mpv.apply_sync_pause_for_identity(app, p, action_load_origin);
             }
             SyncAction::Seek(pos) => {
                 if !is_scrubbing {
+                    if let Some(sh) =
+                        app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                    {
+                        if sh.is_hosting() {
+                            sh.spawn_seek_p2p_stream_if_needed(pos.max(0.0));
+                        }
+                    }
+                    if let Some(sv) =
+                        app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                    {
+                        if sv.is_p2p_viewer() && sv.pending_big_seek().is_some() {
+                            continue;
+                        }
+                    }
                     let _ = mpv.dispatch_seek(pos, false, None);
                 }
             }
@@ -3304,6 +3332,11 @@ where
                             }
                             let _ =
                                 mpv.apply_sync_pause_for_identity(app, false, cmd_load_origin);
+                            if let Some(sh) =
+                                app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                            {
+                                sh.set_room_paused(false);
+                            }
                             sm.on_user_play(pos);
                             authoritative_playstate =
                                 Some((sm.map_local_to_room(pos), false, Instant::now()));
@@ -3333,6 +3366,11 @@ where
                         let cmd_load_origin = mpv.current_load_identity();
                         is_scrubbing = false;
                         let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            sh.set_room_paused(true);
+                        }
                         sm.on_user_pause(pos);
                         authoritative_playstate =
                             Some((sm.map_local_to_room(pos), true, Instant::now()));
@@ -3353,6 +3391,13 @@ where
                         }
                         is_scrubbing = false;
                         sm.on_user_seek(pos);
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            if sh.is_hosting() {
+                                sh.spawn_seek_p2p_stream_if_needed(pos.max(0.0));
+                            }
+                        }
                         authoritative_playstate =
                             Some((sm.map_local_to_room(pos), sm.local_paused, Instant::now()));
                         if connected_emitted {

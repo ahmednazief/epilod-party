@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { readClipboardText } from "../lib/bridge";
 import { LocalLibraryShelf } from "./ui/LocalLibraryShelf";
 import {
+  AppAlertIcon,
   AppArrowIcon,
   AppRatingsStarIcon,
   AppChevronIcon,
@@ -4084,9 +4085,16 @@ export function HomeScreen() {
           </div>
         )}
         {error && (
-          <p role="alert" className="anim-pop-in relative z-20 mt-3 text-xs text-bad text-center max-w-[440px] px-4">
-            {error}
-          </p>
+          <div
+            role="alert"
+            data-tone="error"
+            className="ep-notif-card anim-pop-in relative z-20 mt-3 inline-flex items-center gap-2.5 px-3 py-2 text-[12.5px] text-rose-50 text-start max-w-[480px]"
+          >
+            <span aria-hidden="true" className="ep-notif-badge">
+              <AppAlertIcon variant="warn" size={14} />
+            </span>
+            <span className="leading-snug">{error}</span>
+          </div>
         )}
       </main>
 

@@ -97,6 +97,7 @@ export interface PlayBarLayout {
   isTwoRowControls: boolean;
   showTextLabels: boolean;
   showResyncLabel: boolean;
+  showStreamLabel: boolean;
   showPartyCount: boolean;
   showPartyAvatarsInline: boolean;
   maxVisibleAvatars: number;
@@ -116,6 +117,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       isTwoRowControls: false,
       showTextLabels: true,
       showResyncLabel: w >= 1140,
+      showStreamLabel: true,
       showPartyCount: true,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: 3,
@@ -129,6 +131,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       isTwoRowControls: false,
       showTextLabels: false,
       showResyncLabel: false,
+      showStreamLabel: true,
       showPartyCount: false,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: w >= 1000 ? 3 : w >= 920 ? 2 : 1,
@@ -142,6 +145,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       isTwoRowControls: false,
       showTextLabels: false,
       showResyncLabel: false,
+      showStreamLabel: false,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 740,
       maxVisibleAvatars: w >= 780 ? 2 : w >= 740 ? 1 : 0,
@@ -155,6 +159,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       isTwoRowControls: true,
       showTextLabels: false,
       showResyncLabel: false,
+      showStreamLabel: false,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 540,
       maxVisibleAvatars: w >= 540 ? 2 : 0,
@@ -167,6 +172,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
     isTwoRowControls: true,
     showTextLabels: false,
     showResyncLabel: false,
+    showStreamLabel: false,
     showPartyCount: false,
     showPartyAvatarsInline: false,
     maxVisibleAvatars: 0,
@@ -182,8 +188,9 @@ function applyPlayBarFitLevel(base: PlayBarLayout, fitLevel: number): PlayBarLay
   if (fitLevel >= 1) {
     next.showResyncLabel = false;
   }
-  // Step 2: trim extra inline avatars & slim the volume slider (never hide volume yet).
+  // Step 2: collapse Stream pill label, trim extra inline avatars & slim the volume slider.
   if (fitLevel >= 2) {
+    next.showStreamLabel = false;
     next.maxVisibleAvatars = Math.min(next.maxVisibleAvatars, 2);
     next.showPartyCount = false;
     if (next.volumeSliderWidth === "lg" || next.volumeSliderWidth === "md") {
@@ -216,6 +223,7 @@ function getPlayBarLayoutKey(layout: PlayBarLayout): string {
     layout.isTwoRowControls ? 1 : 0,
     layout.showTextLabels ? 1 : 0,
     layout.showResyncLabel ? 1 : 0,
+    layout.showStreamLabel ? 1 : 0,
     layout.showPartyCount ? 1 : 0,
     layout.showPartyAvatarsInline ? 1 : 0,
     layout.maxVisibleAvatars,
@@ -376,7 +384,7 @@ function PlaybackScrubber({
     : "num text-[11.5px] font-medium min-w-12 shrink-0";
 
   return (
-    <div className={`flex items-center w-full ${compact ? "gap-2" : "gap-3"}`}>
+    <div dir="ltr" className={`flex items-center w-full ${compact ? "gap-2" : "gap-3"}`}>
       <span className={`${clockClass} text-white/85 text-left`}>
         {formatClock(displayedPos)}
       </span>
@@ -582,7 +590,7 @@ const ResyncButton = memo(function ResyncButton({
   };
 
   const sizeClass = showLabel
-    ? "h-7.5 w-auto pl-[7.5px] pr-2.5"
+    ? "h-7.5 w-auto ps-[7.5px] pe-2.5"
     : compact
       ? "h-7 w-7"
       : "h-7.5 w-7.5";
@@ -1056,13 +1064,34 @@ export const TransportBar = memo(function TransportBar({
     [baseLayout, fitLevel],
   );
   const layoutKey = getPlayBarLayoutKey(barLayout);
+  const barContentSig = [
+    roomCode ? 1 : 0,
+    loaded ? 1 : 0,
+    syncConnected ? 1 : 0,
+    localReady ? 1 : 0,
+    streamRole,
+    Boolean(activeStream && onWatchStream) ? 1 : 0,
+    voiceEnabled && voiceJoined ? 1 : 0,
+    chatOpen ? 1 : 0,
+    chatTriggerPlacement,
+    reactionsEnabled ? 1 : 0,
+    hideParticipants ? 1 : 0,
+    participants.length,
+    mismatch ? 1 : 0,
+    hasFolderEpisodes ? 1 : 0,
+    playlistItems.length > 1 ? 1 : 0,
+    Math.abs(partySpeed - 1) > 0.01 ? 1 : 0,
+    locale,
+  ].join("|");
+  const prevContentSigRef = useRef(barContentSig);
 
   useLayoutEffect(() => {
     const outerEl = outerBarRef.current;
     if (!outerEl) return;
 
     const syncStageMetrics = () => {
-      const w = outerEl.clientWidth;
+      const rawW = outerEl.clientWidth;
+      const w = fullWidthPlayBar ? rawW : Math.min(rawW, 1140);
       if (w > 0) {
         const delta = w - lastMeasuredWidthRef.current;
         // Only reset fitLevel when expanding noticeably (or on first measure) so shrinking
@@ -1094,34 +1123,41 @@ export const TransportBar = memo(function TransportBar({
     };
   }, [fullWidthPlayBar, layoutKey]);
 
+  // Reset fitLevel when bar contents change (stream stop, voice leave, chat open, speed reset)
+  // so newly freed space restores labels/volume without needing a manual window resize.
+  useLayoutEffect(() => {
+    if (prevContentSigRef.current !== barContentSig) {
+      prevContentSigRef.current = barContentSig;
+      setFitLevel(0);
+    }
+  }, [barContentSig]);
+
   // Step down density automatically only when left + center + right genuinely exceed the capsule's inner width.
   useLayoutEffect(() => {
     if (barLayout.isTwoRowControls || fitLevel >= 5) return;
-    const capsuleEl = capsuleBarRef.current;
-    const leftEl = leftCellRef.current;
-    const centerEl = centerCellRef.current;
-    const rightEl = rightCellRef.current;
-    if (!capsuleEl || !leftEl || !centerEl || !rightEl) return;
-    const cs = window.getComputedStyle(capsuleEl);
-    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-    const innerW = capsuleEl.clientWidth - padX;
-    const sideMax = Math.max(0, (innerW - centerEl.offsetWidth - 24) / 2);
-    const leftTooWide = leftEl.scrollWidth > sideMax + 4;
-    const rightTooWide = rightEl.scrollWidth > sideMax + 4;
-    if (leftTooWide || rightTooWide) {
-      setFitLevel((lvl) => Math.min(5, lvl + 1));
-    }
-  }, [
-    barLayout.isTwoRowControls,
-    fitLevel,
-    layoutKey,
-    loaded,
-    syncConnected,
-    hasFolderEpisodes,
-    partySpeed,
-    participants.length,
-    voiceJoined,
-  ]);
+    const checkOverflow = () => {
+      const capsuleEl = capsuleBarRef.current;
+      const leftEl = leftCellRef.current;
+      const centerEl = centerCellRef.current;
+      const rightEl = rightCellRef.current;
+      if (!capsuleEl || !leftEl || !centerEl || !rightEl) return;
+      const cs = window.getComputedStyle(capsuleEl);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const innerW = capsuleEl.clientWidth - padX;
+      const sideMax = Math.max(0, (innerW - centerEl.offsetWidth - 24) / 2);
+      const leftTooWide = leftEl.scrollWidth > sideMax + 4;
+      const rightTooWide = rightEl.scrollWidth > sideMax + 4;
+      if (leftTooWide || rightTooWide) {
+        setFitLevel((lvl) => Math.min(5, lvl + 1));
+      }
+    };
+    checkOverflow();
+    // Re-check after the 280ms .ep-voice-pill-slot / .ep-lounge-morph-slot transitions finish.
+    const timer = window.setTimeout(checkOverflow, 320);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [barLayout.isTwoRowControls, fitLevel, layoutKey, fullWidthPlayBar, barContentSig]);
 
   const rightDockRef = useRef<HTMLDivElement | null>(null);
   const rightBtnRefs = useRef<Partial<Record<RightCapsuleTab, HTMLButtonElement | null>>>({});
@@ -1436,7 +1472,7 @@ export const TransportBar = memo(function TransportBar({
               : "Load a local video first"
         }
         className={`ep-bar-icon-btn ${
-          barLayout.showTextLabels ? "h-7.5 w-auto pl-[7.5px] pr-2.5" : iconBtnSize
+          barLayout.showTextLabels ? "h-7.5 w-auto ps-[7.5px] pe-2.5" : iconBtnSize
         } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
           !loaded
             ? "text-secondary hover:text-white"
@@ -1474,12 +1510,12 @@ export const TransportBar = memo(function TransportBar({
           onClick={onWatchStream}
           aria-label={t("stream.watchHost")}
           title={t("stream.watchHost")}
-          className={`ep-bar-pill ms-1 me-1.5 ${
-            isMini ? "h-7 px-2" : "h-7.5 px-2.5"
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 cursor-pointer`}
+          className={`ep-bar-pill ${
+            barLayout.showStreamLabel ? "ms-0.5 me-1 h-7.5 px-2.5 gap-1.5" : `mx-0.5 ${iconBtnSize}`
+          } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
         >
           <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
-          {!isMini && <span className="whitespace-nowrap">{t("stream.watchShort")}</span>}
+          {barLayout.showStreamLabel && <span className="whitespace-nowrap">{t("stream.watchShort")}</span>}
         </button>
       )}
 
@@ -1493,12 +1529,12 @@ export const TransportBar = memo(function TransportBar({
           aria-expanded={activeTab === "stream"}
           aria-label={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
           title={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
-          className={`ep-bar-pill ms-1 me-1.5 ${
-            isMini ? "h-7 px-2" : "h-7.5 px-2.5"
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 cursor-pointer`}
+          className={`ep-bar-pill ${
+            barLayout.showStreamLabel ? "ms-0.5 me-1 h-7.5 px-2.5 gap-1.5" : `mx-0.5 ${iconBtnSize}`
+          } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
         >
-          <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
-          {!isMini && <span className="whitespace-nowrap">{isAr ? "مباشر" : "Live"}</span>}
+          <AppStreamBroadcastIcon size={isMini ? 14 : 15} open={activeTab === "stream"} className="shrink-0" />
+          {barLayout.showStreamLabel && <span className="whitespace-nowrap">{isAr ? "مباشر" : "Live"}</span>}
         </button>
       )}
 
@@ -1557,7 +1593,7 @@ export const TransportBar = memo(function TransportBar({
                   chatOpen
                     ? "px-2.5"
                     : showInlineAvatars
-                      ? "pl-[5px] pr-2.5"
+                      ? "ps-[5px] pe-2.5"
                       : isMini
                         ? "px-[6.5px]"
                         : "px-[7px]"
@@ -1692,7 +1728,7 @@ export const TransportBar = memo(function TransportBar({
       aria-pressed={activeTab === "room"}
       title={isAr ? "بدء أو انضمام إلى غرفة مشاهدة" : "Start or join a Watch Party"}
       className={`ep-bar-pill ep-party-pill ${
-        barLayout.showTextLabels ? "h-7.5 w-auto pl-[7px] pr-3" : iconBtnSize
+        barLayout.showTextLabels ? "h-7.5 w-auto ps-[7px] pe-3" : iconBtnSize
       } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 ${
         activeTab === "room"
           ? "ep-droplet-indicator text-white font-semibold"
@@ -1708,6 +1744,7 @@ export const TransportBar = memo(function TransportBar({
 
   const volumeControl = (
     <div
+      dir="ltr"
       className={`group/vol relative flex items-center gap-1 shrink-0 ${
         barLayout.volumeSliderWidth !== "none" ? "pl-0.5" : ""
       }`}
@@ -1718,7 +1755,11 @@ export const TransportBar = memo(function TransportBar({
       }}
     >
       {barLayout.volumeSliderWidth === "none" && (
-        <div className="pointer-events-none opacity-0 translate-y-1 group-hover/vol:pointer-events-auto group-hover/vol:opacity-100 group-hover/vol:translate-y-0 group-focus-within/vol:pointer-events-auto group-focus-within/vol:opacity-100 group-focus-within/vol:translate-y-0 transition-all duration-150 absolute bottom-full left-1/2 -translate-x-1/2 pb-2 z-40">
+        <div
+          className={`pointer-events-none opacity-0 translate-y-1 group-hover/vol:pointer-events-auto group-hover/vol:opacity-100 group-hover/vol:translate-y-0 group-focus-within/vol:pointer-events-auto group-focus-within/vol:opacity-100 group-focus-within/vol:translate-y-0 transition-all duration-150 absolute bottom-full ${
+            barLayout.isTwoRowControls ? "left-1/2 -translate-x-1/2" : isAr ? "right-0" : "left-0"
+          } pb-2 z-40`}
+        >
           <div className="ep-glass-submenu rounded-full px-3 py-2 flex items-center gap-2 shadow-lg">
             <div className="w-24 shrink-0">
               <Scrubber
@@ -1811,6 +1852,7 @@ export const TransportBar = memo(function TransportBar({
       }}
       onPointerUp={() => setTransportPressed(false)}
       onPointerCancel={() => setTransportPressed(false)}
+      dir="ltr"
       className={`relative flex items-center shrink-0 justify-self-center ${
         isMini
           ? "gap-1"
@@ -2075,7 +2117,7 @@ export const TransportBar = memo(function TransportBar({
             aria-label={isAr ? "قائمة الحلقات" : "Episodes drawer"}
             title={isAr ? "مجلد الموسم وقائمة الحلقات" : "Season folder & episodes queue"}
             className={`relative z-10 ${
-              barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5 max-w-[140px]" : iconBtnSize
+              barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5 max-w-[140px]" : iconBtnSize
             } rounded-full inline-flex items-center justify-center gap-1.5 text-xs min-w-0 shrink-0 cursor-pointer ${
               activeTab === "episodes"
                 ? "ep-press border border-transparent text-white font-semibold"
@@ -2113,7 +2155,7 @@ export const TransportBar = memo(function TransportBar({
           aria-label={isAr ? "قائمة الترجمة" : "Subtitles popover"}
           title={isAr ? "الترجمة و Magic Sync" : "Subtitles & Magic Sync"}
           className={`relative z-10 ${
-            barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5" : iconBtnSize
+            barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5" : iconBtnSize
           } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
             activeTab === "subtitles"
               ? "ep-press border border-transparent text-white font-semibold"
@@ -2139,7 +2181,7 @@ export const TransportBar = memo(function TransportBar({
           aria-label={isAr ? "الصوت والتشغيل" : "Audio & playback popover"}
           title={isAr ? "الصوت والتشغيل" : "Audio & Playback"}
           className={`relative z-10 ${
-            barLayout.showTextLabels ? "h-7.5 w-auto pl-1.5 pr-2.5" : iconBtnSize
+            barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5" : iconBtnSize
           } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
             activeTab === "playback"
               ? "ep-press border border-transparent text-white font-semibold"
@@ -2209,7 +2251,7 @@ export const TransportBar = memo(function TransportBar({
         playBlock.blocked && (
           <span
             data-glass-region="true"
-            className="ep-glass-pill anim-pop-in px-3 py-1 text-[11px] font-medium text-warn rounded-full whitespace-nowrap"
+            className="ep-glass-pill anim-pop-in px-3 py-1 text-[11px] font-medium text-warn rounded-full whitespace-nowrap max-w-[calc(100%-16px)] truncate"
           >
             {formatWaitingForNotReadyPill(playBlock.notReadyUsernames)}
           </span>
@@ -2262,7 +2304,7 @@ export const TransportBar = memo(function TransportBar({
             </div>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 w-full min-w-0">
-              <div className="inline-flex items-center gap-0.5 shrink-0">
+              <div className="inline-flex flex-wrap items-center justify-center gap-0.5 max-w-full">
                 {partyControls}
               </div>
               <div className="inline-flex flex-wrap items-center justify-center gap-0.5 max-w-full">
@@ -2279,13 +2321,11 @@ export const TransportBar = memo(function TransportBar({
             </div>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 w-full min-w-0">
-              <div className="flex items-center gap-0.5 min-w-0">
-                <div className="flex items-center gap-0.5 shrink-0">
-                  {partyControls}
-                </div>
+              <div className="flex flex-wrap items-center justify-center gap-0.5 min-w-0 max-w-full">
+                {partyControls}
                 {volumeControl}
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-0.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-center gap-0.5 max-w-full">
                 {mediaItems}
               </div>
             </div>

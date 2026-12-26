@@ -23,14 +23,14 @@ export const AlignModePill = memo(function AlignModePill({
     <div
       dir={dir}
       data-glass-region="true"
-      className={`ep-glass-liquid-pill h-10 ps-1 pe-2.5 rounded-full flex items-center gap-3 text-[12px] ${
+      className={`ep-glass-liquid-pill min-h-[38px] p-[5px] pe-2.5 rounded-[13px] flex items-center gap-2.5 text-[12px] ${
         exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in pointer-events-auto"
       }`}
     >
       <button
         type="button"
         onClick={() => void captureSceneAnchor()}
-        className="ep-glass-primary-pill ep-press h-[30px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 leading-none text-[11.5px] font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+        className="ep-notif-action ep-press cursor-pointer"
       >
         <PartyAlignSceneIcon size={12} />
         <span>
@@ -47,7 +47,7 @@ export const AlignModePill = memo(function AlignModePill({
       <button
         type="button"
         onClick={() => void setSceneAlignMode(false)}
-        className="ep-bar-icon-btn ep-press h-7 px-2.5 rounded-full inline-flex items-center justify-center text-[11.5px] text-secondary hover:text-white cursor-pointer shrink-0"
+        className="ep-press h-6 px-2 rounded-[7px] inline-flex items-center justify-center text-[11.5px] text-white/65 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
       >
         {isAr ? "إلغاء" : "Cancel"}
       </button>

@@ -91,6 +91,11 @@ test("syncReady play-gate helpers format peer names and block status accurately"
     syncReady.formatWaitingForNotReadyPill(["Bob"]),
     "Waiting · Bob is not ready",
   );
+  assert.equal(syncReady.computeStreamStartBufferMs(1200, 60_000, false), 2_500);
+  assert.equal(syncReady.computeStreamStartBufferMs(650, 60_000, false), 4_000);
+  assert.equal(syncReady.computeStreamStartBufferMs(280, 60_000, false), 5_500);
+  assert.equal(syncReady.computeStreamStartBufferMs(900, 60_000, true), 5_500);
+  assert.equal(syncReady.computeStreamStartBufferMs(280, 1_800, false), 1_300);
 
   // Disconnected never blocks
   assert.deepEqual(
@@ -136,20 +141,25 @@ test("useNotificationStore deduplicates tagged notices and clears them by tag or
 
   store.push("warn", "Bob is not ready.", 0, syncReady.peerNotReadyTag("Bob"));
   store.push("info", "Subtitles loaded", 0);
-  // Strip caps at 2 visible banners
+  // Strip caps at 2 visible banners and protects active warnings from plain info eviction
   assert.equal(useNotificationStore.getState().items.length, 2);
+  assert.deepEqual(
+    useNotificationStore.getState().items.map((i) => i.message),
+    ["Cannot play — Bob is not ready.", "Bob is not ready."],
+  );
 
   store.dismissByTag(syncReady.peerNotReadyTag("Bob"));
   assert.deepEqual(
     useNotificationStore.getState().items.map((i) => i.message),
-    ["Subtitles loaded"],
+    ["Cannot play — Bob is not ready."],
   );
 
   store.push("warn", "Bob is not ready.", 0, syncReady.peerNotReadyTag("Bob"));
+  store.push("info", "Subtitles loaded", 0);
   store.dismissByTagPrefix(syncReady.NOT_READY_TAG_PREFIX);
   assert.deepEqual(
     useNotificationStore.getState().items.map((i) => i.message),
-    ["Subtitles loaded"],
+    [],
   );
   store.clearAll();
 });

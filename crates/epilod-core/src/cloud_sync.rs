@@ -338,6 +338,33 @@ impl ClockSyncEstimator {
     }
 }
 
+pub const STREAM_MICRO_STRETCH_SPEED: f64 = 0.96;
+pub const STREAM_MICRO_STRETCH_ENTER_MS: u64 = 3_200;
+pub const STREAM_MICRO_STRETCH_EXIT_MS: u64 = 5_500;
+pub const STREAM_MICRO_STRETCH_MIN_REMAINING_SECS: f64 = 12.0;
+
+/// Hysteresis guard for imperceptible `0.96×` playback speed cushion recovery on P2P viewers.
+/// Prevents hard buffer freezes on weak/jittery links while respecting pause and EOF.
+pub fn update_stream_micro_stretch(
+    currently_active: bool,
+    buffered_ahead_ms: u64,
+    is_eof: bool,
+    remaining_secs: f64,
+    paused: bool,
+) -> bool {
+    if paused
+        || is_eof
+        || (remaining_secs.is_finite() && remaining_secs < STREAM_MICRO_STRETCH_MIN_REMAINING_SECS)
+    {
+        return false;
+    }
+    if currently_active {
+        buffered_ahead_ms < STREAM_MICRO_STRETCH_EXIT_MS
+    } else {
+        buffered_ahead_ms > 400 && buffered_ahead_ms < STREAM_MICRO_STRETCH_ENTER_MS
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DriftAction {
     None,
@@ -2052,5 +2079,23 @@ mod tests {
                 username: "Bob".into()
             }
         );
+    }
+
+    #[test]
+    fn stream_micro_stretch_hysteresis_protects_buffer_and_respects_eof_and_pause() {
+        // Enter below 3200ms (above 400ms floor so we don't micro-stretch during dead stall).
+        assert!(!update_stream_micro_stretch(false, 350, false, 120.0, false));
+        assert!(update_stream_micro_stretch(false, 2_500, false, 120.0, false));
+        assert!(!update_stream_micro_stretch(false, 3_200, false, 120.0, false));
+
+        // Hold between 3200ms and 5499ms; exit at >= 5500ms.
+        assert!(update_stream_micro_stretch(true, 4_200, false, 120.0, false));
+        assert!(update_stream_micro_stretch(true, 5_499, false, 120.0, false));
+        assert!(!update_stream_micro_stretch(true, 5_500, false, 120.0, false));
+
+        // Respect paused, EOF, and final 12s near EOF.
+        assert!(!update_stream_micro_stretch(true, 2_000, false, 120.0, true));
+        assert!(!update_stream_micro_stretch(true, 2_000, true, 120.0, false));
+        assert!(!update_stream_micro_stretch(false, 2_000, false, 11.9, false));
     }
 }

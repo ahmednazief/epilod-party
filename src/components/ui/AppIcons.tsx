@@ -897,7 +897,7 @@ export function AppMaximizeIcon({
 }
 
 /**
- * Custom Smoked-Amethyst crystal orbital progress ring for the title bar updater pill.
+ * Minimal monochrome progress ring for the title bar updater pill.
  */
 export function AppUpdateProgressIcon({
   progress,
@@ -905,44 +905,75 @@ export function AppUpdateProgressIcon({
   size = 16,
   className = "",
 }: AppIconProps & { progress: number; verifying?: boolean }) {
-  const uid = useId().replace(/:/g, "");
-  const arcId = `ep-upd-arc-${uid}`;
   const clamped = Math.max(0, Math.min(1, progress));
   const circumference = 37.7;
 
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
-      <defs>
-        <linearGradient id={arcId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#EDE9FE" />
-          <stop offset="55%" stopColor="#C4B5FD" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-      </defs>
       <circle
         cx="8"
         cy="8"
         r="6"
-        stroke="rgba(255,255,255,0.14)"
-        strokeWidth="1.8"
+        stroke="rgba(255,255,255,0.16)"
+        strokeWidth="1.5"
       />
       <circle
         cx="8"
         cy="8"
         r="6"
-        stroke={`url(#${arcId})`}
-        strokeWidth="1.9"
+        stroke="currentColor"
+        strokeOpacity="0.92"
+        strokeWidth="1.65"
         strokeLinecap="round"
         strokeDasharray={circumference}
         strokeDashoffset={circumference * (1 - (verifying ? 1 : clamped))}
         transform="rotate(-90 8 8)"
         className="transition-[stroke-dashoffset] duration-150 ease-out"
       />
+      {verifying ? (
+        <path
+          d="M5.6 8.2L7.3 9.9L10.6 6.4"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ) : (
+        <>
+          <path
+            d="M8 5.2V10.4"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+          />
+          <path
+            d="M5.9 8.5L8 10.6L10.1 8.5"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * Minimal open-stroke download arrow icon for the title bar updater pill.
+ */
+export function AppUpdateArrowIcon({ size = 14, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className={className}>
+      <path d="M8 2.6V10.2" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
       <path
-        d="M8 5.4L9.75 8L8 10.6L6.25 8L8 5.4Z"
-        fill="#DDD6FE"
-        className={verifying ? "animate-pulse" : ""}
+        d="M5.2 7.6L8 10.4L10.8 7.6"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
+      <path d="M3.4 12.6H12.6" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
     </svg>
   );
 }
@@ -3467,14 +3498,26 @@ export function AppStreamAudioSubIcon({ size = 14, className = "" }: AppIconProp
 /**
  * Signature Epilod Live Stream icon: sculpted crystal play gem with twin emerald cinema waves.
  */
-export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconProps) {
+export function AppStreamBroadcastIcon({
+  size = 14,
+  className = "",
+  open,
+}: AppIconProps & { open?: boolean }) {
   const uid = useId().replace(/:/g, "");
   const gemGradId = `ep-stream-gem-${uid}`;
   const waveInnerId = `ep-stream-wave-in-${uid}`;
   const waveOuterId = `ep-stream-wave-out-${uid}`;
 
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      data-open={open === undefined ? undefined : open ? "true" : "false"}
+      className={`ep-stream-broadcast-svg ${className}`.trim()}
+    >
       <defs>
         <linearGradient id={gemGradId} x1="4.6" y1="6.8" x2="13.6" y2="17.2" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.98" />
@@ -3490,6 +3533,7 @@ export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconPro
         </linearGradient>
       </defs>
       <path
+        className="ep-stream-broadcast-gem"
         d="M4.6 8.55C4.6 7.35 5.9 6.62 6.94 7.24L12.66 10.68C13.66 11.28 13.66 12.72 12.66 13.32L6.94 16.76C5.9 17.38 4.6 16.65 4.6 15.45V8.55Z"
         fill={`url(#${gemGradId})`}
         stroke="#FFFFFF"
@@ -3497,12 +3541,14 @@ export function AppStreamBroadcastIcon({ size = 14, className = "" }: AppIconPro
         strokeWidth="0.6"
       />
       <path
+        className="ep-stream-broadcast-wave-in"
         d="M14.7 8.3A5.6 5.6 0 0 1 14.7 15.7"
         stroke={`url(#${waveInnerId})`}
         strokeWidth="1.85"
         strokeLinecap="round"
       />
       <path
+        className="ep-stream-broadcast-wave-out"
         d="M17.2 5.7A9.2 9.2 0 0 1 17.2 18.3"
         stroke={`url(#${waveOuterId})`}
         strokeWidth="1.85"

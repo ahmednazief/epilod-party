@@ -145,6 +145,7 @@ pub struct StreamTransportHandle {
     stream_aead_bucket: std::sync::Mutex<PeerTokenBucket>,
     pub last_stream_rx_ms: AtomicU64,
     pub on_battery: AtomicBool,
+    pub voice_active: AtomicBool,
     pub est_upload_kbps: AtomicU32,
     pub wire_room: std::sync::RwLock<String>,
     pub local_ed25519_seed: std::sync::RwLock<Option<[u8; 32]>>,
@@ -170,6 +171,7 @@ impl StreamTransportHandle {
             )),
             last_stream_rx_ms: AtomicU64::new(0),
             on_battery: AtomicBool::new(false),
+            voice_active: AtomicBool::new(false),
             est_upload_kbps: AtomicU32::new(UplinkBandwidthTracker::INITIAL_KBPS),
             wire_room: std::sync::RwLock::new(String::new()),
             local_ed25519_seed: std::sync::RwLock::new(None),
@@ -178,6 +180,14 @@ impl StreamTransportHandle {
 
     pub fn local_on_battery(&self) -> bool {
         self.on_battery.load(Ordering::Relaxed)
+    }
+
+    pub fn set_voice_active(&self, active: bool) {
+        self.voice_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_voice_active(&self) -> bool {
+        self.voice_active.load(Ordering::Relaxed)
     }
 
     pub fn local_upload_kbps(&self) -> u16 {

@@ -60,7 +60,10 @@ export type SoundCue =
   | "streamStopped"
   | "streamReadyLock"
   | "streamRequestNudge"
-  | "streamSeekLanded";
+  | "streamSeekLanded"
+  | "notifyWarn"
+  | "notifySuccess"
+  | "notifyPrompt";
 
 export interface PlaySoundOptions {
   /** Quiets and softens cues automatically when video is actively playing. */
@@ -1204,6 +1207,68 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
       },
     ],
   },
+  // Warm muted amber double-note for notification warnings
+  notifyWarn: {
+    cutoffHz: 1020,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 349.23,
+        freqHz: 329.63,
+        pan: -0.06,
+        delayMs: 0,
+        durationMs: 120,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 293.66,
+        freqHz: 277.18,
+        pan: 0.06,
+        delayMs: 68,
+        durationMs: 155,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Delicate ascending emerald crystal chime for generic success toasts
+  notifySuccess: {
+    cutoffHz: 1520,
+    ambienceWet: 0.14,
+    notes: [
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 115,
+        gain: 0.028,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 1174.66,
+        harmonicRatio: 0.12,
+        pan: 0.08,
+        delayMs: 56,
+        durationMs: 160,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Whisper-soft glass air tap for actionable info prompts
+  notifyPrompt: {
+    cutoffHz: 1360,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 523.25,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.022,
+      },
+    ],
+  },
 };
 
 const PEER_REJOIN_FLAP_MS = 4000;
@@ -1344,9 +1409,14 @@ function scheduleNote(
 }
 
 let lastPeerLeftSoundAtMs = 0;
+let lastNonHoverCueAtMs = 0;
 
 export function wasPeerLeftCuePlayedRecently(withinMs = 8000): boolean {
   return lastPeerLeftSoundAtMs > 0 && Date.now() - lastPeerLeftSoundAtMs < withinMs;
+}
+
+export function wasRecentSoundCuePlayed(withinMs = 650): boolean {
+  return lastNonHoverCueAtMs > 0 && Date.now() - lastNonHoverCueAtMs < withinMs;
 }
 
 export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): void {
@@ -1362,6 +1432,9 @@ export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): voi
   }
   if (cue === "peerLeft") {
     lastPeerLeftSoundAtMs = Date.now();
+  }
+  if (cue !== "pillHoverTick") {
+    lastNonHoverCueAtMs = Date.now();
   }
 
   const ctx = getAudioContext();

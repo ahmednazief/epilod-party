@@ -2551,18 +2551,14 @@ describe("RoomDO baseline & hardening", () => {
     const replaced = await modern.nextMsg("streamStart", 2500);
     expect(replaced.info.sessionId).toBe(sid2);
 
-    // Watcher cannot send streamRequest; viewer can send 1/30s.
-    unauthWatcher.ws.send(JSON.stringify({ type: "streamRequest" }));
+    // While a stream is active, streamRequest is silently ignored.
     modern.send({ type: "streamRequest" });
-    const reqMsg = await host.nextMsg("streamRequest", 2500);
-    expect(reqMsg.username).toBe("Viewer");
-    modern.send({ type: "streamRequest" });
-    let secondReqGot = false;
+    let activeStreamReqGot = false;
     try {
       await host.nextMsg("streamRequest", 200);
-      secondReqGot = true;
+      activeStreamReqGot = true;
     } catch {}
-    expect(secondReqGot).toBe(false);
+    expect(activeStreamReqGot).toBe(false);
 
     // Viewer sets isStreamViewer file; matching streamStop clears it automatically.
     modern.send({
@@ -2578,6 +2574,20 @@ describe("RoomDO baseline & hardening", () => {
     const afterStopParts = await host.nextMsg("participants", 2500);
     const viewerEntry = afterStopParts.participants.find((p) => p.username === "Viewer");
     expect(viewerEntry?.file).toBeNull();
+
+    // Watcher cannot send streamRequest; viewer can send 1/30s with 10s room-wide anti-flood.
+    unauthWatcher.ws.send(JSON.stringify({ type: "streamRequest" }));
+    modern.send({ type: "streamRequest" });
+    const reqMsg = await host.nextMsg("streamRequest", 2500);
+    expect(reqMsg.username).toBe("Viewer");
+    modern.send({ type: "streamRequest" });
+    lateViewer.send({ type: "streamRequest" });
+    let secondReqGot = false;
+    try {
+      await host.nextMsg("streamRequest", 200);
+      secondReqGot = true;
+    } catch {}
+    expect(secondReqGot).toBe(false);
 
     // Non-host streamer terminal disconnect clears activeStream; ghost eviction preserves it.
     const sid3 = "aaaaaaaaaaaaaaaa1111111111111111";

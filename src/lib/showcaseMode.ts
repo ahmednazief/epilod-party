@@ -14,6 +14,8 @@ import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { useIntroStore } from "../store/useIntroStore";
 import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
+import { useNotificationStore } from "../store/useNotificationStore";
+import { syncDocumentLocale } from "../i18n";
 
 export type ShowcaseScene =
   | "hero"
@@ -27,7 +29,8 @@ export type ShowcaseScene =
   | "mismatch"
   | "buffering"
   | "stream-lobby"
-  | "stream-sidebar";
+  | "stream-sidebar"
+  | "notifications";
 
 export interface ShowcaseConfig {
   scene: ShowcaseScene;
@@ -47,6 +50,7 @@ const VALID_SCENES = new Set<string>([
   "buffering",
   "stream-lobby",
   "stream-sidebar",
+  "notifications",
 ]);
 
 export function getActiveShowcaseConfig(): ShowcaseConfig | null {
@@ -98,7 +102,8 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
     scene === "next-episode" ||
     scene === "mismatch" ||
     scene === "buffering" ||
-    scene === "stream-lobby"
+    scene === "stream-lobby" ||
+    scene === "notifications"
   ) {
     return {
       scene,
@@ -676,6 +681,157 @@ export function initShowcaseMode(): void {
     renderMood();
     window.setTimeout(renderMood, 80);
     window.addEventListener("resize", renderMood);
+  } else if (scene === "notifications") {
+    const params = new URLSearchParams(window.location.search);
+    const variant = params.get("variant") ?? "action-success";
+    const isArLang = params.get("lang") === "ar";
+    useAppStore.getState().setLocale(isArLang ? "ar" : "en");
+    syncDocumentLocale(isArLang ? "ar" : "en");
+    useAppStore.setState({
+      peerAvatars: {
+        omar: "omar",
+        maya: "maya",
+        tariq: "kai",
+      },
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+
+    const nStore = useNotificationStore.getState();
+    nStore.clearAll();
+    const applyVariant = () => {
+      const ns = useNotificationStore.getState();
+      ns.clearAll();
+      if (variant === "error-warn") {
+        ns.push(
+          "error",
+          isArLang
+            ? "تعذّر بدء البث المباشر — تحقّق من الاتصال وأعد المحاولة."
+            : "Could not start the live stream — check your connection and retry.",
+          10000,
+          "demo-err",
+          { label: isArLang ? "إعادة المحاولة" : "Retry", onClick: () => undefined },
+        );
+        ns.push(
+          "error",
+          isArLang
+            ? "تعذّر بدء البث المباشر — تحقّق من الاتصال وأعد المحاولة."
+            : "Could not start the live stream — check your connection and retry.",
+          10000,
+          "demo-err",
+          { label: isArLang ? "إعادة المحاولة" : "Retry", onClick: () => undefined },
+        );
+        ns.push(
+          "warn",
+          isArLang
+            ? "اتصال Omar بطيء مؤقتاً — يتم خفض الجودة تلقائياً."
+            : "Omar's connection is slow — lowering quality automatically.",
+          10000,
+          "demo-warn",
+          undefined,
+          "Omar",
+        );
+        ns.push(
+          "warn",
+          isArLang
+            ? "تنبيه ثالث في طابور الانتظار"
+            : "Queued warning waiting in overflow",
+          10000,
+          "demo-queued",
+        );
+        useSyncStore.setState({ partyBrb: null });
+      } else if (variant === "peer-intermission") {
+        ns.push(
+          "info",
+          isArLang
+            ? "أوقف Omar الفيديو مؤقتاً لحين عودته"
+            : "Omar paused the video while stepping away",
+          10000,
+          "peer-joined:Omar",
+          undefined,
+          "Omar",
+        );
+        ns.push(
+          "info",
+          isArLang
+            ? "تم استئناف التشغيل من 05:44"
+            : "Resumed from 05:44",
+          10000,
+          "demo-resume",
+          { label: isArLang ? "من البداية" : "Start over", onClick: () => undefined },
+        );
+        useSyncStore.setState({
+          partyBrb: {
+            active: true,
+            by: "Maya",
+            durationSecs: 300,
+            endsAtMs: Date.now() + 245_000,
+            countdownSecs: 3,
+          },
+          participants: [
+            {
+              username: "Noor",
+              room: "epilod-482917",
+              position: 2894,
+              fileName: selectedFileName,
+              fileDuration: 6840,
+              isReady: true,
+              isController: true,
+              isHost: true,
+              fileMatch: "matched",
+            },
+            {
+              username: "Maya",
+              room: "epilod-482917",
+              position: 2894,
+              fileName: "Breaking.Bad.S05E05.Dead.Freight.2160p.REMUX.mkv",
+              fileDuration: 6912,
+              isReady: true,
+              isController: true,
+              isAdmin: true,
+              fileMatch: "durationMismatch",
+            },
+          ],
+        });
+      } else if (variant === "single-align") {
+        ns.push(
+          "success",
+          isArLang
+            ? "تمت مزامنة الترجمة تلقائياً مع الجميع"
+            : "Subtitles synced automatically with the party",
+          10000,
+          "demo-sub-ok",
+        );
+        useSyncStore.setState({
+          alignMode: true,
+          liveRoomPositionSecs: 2894,
+          partyBrb: null,
+        });
+      } else {
+        // action-success (default)
+        ns.push(
+          "info",
+          isArLang
+            ? "تم استئناف التشغيل من 05:44"
+            : "Resumed from 05:44",
+          10000,
+          "demo-resume",
+          { label: isArLang ? "من البداية" : "Start over", onClick: () => undefined },
+        );
+        ns.push(
+          "success",
+          isArLang
+            ? "تم نسخ رمز الغرفة إلى الحافظة"
+            : "Room code copied to clipboard",
+          10000,
+          "demo-copied",
+        );
+        useSyncStore.setState({ partyBrb: null });
+      }
+    };
+    window.setTimeout(applyVariant, 220);
   } else {
     const bgUrl = defaultStillUrl(scene);
     const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;

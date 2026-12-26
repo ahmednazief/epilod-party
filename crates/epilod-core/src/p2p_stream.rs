@@ -32,6 +32,9 @@ pub const STREAM_MIN_BITRATE_KBPS: f64 = 120.0;
 pub const STREAM_MAX_PEER_BITRATE_KBPS: f64 = 8_000.0;
 pub const STREAM_DEFAULT_INITIAL_KBPS: f64 = 2_500.0;
 pub const STREAM_LEDBAT_TARGET_QUEUE_MS: f64 = 75.0;
+pub const STREAM_LEDBAT_VOICE_TARGET_QUEUE_MS: f64 = 40.0;
+pub const STREAM_VOICE_RESERVE_KBPS: f64 = 48.0;
+pub const STREAM_MIN_RTT_WINDOW_MS: u64 = 60_000;
 pub const STREAM_CORRELATION_WINDOW_MS: u64 = 500;
 
 pub const MAX_SWARM_PEERS: usize = 16;
@@ -41,6 +44,7 @@ pub const SWARM_FLAG_HAS_LOCAL_FILE: u8 = 0x04;
 pub const SWARM_FLAG_MIRROR_READY: u8 = 0x08;
 pub const SWARM_FLAG_FULL_SUPPORT: u8 = 0x10;
 pub const SWARM_FLAG_HAS_INIT: u8 = 0x20;
+pub const SWARM_FLAG_FEC_V1: u8 = 0x40;
 
 pub const SWARM_STATUS_FLAG_BUFFERING: u8 = 0x01;
 pub const SWARM_STATUS_FLAG_URGENT_SEEK: u8 = 0x02;
@@ -50,6 +54,7 @@ pub const SWARM_ZONE_SECS: f64 = 45.0;
 pub const OPPORTUNISTIC_ZONE_SECS: f64 = 120.0;
 pub const URGENT_ENDGAME_MAX_MISSING: usize = 6;
 pub const MIRROR_PROMOTE_STABLE_MS: u64 = 10_000;
+pub const MIRROR_PROMOTE_FAST_MS: u64 = 3_000;
 pub const MIRROR_DEMOTE_GRACE_MS: u64 = 5_000;
 pub const MIRROR_DISCONNECT_DEMOTE_MS: u64 = 2_500;
 pub const FAILOVER_HOST_SILENCE_MS: u64 = 15_000;
@@ -78,6 +83,7 @@ const PKT_AUDIO_ONLY_REQ: u8 = 0x0E;
 const PKT_AUDIO_INIT_CHUNK: u8 = 0x0F;
 const PKT_AUDIO_SEGMENT_META: u8 = 0x10;
 const PKT_AUDIO_BLOCK: u8 = 0x11;
+const PKT_FEC_BLOCK: u8 = 0x12;
 
 /// Fast wire check for whether a UDP datagram belongs to the P2P stream protocol (`0x80..=0xBF`).
 #[inline]
@@ -634,6 +640,17 @@ pub enum StreamPacket {
         total_blocks: u16,
         data: Vec<u8>,
     },
+    FecBlock {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        start_block: u16,
+        stride: u8,
+        count: u8,
+        total_blocks: u16,
+        xor_len: u16,
+        data: Vec<u8>,
+    },
 }
 
 fn take_bytes<'a>(buf: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
@@ -979,6 +996,50 @@ impl StreamPacket {
                 out.extend_from_slice(&(data.len() as u16).to_be_bytes());
                 out.extend_from_slice(data);
             }
+            Self::FecBlock {
+                session_id,
+                epoch,
+                seg_idx,
+                start_block,
+                stride,
+                count,
+                total_blocks,
+                xor_len,
+                data,
+            } => {
+                if !((1..=8).contains(stride)) {
+                    return Err("fec stride out of bounds");
+                }
+                if !((2..=16).contains(count)) {
+                    return Err("fec count out of bounds");
+                }
+                if *total_blocks == 0 || *start_block >= *total_blocks {
+                    return Err("invalid fec start_block");
+                }
+                let last_covered =
+                    (*start_block as usize) + ((*count as usize) - 1) * (*stride as usize);
+                if last_covered >= (*total_blocks as usize) {
+                    return Err("fec group exceeds total_blocks");
+                }
+                if data.is_empty() || data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("fec data len out of bounds");
+                }
+                let max_xor_len = (STREAM_BLOCK_PAYLOAD_BYTES.next_power_of_two() - 1) as u16;
+                if *xor_len > max_xor_len {
+                    return Err("fec xor_len out of bounds");
+                }
+                out.push(PKT_FEC_BLOCK);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&epoch.to_be_bytes());
+                out.extend_from_slice(&seg_idx.to_be_bytes());
+                out.extend_from_slice(&start_block.to_be_bytes());
+                out.push(*stride);
+                out.push(*count);
+                out.extend_from_slice(&total_blocks.to_be_bytes());
+                out.extend_from_slice(&xor_len.to_be_bytes());
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(data);
+            }
         }
         Ok(out)
     }
@@ -1272,6 +1333,50 @@ impl StreamPacket {
                     data,
                 }
             }
+            PKT_FEC_BLOCK => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let epoch = take_u32(&mut buf)?;
+                let seg_idx = take_u32(&mut buf)?;
+                let start_block = take_u16(&mut buf)?;
+                let stride = take_u8(&mut buf)?;
+                if !(1..=8).contains(&stride) {
+                    return Err("fec stride out of bounds");
+                }
+                let count = take_u8(&mut buf)?;
+                if !(2..=16).contains(&count) {
+                    return Err("fec count out of bounds");
+                }
+                let total_blocks = take_u16(&mut buf)?;
+                if total_blocks == 0 || start_block >= total_blocks {
+                    return Err("invalid fec start_block");
+                }
+                let last_covered =
+                    (start_block as usize) + ((count as usize) - 1) * (stride as usize);
+                if last_covered >= (total_blocks as usize) {
+                    return Err("fec group exceeds total_blocks");
+                }
+                let xor_len = take_u16(&mut buf)?;
+                let max_xor_len = (STREAM_BLOCK_PAYLOAD_BYTES.next_power_of_two() - 1) as u16;
+                if xor_len > max_xor_len {
+                    return Err("fec xor_len out of bounds");
+                }
+                let data_len = take_u16(&mut buf)? as usize;
+                if data_len == 0 || data_len > STREAM_BLOCK_PAYLOAD_BYTES {
+                    return Err("fec data len out of bounds");
+                }
+                let data = take_bytes(&mut buf, data_len)?.to_vec();
+                Self::FecBlock {
+                    session_id,
+                    epoch,
+                    seg_idx,
+                    start_block,
+                    stride,
+                    count,
+                    total_blocks,
+                    xor_len,
+                    data,
+                }
+            }
             _ => return Err("unknown stream packet type"),
         };
         if !buf.is_empty() {
@@ -1409,6 +1514,177 @@ pub enum AssembleResult {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FecParityGroup {
+    pub start_block: u16,
+    pub stride: u8,
+    pub count: u8,
+    pub xor_len: u16,
+    pub data: Vec<u8>,
+}
+
+/// Generates interleaved XOR FEC parity groups across `seg_bytes` using stripe stride `stride`
+/// and at most `max_group_size` data blocks per parity packet.
+/// Repairs up to `stride` consecutive lost packets in 0 ms without a NACK round-trip.
+pub fn generate_interleaved_xor_fec(
+    seg_bytes: &[u8],
+    stride: u8,
+    max_group_size: u8,
+) -> Vec<FecParityGroup> {
+    let total_blocks = seg_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES);
+    if total_blocks < 2 {
+        return Vec::new();
+    }
+    let s = stride.clamp(1, 8) as usize;
+    let g = max_group_size.clamp(2, 16) as usize;
+    let mut out = Vec::new();
+    for r in 0..s {
+        let mut stripe: Vec<usize> = Vec::new();
+        let mut idx = r;
+        while idx < total_blocks {
+            stripe.push(idx);
+            idx += s;
+        }
+        for chunk in stripe.chunks(g) {
+            if chunk.len() < 2 {
+                continue;
+            }
+            let mut max_len = 0usize;
+            for &bidx in chunk {
+                let start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+                let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_bytes.len());
+                max_len = max_len.max(end - start);
+            }
+            if max_len == 0 {
+                continue;
+            }
+            let mut xor_buf = vec![0u8; max_len];
+            let mut xor_len = 0u16;
+            for &bidx in chunk {
+                let start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+                let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_bytes.len());
+                let slice = &seg_bytes[start..end];
+                xor_len ^= slice.len() as u16;
+                for (dst, &src) in xor_buf.iter_mut().zip(slice.iter()) {
+                    *dst ^= src;
+                }
+            }
+            out.push(FecParityGroup {
+                start_block: chunk[0] as u16,
+                stride: s as u8,
+                count: chunk.len() as u8,
+                xor_len,
+                data: xor_buf,
+            });
+        }
+    }
+    out
+}
+
+/// Chooses the adaptive XOR FEC group size based on random loss vs. RTT/buffer congestion.
+/// Returns `None` on clean links (0% overhead) and during congestion spikes (avoids death spirals).
+pub fn select_fec_group_size(
+    nack_ratio: f64,
+    congestion_streak_ms: u64,
+    data_saver: bool,
+) -> Option<u8> {
+    if congestion_streak_ms >= 1_500 {
+        return None;
+    }
+    if nack_ratio > 0.06 {
+        return Some(if data_saver { 10 } else { 6 });
+    }
+    if nack_ratio > 0.015 {
+        return Some(if data_saver { 12 } else { 8 });
+    }
+    None
+}
+
+const MAX_FEC_GROUPS_PER_SEGMENT: usize = 64;
+
+struct PendingFecGroup {
+    start_block: u16,
+    stride: u8,
+    count: u8,
+    xor_len: u16,
+    data: Vec<u8>,
+}
+
+fn resolve_pending_fec(seg: &mut InFlightSegment) {
+    loop {
+        let mut recovered_any = false;
+        let mut i = 0;
+        while i < seg.fec_groups.len() {
+            let group = &seg.fec_groups[i];
+            let mut missing_idx: Option<usize> = None;
+            let mut missing_count = 0usize;
+            for k in 0..(group.count as usize) {
+                let bidx = (group.start_block as usize) + k * (group.stride as usize);
+                if bidx >= seg.received.len() {
+                    missing_count = 2;
+                    break;
+                }
+                if !seg.received[bidx] {
+                    missing_idx = Some(bidx);
+                    missing_count += 1;
+                    if missing_count > 1 {
+                        break;
+                    }
+                }
+            }
+            if missing_count == 0 {
+                seg.fec_groups.swap_remove(i);
+                continue;
+            }
+            if missing_count == 1 {
+                let m_idx = missing_idx.unwrap();
+                let m_start = m_idx * STREAM_BLOCK_PAYLOAD_BYTES;
+                let m_expected_len = (seg.total_len - m_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+                let mut rec_len = group.xor_len;
+                for k in 0..(group.count as usize) {
+                    let bidx = (group.start_block as usize) + k * (group.stride as usize);
+                    if bidx == m_idx {
+                        continue;
+                    }
+                    let b_start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+                    let b_len = (seg.total_len - b_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+                    rec_len ^= b_len as u16;
+                }
+                if (rec_len as usize) == m_expected_len && m_expected_len <= group.data.len() {
+                    let dst = &mut seg.buf[m_start..m_start + m_expected_len];
+                    dst.copy_from_slice(&group.data[..m_expected_len]);
+                    for k in 0..(group.count as usize) {
+                        let bidx = (group.start_block as usize) + k * (group.stride as usize);
+                        if bidx == m_idx {
+                            continue;
+                        }
+                        let b_start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+                        let b_len = (seg.total_len - b_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+                        let copy_len = b_len.min(m_expected_len);
+                        for j in 0..copy_len {
+                            seg.buf[m_start + j] ^= seg.buf[b_start + j];
+                        }
+                    }
+                    seg.received[m_idx] = true;
+                    seg.received_count += 1;
+                    let m_u16 = m_idx as u16;
+                    seg.highest_received_block = Some(
+                        seg.highest_received_block
+                            .map_or(m_u16, |h| h.max(m_u16)),
+                    );
+                    recovered_any = true;
+                }
+                seg.fec_groups.swap_remove(i);
+                continue;
+            }
+            i += 1;
+        }
+        if !recovered_any {
+            break;
+        }
+    }
+}
+
 struct InFlightSegment {
     duration_ms: u32,
     total_len: usize,
@@ -1418,6 +1694,7 @@ struct InFlightSegment {
     received_count: usize,
     highest_received_block: Option<u16>,
     buf: Vec<u8>,
+    fec_groups: Vec<PendingFecGroup>,
 }
 
 /// Viewer-side segment reassembler capped at `MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER` (8).
@@ -1526,6 +1803,7 @@ impl StreamSegmentAssembler {
                 received_count: 0,
                 highest_received_block: None,
                 buf: vec![0u8; len],
+                fec_groups: Vec::new(),
             },
         );
         Ok(true)
@@ -1562,6 +1840,74 @@ impl StreamSegmentAssembler {
                 seg.highest_received_block
                     .map_or(block_idx, |h| h.max(block_idx)),
             );
+            if !seg.fec_groups.is_empty() {
+                resolve_pending_fec(seg);
+            }
+        }
+        if seg.received_count == seg.total_blocks as usize {
+            let done = self.in_flight.remove(&seg_idx).unwrap();
+            let digest = sha256_bytes(&done.buf);
+            if digest != done.sha256 {
+                return Err("segment SHA-256 verification failed");
+            }
+            return Ok(AssembleResult::Complete {
+                seg_idx,
+                epoch: self.epoch,
+                duration_ms: done.duration_ms,
+                bytes: done.buf,
+            });
+        }
+        Ok(AssembleResult::Pending)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_fec_block(
+        &mut self,
+        session_id: &[u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        start_block: u16,
+        stride: u8,
+        count: u8,
+        total_blocks: u16,
+        xor_len: u16,
+        data: &[u8],
+    ) -> Result<AssembleResult, &'static str> {
+        if session_id != &self.session_id || epoch != self.epoch {
+            return Ok(AssembleResult::Ignored);
+        }
+        let Some(seg) = self.in_flight.get_mut(&seg_idx) else {
+            return Ok(AssembleResult::Ignored);
+        };
+        if total_blocks != seg.total_blocks {
+            return Err("fec total_blocks mismatch");
+        }
+        if !(1..=8).contains(&stride) || !(2..=16).contains(&count) {
+            return Err("fec stride/count out of bounds");
+        }
+        let last_covered = (start_block as usize) + ((count as usize) - 1) * (stride as usize);
+        if start_block >= seg.total_blocks || last_covered >= (seg.total_blocks as usize) {
+            return Err("fec group out of bounds");
+        }
+        if data.is_empty() || data.len() > STREAM_BLOCK_PAYLOAD_BYTES {
+            return Err("fec data len out of bounds");
+        }
+        let max_xor_len = (STREAM_BLOCK_PAYLOAD_BYTES.next_power_of_two() - 1) as u16;
+        if xor_len > max_xor_len {
+            return Err("fec xor_len out of bounds");
+        }
+        let already_stored = seg.fec_groups.iter().any(|g| {
+            g.start_block == start_block && g.stride == stride && g.count == count
+        });
+        if !already_stored && seg.fec_groups.len() < MAX_FEC_GROUPS_PER_SEGMENT {
+            seg.fec_groups.push(PendingFecGroup {
+                start_block,
+                stride,
+                count,
+                xor_len,
+                data: data.to_vec(),
+            });
+            resolve_pending_fec(seg);
         }
         if seg.received_count == seg.total_blocks as usize {
             let done = self.in_flight.remove(&seg_idx).unwrap();
@@ -1685,11 +2031,15 @@ impl StreamSegmentAssembler {
     }
 }
 
-/// Per-peer LEDBAT delay-based congestion controller & token-bucket pacer.
+/// Per-peer LEDBAT delay-based congestion controller & token-bucket pacer
+/// with a 2-bucket 60s sliding min-RTT window and configurable queue target.
 #[derive(Debug, Clone)]
 pub struct PerPeerLedbatPacer {
     base_rtt_ms: Option<f64>,
+    next_window_min_rtt_ms: Option<f64>,
+    window_started_ms: u64,
     smoothed_rtt_ms: Option<f64>,
+    target_queue_ms: f64,
     rate_kbps: f64,
     tokens_bytes: f64,
     last_refill_ms: u64,
@@ -1701,11 +2051,20 @@ impl PerPeerLedbatPacer {
         let rate = initial_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
         Self {
             base_rtt_ms: None,
+            next_window_min_rtt_ms: None,
+            window_started_ms: now_ms,
             smoothed_rtt_ms: None,
+            target_queue_ms: STREAM_LEDBAT_TARGET_QUEUE_MS,
             rate_kbps: rate,
             tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64,
             last_refill_ms: now_ms,
             last_congest_ms: None,
+        }
+    }
+
+    pub fn set_target_queue_ms(&mut self, target_ms: f64) {
+        if target_ms.is_finite() {
+            self.target_queue_ms = target_ms.clamp(20.0, 120.0);
         }
     }
 
@@ -1719,28 +2078,38 @@ impl PerPeerLedbatPacer {
         self.last_congest_ms
     }
 
-    /// Updates delay estimate. Returns `true` if queue delay exceeded 25 ms (`-15%` backoff).
+    /// Updates delay estimate. Returns `true` if queue delay exceeded `target_queue_ms` (`-15%` backoff).
     pub fn on_rtt_sample(&mut self, now_ms: u64, rtt_ms: f64) -> bool {
         if !rtt_ms.is_finite() || !(0.0..=30_000.0).contains(&rtt_ms) {
             return false;
+        }
+        if self.base_rtt_ms.is_none() {
+            self.window_started_ms = now_ms;
+        } else if now_ms.saturating_sub(self.window_started_ms) >= STREAM_MIN_RTT_WINDOW_MS / 2 {
+            self.base_rtt_ms = self.next_window_min_rtt_ms.or(Some(rtt_ms));
+            self.next_window_min_rtt_ms = Some(rtt_ms);
+            self.window_started_ms = now_ms;
         }
         let base = match self.base_rtt_ms {
             None => rtt_ms,
             Some(prev) => prev.min(rtt_ms),
         };
         self.base_rtt_ms = Some(base);
+        self.next_window_min_rtt_ms = Some(match self.next_window_min_rtt_ms {
+            None => rtt_ms,
+            Some(prev) => prev.min(rtt_ms),
+        });
         self.smoothed_rtt_ms = Some(match self.smoothed_rtt_ms {
             None => rtt_ms,
             Some(prev) => prev * 0.75 + rtt_ms * 0.25,
         });
         let queue_delay_ms = rtt_ms - base;
-        if queue_delay_ms > STREAM_LEDBAT_TARGET_QUEUE_MS {
+        if queue_delay_ms > self.target_queue_ms {
             self.rate_kbps = (self.rate_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
             self.last_congest_ms = Some(now_ms);
             true
         } else {
-            let gain = ((STREAM_LEDBAT_TARGET_QUEUE_MS - queue_delay_ms)
-                / STREAM_LEDBAT_TARGET_QUEUE_MS)
+            let gain = ((self.target_queue_ms - queue_delay_ms) / self.target_queue_ms)
                 .clamp(0.0, 1.0);
             self.rate_kbps = (self.rate_kbps + 150.0 * gain)
                 .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
@@ -1790,6 +2159,7 @@ pub struct HostUplinkCoordinator {
     max_global_cap_kbps: f64,
     last_global_backoff_ms: Option<u64>,
     initial_peer_kbps: f64,
+    voice_active: bool,
 }
 
 impl HostUplinkCoordinator {
@@ -1807,6 +2177,19 @@ impl HostUplinkCoordinator {
             max_global_cap_kbps: cap,
             last_global_backoff_ms: None,
             initial_peer_kbps: peer_init,
+            voice_active: false,
+        }
+    }
+
+    pub fn set_voice_active(&mut self, active: bool) {
+        self.voice_active = active;
+        let target = if active {
+            STREAM_LEDBAT_VOICE_TARGET_QUEUE_MS
+        } else {
+            STREAM_LEDBAT_TARGET_QUEUE_MS
+        };
+        for p in self.peers.values_mut() {
+            p.set_target_queue_ms(target);
         }
     }
 
@@ -1816,9 +2199,17 @@ impl HostUplinkCoordinator {
     }
 
     pub fn ensure_peer(&mut self, peer_sid: &str, now_ms: u64) -> &mut PerPeerLedbatPacer {
+        let voice_active = self.voice_active;
+        let init_kbps = self.initial_peer_kbps;
         self.peers
             .entry(peer_sid.to_string())
-            .or_insert_with(|| PerPeerLedbatPacer::new(now_ms, self.initial_peer_kbps))
+            .or_insert_with(|| {
+                let mut p = PerPeerLedbatPacer::new(now_ms, init_kbps);
+                if voice_active {
+                    p.set_target_queue_ms(STREAM_LEDBAT_VOICE_TARGET_QUEUE_MS);
+                }
+                p
+            })
     }
 
     pub fn remove_peer(&mut self, peer_sid: &str) {
@@ -1871,9 +2262,13 @@ impl HostUplinkCoordinator {
     }
 
     pub fn try_consume_send(&mut self, peer_sid: &str, now_ms: u64, bytes: usize) -> bool {
-        let cap = self.global_cap_kbps;
+        let effective_cap = if self.voice_active {
+            (self.global_cap_kbps - STREAM_VOICE_RESERVE_KBPS).max(STREAM_MIN_BITRATE_KBPS)
+        } else {
+            self.global_cap_kbps
+        };
         self.ensure_peer(peer_sid, now_ms)
-            .try_consume(now_ms, bytes, cap)
+            .try_consume(now_ms, bytes, effective_cap)
     }
 
     pub fn min_peer_rate_kbps(&self) -> Option<f64> {
@@ -2132,6 +2527,17 @@ impl SwarmScheduler {
     /// Updates Mirror Super-Seeder promotion/demotion using asymmetric hysteresis:
     /// 10s sustained eligibility to promote, 5s grace to demote, 2.5s on disconnect.
     pub fn update_mirrors(&mut self, now_ms: u64) {
+        self.update_mirrors_for_host_upload(now_ms, 0);
+    }
+
+    /// Host-upload-aware mirror promotion: drops promotion delay to 3s when the host's
+    /// upload is weak (`< 900 kbps`) so strong friends offload fan-out almost immediately.
+    pub fn update_mirrors_for_host_upload(&mut self, now_ms: u64, host_upload_kbps: u16) {
+        let promote_ms = if host_upload_kbps > 0 && host_upload_kbps < 900 {
+            MIRROR_PROMOTE_FAST_MS
+        } else {
+            MIRROR_PROMOTE_STABLE_MS
+        };
         for p in self.peers.values_mut() {
             let silent_ms = now_ms.saturating_sub(p.last_seen_ms);
             if silent_ms >= MIRROR_DISCONNECT_DEMOTE_MS || p.is_on_battery() || p.is_data_saver() {
@@ -2143,7 +2549,7 @@ impl SwarmScheduler {
             if p.is_mirror_eligible(now_ms) {
                 p.degraded_since_ms = None;
                 let since = *p.eligible_since_ms.get_or_insert(now_ms);
-                if !p.is_mirror && now_ms.saturating_sub(since) >= MIRROR_PROMOTE_STABLE_MS {
+                if !p.is_mirror && now_ms.saturating_sub(since) >= promote_ms {
                     p.is_mirror = true;
                 }
             } else {
@@ -2157,6 +2563,30 @@ impl SwarmScheduler {
                 }
             }
         }
+    }
+
+    /// Recommends a peer who already holds the local file and has at least 2x the host's
+    /// upload (>= 1200 kbps), excluding peers on battery or Data Saver.
+    pub fn recommend_better_host(
+        &self,
+        local_upload_kbps: u16,
+        now_ms: u64,
+    ) -> Option<(String, u16)> {
+        if local_upload_kbps == 0 {
+            return None;
+        }
+        let min_req = local_upload_kbps.saturating_mul(2).max(1_200);
+        self.peers
+            .values()
+            .filter(|p| {
+                now_ms.saturating_sub(p.last_seen_ms) < MIRROR_DISCONNECT_DEMOTE_MS
+                    && !p.is_on_battery()
+                    && !p.is_data_saver()
+                    && p.has_local_file()
+                    && p.upload_kbps >= min_req
+            })
+            .max_by_key(|p| p.upload_kbps)
+            .map(|p| (p.username_lower.clone(), p.upload_kbps))
     }
 
     pub fn active_mirror_count(&self) -> usize {
@@ -2239,7 +2669,7 @@ impl SwarmScheduler {
         for p in &direct_peers {
             let mut w = p.seed_weight();
             if p.is_mirror {
-                w = w.saturating_add(2);
+                w = w.saturating_add(if p.upload_kbps >= 1_200 { 3 } else { 2 });
             }
             for _ in 0..w {
                 ring.push(p.peer_slot);
@@ -2520,6 +2950,43 @@ pub fn abr_step_down(current_kbps: u32, data_saver: bool) -> Option<AbrRung> {
         .copied()
         .rev()
         .find(|rung| rung.target_kbps < current_kbps)
+}
+
+/// One-shot jump-to-bandwidth ABR target strictly below `current_kbps`.
+/// Lands directly on the highest safe rung fitting within `78%` of `measured_kbps`
+/// minus audio overhead, avoiding multi-step reload cascades on weak connections.
+pub fn abr_target_for_throughput(
+    current_kbps: u32,
+    measured_kbps: f64,
+    audio_kbps: f64,
+    data_saver: bool,
+) -> Option<AbrRung> {
+    let budget = if measured_kbps.is_finite() && measured_kbps > 0.0 {
+        ((measured_kbps * 0.78) - audio_kbps).max(110.0)
+    } else {
+        (current_kbps as f64) * 0.65
+    };
+    let saver_cap = if data_saver {
+        DATA_SAVER_TARGET_RUNG.target_kbps
+    } else {
+        u32::MAX
+    };
+    if let Some(rung) = STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .rev()
+        .find(|rung| {
+            rung.target_kbps < current_kbps
+                && rung.target_kbps <= saver_cap
+                && (rung.target_kbps as f64) <= budget
+        })
+    {
+        return Some(rung);
+    }
+    STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .find(|rung| rung.target_kbps < current_kbps && rung.target_kbps <= saver_cap)
 }
 
 /// Returns the next higher ABR rung strictly above `current_kbps`, respecting the
@@ -3380,5 +3847,307 @@ mod tests {
             let decoded = StreamPacket::decode(&encoded).expect("decode audio packet");
             assert_eq!(decoded, p);
         }
+    }
+
+    #[test]
+    fn ledbat_windowed_min_rtt_recovers_after_isp_route_shift() {
+        let mut pacer = PerPeerLedbatPacer::new(0, 600.0);
+        // Initial baseline at 40ms
+        assert!(!pacer.on_rtt_sample(0, 40.0));
+        // ISP route shifts permanently to 130ms; initially triggers congestion
+        assert!(pacer.on_rtt_sample(1_000, 130.0));
+        // Keep sampling 130ms across two half-windows (>60s)
+        assert!(pacer.on_rtt_sample(31_000, 130.0));
+        // After 61s, the old 40ms baseline has rotated out -> 130ms is now healthy
+        assert!(!pacer.on_rtt_sample(62_000, 130.0));
+    }
+
+    #[test]
+    fn coordinator_voice_active_tightens_queue_target_and_reserves_headroom() {
+        let mut coord = HostUplinkCoordinator::new(400.0);
+        coord.on_peer_rtt("p1", 0, 40.0);
+        // With voice inactive (75ms target), 55ms queue delay (95ms RTT) does NOT back off.
+        assert!(!coord.on_peer_rtt("p1", 100, 95.0));
+
+        let rate_before = coord.peer_rate_kbps("p1").unwrap();
+        // With voice active (40ms target), 55ms queue delay MUST back off p1's rate.
+        coord.set_voice_active(true);
+        coord.on_peer_rtt("p1", 200, 95.0);
+        assert!(coord.peer_rate_kbps("p1").unwrap() < rate_before);
+
+        // Refill reserve check: ensure coordinator never panics and still paces cleanly.
+        let mut c2 = HostUplinkCoordinator::new_with_peer_initial(200.0, 200.0);
+        c2.set_voice_active(true);
+        // Drain initial 2-block burst (2200 bytes) then confirm refill uses 152 kbps (200 - 48).
+        assert!(c2.try_consume_send("p1", 0, 2200));
+        // After 100ms at 152 kbps = 1900 bytes (whereas at 200 kbps it would be 2500 bytes).
+        assert!(!c2.try_consume_send("p1", 100, 2200));
+        assert!(c2.try_consume_send("p1", 100, 1800));
+    }
+
+    #[test]
+    fn abr_one_shot_lands_directly_on_safe_rung_for_weak_upload() {
+        // 1450k stream on 400 kbps link with 48k audio: budget = 400*0.78 - 48 = 264 -> lands directly on 180k @ 360p.
+        let r1 = abr_target_for_throughput(1_450, 400.0, 48.0, false).expect("rung");
+        assert_eq!(r1.target_kbps, 180);
+        assert_eq!(r1.max_height, 360);
+
+        // 1450k stream on 500 kbps link with 48k audio: budget = 500*0.78 - 48 = 342 -> lands directly on 280k @ 360p.
+        let r2 = abr_target_for_throughput(1_450, 500.0, 48.0, false).expect("rung");
+        assert_eq!(r2.target_kbps, 280);
+        assert_eq!(r2.max_height, 360);
+
+        // Already at floor 110k -> None.
+        assert_eq!(abr_target_for_throughput(110, 100.0, 32.0, false), None);
+
+        // Data saver clamps <= 280k.
+        let r3 = abr_target_for_throughput(1_450, 1_200.0, 48.0, true).expect("saver rung");
+        assert_eq!(r3.target_kbps, 280);
+    }
+
+    #[test]
+    fn fec_block_roundtrip_and_bounds_validation() {
+        let sid = [7u8; 16];
+        // xor_len == 0 is valid when an even number of equal-length blocks are XORed.
+        let pkt = StreamPacket::FecBlock {
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 11,
+            start_block: 1,
+            stride: 4,
+            count: 2,
+            total_blocks: 12,
+            xor_len: 0,
+            data: vec![0x5Au8; 1100],
+        };
+        let enc = pkt.encode().expect("encode fec");
+        let dec = StreamPacket::decode(&enc).expect("decode fec");
+        assert_eq!(dec, pkt);
+
+        // Out-of-bounds stride, count, and covered range must fail.
+        let bad_stride = StreamPacket::FecBlock {
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 11,
+            start_block: 1,
+            stride: 0,
+            count: 2,
+            total_blocks: 12,
+            xor_len: 0,
+            data: vec![0x5Au8; 1100],
+        };
+        assert!(bad_stride.encode().is_err());
+        let bad_count = StreamPacket::FecBlock {
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 11,
+            start_block: 1,
+            stride: 4,
+            count: 1,
+            total_blocks: 12,
+            xor_len: 0,
+            data: vec![0x5Au8; 1100],
+        };
+        assert!(bad_count.encode().is_err());
+        let bad_range = StreamPacket::FecBlock {
+            session_id: sid,
+            epoch: 2,
+            seg_idx: 11,
+            start_block: 10,
+            stride: 4,
+            count: 2,
+            total_blocks: 12,
+            xor_len: 0,
+            data: vec![0x5Au8; 1100],
+        };
+        assert!(bad_range.encode().is_err());
+    }
+
+    #[test]
+    fn interleaved_xor_fec_recovers_four_consecutive_lost_packets_and_short_tail() {
+        // 15 full blocks + 1 short final block (373 bytes) = 16 blocks total.
+        let total_len = 15 * STREAM_BLOCK_PAYLOAD_BYTES + 373;
+        let payload: Vec<u8> = (0..total_len)
+            .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+            .collect();
+        let total_blocks = expected_block_count(total_len as u32).unwrap();
+        assert_eq!(total_blocks, 16);
+        let sha = sha256_bytes(&payload);
+        let sid = [9u8; 16];
+        let mut asm = StreamSegmentAssembler::new("room".into(), sid, 1, None);
+        assert!(asm
+            .accept_meta(&sid, 1, 0, total_len as u32, 3000, total_blocks, sha, &[0u8; 64])
+            .unwrap());
+
+        let fec_groups = generate_interleaved_xor_fec(&payload, 4, 8);
+        assert_eq!(fec_groups.len(), 4);
+
+        // Drop 4 consecutive packets including the short final block (12, 13, 14, 15).
+        let dropped = [12u16, 13, 14, 15];
+        for bidx in 0..total_blocks {
+            if dropped.contains(&bidx) {
+                continue;
+            }
+            let start = (bidx as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+            let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(payload.len());
+            let res = asm
+                .insert_block(&sid, 1, 0, bidx, total_blocks, &payload[start..end])
+                .unwrap();
+            assert_eq!(res, AssembleResult::Pending);
+        }
+
+        // Push the 4 interleaved FEC blocks -> all 4 missing packets recover in 0 ms with exact SHA-256!
+        let mut completed = None;
+        for g in fec_groups {
+            match asm
+                .insert_fec_block(
+                    &sid,
+                    1,
+                    0,
+                    g.start_block,
+                    g.stride,
+                    g.count,
+                    total_blocks,
+                    g.xor_len,
+                    &g.data,
+                )
+                .unwrap()
+            {
+                AssembleResult::Complete { bytes, .. } => completed = Some(bytes),
+                other => assert_eq!(other, AssembleResult::Pending),
+            }
+        }
+        assert_eq!(completed.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn interleaved_xor_fec_lazy_recovery_when_fec_arrives_before_data_blocks() {
+        let total_len = 8 * STREAM_BLOCK_PAYLOAD_BYTES + 201;
+        let payload: Vec<u8> = (0..total_len)
+            .map(|i| ((i * 53 + 7) & 0xFF) as u8)
+            .collect();
+        let total_blocks = expected_block_count(total_len as u32).unwrap();
+        let sha = sha256_bytes(&payload);
+        let sid = [3u8; 16];
+        let mut asm = StreamSegmentAssembler::new("room".into(), sid, 1, None);
+        assert!(asm
+            .accept_meta(&sid, 1, 2, total_len as u32, 3000, total_blocks, sha, &[0u8; 64])
+            .unwrap());
+
+        let fec_groups = generate_interleaved_xor_fec(&payload, 4, 8);
+        // Send ALL FEC blocks first before any data blocks arrive.
+        for g in fec_groups {
+            let res = asm
+                .insert_fec_block(
+                    &sid,
+                    1,
+                    2,
+                    g.start_block,
+                    g.stride,
+                    g.count,
+                    total_blocks,
+                    g.xor_len,
+                    &g.data,
+                )
+                .unwrap();
+            assert_eq!(res, AssembleResult::Pending);
+        }
+
+        // Send all blocks except block 4 (stripe 0: blocks 0, 4, 8).
+        let mut completed = None;
+        for bidx in 0..total_blocks {
+            if bidx == 4 {
+                continue;
+            }
+            let start = (bidx as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+            let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(payload.len());
+            if let AssembleResult::Complete { bytes, .. } = asm
+                .insert_block(&sid, 1, 2, bidx, total_blocks, &payload[start..end])
+                .unwrap()
+            {
+                completed = Some(bytes);
+            }
+        }
+        assert_eq!(completed.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn select_fec_group_size_disables_under_congestion_and_scales_on_random_loss() {
+        assert_eq!(select_fec_group_size(0.0, 0, false), None);
+        assert_eq!(select_fec_group_size(0.01, 0, false), None);
+        assert_eq!(select_fec_group_size(0.03, 0, false), Some(8));
+        assert_eq!(select_fec_group_size(0.03, 0, true), Some(12));
+        assert_eq!(select_fec_group_size(0.09, 0, false), Some(6));
+        assert_eq!(select_fec_group_size(0.09, 0, true), Some(10));
+        // Congestion streak >= 1500ms MUST disable FEC regardless of loss ratio.
+        assert_eq!(select_fec_group_size(0.12, 1_500, false), None);
+        assert_eq!(select_fec_group_size(0.12, 3_000, true), None);
+    }
+
+    #[test]
+    fn fast_mirror_promotion_activates_in_3s_when_host_upload_is_weak() {
+        let mut sched = SwarmScheduler::new();
+        sched.upsert_advert(1, "omar", 0b0100, 0, 1, 1_600, SWARM_FLAG_FULL_SUPPORT, 0);
+        sched.update_peer_metrics(1, 35.0, 0.2, 0);
+
+        // Strong host (2500 kbps) still waits full 10s.
+        sched.update_mirrors_for_host_upload(0, 2_500);
+        sched.update_peer_metrics(1, 35.0, 0.2, 2_000);
+        sched.update_mirrors_for_host_upload(2_000, 2_500);
+        sched.update_peer_metrics(1, 35.0, 0.2, 3_100);
+        sched.update_mirrors_for_host_upload(3_100, 2_500);
+        assert!(!sched.get_peer(1).unwrap().is_mirror);
+
+        // Weak host (500 kbps) promotes in 3s.
+        sched.update_mirrors_for_host_upload(3_100, 500);
+        assert!(sched.get_peer(1).unwrap().is_mirror);
+    }
+
+    #[test]
+    fn recommend_better_host_requires_local_file_2x_upload_and_excludes_battery_or_saver() {
+        let mut sched = SwarmScheduler::new();
+        // Fast peer without local file -> excluded.
+        sched.upsert_advert(1, "nofil", 0b1111, 0, 1, 4_000, SWARM_FLAG_FULL_SUPPORT, 1_000);
+        // Fast peer with local file on battery -> excluded.
+        sched.upsert_advert(
+            2,
+            "batt",
+            0b1111,
+            0,
+            1,
+            4_000,
+            SWARM_FLAG_HAS_LOCAL_FILE | SWARM_FLAG_ON_BATTERY,
+            1_000,
+        );
+        // Fast peer with local file in Data Saver -> excluded.
+        sched.upsert_advert(
+            3,
+            "saver",
+            0b1111,
+            0,
+            1,
+            4_000,
+            SWARM_FLAG_HAS_LOCAL_FILE | SWARM_FLAG_DATA_SAVER,
+            1_000,
+        );
+        // Eligible peer with 2400 kbps and local file.
+        sched.upsert_advert(
+            4,
+            "karim",
+            0b1111,
+            0,
+            1,
+            2_400,
+            SWARM_FLAG_HAS_LOCAL_FILE | SWARM_FLAG_FULL_SUPPORT,
+            1_000,
+        );
+        assert_eq!(
+            sched.recommend_better_host(800, 1_500),
+            Some(("karim".to_string(), 2_400))
+        );
+        // Unmeasured host upload (0) -> None (avoid false delegation prompt).
+        assert_eq!(sched.recommend_better_host(0, 1_500), None);
+        // Host already at 1500 kbps -> 2x is 3000 > 2400 -> None.
+        assert_eq!(sched.recommend_better_host(1_500, 1_500), None);
     }
 }

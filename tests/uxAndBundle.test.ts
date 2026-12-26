@@ -942,8 +942,8 @@ test("TransportBar party avatar dock aligns concentrically with custom chevron a
   const iconsSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/ui/PlayerIcons.tsx"), "utf8");
   const watchSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
 
-  // Users pill aligns avatar concentrically (pl-[5px] pr-2.5) inside the unified Party Lounge pill
-  assert.match(transportSrc, /showInlineAvatars[\s\S]*?pl-\[5px\] pr-2\.5/);
+  // Users pill aligns avatar concentrically (ps-[5px] pe-2.5) inside the unified Party Lounge pill
+  assert.match(transportSrc, /showInlineAvatars[\s\S]*?ps-\[5px\] pe-2\.5/);
   assert.match(transportSrc, /data-capsule-anchor="chat"[\s\S]*?<PlayerChatIcon/);
   assert.equal(iconsSrc.includes("export function PlayerPartyChevronIcon"), true);
   assert.equal(transportSrc.includes("ep-reaction-icon-btn"), true);
@@ -1222,6 +1222,26 @@ test("Default play bar is full-width and TransportBar merges avatars into the Pa
   const reactionsIdx = transportSrc.indexOf('data-capsule-anchor="reactions"');
   assert.ok(chatIdx !== -1 && reactionsIdx > chatIdx, "Reactions circular pill should follow unified Party Lounge pill");
   assert.equal(transportSrc.includes("ep-party-social-pill"), false);
+});
+
+test("TransportBar handles RTL media direction, stream label collapse, floating width cap, and narrow overflow safely", () => {
+  const transportSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
+    "utf8",
+  );
+  const globalsCss = fs.readFileSync(
+    path.join(REPO_ROOT, "src/styles/globals.css"),
+    "utf8",
+  );
+  assert.match(transportSrc, /showStreamLabel:\s*boolean;/);
+  assert.match(transportSrc, /Math\.min\(rawW,\s*1140\)/);
+  assert.match(transportSrc, /const barContentSig = \[/);
+  assert.match(transportSrc, /<div dir="ltr" className=\{`flex items-center w-full/);
+  assert.match(transportSrc, /const volumeControl = \(\s*<div\s+dir="ltr"/);
+  assert.match(transportSrc, /onPointerCancel=\{\(\) => setTransportPressed\(false\)\}\s+dir="ltr"/);
+  assert.match(transportSrc, /max-w-\[calc\(100%-16px\)\] truncate/);
+  assert.match(globalsCss, /\.ep-lounge-morph-slot\[data-slot="avatars"\]\[data-visible="true"\]\s*\{\s*margin-inline-end:\s*4px;/);
+  assert.match(globalsCss, /\.ep-lounge-morph-slot\[data-slot="chevron"\]\[data-visible="true"\]\s*\{\s*margin-inline-end:\s*5px;/);
 });
 
 

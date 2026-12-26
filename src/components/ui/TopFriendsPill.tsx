@@ -4,6 +4,7 @@ import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useI18n } from "../../i18n";
 import { AppFriendsHubIcon } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
 
 interface TopFriendsPillProps {
@@ -114,25 +115,39 @@ export const TopFriendsPill = memo(function TopFriendsPill({
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        data-active={isOpen ? "true" : "false"}
-        data-unread={hasUnread ? "true" : "false"}
-        data-unread-tone={unreadTone}
-        data-offline={isOffline ? "true" : "false"}
-        onMouseEnter={openPreviewSoon}
-        onMouseLeave={closePreviewSoon}
-        onClick={() => {
-          clearTimers();
-          setHoverPreviewOpen(false);
-          onBeforeToggle?.();
-          toggleDrawer();
-        }}
-        dir={dir}
-        aria-label={t("friends.tooltip")}
-        title={isOffline ? t("friends.offlineTip") : `${t("friends.title")} (Alt+F)`}
-        className={`ep-vt-topbar-friends ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
+      <GlassHoverTip
+        label={t("friends.title")}
+        detail={
+          isOffline
+            ? t("friends.offlineTip")
+            : onlineCount > 0
+              ? isAr
+                ? `${onlineCount} متصل الآن · Alt+F`
+                : `${onlineCount} online · Alt+F`
+              : "Alt+F"
+        }
+        placement="bottom"
+        accent={isOffline ? "warn" : hasUnread ? "admin" : onlineCount > 0 ? "ok" : "default"}
+        disabled={isOpen || canShowHoverCard}
+      >
+        <button
+          ref={btnRef}
+          type="button"
+          data-active={isOpen ? "true" : "false"}
+          data-unread={hasUnread ? "true" : "false"}
+          data-unread-tone={unreadTone}
+          data-offline={isOffline ? "true" : "false"}
+          onMouseEnter={openPreviewSoon}
+          onMouseLeave={closePreviewSoon}
+          onClick={() => {
+            clearTimers();
+            setHoverPreviewOpen(false);
+            onBeforeToggle?.();
+            toggleDrawer();
+          }}
+          dir={dir}
+          aria-label={t("friends.tooltip")}
+          className={`ep-vt-topbar-friends ep-glass-pill ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
           hasUnread
             ? "px-2.5 gap-1.5 text-white"
             : showHomeAvatarStack
@@ -149,7 +164,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
         <AppFriendsHubIcon
           size={14}
           active={hasUnread || isOpen}
-          className="shrink-0"
+          className="shrink-0 text-violet-200/85"
         />
 
         {hasUnread ? (
@@ -205,7 +220,8 @@ export const TopFriendsPill = memo(function TopFriendsPill({
         ) : onlineCount > 0 ? (
           <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-ok" />
         ) : null}
-      </button>
+        </button>
+      </GlassHoverTip>
 
       {previewPresence.mounted && previewPresence.value && (
         createPortal(

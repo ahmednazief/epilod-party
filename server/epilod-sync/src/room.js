@@ -275,6 +275,8 @@ export class RoomDO extends DurableObject {
     this.badPasswordMap = new Map();
     this.persistedRateLimitsState = null;
     this.recentActionIds = [];
+    this.streamRequestByUser = new Map();
+    this.lastRoomStreamRequestAt = 0;
     this.lastRoomAnalyticsAt = 0;
     this.knownRoomName = "";
     this.usageCounters = {};
@@ -1601,7 +1603,21 @@ export class RoomDO extends DurableObject {
 
       case "streamRequest": {
         this.bumpUsage("room_lifecycle", 1);
+        if (state.activeStream) return;
         if (!this.checkRateLimit(ws, "streamRequest")) return;
+        const reqKey = String(att.watcherId || att.username || "").trim().toLowerCase();
+        if (reqKey) {
+          const lastUserReqAt = this.streamRequestByUser.get(reqKey) || 0;
+          if (nowMs - lastUserReqAt < 30_000) return;
+        }
+        if (nowMs - this.lastRoomStreamRequestAt < 10_000) return;
+        if (this.streamRequestByUser.size > 32) {
+          for (const [k, ts] of this.streamRequestByUser.entries()) {
+            if (nowMs - ts >= 30_000) this.streamRequestByUser.delete(k);
+          }
+        }
+        if (reqKey) this.streamRequestByUser.set(reqKey, nowMs);
+        this.lastRoomStreamRequestAt = nowMs;
         const reqRaw = JSON.stringify({
           type: "streamRequest",
           username: att.username,

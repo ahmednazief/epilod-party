@@ -209,7 +209,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
               type="button"
               disabled={connecting}
               onClick={() => void handleConnect()}
-              className="ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold bg-[#5865F2] hover:bg-[#6975f5] text-white cursor-pointer disabled:opacity-60"
+              className="ep-glass-discord-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60"
             >
               <AppDiscordBrandIcon size={12} />
               <span>

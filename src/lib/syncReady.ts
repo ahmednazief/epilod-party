@@ -82,6 +82,27 @@ export function isStreamReadyToPlay(
   return Number.isFinite(bufferedAheadMs) && bufferedAheadMs >= minBufferMs;
 }
 
+export function computeStreamStartBufferMs(
+  bitrateKbps: number | null | undefined,
+  remainingMs: number,
+  dataSaver = false,
+): number {
+  const safeRemain = Number.isFinite(remainingMs)
+    ? Math.max(500, remainingMs - 500)
+    : 6_000;
+  const rate =
+    typeof bitrateKbps === "number" && Number.isFinite(bitrateKbps) && bitrateKbps > 0
+      ? bitrateKbps
+      : 750;
+  let desiredMs = 2_500;
+  if (dataSaver || rate <= 450) {
+    desiredMs = 5_500;
+  } else if (rate < 900) {
+    desiredMs = 4_000;
+  }
+  return Math.min(desiredMs, safeRemain);
+}
+
 export function resolveReadyToggleTarget(
   loaded: boolean,
   currentReady: boolean,

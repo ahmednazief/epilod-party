@@ -3,6 +3,7 @@ import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { Button } from "./ui/Button";
 import { LogoMark } from "./ui/LogoMark";
 import { formatReadableMediaName } from "../lib/fileMismatch";
+import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useI18n } from "../i18n";
 
 interface ViewportPlaceholderProps {
@@ -38,6 +39,7 @@ export function ViewportPlaceholder({
 }: ViewportPlaceholderProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
+  const reqState = useStreamRequestState();
   if (loaded && !playerError) return null;
   if (isLoading && !playerError && !isDragActive) return null;
 
@@ -57,9 +59,10 @@ export function ViewportPlaceholder({
       {playerError ? (
         <div
           dir={dir}
-          className={`ep-glass-sheet anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
+          data-glass-region="true"
+          className={`ep-glass-error anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
         >
-          <div className="h-11 w-11 rounded-full bg-bad/15 text-bad flex items-center justify-center">
+          <div className="ep-error-badge h-11 w-11 rounded-full text-rose-300 flex items-center justify-center">
             <AppAlertIcon variant="warn" size={20} />
           </div>
           <div className="space-y-1.5">
@@ -176,11 +179,24 @@ export function ViewportPlaceholder({
                 {peerHasMedia && onRequestStream && (
                   <button
                     type="button"
+                    disabled={reqState.disabled}
                     onClick={onRequestStream}
-                    className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap"
+                    className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap disabled:opacity-65 disabled:cursor-default"
                   >
                     <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300" />
-                    <span>{isAr ? "طلب بث" : "Request Stream"}</span>
+                    <span>
+                      {reqState.requestPending
+                        ? isAr
+                          ? "بانتظار البث…"
+                          : "Waiting for stream…"
+                        : reqState.cooldownSecs > 0
+                          ? isAr
+                            ? `طلب بث (${reqState.cooldownSecs}ث)`
+                            : `Request (${reqState.cooldownSecs}s)`
+                          : isAr
+                            ? "طلب بث"
+                            : "Request Stream"}
+                    </span>
                   </button>
                 )}
               </>

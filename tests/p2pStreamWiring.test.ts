@@ -158,10 +158,27 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
   assert.equal(watchRoom.includes("markStreamRequestPending"), true);
   assert.equal(watchRoom.includes("shouldAutoJoinRequested"), true);
   assert.equal(watchRoom.includes("handleWatchActiveStreamRef.current?.()"), true);
+  assert.equal(watchRoom.includes("expireStreamRequest()"), true);
+  assert.equal(watchRoom.includes("recordIncomingStreamRequest"), true);
   assert.equal(watchRoom.includes("<StreamPanel"), true);
   assert.equal(watchRoom.includes("startOrUpdateHostStream"), true);
   assert.equal(chatStreamStrip.includes("rounded-full"), true);
   assert.equal(chatStreamStrip.includes("border-white/[0.07]"), false);
+  assert.equal(chatStreamStrip.includes("dismissStreamRequest()"), true);
+  assert.equal(chatStreamStrip.includes("STREAM_REQUEST_AUTO_DISMISS_MS"), true);
+  const requestToast = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/StreamRequestToast.tsx"),
+    "utf8",
+  );
+  assert.equal(requestToast.includes("dismissStreamRequest()"), true);
+  assert.equal(requestToast.includes("STREAM_REQUEST_AUTO_DISMISS_MS"), true);
+  assert.equal(requestToast.includes("streamRequestRequesters"), true);
+  const streamStore = fs.readFileSync(
+    path.join(REPO_ROOT, "src/store/useStreamStore.ts"),
+    "utf8",
+  );
+  assert.equal(streamStore.includes("STREAM_REQUEST_SNOOZE_MS"), true);
+  assert.equal(streamStore.includes("STREAM_REQUEST_CHIME_THROTTLE_MS"), true);
 
   // 8. Short unbuffered big-seek auto-unfreeze, sync parity, and evicted host cache floor
   assert.equal(watchRoom.includes("onStreamBigSeekReady"), true);
@@ -172,6 +189,22 @@ test("WatchRoom and RoomPanel uphold P2P stream lifecycle, readiness, and big-se
     "utf8",
   );
   assert.equal(streamHost.includes("oldest_cached_seg"), true);
+
+  // 9. Auto-next host stream continuation must NOT be trapped inside otherPeersWithFile.length === 0
+  const autoNextStreamIdx = watchRoom.indexOf('tr("stream.autoNextSeamlessToast")');
+  const peersEmptyIdx = watchRoom.indexOf("otherPeersWithFile.length === 0");
+  assert.equal(
+    peersEmptyIdx >= 0 && autoNextStreamIdx > peersEmptyIdx,
+    true,
+    "autoNext streamHostStart must run after sync branches",
+  );
+  const autoNextGuard = watchRoom.slice(autoNextStreamIdx - 1400, autoNextStreamIdx);
+  assert.equal(
+    autoNextGuard.includes('trigger === "autoNext" &&') &&
+      autoNextGuard.includes('useStreamStore.getState().role === "host"'),
+    true,
+    "autoNext streamHostStart must be guarded directly by trigger === autoNext and host role",
+  );
 });
 
 test("parseMpvPausedForCachePayload handles backend object and legacy boolean payloads", () => {

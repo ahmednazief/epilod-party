@@ -78,6 +78,7 @@ import {
   type VoiceLevelSampler,
 } from "../lib/voiceNoteUtils";
 import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
+import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useAppStore } from "../store/useAppStore";
 import { useI18n } from "../i18n";
 import {
@@ -389,6 +390,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const streamRole = useStreamStore((s) => s.role);
   const activeStream = useStreamStore((s) => s.activeStream);
   const streamQuality = useStreamStore((s) => s.qualityPreset);
+  const reqState = useStreamRequestState();
   const peerHasMedia = participants.some(
     (p) =>
       p.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase() &&
@@ -2517,7 +2519,9 @@ export const ChatSidebar = memo(function ChatSidebar({
                     {!activeStream && !selectedFilePath && peerHasMedia && (
                       <button
                         type="button"
+                        disabled={reqState.disabled}
                         onClick={() => {
+                          if (reqState.disabled) return;
                           setOptionsOpen(false);
                           void streamRequestFromHost()
                             .then(() => {
@@ -2529,11 +2533,21 @@ export const ChatSidebar = memo(function ChatSidebar({
                               useNotificationStore.getState().push("error", t("err.rateLimited"));
                             });
                         }}
-                        className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer"
+                        className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[12px] font-medium text-white/90 hover:text-white cursor-pointer disabled:opacity-55 disabled:cursor-default"
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           <AppStreamBroadcastIcon size={14} className="shrink-0 text-secondary" />
-                          <span>{t("stream.request")}</span>
+                          <span>
+                            {reqState.requestPending
+                              ? isAr
+                                ? "بانتظار البث…"
+                                : "Waiting for stream…"
+                              : reqState.cooldownSecs > 0
+                                ? isAr
+                                  ? `طلب بث (${reqState.cooldownSecs}ث)`
+                                  : `Request (${reqState.cooldownSecs}s)`
+                                : t("stream.request")}
+                          </span>
                         </span>
                       </button>
                     )}

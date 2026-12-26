@@ -123,8 +123,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             aria-hidden="true"
             className="ep-ambient-orb-purple pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-80 w-96 rounded-full opacity-45"
           />
-          <div dir={getLocale() === "ar" ? "rtl" : "ltr"} className="ep-glass-sheet relative z-10 max-w-md w-full rounded-[24px] px-7 py-7 flex flex-col items-center text-center gap-4">
-            <div className="ep-glass-tray h-11 w-11 rounded-full flex items-center justify-center text-warn">
+          <div dir={getLocale() === "ar" ? "rtl" : "ltr"} className="ep-glass-error relative z-10 max-w-md w-full rounded-[24px] px-7 py-7 flex flex-col items-center text-center gap-4">
+            <div className="ep-error-badge h-11 w-11 rounded-full flex items-center justify-center text-rose-300">
               <AppAlertIcon variant="warn" size={20} />
             </div>
             <div className="space-y-1.5 text-center max-w-full">

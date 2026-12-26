@@ -1,26 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AppCloseIcon } from "./AppIcons";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  AppAlertIcon,
+  AppCheckIcon,
+  AppCloseIcon,
+  AppSparkleIcon,
+  AppStreamBroadcastIcon,
+} from "./AppIcons";
+import {
+  ProfileAvatar,
+  resolveAvatarAccentRgb,
+  resolvePeerAvatarId,
+} from "./ProfileAvatar";
 import { resolvePeerNameTint } from "../../lib/chat";
 import { prefersReducedMotion } from "../../lib/useAnimatedPresence";
 import { useI18n } from "../../i18n";
+import { useAppStore } from "../../store/useAppStore";
 import {
   useNotificationStore,
   type NotificationItem,
   type NotificationKind,
 } from "../../store/useNotificationStore";
 
-const KIND_STYLES: Record<NotificationKind, string> = {
-  info: "text-primary",
-  success: "text-white/95",
-  warn: "text-warn",
-  error: "text-bad",
-};
-
-const KIND_DOT_STYLES: Record<NotificationKind, string> = {
-  info: "bg-accent-bright",
-  success: "bg-ok",
-  warn: "bg-warn",
-  error: "bg-bad",
+const KIND_TEXT_STYLES: Record<NotificationKind, string> = {
+  info: "text-white/95",
+  success: "text-emerald-50",
+  warn: "text-amber-50",
+  error: "text-rose-50",
 };
 
 interface RenderedNotification {
@@ -39,6 +44,26 @@ interface NotificationStripProps {
   belowTitleBar?: boolean;
 }
 
+function inferPeerUsername(item: NotificationItem): string | undefined {
+  if (item.peerUsername?.trim()) return item.peerUsername.trim();
+  const tag = item.tag ?? "";
+  for (const prefix of ["peer-left:", "not-ready:", "peer-joined:", "stream-peer:"]) {
+    if (tag.startsWith(prefix)) {
+      const name = tag.slice(prefix.length).trim();
+      if (name) return name;
+    }
+  }
+  return undefined;
+}
+
+function renderKindIcon(kind: NotificationKind, isStreamNote = false) {
+  if (isStreamNote) return <AppStreamBroadcastIcon size={15} className="ep-stream-toast-icon" />;
+  if (kind === "error") return <AppAlertIcon variant="warn" size={14} />;
+  if (kind === "warn") return <AppAlertIcon variant="warn" size={14} />;
+  if (kind === "success") return <AppCheckIcon size={13} />;
+  return <AppSparkleIcon size={13} active className="ep-notif-sparkle-icon" />;
+}
+
 export function NotificationStrip({
   inline = false,
   belowTitleBar = true,
@@ -46,9 +71,14 @@ export function NotificationStrip({
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
   const items = useNotificationStore((s) => s.items);
+  const pending = useNotificationStore((s) => s.pending);
   const dismiss = useNotificationStore((s) => s.dismiss);
   const pauseAutoDismiss = useNotificationStore((s) => s.pauseAutoDismiss);
   const resumeAutoDismiss = useNotificationStore((s) => s.resumeAutoDismiss);
+  const localUsername = useAppStore((s) => s.username);
+  const localAvatarId = useAppStore((s) => s.avatarId);
+  const peerAvatars = useAppStore((s) => s.peerAvatars);
+
   const [entries, setEntries] = useState<RenderedNotification[]>(() =>
     items.map((item) => ({ item, exiting: false })),
   );
@@ -102,7 +132,7 @@ export function NotificationStrip({
     });
   }, [items]);
 
-  // GPU FLIP: smoothly nudge surviving pills horizontally as siblings enter or exit.
+  // GPU FLIP: smoothly nudge surviving cards horizontally as siblings enter or exit.
   useLayoutEffect(() => {
     const aliveIds = new Set(entries.map((e) => e.item.id));
     for (const id of Array.from(prevRectsRef.current.keys())) {
@@ -171,33 +201,53 @@ export function NotificationStrip({
     return null;
   }
 
+  const activeCount = entries.filter((e) => !e.exiting).length;
+
   return (
     <div
       ref={containerRef}
       dir={dir}
       className={
         inline
-          ? "pointer-events-none relative flex flex-row items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full"
-          : `pointer-events-none fixed left-1/2 -translate-x-1/2 z-[120] flex flex-row items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full px-4 transition-[top] duration-300 ${
+          ? "pointer-events-none relative flex flex-row flex-wrap items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full"
+          : `pointer-events-none fixed left-1/2 -translate-x-1/2 z-[120] flex flex-row flex-wrap items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full px-4 transition-[top] duration-300 ${
               belowTitleBar ? "top-14" : "top-4"
             }`
       }
     >
       {entries.map(({ item, exiting }) => {
-        const inferredPeer =
-          item.peerUsername ??
-          (item.tag?.startsWith("peer-left:")
-            ? item.tag.slice("peer-left:".length)
-            : item.tag?.startsWith("not-ready:")
-              ? item.tag.slice("not-ready:".length)
-              : undefined);
-        const peerName = inferredPeer?.trim() || undefined;
-        const peerTint = peerName ? resolvePeerNameTint(peerName) : "";
+        const peerName = inferPeerUsername(item);
+        const isPeerTinted = Boolean(peerName && item.kind === "info");
+        const isStreamNote = Boolean(item.tag?.startsWith("stream:"));
+        const resolvedTone = isPeerTinted
+          ? "peer"
+          : isStreamNote && item.kind === "info"
+            ? "success"
+            : item.kind;
+        const peerAvatarId = peerName
+          ? resolvePeerAvatarId(peerName, localUsername, localAvatarId, peerAvatars)
+          : null;
+        const peerAccentRgb =
+          isPeerTinted && peerAvatarId ? resolveAvatarAccentRgb(peerAvatarId) : undefined;
+        const peerTintClass = isPeerTinted && peerName ? resolvePeerNameTint(peerName) : "";
         const nameIdx = peerName
           ? item.message.toLowerCase().indexOf(peerName.toLowerCase())
           : -1;
         const hasAction = Boolean(item.action);
         const exitPos = exiting ? exitingPosRef.current.get(item.id) : undefined;
+        const cardStyle: CSSProperties | undefined = peerAccentRgb
+          ? ({ "--peer-accent-rgb": peerAccentRgb } as CSSProperties)
+          : undefined;
+        const widthClass =
+          activeCount <= 1 ? "max-w-[min(90vw,520px)]" : "max-w-[min(44vw,430px)]";
+        const repeatAnimClass =
+          item.repeatSeq > 0
+            ? item.kind === "error"
+              ? "ep-notif-shake ep-notif-repeat-bump"
+              : "ep-notif-repeat-bump"
+            : item.kind === "error"
+              ? "ep-notif-shake"
+              : "";
 
         return (
           <div
@@ -217,70 +267,135 @@ export function NotificationStrip({
                   }
                 : undefined
             }
-            className={`max-w-[min(44vw,440px)] min-w-0 will-change-transform ${
+            className={`${widthClass} min-w-0 will-change-transform ${
               exiting ? "pointer-events-none" : "shrink-0"
             }`}
           >
             <div
-              role="status"
-              dir={dir}
-              data-glass-region="true"
-              onMouseEnter={() => pauseAutoDismiss(item.id)}
-              onMouseLeave={() => resumeAutoDismiss(item.id)}
-              className={`${
-                exiting
-                  ? "pointer-events-none ep-notif-pill-out"
-                  : "pointer-events-auto ep-notif-pill-in"
-              } ep-glass-liquid-pill flex items-center justify-between rounded-full ${
-                hasAction
-                  ? "h-10 ps-1 pe-3.5 gap-3.5 text-[12.5px]"
-                  : "h-8 px-3.5 gap-2.5 text-[12px]"
-              } ${KIND_STYLES[item.kind]}`}
+              key={`${item.id}-${item.repeatSeq}`}
+              className={exiting ? "" : repeatAnimClass}
             >
-              {item.action && (
+              <div
+                role="status"
+                dir={dir}
+                data-glass-region="true"
+                data-tone={resolvedTone}
+                data-paused={item.paused ? "true" : "false"}
+                style={cardStyle}
+                onMouseEnter={() => pauseAutoDismiss(item.id)}
+                onMouseLeave={() => resumeAutoDismiss(item.id)}
+                className={`${
+                  exiting
+                    ? "pointer-events-none ep-notif-pill-out"
+                    : "pointer-events-auto ep-notif-pill-in"
+                } ep-notif-card flex items-center justify-between ${
+                  hasAction ? "p-[5px] pe-2.5 gap-2.5" : "py-1.5 ps-3 pe-2 gap-2.5"
+                } ${KIND_TEXT_STYLES[item.kind]}`}
+              >
+                {item.ttlMs > 0 && !exiting && (
+                  <span
+                    key={`ttl-${item.id}-${item.repeatSeq}`}
+                    aria-hidden="true"
+                    className="ep-notif-liquid-fill"
+                    style={{ "--ep-notif-ttl": `${item.ttlMs}ms` } as CSSProperties}
+                  />
+                )}
+
+                <div className="relative z-[1] flex items-center gap-2 min-w-0">
+                  {item.action && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fn = item.action?.onClick;
+                        dismiss(item.id);
+                        fn?.();
+                      }}
+                      className="ep-notif-action ep-press cursor-pointer"
+                    >
+                      {item.action.label}
+                    </button>
+                  )}
+
+                  {isPeerTinted && peerAvatarId ? (
+                    <span className="ep-notif-badge overflow-hidden">
+                      <ProfileAvatar avatarId={peerAvatarId} size={22} />
+                    </span>
+                  ) : hasAction && item.kind === "info" ? null : (
+                    <span aria-hidden="true" className="ep-notif-badge">
+                      {renderKindIcon(item.kind, isStreamNote)}
+                    </span>
+                  )}
+
+                  <span className="text-[12.5px] leading-snug line-clamp-2 min-w-0">
+                    {peerName && nameIdx !== -1 ? (() => {
+                      const before = item.message.slice(0, nameIdx);
+                      const nameText = item.message.slice(nameIdx, nameIdx + peerName.length);
+                      const after = item.message.slice(nameIdx + peerName.length);
+                      const tightAfter = /^['’,.!?:;]/.test(after);
+                      const chipMargin = `${nameIdx > 0 ? "ms-0.5" : ""} ${tightAfter ? "" : "me-0.5"}`.trim();
+                      return (
+                        <>
+                          {before}
+                          {isPeerTinted ? (
+                            <span className={`font-semibold ${peerTintClass}`}>
+                              {nameText}
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center ${tightAfter ? "px-1" : "px-1.5"} py-[1px] ${chipMargin} rounded-[6px] bg-white/[0.13] text-white font-semibold align-baseline`}
+                            >
+                              {nameText}
+                            </span>
+                          )}
+                          {after}
+                        </>
+                      );
+                    })() : (
+                      item.message
+                    )}
+                  </span>
+
+                  {item.count > 1 && (
+                    <span
+                      dir="ltr"
+                      className="ep-notif-count"
+                      aria-label={`Repeated ${item.count} times`}
+                    >
+                      ×{item.count}
+                    </span>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    const fn = item.action?.onClick;
-                    dismiss(item.id);
-                    fn?.();
-                  }}
-                  className="ep-glass-primary-pill ep-press h-[30px] px-3.5 rounded-full inline-flex items-center justify-center leading-none text-[11.5px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => dismiss(item.id)}
+                  aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
+                  title={isAr ? "إغلاق" : "Dismiss"}
+                  className="ep-notif-close ep-press relative z-[1]"
                 >
-                  {item.action.label}
+                  <AppCloseIcon size={13} />
                 </button>
-              )}
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${KIND_DOT_STYLES[item.kind]}`}
-                />
-                <span className="truncate leading-none">
-                  {peerName && nameIdx !== -1 ? (
-                    <>
-                      {item.message.slice(0, nameIdx)}
-                      <span className={`font-semibold ${peerTint}`}>
-                        {item.message.slice(nameIdx, nameIdx + peerName.length)}
-                      </span>
-                      {item.message.slice(nameIdx + peerName.length)}
-                    </>
-                  ) : (
-                    item.message
-                  )}
-                </span>
               </div>
-              <button
-                type="button"
-                onClick={() => dismiss(item.id)}
-                aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
-                className="ep-bar-icon-btn ep-press h-6 w-6 -me-1 rounded-full inline-flex items-center justify-center text-muted opacity-75 hover:opacity-100 hover:text-primary shrink-0 cursor-pointer transition-opacity"
-              >
-                <AppCloseIcon size={11} />
-              </button>
             </div>
           </div>
         );
       })}
+
+      {pending.length > 0 && (
+        <div
+          dir="ltr"
+          data-glass-region="true"
+          data-tone="info"
+          title={
+            isAr
+              ? `${pending.length} تنبيهات إضافية في الانتظار`
+              : `${pending.length} more queued`
+          }
+          className="ep-notif-card pointer-events-auto rounded-[10px] min-h-[28px] h-7 px-2 inline-flex items-center justify-center text-[11px] font-semibold text-white/90 num shrink-0"
+        >
+          +{pending.length}
+        </div>
+      )}
     </div>
   );
 }

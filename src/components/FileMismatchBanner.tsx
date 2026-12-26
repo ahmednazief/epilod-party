@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { PartyFileMismatch } from "../lib/fileMismatch";
 import type { LocalMatchCandidate } from "../lib/localLibrary";
 import { usePresencePayload } from "../lib/useAnimatedPresence";
-import { useNotificationStore } from "../store/useNotificationStore";
+import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useI18n } from "../i18n";
 import { formatPlural } from "../i18n/plural";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -65,7 +65,7 @@ export function FileMismatchBanner({
 }: FileMismatchBannerProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
-  const notificationCount = useNotificationStore((s) => s.items.length);
+  const reqState = useStreamRequestState();
   const presence = usePresencePayload(mismatch, 180);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -87,14 +87,7 @@ export function FileMismatchBanner({
     !item.matchedPlaylistItem && localMatches.length > 0
       ? localMatches[Math.min(selectedIdx, localMatches.length - 1)]
       : null;
-  const topClass =
-    notificationCount >= 2
-      ? "top-28"
-      : notificationCount === 1
-        ? "top-16"
-        : showWindowBar
-          ? "top-14"
-          : "top-5";
+  const topClass = showWindowBar ? "top-14" : "top-5";
 
   const showFpsButton =
     item.kind === "fpsMismatch" &&
@@ -127,7 +120,7 @@ export function FileMismatchBanner({
     >
       <div
         data-glass-region="true"
-        className={`ep-glass-warning rounded-[20px] px-3.5 py-2.5 flex items-start gap-3 ${
+        className={`ep-glass-warning rounded-[16px] px-3.5 py-2.5 flex items-start gap-3 ${
           presence.exiting
             ? "pointer-events-none anim-fade-slide-down"
             : "pointer-events-auto anim-fade-slide-up"
@@ -178,11 +171,24 @@ export function FileMismatchBanner({
             {!activeStreamHost && item.kind === "notOpenOnPc" && onRequestStream && (
               <button
                 type="button"
+                disabled={reqState.disabled}
                 onClick={onRequestStream}
-                className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-200/90 hover:text-white cursor-pointer whitespace-nowrap"
+                className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-200/90 hover:text-white cursor-pointer whitespace-nowrap disabled:opacity-65 disabled:cursor-default"
               >
                 <AppStreamBroadcastIcon size={12} className="shrink-0 text-emerald-300/90" />
-                <span>{isAr ? "طلب بث" : "Request Stream"}</span>
+                <span>
+                  {reqState.requestPending
+                    ? isAr
+                      ? "بانتظار البث…"
+                      : "Waiting…"
+                    : reqState.cooldownSecs > 0
+                      ? isAr
+                        ? `طلب بث (${reqState.cooldownSecs}ث)`
+                        : `Request (${reqState.cooldownSecs}s)`
+                      : isAr
+                        ? "طلب بث"
+                        : "Request Stream"}
+                </span>
               </button>
             )}
             {item.matchedPlaylistItem && onSwitchEpisode && (

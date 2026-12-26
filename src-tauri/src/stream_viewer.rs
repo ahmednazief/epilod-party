@@ -559,6 +559,8 @@ impl StreamViewerController {
             buffered_ahead_ms,
             epoch,
             epoch_start_secs,
+            better_host_peer: None,
+            better_host_upload_kbps: None,
         }
     }
 
@@ -856,7 +858,8 @@ impl StreamViewerController {
                             } else {
                                 me.get_have_bitmap(base_seg).await
                             };
-                            let mut flags = dm.to_flags(on_bat, has_file, true);
+                            let mut flags = dm.to_flags(on_bat, has_file, true)
+                                | epilod_core::p2p_stream::SWARM_FLAG_FEC_V1;
                             if me.has_init().await {
                                 flags |= epilod_core::p2p_stream::SWARM_FLAG_HAS_INIT;
                             }
@@ -1153,10 +1156,12 @@ impl StreamViewerController {
                                     let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                                     if dm != SwarmDataMode::DataSaver && !t.local_on_battery() {
                                         if let Some(target_peer) = t.peer_for_slot(target_slot) {
-                                            // Forward strictly 1 hop (nested RelayForward already rejected by codec).
-                                            if let Ok(inner) = StreamPacket::decode(&payload) {
-                                                let _ = origin_slot;
-                                                let _ = t.send_packet(&target_peer, &inner).await;
+                                            if target_peer != peer_key {
+                                                // Forward strictly 1 hop (nested RelayForward already rejected by codec).
+                                                if let Ok(inner) = StreamPacket::decode(&payload) {
+                                                    let _ = origin_slot;
+                                                    let _ = t.send_packet(&target_peer, &inner).await;
+                                                }
                                             }
                                         }
                                     }
@@ -1396,6 +1401,75 @@ impl StreamViewerController {
                                                 epilod_core::logging::LogLevel::Info,
                                                 &format!(
                                                     "First segment complete (seg={done_idx}, bytes={}, elapsed={}ms)",
+                                                    bytes.len(),
+                                                    now
+                                                ),
+                                            );
+                                        }
+                                        me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                        if me.has_init().await {
+                                            if let Some(tx) = boot_tx.take() {
+                                                let _ = tx.send(());
+                                            } else if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
+                                                if pend_ep == done_ep as u16 {
+                                                    pending_epoch_reload = None;
+                                                    if let Some(ref app) = app_handle {
+                                                        use tauri::Emitter;
+                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                        let _ = app.emit(
+                                                            "stream://epoch-reload",
+                                                            serde_json::json!({
+                                                                "sessionId": sid_str,
+                                                                "epoch": pend_ep,
+                                                                "startSecs": start_secs,
+                                                            }),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                StreamPacket::FecBlock {
+                                    session_id: psid,
+                                    epoch,
+                                    seg_idx,
+                                    start_block,
+                                    stride,
+                                    count,
+                                    total_blocks,
+                                    xor_len,
+                                    data,
+                                } => {
+                                    if audio_only_mode.load(std::sync::atomic::Ordering::Acquire) {
+                                        continue;
+                                    }
+                                    last_any_block_rx_ms = now;
+                                    if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
+                                        entry.1 = now;
+                                    }
+                                    if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
+                                        seg_asm.insert_fec_block(
+                                            &psid,
+                                            epoch,
+                                            seg_idx,
+                                            start_block,
+                                            stride,
+                                            count,
+                                            total_blocks,
+                                            xor_len,
+                                            &data,
+                                        )
+                                    {
+                                        in_flight_segs.remove(&done_idx);
+                                        last_seg_nack_ms.remove(&done_idx);
+                                        if !first_seg_logged {
+                                            first_seg_logged = true;
+                                            log_viewer(
+                                                &logger_clone,
+                                                epilod_core::logging::LogLevel::Info,
+                                                &format!(
+                                                    "First segment complete via FEC (seg={done_idx}, bytes={}, elapsed={}ms)",
                                                     bytes.len(),
                                                     now
                                                 ),

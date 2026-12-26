@@ -2,12 +2,12 @@ import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/win
 import {
   AppBugReportIcon,
   AppCloseIcon,
-  AppDownloadIcon,
   AppMaximizeIcon,
   AppMinimizeIcon,
   AppMiniPlayerIcon,
   AppPinIcon,
   AppResetIcon,
+  AppUpdateArrowIcon,
   AppUpdateProgressIcon,
 } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
@@ -69,6 +69,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
     }
   };
 
+  const showUpdatePill = screen === "home";
   const availableRelease = updateStatus?.availableRelease ?? null;
   const availability = updateStatus?.availability;
   const rawPercent = Math.max(0, Math.min(100, Math.round(updateProgress?.percent ?? 0)));
@@ -266,174 +267,176 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
       />
 
       <div className="flex items-center gap-2 h-full shrink-0">
-        {isDownloadingUpdate ? (
-          <button
-            type="button"
-            data-glass-region={glassControls ? "true" : undefined}
-            onClick={handleOpenUpdates}
-            aria-label={
-              isVerifying
-                ? isAr
-                  ? "جارٍ التحقق من التحديث 100%"
-                  : "Updating — Verifying package 100%"
-                : isAr
-                  ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
-                  : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
-            }
-            title={
-              isAr
-                ? isVerifying
-                  ? "جارٍ التحقق من حزمة التحديث"
-                  : "جارٍ تحميل التحديث في الخلفية"
-                : updateProgress?.message || "Downloading update in background"
-            }
-            className="ep-glass-pill ep-update-pill ep-press relative overflow-hidden h-7 pl-2 pr-2.5 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
-          >
-            <AppUpdateProgressIcon
-              progress={progressFraction}
-              verifying={isVerifying}
-              size={16}
-              className="shrink-0"
-            />
-            <span className="text-[11.5px] font-medium text-white whitespace-nowrap">
-              {isVerifying ? (
-                <>
-                  <span className="hidden sm:inline">
-                    {isAr ? "جارٍ التحقق" : "Verifying Update"}
-                  </span>
-                  <span className="sm:hidden">{isAr ? "تحقق" : "Verifying"}</span>
-                </>
-              ) : (
-                <>
-                  <span className="hidden sm:inline">
-                    {isAr
-                      ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""}`
-                      : `Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
-                  </span>
-                  <span className="sm:hidden">
-                    {availableRelease
-                      ? `v${availableRelease.version}`
-                      : isAr
-                        ? "تحديث"
-                        : "Updating"}
-                  </span>
-                </>
-              )}
-            </span>
-            <span
-              className="hidden sm:inline-flex h-1.5 w-14 rounded-full bg-white/12 overflow-hidden shrink-0"
-              aria-hidden="true"
+        {showUpdatePill && (
+          isDownloadingUpdate ? (
+            <button
+              type="button"
+              data-glass-region={glassControls ? "true" : undefined}
+              onClick={handleOpenUpdates}
+              aria-label={
+                isVerifying
+                  ? isAr
+                    ? "جارٍ التحقق من التحديث 100%"
+                    : "Updating — Verifying package 100%"
+                  : isAr
+                    ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+                    : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+              }
+              title={
+                isAr
+                  ? isVerifying
+                    ? "جارٍ التحقق من حزمة التحديث"
+                    : "جارٍ تحميل التحديث في الخلفية"
+                  : updateProgress?.message || "Downloading update in background"
+              }
+              className="ep-glass-pill ep-update-pill ep-press relative overflow-hidden h-7 pl-2 pr-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
             >
               <span
-                className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 bg-sky-300/[0.12] ${isAr ? "origin-right" : "origin-left"} transition-transform duration-150 ease-out`}
                 style={{ transform: `scaleX(${isVerifying ? 1 : progressFraction})` }}
               />
-            </span>
-            <span className="num text-[11px] font-semibold text-accent-soft shrink-0">
-              {isVerifying ? 100 : rawPercent}%
-            </span>
-          </button>
-        ) : availability === "downloadedReady" && availableRelease ? (
-          <div
-            data-glass-region={glassControls ? "true" : undefined}
-            className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[2px] rounded-full inline-flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={handleOpenUpdates}
-              title={
-                isAr
-                  ? `عرض تفاصيل الإصدار v${availableRelease.version} من Epilod Party`
-                  : `View Epilod Party v${availableRelease.version} release details`
-              }
-              className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgba(34,197,94,0.7)] shrink-0" />
-              <span className="whitespace-nowrap">
-                <span className="hidden sm:inline">
-                  {isAr ? "تحديث جاهز · " : "Update Ready · "}
-                </span>
-                v{availableRelease.version}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={isApplyingUpdate}
-              onClick={() => void applyAndRestartUpdate()}
-              title={
-                isAr
-                  ? `إعادة التشغيل الآن وتثبيت Epilod Party v${availableRelease.version}`
-                  : `Restart now and install Epilod Party v${availableRelease.version}`
-              }
-              className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60 shrink-0"
-            >
-              <AppResetIcon clockwise size={12} className={isApplyingUpdate ? "animate-spin" : ""} />
-              <span className="whitespace-nowrap">
-                {isApplyingUpdate
-                  ? isAr
-                    ? "جارٍ الإعادة…"
-                    : "Restarting..."
-                  : isAr
-                    ? "إعادة التشغيل"
-                    : "Restart"}
-              </span>
-            </button>
-          </div>
-        ) : availability === "updateAvailable" && availableRelease ? (
-          <div
-            data-glass-region={glassControls ? "true" : undefined}
-            className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[2px] rounded-full inline-flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={handleOpenUpdates}
-              title={
-                isAr
-                  ? `تحديث متاح: Epilod Party v${availableRelease.version}`
-                  : `Update available: Epilod Party v${availableRelease.version}`
-              }
-              className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
-            >
-              <AppDownloadIcon size={14} className="text-accent-soft shrink-0" />
-              <span className="whitespace-nowrap">
-                {isUpdatePaused ? (
+              <AppUpdateProgressIcon
+                progress={progressFraction}
+                verifying={isVerifying}
+                size={15}
+                className="relative z-10 text-sky-200/90 shrink-0"
+              />
+              <span className="relative z-10 whitespace-nowrap">
+                {isVerifying ? (
                   <>
-                    <span className="hidden sm:inline">{t("title.updatePaused")} · </span>v{availableRelease.version}
-                  </>
-                ) : updateError ? (
-                  <>
-                    <span className="hidden sm:inline">{t("title.updateRetry")} · </span>v{availableRelease.version}
+                    <span className="hidden sm:inline">
+                      {isAr ? "جارٍ التحقق" : "Verifying Update"}
+                    </span>
+                    <span className="sm:hidden">{isAr ? "تحقق" : "Verifying"}</span>
                   </>
                 ) : (
                   <>
-                    <span className="hidden sm:inline">{t("title.updateAvailable")} · </span>v{availableRelease.version}
+                    <span className="hidden sm:inline">
+                      {isAr
+                        ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""}`
+                        : `Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
+                    </span>
+                    <span className="sm:hidden">
+                      {availableRelease
+                        ? `v${availableRelease.version}`
+                        : isAr
+                          ? "تحديث"
+                          : "Updating"}
+                    </span>
                   </>
                 )}
               </span>
-              {isUpdatePaused && rawPercent > 0 && (
-                <span className="num text-[11px] font-semibold text-accent-soft shrink-0">
-                  {rawPercent}%
-                </span>
-              )}
+              <span className="relative z-10 num text-[11px] font-medium text-white/60 shrink-0">
+                {isVerifying ? 100 : rawPercent}%
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => void startUpdateDownload()}
-              title={
-                isUpdatePaused
-                  ? isAr
-                    ? `استكمال تحميل Epilod Party v${availableRelease.version}`
-                    : `Resume downloading Epilod Party v${availableRelease.version}`
-                  : isAr
-                    ? `تحميل Epilod Party v${availableRelease.version} الآن`
-                    : `Download Epilod Party v${availableRelease.version} now`
-              }
-              className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+          ) : availability === "downloadedReady" && availableRelease ? (
+            <div
+              data-glass-region={glassControls ? "true" : undefined}
+              data-update-state="ready"
+              className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[3px] rounded-full inline-flex items-center gap-1.5"
             >
-              <span>{isUpdatePaused ? t("title.resume") : t("title.update")}</span>
-            </button>
-          </div>
-        ) : null}
+              <button
+                type="button"
+                onClick={handleOpenUpdates}
+                title={
+                  isAr
+                    ? `عرض تفاصيل الإصدار v${availableRelease.version} من Epilod Party`
+                    : `View Epilod Party v${availableRelease.version} release details`
+                }
+                className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span className="whitespace-nowrap">
+                  <span className="hidden sm:inline">
+                    {isAr ? "تحديث جاهز · " : "Update Ready · "}
+                  </span>
+                  <span className="num text-white/65">v{availableRelease.version}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingUpdate}
+                onClick={() => void applyAndRestartUpdate()}
+                title={
+                  isAr
+                    ? `إعادة التشغيل الآن وتثبيت Epilod Party v${availableRelease.version}`
+                    : `Restart now and install Epilod Party v${availableRelease.version}`
+                }
+                className="ep-update-action ep-press h-[22px] px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <AppResetIcon clockwise size={11} className={isApplyingUpdate ? "animate-spin" : ""} />
+                <span className="whitespace-nowrap">
+                  {isApplyingUpdate
+                    ? isAr
+                      ? "جارٍ الإعادة…"
+                      : "Restarting..."
+                    : isAr
+                      ? "إعادة التشغيل"
+                      : "Restart"}
+                </span>
+              </button>
+            </div>
+          ) : availability === "updateAvailable" && availableRelease ? (
+            <div
+              data-glass-region={glassControls ? "true" : undefined}
+              className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[3px] rounded-full inline-flex items-center gap-1.5"
+            >
+              <button
+                type="button"
+                onClick={handleOpenUpdates}
+                title={
+                  isAr
+                    ? `تحديث متاح: Epilod Party v${availableRelease.version}`
+                    : `Update available: Epilod Party v${availableRelease.version}`
+                }
+                className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+              >
+                <AppUpdateArrowIcon size={13} className="text-sky-200/85 shrink-0" />
+                <span className="whitespace-nowrap">
+                  {isUpdatePaused ? (
+                    <>
+                      <span className="hidden sm:inline">{t("title.updatePaused")} · </span>
+                      <span className="num text-white/65">v{availableRelease.version}</span>
+                    </>
+                  ) : updateError ? (
+                    <>
+                      <span className="hidden sm:inline">{t("title.updateRetry")} · </span>
+                      <span className="num text-white/65">v{availableRelease.version}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="hidden sm:inline">{t("title.updateAvailable")} · </span>
+                      <span className="num text-white/65">v{availableRelease.version}</span>
+                    </>
+                  )}
+                </span>
+                {isUpdatePaused && rawPercent > 0 && (
+                  <span className="num text-[11px] font-medium text-white/60 shrink-0">
+                    {rawPercent}%
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startUpdateDownload()}
+                title={
+                  isUpdatePaused
+                    ? isAr
+                      ? `استكمال تحميل Epilod Party v${availableRelease.version}`
+                      : `Resume downloading Epilod Party v${availableRelease.version}`
+                    : isAr
+                      ? `تحميل Epilod Party v${availableRelease.version} الآن`
+                      : `Download Epilod Party v${availableRelease.version} now`
+                }
+                className="ep-update-action ep-press h-[22px] px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer shrink-0"
+              >
+                <span>{isUpdatePaused ? t("title.resume") : t("title.update")}</span>
+              </button>
+            </div>
+          ) : null
+        )}
 
         {rightActions && (
           <div className="flex items-center gap-2">

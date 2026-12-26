@@ -929,7 +929,7 @@ mod windows_app {
     async fn stream_get_swarm_stats(
         state: State<'_, AppState>,
     ) -> Result<crate::stream_host::StreamSwarmStatsDto, String> {
-        if state.stream_host.active_session_id().await.is_some() {
+        if state.stream_host.is_hosting() {
             Ok(state.stream_host.swarm_stats_snapshot())
         } else {
             Ok(state.stream_viewer.swarm_stats_snapshot().await)
@@ -3310,11 +3310,16 @@ mod windows_app {
         state: State<'_, AppState>,
         start_muted: Option<bool>,
     ) -> Result<(), String> {
-        state.voice.join_voice(app, start_muted)
+        let res = state.voice.join_voice(app, start_muted);
+        if res.is_ok() {
+            state.stream_host.set_voice_active(true);
+        }
+        res
     }
 
     #[tauri::command]
     async fn voice_leave(state: State<'_, AppState>) -> Result<(), String> {
+        state.stream_host.set_voice_active(false);
         let voice = Arc::clone(&state.voice);
         let _ = tokio::task::spawn_blocking(move || voice.leave_voice()).await;
         Ok(())

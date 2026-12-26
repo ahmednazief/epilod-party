@@ -1,4 +1,4 @@
-import { memo, useState, type CSSProperties } from "react";
+import { memo, useEffect, useState, type CSSProperties } from "react";
 import { useI18n } from "../../i18n";
 import { playSoundCue } from "../../lib/soundEffects";
 import { startOrUpdateHostStream } from "../../lib/streamActions";
@@ -6,13 +6,17 @@ import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
 import { useChatStore } from "../../store/useChatStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
-import { useStreamStore } from "../../store/useStreamStore";
+import {
+  STREAM_REQUEST_AUTO_DISMISS_MS,
+  useStreamStore,
+} from "../../store/useStreamStore";
 import { AppCloseIcon, AppStreamBroadcastIcon } from "./AppIcons";
 import { LtrToken } from "./LtrToken";
 
 /**
  * Actionable 1-click stream request toast shown ONLY when ChatSidebar is closed,
  * avoiding duplication with the temporary prompt inside ChatStreamStrip.
+ * Coalesces multiple requesters, auto-dismisses after 20s, and snoozes for 3m on X.
  */
 export const StreamRequestToast = memo(function StreamRequestToast() {
   const { dir, t, locale } = useI18n();
@@ -23,20 +27,49 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
   const activeStream = useStreamStore((s) => s.activeStream);
   const streamQuality = useStreamStore((s) => s.qualityPreset);
   const streamRequestFrom = useStreamStore((s) => s.streamRequestFrom);
-  const setStreamRequestFrom = useStreamStore((s) => s.setStreamRequestFrom);
+  const streamRequestRequesters = useStreamStore((s) => s.streamRequestRequesters);
+  const streamRequestReceivedAtMs = useStreamStore((s) => s.streamRequestReceivedAtMs);
+  const dismissStreamRequest = useStreamStore((s) => s.dismissStreamRequest);
+  const expireStreamRequest = useStreamStore((s) => s.expireStreamRequest);
   const pushNote = useNotificationStore((s) => s.push);
 
   const [busy, setBusy] = useState(false);
+
+  const requesters =
+    streamRequestRequesters.length > 0
+      ? streamRequestRequesters
+      : streamRequestFrom
+        ? [streamRequestFrom]
+        : [];
+  const primaryRequester = requesters[0] ?? null;
 
   const show =
     !chatOpen &&
     streamRole === "idle" &&
     !activeStream &&
     Boolean(selectedFilePath) &&
-    Boolean(streamRequestFrom);
+    Boolean(primaryRequester);
+
+  useEffect(() => {
+    if (!show || streamRequestReceivedAtMs === null) return;
+    const remaining =
+      STREAM_REQUEST_AUTO_DISMISS_MS - (Date.now() - streamRequestReceivedAtMs);
+    if (remaining <= 0) {
+      expireStreamRequest();
+      return;
+    }
+    const timer = window.setTimeout(() => expireStreamRequest(), remaining);
+    return () => window.clearTimeout(timer);
+  }, [show, streamRequestReceivedAtMs, expireStreamRequest]);
 
   const { mounted, exiting } = useAnimatedPresence(show, 200);
-  if (!mounted || !streamRequestFrom) return null;
+  if (!mounted || !primaryRequester) return null;
+
+  const extraCount = Math.max(0, requesters.length - 1);
+  const isPlural = requesters.length > 1;
+  const dismissLabel = isAr
+    ? "تجاهل وإسكات الطلبات ٣ دقائق"
+    : "Dismiss & snooze requests for 3m";
 
   return (
     <div
@@ -49,21 +82,45 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
     >
       <div className="relative z-[1] flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <AppStreamBroadcastIcon size={16} className="shrink-0 text-emerald-300" />
+          <AppStreamBroadcastIcon size={16} className="shrink-0 text-emerald-300 ep-stream-toast-icon" />
           <div className="min-w-0">
             <p className="text-[12px] font-semibold text-white leading-tight truncate">
-              {isAr ? (
+              {requesters.length >= 3 ? (
+                isAr ? (
+                  <>
+                    طلب <LtrToken>{primaryRequester}</LtrToken> و{extraCount} آخرون البث
+                  </>
+                ) : (
+                  <>
+                    <LtrToken>{primaryRequester}</LtrToken> &amp; {extraCount} others requested stream
+                  </>
+                )
+              ) : requesters.length === 2 ? (
+                isAr ? (
+                  <>
+                    طلب <LtrToken>{requesters[0]}</LtrToken> و<LtrToken>{requesters[1]}</LtrToken> البث
+                  </>
+                ) : (
+                  <>
+                    <LtrToken>{requesters[0]}</LtrToken> &amp; <LtrToken>{requesters[1]}</LtrToken> requested stream
+                  </>
+                )
+              ) : isAr ? (
                 <>
-                  طلب <LtrToken>{streamRequestFrom}</LtrToken> البث
+                  طلب <LtrToken>{primaryRequester}</LtrToken> البث
                 </>
               ) : (
                 <>
-                  <LtrToken>{streamRequestFrom}</LtrToken> requested stream
+                  <LtrToken>{primaryRequester}</LtrToken> requested stream
                 </>
               )}
             </p>
             <p className="text-[11px] text-white/60 leading-tight mt-0.5 truncate">
-              {isAr ? "سينضم تلقائياً عند البدء" : "Will join automatically"}
+              {isAr
+                ? isPlural
+                  ? "سينضمون تلقائياً عند البدء"
+                  : "سينضم تلقائياً عند البدء"
+                : "Will join automatically"}
             </p>
           </div>
         </div>
@@ -80,7 +137,7 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
                 t("stream.subtitlesExtractedToast"),
               )
                 .then(() => {
-                  setStreamRequestFrom(null);
+                  expireStreamRequest();
                 })
                 .catch(() => {
                   pushNote("error", t("stream.errorStart"));
@@ -96,8 +153,9 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
           </button>
           <button
             type="button"
-            aria-label={isAr ? "تجاهل طلب البث" : "Dismiss stream request"}
-            onClick={() => setStreamRequestFrom(null)}
+            aria-label={dismissLabel}
+            title={dismissLabel}
+            onClick={() => dismissStreamRequest()}
             className="ep-bar-icon-btn ep-press h-6.5 w-6.5 rounded-full inline-flex items-center justify-center text-white/50 hover:text-white cursor-pointer"
           >
             <AppCloseIcon size={11} />
