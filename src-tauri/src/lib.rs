@@ -582,9 +582,11 @@ mod windows_app {
         check_rate(&state, "mpv_transport", 40, Duration::from_secs(2))?;
         if state.stream_viewer.is_p2p_viewer() && !state.stream_viewer.is_buffered(seconds).await {
             if preview.unwrap_or(false) {
+                state.mpv.note_client_seek_seq(client_seek_seq);
                 return Ok(());
             }
             let target_secs = seconds.max(0.0);
+            state.mpv.note_client_seek_seq(client_seek_seq);
             state.stream_viewer.set_playhead_secs(target_secs).await;
             state.stream_viewer.notify_urgent_seek(target_secs);
             let load_id = state.mpv.current_load_identity();
@@ -593,7 +595,6 @@ mod windows_app {
                 "stream://big-seek-start",
                 serde_json::json!({ "targetSecs": target_secs }),
             );
-            state.sync.set_local_ready(false, false);
             return Ok(());
         }
         state
@@ -619,6 +620,9 @@ mod windows_app {
         let url = format!("http://127.0.0.1:{port}/{epoch}/stream.m3u8");
         let safe_start = epilod_core::fmp4::safe_mpv_epoch_start_secs(start_secs, epoch_start_secs);
         state.stream_viewer.set_playhead_secs(safe_start).await;
+        if is_epoch_reload {
+            state.stream_viewer.cancel_stale_long_polls().await;
+        }
 
         state.autosync.cancel();
         state.intro_detect.cancel();
@@ -641,6 +645,7 @@ mod windows_app {
         let gen = state
             .mpv
             .prepare_for_load_with_req_and_frontend_gen(Some(req), frontend_gen);
+        state.mpv.seed_snapshot_position(safe_start);
         if !is_epoch_reload {
             state.mpv.set_media_loaded(false);
         }
@@ -990,6 +995,32 @@ mod windows_app {
     ) -> Result<(), String> {
         check_rate(&state, "p2p_stream_audio_only", 12, Duration::from_secs(10))?;
         state.stream_viewer.set_audio_only_mode(enabled).await
+    }
+
+    #[tauri::command]
+    async fn stream_viewer_request_quality(
+        state: State<'_, AppState>,
+        target_kbps: u16,
+        max_height: u16,
+    ) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_quality_req", 12, Duration::from_secs(10))?;
+        state
+            .stream_viewer
+            .request_quality(target_kbps, max_height)
+            .await
+    }
+
+    #[tauri::command]
+    async fn stream_host_set_quality(
+        state: State<'_, AppState>,
+        target_kbps: u32,
+        max_height: u32,
+    ) -> Result<bool, String> {
+        check_rate(&state, "p2p_stream_host_quality", 12, Duration::from_secs(10))?;
+        state
+            .stream_host
+            .set_manual_quality(target_kbps, max_height)
+            .await
     }
 
     #[tauri::command]
@@ -2086,6 +2117,7 @@ mod windows_app {
         question: String,
         options: Vec<String>,
         ttl_secs: Option<u16>,
+        allow_add_options: Option<bool>,
     ) -> Result<(), String> {
         check_rate(&state, "sync_poll_create", 6, Duration::from_secs(15))?;
         let encoded =
@@ -2094,6 +2126,7 @@ mod windows_app {
                 question,
                 options,
                 ttl_secs: ttl_secs.unwrap_or(30),
+                allow_add_options: allow_add_options.unwrap_or(false),
             })
             .ok_or_else(|| "Invalid poll parameters.".to_string())?;
         state
@@ -2114,9 +2147,37 @@ mod windows_app {
             option_idx,
         })
         .ok_or_else(|| "Invalid poll vote.".to_string())?;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
         state
             .sync
-            .send_chat(format!("pv-{poll_id}"), encoded, String::new(), None);
+            .send_chat(format!("pv-{poll_id}-{uniq}"), encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_poll_add_option(
+        state: State<'_, AppState>,
+        poll_id: String,
+        text: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_poll_add_option", 8, Duration::from_secs(15))?;
+        let encoded = epilod_core::p2p::encode_epo_poll_add_option(
+            &epilod_core::p2p::PollAddOptionPacket {
+                poll_id: poll_id.clone(),
+                text,
+            },
+        )
+        .ok_or_else(|| "Invalid poll option.".to_string())?;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        state
+            .sync
+            .send_chat(format!("po-{poll_id}-{uniq}"), encoded, String::new(), None);
         Ok(())
     }
 
@@ -4737,6 +4798,8 @@ mod windows_app {
                 mpv_set_stream_shaders,
                 mpv_set_hwdec,
                 stream_viewer_set_audio_only,
+                stream_viewer_request_quality,
+                stream_host_set_quality,
                 stream_host_set_audio_only_branch,
                 stream_extract_embedded_subtitles,
                 stream_prewarm_next,
@@ -4800,6 +4863,7 @@ mod windows_app {
                 sync_send_rating_vote,
                 sync_send_poll_create,
                 sync_send_poll_vote,
+                sync_send_poll_add_option,
                 sync_set_party_speed,
                 sync_send_spot_ping,
                 sync_send_party_brb,

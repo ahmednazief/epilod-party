@@ -479,6 +479,21 @@ impl MpvController {
             .is_seeking_at(Instant::now())
     }
 
+    pub fn note_client_seek_seq(&self, client_seek_seq: Option<u64>) {
+        if let Some(seq) = client_seek_seq {
+            self.client_seek_seq.fetch_max(seq, Ordering::SeqCst);
+        }
+    }
+
+    pub fn seed_snapshot_position(&self, position: f64) {
+        if position.is_finite() && position >= 0.0 {
+            self.snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .position = position;
+        }
+    }
+
     /// Dispatches a tracked seek command (deferring exact seeks cleanly if media is still loading)
     /// and rolls back pending seek state if command submission fails.
     pub fn dispatch_seek(

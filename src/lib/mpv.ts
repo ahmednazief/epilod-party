@@ -1031,10 +1031,20 @@ export async function onStreamBigSeekStart(
 }
 
 export async function onStreamBigSeekReady(
-  cb: (payload: { targetSecs: number }) => void,
+  cb: (payload: {
+    targetSecs: number;
+    sessionId?: string;
+    epoch?: number;
+    gapSkipped?: boolean;
+  }) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ targetSecs: number }>("stream://big-seek-ready", (e) => {
+  return listen<{
+    targetSecs: number;
+    sessionId?: string;
+    epoch?: number;
+    gapSkipped?: boolean;
+  }>("stream://big-seek-ready", (e) => {
     if (e.payload && typeof e.payload.targetSecs === "number") {
       cb(e.payload);
     }
@@ -1087,6 +1097,11 @@ export async function streamSetDataMode(mode: "balanced" | "saver" | "full"): Pr
 export async function streamGetSwarmStats(): Promise<StreamSwarmStatsDto | null> {
   if (!isDesktop()) return null;
   return safeInvoke<StreamSwarmStatsDto>("stream_get_swarm_stats");
+}
+
+export async function streamProbeEncoders(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_probe_encoders");
 }
 
 export async function streamProbeUpload(dataSaver = false): Promise<StreamUploadProbeDto> {
@@ -1159,6 +1174,22 @@ export async function streamViewerSetAudioOnly(enabled: boolean): Promise<void> 
   await safeInvoke<void>("stream_viewer_set_audio_only", { enabled });
 }
 
+export async function streamViewerRequestQuality(
+  targetKbps: number,
+  maxHeight: number,
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_viewer_request_quality", { targetKbps, maxHeight });
+}
+
+export async function streamHostSetQuality(
+  targetKbps: number,
+  maxHeight: number,
+): Promise<boolean> {
+  if (!isDesktop()) return false;
+  return safeInvoke<boolean>("stream_host_set_quality", { targetKbps, maxHeight });
+}
+
 export async function streamHostSetAudioOnlyBranch(enabled: boolean): Promise<boolean> {
   if (!isDesktop()) return false;
   return safeInvoke<boolean>("stream_host_set_audio_only_branch", { enabled });
@@ -1214,18 +1245,21 @@ export async function onStreamEpochReload(
 }
 
 export async function onStreamBitrateAdapted(
-  cb: (payload: { bitrateKbps: number; maxHeight: number }) => void,
+  cb: (payload: { bitrateKbps: number; maxHeight: number; requestedBy?: string | null }) => void,
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
-  return listen<{ bitrateKbps: number; maxHeight: number }>("stream://bitrate-adapted", (e) => {
-    if (
-      e.payload &&
-      typeof e.payload.bitrateKbps === "number" &&
-      typeof e.payload.maxHeight === "number"
-    ) {
-      cb(e.payload);
-    }
-  });
+  return listen<{ bitrateKbps: number; maxHeight: number; requestedBy?: string | null }>(
+    "stream://bitrate-adapted",
+    (e) => {
+      if (
+        e.payload &&
+        typeof e.payload.bitrateKbps === "number" &&
+        typeof e.payload.maxHeight === "number"
+      ) {
+        cb(e.payload);
+      }
+    },
+  );
 }
 
 export async function onStreamViewerBufferingHold(

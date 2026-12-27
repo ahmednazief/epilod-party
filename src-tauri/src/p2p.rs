@@ -221,6 +221,14 @@ impl StreamTransportHandle {
         1
     }
 
+    /// True when the peer holds a canonical/assigned swarm slot (in room/swarm).
+    pub fn peer_has_slot(&self, peer_key_lower: &str) -> bool {
+        self.peer_slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(peer_key_lower)
+    }
+
     pub fn peer_for_slot(&self, slot: u8) -> Option<String> {
         self.slot_to_peer
             .read()
@@ -2903,45 +2911,47 @@ fn rebuild_voice_routing(
                             }
                         }
                     }
-                } else if let Some(turn) = turn_alloc.filter(|_| {
-                    peer.started_at.elapsed() >= Duration::from_millis(600)
+                } else if let Some((turn, peer_turn_addr)) = turn_alloc.and_then(|t| {
+                    let addr = select_turn_peer_addr(peer)?;
+                    let already_bound = t.channel_for(addr).is_some();
+                    if already_bound
+                        || peer.started_at.elapsed() >= Duration::from_millis(600)
                         || peer.state == LinkTransportState::FallbackSyncplay
+                    {
+                        Some((t, addr))
+                    } else {
+                        None
+                    }
                 }) {
-                    if let Some(peer_turn_addr) = select_turn_peer_addr(peer) {
-                        if let Some(ch) = turn.channel_for(peer_turn_addr) {
-                            transport = "turnRelayed".to_string();
-                            if !peer.voice_deafened && tx_keys.insert(key.clone()) {
-                                let tls_tx = match &turn.sink {
-                                    crate::turn::TurnTransportSink::Tls { tx } => Some(tx.clone()),
-                                    crate::turn::TurnTransportSink::Udp { .. } => None,
-                                };
-                                tx_targets.push(VoiceTxTarget {
-                                    peer_key: key.clone(),
-                                    username: peer.username.clone(),
-                                    addr: peer_turn_addr,
-                                    tx_crypto: Arc::clone(&peer.voice_tx),
-                                    relayed_e2e_targets: Vec::new(),
-                                    turn_sink: Some((ch, turn.server_addr)),
-                                    turn_tls_tx: tls_tx,
-                                    turn_udp_sock: turn.udp_sock(),
-                                });
-                            }
-                        } else {
-                            transport = if peer.state == LinkTransportState::Punching {
-                                "unavailable".to_string()
-                            } else {
-                                "blocked".to_string()
+                    if let Some(ch) = turn.channel_for(peer_turn_addr) {
+                        transport = "turnRelayed".to_string();
+                        if !peer.voice_deafened && tx_keys.insert(key.clone()) {
+                            let tls_tx = match &turn.sink {
+                                crate::turn::TurnTransportSink::Tls { tx } => Some(tx.clone()),
+                                crate::turn::TurnTransportSink::Udp { .. } => None,
                             };
+                            tx_targets.push(VoiceTxTarget {
+                                peer_key: key.clone(),
+                                username: peer.username.clone(),
+                                addr: peer_turn_addr,
+                                tx_crypto: Arc::clone(&peer.voice_tx),
+                                relayed_e2e_targets: Vec::new(),
+                                turn_sink: Some((ch, turn.server_addr)),
+                                turn_tls_tx: tls_tx,
+                                turn_udp_sock: turn.udp_sock(),
+                            });
                         }
                     } else {
-                        transport = if peer.state == LinkTransportState::Punching {
+                        transport = if peer.state != LinkTransportState::FallbackSyncplay
+                            || turn.is_bind_pending(peer_turn_addr)
+                        {
                             "unavailable".to_string()
                         } else {
                             "blocked".to_string()
                         };
                     }
                 } else {
-                    transport = if peer.state == LinkTransportState::Punching {
+                    transport = if peer.state != LinkTransportState::FallbackSyncplay {
                         "unavailable".to_string()
                     } else {
                         "blocked".to_string()
@@ -5557,6 +5567,13 @@ async fn run_p2p_actor_inner(
                                         .collect();
                                     old_nt != new_nt
                                 };
+                                let has_bound_turn = turn_alloc
+                                    .as_ref()
+                                    .and_then(|alloc| {
+                                        select_turn_peer_addr(existing)
+                                            .and_then(|addr| alloc.channel_for(addr))
+                                    })
+                                    .is_some();
                                 let link_unhealthy = !is_direct_peer(existing)
                                     || existing
                                         .last_rx_at
@@ -5573,13 +5590,48 @@ async fn run_p2p_actor_inner(
                                     voice_handle.force_roster_emit.store(true, Ordering::Relaxed);
                                 } else if cands_changed && !link_unhealthy {
                                     existing.beacon = beacon;
+                                } else if has_bound_turn {
+                                    // Keep active bound TURN voice uninterrupted while trying direct punch in background.
+                                    let prev_turn_addr = select_turn_peer_addr(existing);
+                                    existing.beacon = beacon;
+                                    let next_turn_addr = select_turn_peer_addr(existing);
+                                    if next_turn_addr != prev_turn_addr {
+                                        if let (Some(ref mut alloc), Some(p_addr)) =
+                                            (&mut turn_alloc, next_turn_addr)
+                                        {
+                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                        }
+                                    }
+                                    if non_turn_cands_changed {
+                                        existing.last_repunch_at = Instant::now();
+                                        existing.punch_attempts = 0;
+                                        send_punch_burst(
+                                            existing,
+                                            local_nat_symmetric,
+                                            &sock_v4,
+                                            sock_v6.as_ref(),
+                                            start_instant,
+                                        )
+                                        .await;
+                                    }
+                                    voice_handle.force_roster_emit.store(true, Ordering::Relaxed);
                                 } else if link_unhealthy {
                                     existing.beacon = beacon;
-                                    existing.state = LinkTransportState::Punching;
-                                    existing.started_at = Instant::now();
+                                    if let Some(ref mut alloc) = turn_alloc {
+                                        if let Some(p_addr) = select_turn_peer_addr(existing) {
+                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                        }
+                                    }
+                                    let stay_in_fallback = existing.state
+                                        == LinkTransportState::FallbackSyncplay
+                                        && !non_turn_cands_changed;
+                                    if !stay_in_fallback {
+                                        existing.state = LinkTransportState::Punching;
+                                        existing.started_at = Instant::now();
+                                        existing.bidirectional_verified = false;
+                                    }
                                     existing.last_repunch_at = Instant::now();
                                     existing.punch_attempts = 0;
-                                    existing.bidirectional_verified = false;
                                     send_punch_burst(
                                         existing,
                                         local_nat_symmetric,
@@ -5681,6 +5733,8 @@ async fn run_p2p_actor_inner(
                                     &key,
                                     existing.beacon.session_id,
                                 );
+                                turn_alloc_failed_until = None;
+                                turn_fail_streak = 0;
                             }
                         }
 
@@ -6731,6 +6785,10 @@ async fn run_p2p_actor_inner(
                         }
                     }
                     P2pControlCmd::UpdateLocalVoiceState => {
+                        if voice_handle.in_voice.load(Ordering::Relaxed) && turn_alloc.is_none() {
+                            turn_alloc_failed_until = None;
+                            turn_fail_streak = 0;
+                        }
                         voice_handle.force_roster_emit.store(true, Ordering::Release);
                         let _ = rebuild_voice_routing(
                             Some(&actor_gate),
@@ -7057,6 +7115,8 @@ async fn run_p2p_actor_inner(
                                     &key,
                                     existing.beacon.session_id,
                                 );
+                                turn_alloc_failed_until = None;
+                                turn_fail_streak = 0;
                             }
                         }
 
@@ -7247,15 +7307,41 @@ async fn run_p2p_actor_inner(
                         if cands_changed && !peers.is_empty() {
                             sent_beacon_to_room = false;
                             beacon_echo_pending = true;
-                            re_punch_peers_after_recovery(
-                                &mut peers,
-                                local_nat_symmetric,
-                                &sock_v4,
-                                sock_v6.as_ref(),
-                                start_instant,
-                                false,
-                            )
-                            .await;
+                            for peer in peers.values_mut() {
+                                let healthy_direct = is_direct_peer(peer)
+                                    && peer
+                                        .last_rx_at
+                                        .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+                                if healthy_direct {
+                                    continue;
+                                }
+                                let has_bound_turn = turn_alloc
+                                    .as_ref()
+                                    .and_then(|alloc| {
+                                        select_turn_peer_addr(peer)
+                                            .and_then(|addr| alloc.channel_for(addr))
+                                    })
+                                    .is_some();
+                                if has_bound_turn {
+                                    peer.last_repunch_at = Instant::now();
+                                    peer.punch_attempts = 0;
+                                } else {
+                                    peer.state = LinkTransportState::Punching;
+                                    peer.started_at = Instant::now();
+                                    peer.last_repunch_at = Instant::now();
+                                    peer.outbound_health.fallback_repunch_backoff_secs = 15;
+                                    peer.punch_attempts = 0;
+                                    peer.bidirectional_verified = false;
+                                }
+                                send_punch_burst(
+                                    peer,
+                                    local_nat_symmetric,
+                                    &sock_v4,
+                                    sock_v6.as_ref(),
+                                    start_instant,
+                                )
+                                .await;
+                            }
                         }
                         let should_send = (test_loopback
                             || participants.len() > 1
@@ -7273,7 +7359,9 @@ async fn run_p2p_actor_inner(
                         }
                         if let Some(past) = Instant::now().checked_sub(Duration::from_secs(20)) {
                             for peer in peers.values_mut() {
-                                peer.last_repunch_at = past;
+                                if cands_changed || peer.state != LinkTransportState::FallbackSyncplay {
+                                    peer.last_repunch_at = past;
+                                }
                             }
                         }
                         emit_p2p_status(&actor_gate, app.as_ref(), &nat_mode, &peers, align_job.as_ref());
@@ -8266,7 +8354,19 @@ async fn run_p2p_actor_inner(
                     })
                 });
                 if let Some(ref mut alloc) = turn_alloc {
-                    if any_peer_needs_turn
+                    if alloc.poll_pending_binds().await.unwrap_or(false) {
+                        status_dirty = true;
+                    }
+                    if alloc.take_recent_bind_failure()
+                        && any_peer_needs_turn
+                        && has_tls_url
+                        && alloc.mode == crate::turn::TurnTransportMode::Udp
+                        && !alloc.has_confirmed_channels()
+                    {
+                        dead_udp_turn = true;
+                    }
+                    if !dead_udp_turn
+                        && any_peer_needs_turn
                         && has_tls_url
                         && alloc.poll_udp_health(
                             Duration::from_millis(600),
@@ -8316,9 +8416,6 @@ async fn run_p2p_actor_inner(
                     }
                 }
                 if let Some(ref mut alloc) = turn_alloc {
-                    if alloc.poll_pending_binds().await.unwrap_or(false) {
-                        status_dirty = true;
-                    }
                     if alloc.apply_nonce_updates() || alloc.take_needs_refresh_after_nonce() {
                         // Server rotated the nonce (438): re-send Refresh and re-bind channels.
                         let _ = alloc.refresh(600).await;
@@ -8347,7 +8444,7 @@ async fn run_p2p_actor_inner(
                             }
                         }
                     }
-                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(240) {
+                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(180) {
                         let _ = alloc.refresh(600).await;
                         let _ = alloc.refresh_all_bindings().await;
                     }
@@ -9363,10 +9460,15 @@ async fn handle_turn_allocated_event(
                     local_ed25519_seed,
                     voice_handle,
                 );
-                let _ = beacon_tx.try_send(msg);
-                *last_beacon_sent_at = Some(Instant::now());
-                *sent_beacon_to_room = true;
-                *beacon_echo_pending = false;
+                if beacon_tx.try_send(msg).is_ok() {
+                    *last_beacon_sent_at = Some(Instant::now());
+                    *sent_beacon_to_room = true;
+                    *beacon_echo_pending = false;
+                } else {
+                    *beacon_echo_pending = true;
+                }
+            } else {
+                *beacon_echo_pending = true;
             }
             if let Some(mut prev) = turn_alloc.take() {
                 let _ = tokio::time::timeout(Duration::from_millis(120), prev.refresh(0)).await;
@@ -10210,7 +10312,45 @@ async fn handle_peer_app_msg(
             if !allowed {
                 return;
             }
-            if let Some(room_name) = epilod_core::p2p::decode_epn_room_name(clean_text.trim()) {
+            if let Some(pkt) = epilod_core::p2p::decode_epp_poll_create(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-create",
+                    serde_json::json!({
+                        "id": pkt.id,
+                        "question": pkt.question,
+                        "options": pkt.options,
+                        "ttlSecs": pkt.ttl_secs,
+                        "allowAddOptions": pkt.allow_add_options,
+                        "creator": sender_display,
+                    }),
+                );
+            } else if let Some(pkt) = epilod_core::p2p::decode_epq_poll_vote(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-vote",
+                    serde_json::json!({
+                        "pollId": pkt.poll_id,
+                        "optionIdx": pkt.option_idx,
+                        "username": sender_display,
+                    }),
+                );
+            } else if let Some(pkt) =
+                epilod_core::p2p::decode_epo_poll_add_option(clean_text.trim())
+            {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-add-option",
+                    serde_json::json!({
+                        "pollId": pkt.poll_id,
+                        "text": pkt.text,
+                        "username": sender_display,
+                    }),
+                );
+            } else if let Some(room_name) = epilod_core::p2p::decode_epn_room_name(clean_text.trim()) {
                 emit_opt_gated(
                     Some(gate),
                     app,
@@ -22064,7 +22204,8 @@ mod tests {
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
             pending_binds: HashMap::new(),
-            failed_binds: HashSet::new(),
+            failed_binds: HashMap::new(),
+            recent_bind_failure: false,
             next_channel: 0x4000,
             tls_rx: Some(tls_rx),
             nonce_rx: Some(tls_nonce_rx),
@@ -22373,5 +22514,312 @@ mod tests {
         let v2_mask = v2_handle.reachable_peers_mask();
         assert_eq!(host_mask & (1u16 << v7_slot), 0);
         assert_ne!(v2_mask & (1u16 << v7_slot), 0);
+    }
+
+    #[test]
+    fn bound_turn_peer_does_not_drop_to_unavailable_during_repunch() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let peer_turn_addr: SocketAddr = "198.51.100.77:41000".parse().unwrap();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::Punching, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: true,
+            candidates: vec![P2pCandidate {
+                kind: P2pCandidateKind::TurnRelay,
+                addr: peer_turn_addr,
+            }],
+        };
+        peer.state = LinkTransportState::Punching;
+        peer.started_at = Instant::now();
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+        let (turn_alloc, _tls_rx) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            peer_turn_addr,
+            0x4000,
+        );
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            Some(&turn_alloc),
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "turnRelayed");
+    }
+
+    #[test]
+    fn demoted_direct_peer_without_turn_reports_unavailable_not_blocked() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::DirectWan, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: false,
+            candidates: Vec::new(),
+        };
+        peer.state = LinkTransportState::DirectWan;
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            None,
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "unavailable");
+
+        peers.get_mut("bob").unwrap().state = LinkTransportState::FallbackSyncplay;
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            None,
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "blocked");
+    }
+
+    #[tokio::test]
+    async fn handle_turn_allocated_sets_echo_pending_when_beacon_not_ready_or_channel_full() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::FallbackSyncplay, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+        let actor_gate = ActorGate {
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            active_gen: None,
+        };
+
+        let (raw_btx, _raw_brx) = mpsc::channel(1);
+        let beacon_tx = GatedSender {
+            tx: raw_btx,
+            gate: actor_gate.clone(),
+        };
+
+        // 1. local_raw_beacon = None -> must set beacon_echo_pending = true
+        let (alloc1, _rx1) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            "198.51.100.77:41000".parse().unwrap(),
+            0x4000,
+        );
+        let mut turn_alloc_gen = 1u64;
+        let mut turn_alloc_in_flight = true;
+        let mut turn_prefer_tls = false;
+        let mut turn_alloc_failed_until = None;
+        let mut turn_alloc = None;
+        let mut turn_unused_since = None;
+        let mut local_raw_beacon = None;
+        let mut last_beacon_sent_at = None;
+        let mut sent_beacon_to_room = false;
+        let mut beacon_echo_pending = false;
+
+        handle_turn_allocated_event(
+            1,
+            Ok(alloc1),
+            &mut turn_alloc_gen,
+            &mut turn_alloc_in_flight,
+            &mut turn_prefer_tls,
+            &mut turn_alloc_failed_until,
+            &mut turn_alloc,
+            &mut turn_unused_since,
+            &mut local_raw_beacon,
+            &mut last_beacon_sent_at,
+            &mut sent_beacon_to_room,
+            &mut beacon_echo_pending,
+            &actor_gate,
+            None,
+            "test-room",
+            "alice",
+            id_local.session_id,
+            None,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            &beacon_tx,
+        )
+        .await;
+        assert!(beacon_echo_pending, "must set echo pending when local_raw_beacon is None");
+
+        // 2. Full beacon_tx channel + local_raw_beacon = Some(...) -> must keep beacon_echo_pending = true
+        assert!(beacon_tx.try_send("occupied".to_string()).is_ok());
+        let (alloc2, _rx2) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.2:40000".parse().unwrap(),
+            "198.51.100.77:41000".parse().unwrap(),
+            0x4001,
+        );
+        local_raw_beacon = Some(P2pBeacon {
+            version: 2,
+            session_id: id_local.session_id,
+            pubkey: id_local.pubkey,
+            nat_symmetric: false,
+            candidates: Vec::new(),
+        });
+        beacon_echo_pending = false;
+        turn_alloc_in_flight = true;
+
+        handle_turn_allocated_event(
+            1,
+            Ok(alloc2),
+            &mut turn_alloc_gen,
+            &mut turn_alloc_in_flight,
+            &mut turn_prefer_tls,
+            &mut turn_alloc_failed_until,
+            &mut turn_alloc,
+            &mut turn_unused_since,
+            &mut local_raw_beacon,
+            &mut last_beacon_sent_at,
+            &mut sent_beacon_to_room,
+            &mut beacon_echo_pending,
+            &actor_gate,
+            None,
+            "test-room",
+            "alice",
+            id_local.session_id,
+            None,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            &beacon_tx,
+        )
+        .await;
+        assert!(beacon_echo_pending, "must set echo pending when beacon_tx is full");
+        assert!(!sent_beacon_to_room);
+    }
+
+    #[tokio::test]
+    async fn fallback_peer_with_pending_turn_bind_reports_unavailable_not_blocked() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let peer_turn_addr: SocketAddr = "198.51.100.88:42000".parse().unwrap();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::FallbackSyncplay, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: true,
+            candidates: vec![P2pCandidate {
+                kind: P2pCandidateKind::TurnRelay,
+                addr: peer_turn_addr,
+            }],
+        };
+        peer.state = LinkTransportState::FallbackSyncplay;
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+
+        let (mut turn_alloc, _tls_rx) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            "198.51.100.99:40001".parse().unwrap(),
+            0x4000,
+        );
+        assert!(turn_alloc.request_bind_peer_channel(peer_turn_addr).await.is_ok());
+        assert!(turn_alloc.is_bind_pending(peer_turn_addr));
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            Some(&turn_alloc),
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "unavailable");
     }
 }

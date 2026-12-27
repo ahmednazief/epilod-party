@@ -3,7 +3,7 @@
 //! Uses RFC 5389 STUN framing, long-term credential auth (MD5(user:realm:pass) + HMAC-SHA1
 //! MESSAGE-INTEGRITY), ChannelBind + 4-byte ChannelData framing, and clean Refresh(0) teardown.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -116,6 +116,7 @@ pub enum ChannelBindStatus {
 
 pub const CHANNEL_BIND_RETRY_INTERVAL: Duration = Duration::from_millis(1500);
 pub const CHANNEL_BIND_MAX_ATTEMPTS: u8 = 3;
+pub const CHANNEL_BIND_FAILURE_COOLDOWN: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnUdpHealth {
@@ -140,8 +141,10 @@ pub struct TurnAllocation {
     pub channel_peers: HashMap<u16, SocketAddr>,
     /// Unconfirmed ChannelBind requests awaiting 0x0109 matching `tx_id`.
     pub pending_binds: HashMap<SocketAddr, PendingChannelBind>,
-    /// Peers whose ChannelBind exhausted retries on this allocation.
-    pub failed_binds: HashSet<SocketAddr>,
+    /// Peers whose ChannelBind exhausted retries on this allocation (with failure timestamp for cooldown).
+    pub failed_binds: HashMap<SocketAddr, Instant>,
+    /// Set whenever a ChannelBind exhausts retries or errors out fatally on this allocation.
+    pub recent_bind_failure: bool,
     pub(crate) next_channel: u16,
     /// Incoming ChannelData / DataIndications (TLS reader task or dedicated UDP reader task).
     pub tls_rx: Option<mpsc::Receiver<(SocketAddr, Vec<u8>)>>,
@@ -187,7 +190,8 @@ impl TurnAllocation {
                 peer_channels,
                 channel_peers,
                 pending_binds: HashMap::new(),
-                failed_binds: HashSet::new(),
+                failed_binds: HashMap::new(),
+                recent_bind_failure: false,
                 next_channel: 0x4001,
                 tls_rx: None,
                 nonce_rx: None,
@@ -205,6 +209,18 @@ impl TurnAllocation {
 
     fn long_term_key(&self) -> [u8; 16] {
         compute_long_term_key(&self.username, &self.realm, &self.credential)
+    }
+
+    pub fn take_recent_bind_failure(&mut self) -> bool {
+        std::mem::replace(&mut self.recent_bind_failure, false)
+    }
+
+    pub fn has_confirmed_channels(&self) -> bool {
+        !self.peer_channels.is_empty()
+    }
+
+    pub fn is_bind_pending(&self, peer_addr: SocketAddr) -> bool {
+        self.pending_binds.contains_key(&peer_addr)
     }
 
     /// Applies any pending `438 Stale Nonce` replacement. Channel bindings are forgotten so they are
@@ -299,8 +315,11 @@ impl TurnAllocation {
         if let Some(&ch) = self.peer_channels.get(&peer_addr) {
             return Ok(ChannelBindStatus::Confirmed(ch));
         }
-        if self.failed_binds.contains(&peer_addr) {
-            return Err(format!("TURN ChannelBind failed for {peer_addr}"));
+        if let Some(&failed_at) = self.failed_binds.get(&peer_addr) {
+            if failed_at.elapsed() < CHANNEL_BIND_FAILURE_COOLDOWN {
+                return Err(format!("TURN ChannelBind cooling down for {peer_addr}"));
+            }
+            self.failed_binds.remove(&peer_addr);
         }
         if self.pending_binds.contains_key(&peer_addr) {
             return Ok(ChannelBindStatus::Pending);
@@ -381,9 +400,10 @@ impl TurnAllocation {
                     .is_some_and(|p| p.attempts >= CHANNEL_BIND_MAX_ATTEMPTS);
                 if exhausted {
                     self.pending_binds.remove(&peer_addr);
-                    self.failed_binds.insert(peer_addr);
+                    self.failed_binds.insert(peer_addr, Instant::now());
+                    self.recent_bind_failure = true;
                 }
-                false
+                exhausted
             }
         }
     }
@@ -425,7 +445,8 @@ impl TurnAllocation {
             };
             if pending.attempts >= CHANNEL_BIND_MAX_ATTEMPTS {
                 self.pending_binds.remove(&addr);
-                self.failed_binds.insert(addr);
+                self.failed_binds.insert(addr, Instant::now());
+                self.recent_bind_failure = true;
                 changed = true;
                 continue;
             }
@@ -745,7 +766,8 @@ pub async fn allocate_turn_udp(
                 peer_channels: HashMap::new(),
                 channel_peers: HashMap::new(),
                 pending_binds: HashMap::new(),
-                failed_binds: HashSet::new(),
+                failed_binds: HashMap::new(),
+                recent_bind_failure: false,
                 next_channel: 0x4000,
                 tls_rx: None,
                 nonce_rx: None,
@@ -801,7 +823,8 @@ pub async fn allocate_turn_udp(
         peer_channels: HashMap::new(),
         channel_peers: HashMap::new(),
         pending_binds: HashMap::new(),
-        failed_binds: HashSet::new(),
+        failed_binds: HashMap::new(),
+        recent_bind_failure: false,
         next_channel: 0x4000,
         tls_rx: None,
         nonce_rx: None,
@@ -1040,7 +1063,7 @@ async fn allocate_turn_tls_single(
     credential: &str,
 ) -> Result<TurnAllocation, String> {
     let tcp = tokio::time::timeout(
-        Duration::from_millis(1200),
+        Duration::from_millis(3000),
         TcpStream::connect((host, port)),
     )
     .await
@@ -1055,7 +1078,7 @@ async fn allocate_turn_tls_single(
         native_tls::TlsConnector::new().map_err(|e| format!("TLS connector init failed: {e}"))?;
     let tls_connector = tokio_native_tls::TlsConnector::from(connector);
     let mut stream = tokio::time::timeout(
-        Duration::from_millis(1500),
+        Duration::from_millis(3000),
         tls_connector.connect(host, tcp),
     )
     .await
@@ -1125,7 +1148,8 @@ async fn allocate_turn_tls_single(
         peer_channels: HashMap::new(),
         channel_peers: HashMap::new(),
         pending_binds: HashMap::new(),
-        failed_binds: HashSet::new(),
+        failed_binds: HashMap::new(),
+        recent_bind_failure: false,
         next_channel: 0x4000,
         tls_rx: Some(rx_in),
         nonce_rx: Some(nonce_rx),
@@ -2172,8 +2196,37 @@ mod tests {
         let changed = alloc.poll_pending_binds().await.unwrap();
         assert!(changed);
         assert!(alloc.channel_for(peer_addr).is_none());
-        assert!(alloc.failed_binds.contains(&peer_addr));
+        assert!(alloc.failed_binds.contains_key(&peer_addr));
         assert!(alloc.request_bind_peer_channel(peer_addr).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_bind_cooldown_recovers_and_sets_recent_bind_failure_flag() {
+        let (_srv, _srv_addr, _cli_addr, mut alloc) = spawn_mock_udp_turn_base().await;
+        let peer_addr: SocketAddr = "203.0.113.18:40009".parse().unwrap();
+
+        assert!(alloc.request_bind_peer_channel(peer_addr).await.is_ok());
+        // Exhaust via poll_pending_binds
+        if let Some(pending) = alloc.pending_binds.get_mut(&peer_addr) {
+            pending.attempts = CHANNEL_BIND_MAX_ATTEMPTS;
+            pending.sent_at = Instant::now() - CHANNEL_BIND_RETRY_INTERVAL - Duration::from_millis(50);
+        }
+        assert!(alloc.poll_pending_binds().await.unwrap());
+        assert!(alloc.failed_binds.contains_key(&peer_addr));
+        assert!(alloc.take_recent_bind_failure());
+        assert!(!alloc.take_recent_bind_failure());
+        // Still cooling down
+        assert!(alloc.request_bind_peer_channel(peer_addr).await.is_err());
+        // Expire cooldown -> retry allowed
+        alloc.failed_binds.insert(
+            peer_addr,
+            Instant::now() - CHANNEL_BIND_FAILURE_COOLDOWN - Duration::from_secs(1),
+        );
+        assert!(matches!(
+            alloc.request_bind_peer_channel(peer_addr).await.unwrap(),
+            ChannelBindStatus::Pending
+        ));
+        assert!(!alloc.failed_binds.contains_key(&peer_addr));
     }
 
     #[tokio::test]
@@ -2314,7 +2367,8 @@ mod tests {
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
             pending_binds: HashMap::new(),
-            failed_binds: HashSet::new(),
+            failed_binds: HashMap::new(),
+            recent_bind_failure: false,
             next_channel: 0x4000,
             tls_rx: Some(_rx_in),
             nonce_rx: Some(nonce_rx),
@@ -2373,7 +2427,8 @@ mod tests {
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
             pending_binds: HashMap::new(),
-            failed_binds: HashSet::new(),
+            failed_binds: HashMap::new(),
+            recent_bind_failure: false,
             next_channel: 0x4000,
             tls_rx: None,
             nonce_rx: None,

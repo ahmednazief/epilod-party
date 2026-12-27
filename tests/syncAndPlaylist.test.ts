@@ -157,6 +157,119 @@ test("computeRoomSyncHealth detects drift, ignores self and mismatched files, an
   assert.equal(unknownPos.maxDriftSecs, 0);
 });
 
+test("computeRoomSyncHealth uses stream-aware thresholds and ignores viewer lag on host", async () => {
+  const { computeRoomSyncHealth, STREAM_RESYNC_DRIFT_WARN_SECS } = await loadModules<
+    typeof import("../src/lib/syncHealth")
+  >("src/lib/syncHealth.ts");
+
+  assert.equal(STREAM_RESYNC_DRIFT_WARN_SECS, 4.5);
+
+  const connectedStatus = {
+    state: "connected" as const,
+    endpoint: "cloud.epilod.app",
+    tls: true,
+    username: "Host",
+  };
+  const viewerLagging = [
+    {
+      username: "Engy",
+      room: "party",
+      position: 0,
+      lagSecs: 3.0,
+      fileName: "Movie.mkv",
+      isReady: true,
+      isController: false,
+      fileMatch: "matched" as const,
+    },
+  ];
+
+  // Host at room time must NOT flash yellow when a viewer briefly lags 3.0s
+  const hostOk = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: viewerLagging,
+    localUsername: "Host",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    roomPositionSecs: 120.2,
+    streamRole: "host",
+  });
+  assert.equal(hostOk.needsResync, false);
+
+  // Host genuinely >= 4.5s off from room time DOES warn
+  const hostDrifted = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: viewerLagging,
+    localUsername: "Host",
+    localLoaded: true,
+    localPositionSecs: 125.5,
+    roomPositionSecs: 120.0,
+    streamRole: "host",
+  });
+  assert.equal(hostDrifted.needsResync, true);
+
+  // Viewer tolerates 2.8s P2P micro-stretch, warns at 5.0s, suppresses during active big seek
+  const viewerOk = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 122.8,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+  });
+  assert.equal(viewerOk.needsResync, false);
+
+  const viewerDrifted = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 125.0,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+  });
+  assert.equal(viewerDrifted.needsResync, true);
+
+  const viewerSeeking = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 125.0,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+    streamSeekSettling: true,
+  });
+  assert.equal(viewerSeeking.needsResync, false);
+});
+
 test("playlist parsing, natural season sorting, subtitle pairing, and cross-encode peer matching", async () => {
   const mod = await loadModules<typeof import("../src/lib/playlist")>("src/lib/playlist.ts");
 

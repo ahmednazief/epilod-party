@@ -31,6 +31,7 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { useI18n } from "../i18n";
 import { formatPlural } from "../i18n/plural";
 import { useRatingStore } from "../store/useRatingStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 
 const SCORES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
@@ -52,6 +53,8 @@ export const RatingOverlay = memo(function RatingOverlay({
   const isAr = locale === "ar";
   const enabled = useAppStore((s) => s.outroRatingEnabled);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
+  const streamRole = useStreamStore((s) => s.role);
+  const activeStream = useStreamStore((s) => s.activeStream);
   const localUsernameRaw = useAppStore((s) => s.username);
   const localAvatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
@@ -94,30 +97,39 @@ export const RatingOverlay = memo(function RatingOverlay({
     [localUsernameRaw, syncStatus],
   );
 
+  const effectiveFileName =
+    streamRole === "viewer"
+      ? (activeStream?.mediaName ?? selectedFileName)
+      : selectedFileName;
+  const effectiveDurationSecs =
+    streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
+      ? (activeStream?.durationSecs ?? 0)
+      : durationSecs;
+
   const currentKey = useMemo(
-    () => buildRatingKey(selectedFileName, durationSecs),
-    [durationSecs, selectedFileName],
+    () => buildRatingKey(effectiveFileName, effectiveDurationSecs),
+    [effectiveDurationSecs, effectiveFileName],
   );
 
   const inOutroWindow = useMemo(() => {
-    if (!enabled || !loaded || !currentKey || durationSecs < 60) return false;
+    if (!enabled || !loaded || !currentKey || effectiveDurationSecs < 60) return false;
     if (endedAtEof) return true;
     const windowStart = resolveRatingWindowStart({
       detectedOutro,
       chapters,
-      durationSecs,
+      durationSecs: effectiveDurationSecs,
     });
     return windowStart !== null && positionSecs >= windowStart;
-  }, [chapters, currentKey, detectedOutro, durationSecs, enabled, endedAtEof, loaded, positionSecs]);
+  }, [chapters, currentKey, detectedOutro, effectiveDurationSecs, enabled, endedAtEof, loaded, positionSecs]);
 
   useEffect(() => {
     if (inOutroWindow && currentKey) {
       const displayTitle =
-        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
+        (effectiveFileName ? formatCleanMediaLabel(effectiveFileName) : "") ||
         (isAr ? "الفيديو الحالي" : "Current video");
-      openForKey(currentKey, displayTitle, selectedFileName);
+      openForKey(currentKey, displayTitle, effectiveFileName);
     }
-  }, [currentKey, inOutroWindow, isAr, openForKey, selectedFileName]);
+  }, [currentKey, effectiveFileName, inOutroWindow, isAr, openForKey]);
 
   const votes = useMemo(
     () => (activeKey ? votesByKey[activeKey] ?? {} : {}),
@@ -163,7 +175,7 @@ export const RatingOverlay = memo(function RatingOverlay({
       if (!activeKey) return;
       const nextHearted = heartedOverride !== undefined ? heartedOverride : myHearted;
       const displayTitle =
-        (selectedFileName ? formatCleanMediaLabel(selectedFileName) : "") ||
+        (effectiveFileName ? formatCleanMediaLabel(effectiveFileName) : "") ||
         activeTitle ||
         activeFileName ||
         (isAr ? "سهرة مشاهدة" : "Movie Night");
@@ -172,7 +184,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         effectiveUsername,
         localAvatarId,
         score,
-        activeFileName ?? selectedFileName,
+        activeFileName ?? effectiveFileName,
         nextHearted,
         displayTitle,
       );
@@ -205,7 +217,7 @@ export const RatingOverlay = memo(function RatingOverlay({
       isAr,
       localAvatarId,
       myHearted,
-      selectedFileName,
+      effectiveFileName,
       syncStatus.state,
     ],
   );

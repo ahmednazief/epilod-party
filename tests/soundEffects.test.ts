@@ -280,3 +280,66 @@ test("DEF-032: playReactionSoundCue respects notification and SFX prefs via shou
     true,
   );
 });
+
+test("RoomSoundTracker suppresses duplicate roomConnected and peerJoined across reconnect flaps and resets per room", async () => {
+  const { RoomSoundTracker } = await bundleAndImport<typeof import("../src/lib/soundEffects")>(
+    "src/lib/soundEffects.ts",
+  );
+
+  const tracker = new RoomSoundTracker();
+
+  // Initial room join fires roomConnected once and seeds Alice silently
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 1000), [
+    "roomConnected",
+  ]);
+
+  // Brief reconnect blip with staggered roster ([Me] then [Me, Alice]) emits nothing
+  assert.deepEqual(
+    tracker.update(
+      {
+        state: "reconnecting",
+        endpoint: "syncplay.pl:8999",
+        attempt: 1,
+        retryInSecs: 1,
+        suggestBackup: false,
+      },
+      [],
+      "Me",
+      3000,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    tracker.update({ state: "connecting", endpoint: "syncplay.pl:8999", attempt: 2 }, [], "Me", 3500),
+    [],
+  );
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 4000), []);
+  assert.deepEqual(
+    tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 4500),
+    [],
+  );
+
+  // Alice drops and rejoins after 10 seconds (< 25_000ms) -> peerJoined suppressed
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 6000), ["peerLeft"]);
+  assert.deepEqual(
+    tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 16000),
+    [],
+  );
+
+  // Brand-new peer Bob still emits peerJoined
+  assert.deepEqual(
+    tracker.update(
+      CONNECTED_STATUS,
+      [makePeer("Me"), makePeer("Alice"), makePeer("Bob")],
+      "Me",
+      18000,
+    ),
+    ["peerJoined"],
+  );
+
+  // Switching rooms calls reset(), allowing roomConnected again
+  tracker.reset();
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 20000), [
+    "roomConnected",
+  ]);
+});

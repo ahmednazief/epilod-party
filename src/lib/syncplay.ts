@@ -735,12 +735,19 @@ export interface PollCreateEventPayload {
   question: string;
   options: string[];
   ttlSecs: number;
+  allowAddOptions?: boolean;
   creator: string;
 }
 
 export interface PollVoteEventPayload {
   pollId: string;
   optionIdx: number;
+  username: string;
+}
+
+export interface PollAddOptionEventPayload {
+  pollId: string;
+  text: string;
   username: string;
 }
 
@@ -768,17 +775,23 @@ export async function syncSendPollCreate(params: {
   question: string;
   options: string[];
   ttlSecs?: number;
+  allowAddOptions?: boolean;
 }): Promise<void> {
   await safeInvoke("sync_send_poll_create", {
     id: params.id,
     question: params.question,
     options: params.options,
     ttlSecs: params.ttlSecs ?? 30,
+    allowAddOptions: Boolean(params.allowAddOptions),
   });
 }
 
 export async function syncSendPollVote(pollId: string, optionIdx: number): Promise<void> {
   await safeInvoke("sync_send_poll_vote", { pollId, optionIdx });
+}
+
+export async function syncSendPollAddOption(pollId: string, text: string): Promise<void> {
+  await safeInvoke("sync_send_poll_add_option", { pollId, text });
 }
 
 export async function onSyncPollCreate(
@@ -795,6 +808,15 @@ export async function onSyncPollVote(
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
   return listen<PollVoteEventPayload>("sync://poll-vote", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function onSyncPollAddOption(
+  cb: (payload: PollAddOptionEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PollAddOptionEventPayload>("sync://poll-add-option", (e) => {
     if (e.payload) cb(e.payload);
   });
 }

@@ -1271,7 +1271,8 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
   },
 };
 
-const PEER_REJOIN_FLAP_MS = 4000;
+const PEER_REJOIN_FLAP_MS = 25_000;
+const PEER_JOIN_DEDUP_MS = 25_000;
 const CUE_COOLDOWN_MS = 900;
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -1611,18 +1612,22 @@ function normalizePeerKey(name: string): string {
 
 export class RoomSoundTracker {
   private wasConnected = false;
+  private hasConnectedInSession = false;
   private initialRosterSeeded = false;
   private wasAllReady = false;
   private knownPeers = new Map<string, TrackedPeer>();
   private recentLeftAtMs = new Map<string, number>();
+  private recentJoinedAtMs = new Map<string, number>();
   private lastCueAtMs = new Map<SoundCue, number>();
 
   reset(): void {
     this.wasConnected = false;
+    this.hasConnectedInSession = false;
     this.initialRosterSeeded = false;
     this.wasAllReady = false;
     this.knownPeers.clear();
     this.recentLeftAtMs.clear();
+    this.recentJoinedAtMs.clear();
     this.lastCueAtMs.clear();
   }
 
@@ -1645,9 +1650,20 @@ export class RoomSoundTracker {
     const connected = status.state === "connected";
 
     if (!connected) {
-      if (this.wasConnected) {
-        this.reset();
+      if (status.state === "reconnecting" || status.state === "connecting") {
+        if (this.wasConnected) {
+          this.wasConnected = false;
+          this.initialRosterSeeded = false;
+          for (const key of this.knownPeers.keys()) {
+            this.recentJoinedAtMs.set(key, nowMs);
+          }
+        }
+        return cues;
       }
+      this.wasConnected = false;
+      this.initialRosterSeeded = false;
+      this.wasAllReady = false;
+      this.knownPeers.clear();
       return cues;
     }
 
@@ -1656,10 +1672,10 @@ export class RoomSoundTracker {
       this.initialRosterSeeded = false;
       this.wasAllReady = false;
       this.knownPeers.clear();
-      this.recentLeftAtMs.clear();
-      if (this.allowCue("roomConnected", nowMs)) {
+      if (!this.hasConnectedInSession && this.allowCue("roomConnected", nowMs)) {
         cues.push("roomConnected");
       }
+      this.hasConnectedInSession = true;
     }
 
     const selfKey = normalizePeerKey(resolveEffectiveUsername(status, localUsername));
@@ -1678,14 +1694,22 @@ export class RoomSoundTracker {
         this.initialRosterSeeded = true;
         this.knownPeers = currentPeers;
         this.wasAllReady = allReadyNow;
+        for (const key of currentPeers.keys()) {
+          this.recentJoinedAtMs.set(key, nowMs);
+        }
       }
       return cues;
     }
 
-    // Expire old reconnect flap markers
+    // Expire old reconnect flap and join dedup markers
     for (const [key, leftAt] of this.recentLeftAtMs) {
       if (nowMs - leftAt >= PEER_REJOIN_FLAP_MS) {
         this.recentLeftAtMs.delete(key);
+      }
+    }
+    for (const [key, joinedAt] of this.recentJoinedAtMs) {
+      if (nowMs - joinedAt >= PEER_JOIN_DEDUP_MS) {
+        this.recentJoinedAtMs.delete(key);
       }
     }
 
@@ -1697,9 +1721,14 @@ export class RoomSoundTracker {
       const prev = this.knownPeers.get(key);
       if (!prev) {
         const leftAt = this.recentLeftAtMs.get(key);
-        if (leftAt === undefined || nowMs - leftAt >= PEER_REJOIN_FLAP_MS) {
+        const joinedAt = this.recentJoinedAtMs.get(key);
+        if (
+          (leftAt === undefined || nowMs - leftAt >= PEER_REJOIN_FLAP_MS) &&
+          (joinedAt === undefined || nowMs - joinedAt >= PEER_JOIN_DEDUP_MS)
+        ) {
           joinedDetected = true;
         }
+        this.recentJoinedAtMs.set(key, nowMs);
         this.recentLeftAtMs.delete(key);
       } else if (!prev.isReady && peer.isReady) {
         peerBecameReady = true;

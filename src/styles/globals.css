@@ -6482,6 +6482,38 @@ button:hover > .ep-avatar-more-orb {
     transform 120ms var(--ease-glass);
 }
 
+@keyframes ep-conn-amber-breath {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 0.95; }
+}
+
+.ep-presence-conn-halo {
+  position: absolute;
+  inset: calc((var(--ep-ring-w) + var(--ep-ring-gap)) * -1);
+  border-radius: 9999px;
+  pointer-events: none;
+  border: var(--ep-ring-w) solid rgba(251, 191, 36, 0.62);
+  box-shadow:
+    0 0 0 1.5px rgba(251, 191, 36, 0.16),
+    0 0 12px 1px rgba(251, 191, 36, 0.28);
+  animation: ep-conn-amber-breath 2.4s ease-in-out infinite;
+}
+
+.ep-presence-avatar[data-conn="blocked"] .ep-presence-conn-halo {
+  border-color: rgba(245, 158, 11, 0.78);
+  box-shadow:
+    0 0 0 1.5px rgba(245, 158, 11, 0.22),
+    0 0 14px 1px rgba(245, 158, 11, 0.34);
+  animation: none;
+  opacity: 0.92;
+}
+
+.ep-presence-avatar[data-small="true"] .ep-presence-conn-halo {
+  box-shadow:
+    0 0 0 1px rgba(251, 191, 36, 0.18),
+    0 0 8px 0.5px rgba(251, 191, 36, 0.24);
+}
+
 @keyframes ep-presence-badge-in {
   from {
     opacity: 0;

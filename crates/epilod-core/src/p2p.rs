@@ -20,6 +20,8 @@ pub const EP_CHAT_REACT_PREFIX: &str = "~EPCR:";
 pub const EP_CHAT_SEEN_PREFIX: &str = "~EPCS:";
 pub const EP_POLL_CREATE_PREFIX: &str = "~EPP:";
 pub const EP_POLL_VOTE_PREFIX: &str = "~EPQ:";
+pub const EP_POLL_ADD_OPTION_PREFIX: &str = "~EPO:";
+pub const MAX_POLL_OPTIONS: usize = 8;
 pub const EP_ROOM_NAME_PREFIX: &str = "~EPN:";
 pub const EP_BRB_PREFIX: &str = "~EPB:";
 pub const EP_HIGHLIGHT_PREFIX: &str = "~EPH:";
@@ -891,12 +893,19 @@ pub struct PollCreatePacket {
     pub question: String,
     pub options: Vec<String>,
     pub ttl_secs: u16,
+    pub allow_add_options: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollVotePacket {
     pub poll_id: String,
-    pub option_idx: u8, // 0..4 for option vote, 255 for close early
+    pub option_idx: u8, // 0..MAX_POLL_OPTIONS for option vote, 255 for close early
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollAddOptionPacket {
+    pub poll_id: String,
+    pub text: String,
 }
 
 pub fn sanitize_poll_id(raw: &str) -> Option<String> {
@@ -944,8 +953,10 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
     if id_b.len() > 24 || q_b.len() > 240 {
         return None;
     }
-    let mut raw = Vec::with_capacity(16 + q_b.len());
-    raw.push(1u8); // version
+    let mut raw = Vec::with_capacity(17 + q_b.len());
+    // Emit v1 (no trailing flags byte) when allow_add_options is false for full backwards compatibility.
+    let version = if packet.allow_add_options { 2u8 } else { 1u8 };
+    raw.push(version);
     raw.extend_from_slice(&ttl.to_le_bytes());
     raw.push(id_b.len() as u8);
     raw.extend_from_slice(id_b);
@@ -960,6 +971,9 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
         raw.push(ob.len() as u8);
         raw.extend_from_slice(ob);
     }
+    if packet.allow_add_options {
+        raw.push(0x01u8); // flags: bit 0 = allow_add_options
+    }
     let encoded = format!("{EP_POLL_CREATE_PREFIX}{}", encode_base64_url(&raw));
     if encoded.len() > MAX_CHAT_MESSAGE_CHARS {
         return None;
@@ -970,9 +984,10 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
 pub fn decode_epp_poll_create(message: &str) -> Option<PollCreatePacket> {
     let payload = message.trim().strip_prefix(EP_POLL_CREATE_PREFIX)?;
     let bytes = decode_base64_url(payload)?;
-    if bytes.len() < 8 || bytes[0] != 1 {
+    if bytes.len() < 8 || (bytes[0] != 1 && bytes[0] != 2) {
         return None;
     }
+    let version = bytes[0];
     let ttl_secs = u16::from_le_bytes([bytes[1], bytes[2]]).clamp(10, 120);
     let mut pos = 3usize;
     let id_len = *bytes.get(pos)? as usize;
@@ -1005,20 +1020,31 @@ pub fn decode_epp_poll_create(message: &str) -> Option<PollCreatePacket> {
         options.push(opt);
         pos += ob_len;
     }
-    if pos != bytes.len() {
-        return None;
-    }
+    let allow_add_options = if version == 2 {
+        let flags = *bytes.get(pos)?;
+        pos += 1;
+        if pos != bytes.len() {
+            return None;
+        }
+        (flags & 0x01) != 0
+    } else {
+        if pos != bytes.len() {
+            return None;
+        }
+        false
+    };
     Some(PollCreatePacket {
         id,
         question,
         options,
         ttl_secs,
+        allow_add_options,
     })
 }
 
 pub fn encode_epq_poll_vote(packet: &PollVotePacket) -> Option<String> {
     let poll_id = sanitize_poll_id(&packet.poll_id)?;
-    if packet.option_idx >= 4 && packet.option_idx != 255 {
+    if packet.option_idx >= MAX_POLL_OPTIONS as u8 && packet.option_idx != 255 {
         return None;
     }
     let id_b = poll_id.as_bytes();
@@ -1041,7 +1067,7 @@ pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
         return None;
     }
     let option_idx = bytes[1];
-    if option_idx >= 4 && option_idx != 255 {
+    if option_idx >= MAX_POLL_OPTIONS as u8 && option_idx != 255 {
         return None;
     }
     let id_len = bytes[2] as usize;
@@ -1053,6 +1079,50 @@ pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
         poll_id,
         option_idx,
     })
+}
+
+pub fn encode_epo_poll_add_option(packet: &PollAddOptionPacket) -> Option<String> {
+    let poll_id = sanitize_poll_id(&packet.poll_id)?;
+    let text = sanitize_poll_text(&packet.text, 32)?;
+    let id_b = poll_id.as_bytes();
+    let text_b = text.as_bytes();
+    if id_b.len() > 24 || text_b.is_empty() || text_b.len() > 128 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(3 + id_b.len() + text_b.len());
+    raw.push(1u8); // version
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    raw.push(text_b.len() as u8);
+    raw.extend_from_slice(text_b);
+    let encoded = format!("{EP_POLL_ADD_OPTION_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_MESSAGE_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epo_poll_add_option(message: &str) -> Option<PollAddOptionPacket> {
+    let payload = message.trim().strip_prefix(EP_POLL_ADD_OPTION_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 4 || bytes[0] != 1 {
+        return None;
+    }
+    let mut pos = 1usize;
+    let id_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if id_len == 0 || id_len > 24 || pos + id_len > bytes.len() {
+        return None;
+    }
+    let poll_id = sanitize_poll_id(std::str::from_utf8(&bytes[pos..pos + id_len]).ok()?)?;
+    pos += id_len;
+    let text_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if text_len == 0 || text_len > 128 || pos + text_len != bytes.len() {
+        return None;
+    }
+    let text = sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + text_len]).ok()?, 32)?;
+    Some(PollAddOptionPacket { poll_id, text })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3535,10 +3605,22 @@ mod tests {
                 "Arrival".to_string(),
             ],
             ttl_secs: 30,
+            allow_add_options: false,
         };
         let encoded = encode_epp_poll_create(&poll).expect("encode poll");
         assert!(encoded.starts_with(EP_POLL_CREATE_PREFIX));
         assert_eq!(decode_epp_poll_create(&encoded), Some(poll));
+
+        let poll_v2 = PollCreatePacket {
+            id: "poll_open".to_string(),
+            question: "Any suggestions?".to_string(),
+            options: vec!["Dune".to_string(), "Heat".to_string()],
+            ttl_secs: 60,
+            allow_add_options: true,
+        };
+        let encoded_v2 = encode_epp_poll_create(&poll_v2).expect("encode poll v2");
+        assert!(encoded_v2.starts_with(EP_POLL_CREATE_PREFIX));
+        assert_eq!(decode_epp_poll_create(&encoded_v2), Some(poll_v2));
 
         let vote = PollVotePacket {
             poll_id: "poll_123".to_string(),
@@ -3548,10 +3630,38 @@ mod tests {
         assert!(v_enc.starts_with(EP_POLL_VOTE_PREFIX));
         assert_eq!(decode_epq_poll_vote(&v_enc), Some(vote));
 
+        // Dynamic added options (indices 4..=7) and close sentinel (255) are valid.
+        let added_vote = PollVotePacket {
+            poll_id: "poll_open".to_string(),
+            option_idx: 7,
+        };
+        assert_eq!(
+            decode_epq_poll_vote(&encode_epq_poll_vote(&added_vote).expect("encode vote idx 7")),
+            Some(added_vote)
+        );
+        assert!(encode_epq_poll_vote(&PollVotePacket {
+            poll_id: "poll_open".to_string(),
+            option_idx: 255,
+        })
+        .is_some());
+
         // Reject out-of-range option index
         assert!(encode_epq_poll_vote(&PollVotePacket {
             poll_id: "poll_123".to_string(),
-            option_idx: 4,
+            option_idx: 8,
+        })
+        .is_none());
+
+        let add_opt = PollAddOptionPacket {
+            poll_id: "poll_open".to_string(),
+            text: "Inception".to_string(),
+        };
+        let add_enc = encode_epo_poll_add_option(&add_opt).expect("encode add option");
+        assert!(add_enc.starts_with(EP_POLL_ADD_OPTION_PREFIX));
+        assert_eq!(decode_epo_poll_add_option(&add_enc), Some(add_opt));
+        assert!(encode_epo_poll_add_option(&PollAddOptionPacket {
+            poll_id: "poll_open".to_string(),
+            text: "   ".to_string(),
         })
         .is_none());
     }

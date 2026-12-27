@@ -349,3 +349,28 @@ test("Installer UI enforces writable preflight, autoStart guards, cancel preserv
   assert.equal(bridgeSrc.includes("isCancelled"), true);
 });
 
+test("Installer disables GPU WebView2 stall on first launch and reveals after initial paint", () => {
+  const conf = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "src-installer/tauri.conf.json"), "utf8"),
+  ) as {
+    app: {
+      windows: Array<{
+        visible?: boolean;
+        additionalBrowserArgs?: string;
+      }>;
+    };
+  };
+  const win = conf.app.windows[0];
+  assert.equal(win?.visible, false);
+  assert.equal(Boolean(win?.additionalBrowserArgs?.includes("--disable-gpu")), true);
+
+  const setupLib = fs.readFileSync(path.join(REPO_ROOT, "src-installer/src/lib.rs"), "utf8");
+  assert.equal(setupLib.includes("fn reveal_installer_window"), true);
+  assert.equal(setupLib.includes("reveal_installer_window,"), true);
+  assert.equal(setupLib.includes("Duration::from_secs(3)"), true);
+
+  const appSrc = fs.readFileSync(path.join(REPO_ROOT, "installer/src/App.tsx"), "utf8");
+  assert.equal(appSrc.includes("revealInstallerWindow()"), true);
+});
+
+

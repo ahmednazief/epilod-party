@@ -21,6 +21,7 @@ import {
   launchInstalledApp,
   makeReadyTelemetry,
   preflightInstallDir,
+  revealInstallerWindow,
   runInstallation,
   runUninstallation,
   type RunningInstallHandle,
@@ -78,6 +79,24 @@ export function App() {
 
   useEffect(() => {
     document.body.dataset.tauri = String(tauriMode);
+  }, [tauriMode]);
+
+  useEffect(() => {
+    if (!tauriMode) return;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        void revealInstallerWindow();
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [tauriMode]);
 
   const startInstallWith = useCallback(

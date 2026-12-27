@@ -1369,7 +1369,14 @@ async fn run_single_cloud_session(
                         let tx = timeline_transform.lock().ok().map(|g| *g).unwrap_or_default();
                         let segs = timeline_segments.lock().ok().map(|g| g.clone()).unwrap_or_default();
                         let target_local = map_room_to_local_piecewise(room_pos, tx, &segs);
-                        if !viewer_hold_if_unbuffered(app, mpv, local_file, local_ready, target_local).await
+                        if !is_stream_viewer_file(local_file) && st.do_seek {
+                            if let Some(sh) = app
+                                .try_state::<Arc<crate::stream_host::StreamHostController>>()
+                            {
+                                sh.spawn_seek_p2p_stream_if_needed(room_pos.max(0.0));
+                            }
+                        }
+                        if !viewer_hold_if_unbuffered(app, mpv, local_file, target_local).await
                             && apply_remote_playback_state(
                                 app,
                                 mpv,
@@ -1460,20 +1467,27 @@ async fn run_single_cloud_session(
                 }
                 if is_stream_viewer_file(local_file) {
                     if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
-                        if let Some(pending_t) = sv.pending_big_seek() {
-                            if sv.is_buffered(pending_t).await {
-                                sv.set_pending_big_seek(None);
-                                let _ = app.emit(
-                                    "stream://big-seek-ready",
-                                    serde_json::json!({ "targetSecs": pending_t }),
-                                );
-                            } else {
-                                if !mpv.snapshot().paused {
-                                    let tick_origin = mpv.current_load_identity();
-                                    let _ = mpv.apply_sync_pause_for_identity(app, true, tick_origin);
-                                }
+                        if let Some((ready_t, sid_emit, ep_emit, gap_skipped)) =
+                            sv.take_ready_big_seek().await
+                        {
+                            let _ = app.emit(
+                                "stream://big-seek-ready",
+                                serde_json::json!({
+                                    "targetSecs": ready_t,
+                                    "sessionId": sid_emit,
+                                    "epoch": ep_emit,
+                                    "gapSkipped": gap_skipped,
+                                }),
+                            );
+                            if gap_skipped {
                                 continue;
                             }
+                        } else if sv.pending_big_seek().is_some() {
+                            if !mpv.snapshot().paused {
+                                let tick_origin = mpv.current_load_identity();
+                                let _ = mpv.apply_sync_pause_for_identity(app, true, tick_origin);
+                            }
+                            continue;
                         }
                     }
                 }
@@ -1491,9 +1505,12 @@ async fn run_single_cloud_session(
                     if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
                         let stream_active = sh.is_hosting();
                         let need_hold = stream_active && sh.viewer_needs_buffer_hold();
+                        let in_seek_grace = last_seek_sent_at
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(4_500));
                         if need_hold
                             && !st.paused
                             && !auto_paused_for_viewer_buffer
+                            && !in_seek_grace
                             && auto_pause_cooldown_until.is_none_or(|t| Instant::now() >= t)
                         {
                             let load_origin = mpv.current_load_identity();
@@ -1503,12 +1520,28 @@ async fn run_single_cloud_session(
                             auto_pause_started_at = Some(Instant::now());
                             last_local_action_at = Some(Instant::now());
                             awaiting_self_echo = true;
+                            let tx_hold = timeline_transform
+                                .lock()
+                                .ok()
+                                .map(|g| *g)
+                                .unwrap_or_default();
+                            let segs_hold = timeline_segments
+                                .lock()
+                                .ok()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let host_pos = resolve_host_hold_report_pos(
+                                mpv.snapshot().position,
+                                room_pos,
+                                tx_hold,
+                                &segs_hold,
+                            );
                             let _ = app.emit(
                                 "stream://viewer-buffering-hold",
                                 serde_json::json!({ "holding": true }),
                             );
                             if let Some(frame) = send_msg(&CloudClientMsg::Pause {
-                                position: room_pos,
+                                position: host_pos,
                                 client_server_ms: Some(server_now),
                                 action_id: None,
                             }) {
@@ -1537,8 +1570,24 @@ async fn run_single_cloud_session(
                                     sh.set_room_paused(false);
                                     last_local_action_at = Some(Instant::now());
                                     awaiting_self_echo = true;
+                                    let tx_hold = timeline_transform
+                                        .lock()
+                                        .ok()
+                                        .map(|g| *g)
+                                        .unwrap_or_default();
+                                    let segs_hold = timeline_segments
+                                        .lock()
+                                        .ok()
+                                        .map(|g| g.clone())
+                                        .unwrap_or_default();
+                                    let host_pos = resolve_host_hold_report_pos(
+                                        mpv.snapshot().position,
+                                        room_pos,
+                                        tx_hold,
+                                        &segs_hold,
+                                    );
                                     if let Some(frame) = send_msg(&CloudClientMsg::Play {
-                                        position: room_pos,
+                                        position: host_pos,
                                         client_server_ms: Some(server_now),
                                         action_id: None,
                                     }) {
@@ -1689,8 +1738,11 @@ async fn run_single_cloud_session(
                     if hold_viewer_unpause {
                         pause_mismatch_ticks = 0;
                     } else {
+                        let is_healthy_viewer_unpause =
+                            is_stream_viewer_file(local_file) && !st.paused && snap.paused;
+                        let mismatch_threshold = if is_healthy_viewer_unpause { 1 } else { 2 };
                         pause_mismatch_ticks = pause_mismatch_ticks.saturating_add(1);
-                        if exited_hold || pause_mismatch_ticks >= 2 {
+                        if exited_hold || pause_mismatch_ticks >= mismatch_threshold {
                             pause_mismatch_ticks = 0;
                             let _ = mpv.apply_sync_pause_for_identity(
                                 app,
@@ -1733,9 +1785,39 @@ async fn run_single_cloud_session(
                             .lock()
                             .ok()
                             .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
-                        let safe_seek = if is_viewer {
+                        let is_self_set = st
+                            .set_by
+                            .as_deref()
+                            .is_some_and(|u| u.eq_ignore_ascii_case(&active_username));
+                        let is_stream_host = !is_viewer
+                            && app
+                                .try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                .is_some_and(|sh| sh.is_hosting());
+                        let suppress_backward_host = should_suppress_host_drift_rewind(
+                            is_stream_host,
+                            is_self_set,
+                            waiting_hold,
+                            drift,
+                        );
+                        let safe_seek = if suppress_backward_host {
+                            false
+                        } else if is_viewer {
                             if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
-                                sv.is_buffered(target_local.max(0.0)).await
+                                let ok = sv.is_buffered(target_local.max(0.0)).await;
+                                if !ok
+                                    && should_viewer_request_unbuffered_drift_seek(
+                                        true, true, drift,
+                                    )
+                                {
+                                    let _ = viewer_hold_if_unbuffered(
+                                        app,
+                                        mpv,
+                                        local_file,
+                                        target_local.max(0.0),
+                                    )
+                                    .await;
+                                }
+                                ok
                             } else {
                                 true
                             }
@@ -1821,12 +1903,38 @@ async fn run_single_cloud_session(
                                     .lock()
                                     .ok()
                                     .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer));
+                                let is_self_set = st
+                                    .set_by
+                                    .as_deref()
+                                    .is_some_and(|u| u.eq_ignore_ascii_case(&active_username));
+                                let is_stream_host = !is_viewer
+                                    && app
+                                        .try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                        .is_some_and(|sh| sh.is_hosting());
+                                let suppress_backward_host = should_suppress_host_drift_rewind(
+                                    is_stream_host,
+                                    is_self_set,
+                                    waiting_hold,
+                                    drift,
+                                );
                                 let seek_dest = (target_local + mpv.seek_lead_secs()).max(0.0);
-                                let safe_seek = if is_viewer {
+                                let safe_seek = if suppress_backward_host {
+                                    false
+                                } else if is_viewer {
                                     if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
                                         let ok = sv.is_buffered(seek_dest).await;
-                                        if !ok && drift.abs() > 15.0 {
-                                            sv.notify_urgent_seek(seek_dest);
+                                        if !ok
+                                            && should_viewer_request_unbuffered_drift_seek(
+                                                true, false, drift,
+                                            )
+                                        {
+                                            let _ = viewer_hold_if_unbuffered(
+                                                app,
+                                                mpv,
+                                                local_file,
+                                                seek_dest,
+                                            )
+                                            .await;
                                         }
                                         ok
                                     } else {
@@ -2449,7 +2557,10 @@ async fn run_single_cloud_session(
                                     } else {
                                         needs_initial_media_sync = true;
                                     }
-                                } else if outbox.playback.is_none() && !mpv.is_loading_media() {
+                                } else if outbox.playback.is_none()
+                                    && !mpv.is_loading_media()
+                                    && !is_stream_viewer_file(local_file)
+                                {
                                     let snap = mpv.snapshot();
                                     let has_media = local_file.lock().ok().is_some_and(|g| g.is_some());
                                     if has_media && !snap.paused {
@@ -2569,7 +2680,10 @@ async fn run_single_cloud_session(
                                     .as_deref()
                                     .is_some_and(|u| u.eq_ignore_ascii_case(&active_username));
                                 let seq_skipped = seq > prev_seq.saturating_add(1);
-                                let prev_pos = last_state.as_ref().map(|s| s.position).unwrap_or(position);
+                                let prev_pos = last_state
+                                    .as_ref()
+                                    .map(|s| s.projected_position(clock.estimated_server_ms(now_epoch_ms())))
+                                    .unwrap_or(position);
                                 let prev_paused = last_state.as_ref().map(|s| s.paused);
                                 if let Some(sp) = speed {
                                     let clamped = sp.clamp(0.5, 2.0);
@@ -2628,7 +2742,18 @@ async fn run_single_cloud_session(
                                         last_local_action_at = None;
                                     }
                                 }
-                                let self_desynced = if is_self
+                                let is_stream_host = !is_stream_viewer_file(local_file)
+                                    && app
+                                        .try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                        .is_some_and(|sh| sh.is_hosting());
+                                let self_desynced = if should_suppress_host_self_rewind(
+                                    is_stream_host,
+                                    is_self,
+                                    do_seek,
+                                    forced_snap,
+                                ) {
+                                    false
+                                } else if is_self
                                     && !is_scrubbing
                                     && !in_align_mode
                                     && !mpv.is_loading_media()
@@ -2713,7 +2838,6 @@ async fn run_single_cloud_session(
                                                         app,
                                                         mpv,
                                                         local_file,
-                                                        local_ready,
                                                         target_local,
                                                     )
                                                     .await;
@@ -2769,6 +2893,41 @@ async fn run_single_cloud_session(
                                                 if do_seek {
                                                     last_remote_seek_applied_at = Some(now_inst);
                                                 }
+                                            }
+                                        }
+                                    } else if has_local_file
+                                        && !is_scrubbing
+                                        && !in_align_mode
+                                        && mpv.is_loading_media()
+                                        && is_stream_viewer_file(local_file)
+                                        && (do_seek || seq_skipped)
+                                    {
+                                        let server_now = clock.estimated_server_ms(now_epoch_ms());
+                                        let proj_room_pos = next_state.projected_position(server_now);
+                                        let tx = timeline_transform
+                                            .lock()
+                                            .ok()
+                                            .map(|g| *g)
+                                            .unwrap_or_default();
+                                        let segs = timeline_segments
+                                            .lock()
+                                            .ok()
+                                            .map(|g| g.clone())
+                                            .unwrap_or_default();
+                                        let target_local =
+                                            map_room_to_local_piecewise(proj_room_pos, tx, &segs)
+                                                .max(0.0);
+                                        let held = viewer_hold_if_unbuffered(
+                                            app,
+                                            mpv,
+                                            local_file,
+                                            target_local,
+                                        )
+                                        .await;
+                                        if !held {
+                                            let _ = mpv.dispatch_seek(target_local, false, None);
+                                            if next_state.paused {
+                                                mpv.note_paused(true);
                                             }
                                         }
                                     }
@@ -2976,6 +3135,7 @@ async fn run_single_cloud_session(
                                             "question": pkt.question,
                                             "options": pkt.options,
                                             "ttlSecs": pkt.ttl_secs,
+                                            "allowAddOptions": pkt.allow_add_options,
                                             "creator": sender,
                                         }),
                                     );
@@ -2987,6 +3147,17 @@ async fn run_single_cloud_session(
                                         serde_json::json!({
                                             "pollId": pkt.poll_id,
                                             "optionIdx": pkt.option_idx,
+                                            "username": sender,
+                                        }),
+                                    );
+                                } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epo_poll_add_option(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://poll-add-option",
+                                        serde_json::json!({
+                                            "pollId": pkt.poll_id,
+                                            "text": pkt.text,
                                             "username": sender,
                                         }),
                                     );
@@ -3514,8 +3685,13 @@ async fn run_single_cloud_session(
                         let room_pos = map_local_to_room_piecewise(local_pos, tx, &segs, hint_room);
                         // T2.8: Send latency-critical Play BEFORE Ready.
                         let srv_ms = clock.estimated_server_ms(now_epoch_ms());
+                        let effective_room_pos = resolve_transport_report_pos(
+                            is_stream_viewer_file(local_file),
+                            room_pos,
+                            last_state.as_ref().map(|s| s.projected_position(srv_ms)),
+                        );
                         if let Some(frame) = send_msg(&CloudClientMsg::Play {
-                            position: room_pos,
+                            position: effective_room_pos,
                             client_server_ms: Some(srv_ms),
                             action_id: None,
                         }) {
@@ -3597,8 +3773,13 @@ async fn run_single_cloud_session(
                             .map(|s| s.projected_position(clock.estimated_server_ms(now_epoch_ms())));
                         let room_pos = map_local_to_room_piecewise(local_pos, tx, &segs, hint_room);
                         let srv_ms = clock.estimated_server_ms(now_epoch_ms());
+                        let effective_room_pos = resolve_transport_report_pos(
+                            is_stream_viewer_file(local_file),
+                            room_pos,
+                            last_state.as_ref().map(|s| s.projected_position(srv_ms)),
+                        );
                         if let Some(frame) = send_msg(&CloudClientMsg::Pause {
-                            position: room_pos,
+                            position: effective_room_pos,
                             client_server_ms: Some(srv_ms),
                             action_id: None,
                         }) {
@@ -4330,6 +4511,75 @@ fn is_stream_viewer_file(local_file: &Arc<Mutex<Option<LocalFileMeta>>>) -> bool
         .is_some_and(|g| g.as_ref().is_some_and(|m| m.is_stream_viewer))
 }
 
+/// Returns `true` when an active P2P streaming host should ignore its own non-seek
+/// echo to avoid snapping the local player backwards on transient Play/Pause jitter.
+pub(crate) fn should_suppress_host_self_rewind(
+    is_stream_host: bool,
+    is_self: bool,
+    do_seek: bool,
+    forced_snap: bool,
+) -> bool {
+    is_stream_host && is_self && !do_seek && !forced_snap
+}
+
+/// Returns `true` when an active P2P streaming host should skip a backward drift seek
+/// triggered solely by its own room state timestamp (never blocks explicit remote seeks).
+pub(crate) fn should_suppress_host_drift_rewind(
+    is_stream_host: bool,
+    is_self_set: bool,
+    waiting_hold: bool,
+    drift_secs: f64,
+) -> bool {
+    is_stream_host && is_self_set && !waiting_hold && drift_secs < 0.0
+}
+
+/// Returns `true` when a stream viewer should issue an urgent seek hold for an unbuffered
+/// target position on a drift tick so missed/overlapping host seeks always recover.
+pub(crate) fn should_viewer_request_unbuffered_drift_seek(
+    is_viewer: bool,
+    paused: bool,
+    drift_secs: f64,
+) -> bool {
+    if !is_viewer || !drift_secs.is_finite() {
+        return false;
+    }
+    if paused {
+        drift_secs.abs() > 1.0
+    } else {
+        drift_secs.abs() > 4.0
+    }
+}
+
+/// For stream viewers, Play/Pause reports the room's projected timeline position so a
+/// lagging/buffering viewer never yanks the host backwards.
+pub(crate) fn resolve_transport_report_pos(
+    is_stream_viewer: bool,
+    mapped_local_pos: f64,
+    projected_room_pos: Option<f64>,
+) -> f64 {
+    if is_stream_viewer {
+        if let Some(proj) = projected_room_pos.filter(|p| p.is_finite() && *p >= 0.0) {
+            return proj;
+        }
+    }
+    mapped_local_pos.max(0.0)
+}
+
+/// For Host auto-buffer-hold Pause/Play, report the host's real local playback position
+/// mapped to room coordinates instead of potentially stale `room_pos`.
+pub(crate) fn resolve_host_hold_report_pos(
+    host_local_pos: f64,
+    fallback_room_pos: f64,
+    tx: TimelineTransform,
+    segs: &[TimelineSegment],
+) -> f64 {
+    if host_local_pos.is_finite() && host_local_pos >= 0.0 {
+        return map_local_to_room_piecewise(host_local_pos, tx, segs, Some(fallback_room_pos))
+            .max(0.0);
+    }
+    fallback_room_pos.max(0.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostBufferHoldEvent {
     ManualPlay,
@@ -4356,7 +4606,6 @@ async fn viewer_hold_if_unbuffered(
     app: &AppHandle,
     mpv: &Arc<MpvController>,
     local_file: &Arc<Mutex<Option<LocalFileMeta>>>,
-    local_ready: &Arc<Mutex<bool>>,
     target_local: f64,
 ) -> bool {
     if !is_stream_viewer_file(local_file) {
@@ -4371,9 +4620,6 @@ async fn viewer_hold_if_unbuffered(
     }
     sv.set_playhead_secs(target_s).await;
     sv.notify_urgent_seek(target_s);
-    if let Ok(mut lr) = local_ready.lock() {
-        *lr = false;
-    }
     let load_origin = mpv.current_load_identity();
     let _ = mpv.apply_sync_pause_for_identity(app, true, load_origin);
     let _ = app.emit(
@@ -5115,6 +5361,55 @@ mod tests {
         let verified_card =
             verify_signed_watcher_card(&valid, room, sender, now_ms, Some(&tf_ok), None).unwrap();
         assert!(verified_card.pubkey_verified);
+    }
+
+    #[test]
+    fn stream_viewer_pause_play_reports_room_pos_not_lagging_local_pos() {
+        assert_eq!(
+            resolve_transport_report_pos(true, 120.0, Some(155.5)),
+            155.5
+        );
+        // Non-viewer (host / local peer) always reports its own mapped local position.
+        assert_eq!(
+            resolve_transport_report_pos(false, 120.0, Some(155.5)),
+            120.0
+        );
+        // Host buffer hold reports host's real local position mapped to room coords.
+        let host_pos = resolve_host_hold_report_pos(
+            420.0,
+            400.0,
+            TimelineTransform::default(),
+            &[],
+        );
+        assert!((host_pos - 420.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn streaming_host_suppresses_backward_self_echo_and_drift_seeks() {
+        assert!(should_suppress_host_self_rewind(true, true, false, false));
+        // Explicit seeks, forced snaps, and remote peer messages are never suppressed.
+        assert!(!should_suppress_host_self_rewind(true, true, true, false));
+        assert!(!should_suppress_host_self_rewind(true, true, false, true));
+        assert!(!should_suppress_host_self_rewind(true, false, false, false));
+        assert!(!should_suppress_host_self_rewind(false, true, false, false));
+
+        assert!(should_suppress_host_drift_rewind(true, true, false, -2.5));
+        assert!(!should_suppress_host_drift_rewind(true, true, false, 2.5));
+        assert!(!should_suppress_host_drift_rewind(true, false, false, -2.5));
+        assert!(!should_suppress_host_drift_rewind(true, true, true, -2.5));
+        assert!(!should_suppress_host_drift_rewind(false, true, false, -2.5));
+    }
+
+    #[test]
+    fn viewer_requests_unbuffered_drift_seek_for_missed_host_seeks() {
+        assert!(!should_viewer_request_unbuffered_drift_seek(false, true, 10.0));
+        assert!(!should_viewer_request_unbuffered_drift_seek(false, false, 10.0));
+        assert!(!should_viewer_request_unbuffered_drift_seek(true, true, 0.5));
+        assert!(should_viewer_request_unbuffered_drift_seek(true, true, 1.5));
+        assert!(should_viewer_request_unbuffered_drift_seek(true, true, -2.0));
+        assert!(!should_viewer_request_unbuffered_drift_seek(true, false, 3.0));
+        assert!(should_viewer_request_unbuffered_drift_seek(true, false, 5.0));
+        assert!(should_viewer_request_unbuffered_drift_seek(true, false, -6.0));
     }
 }
 

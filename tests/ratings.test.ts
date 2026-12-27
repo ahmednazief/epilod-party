@@ -228,6 +228,27 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     }),
     7200 - 324,
   );
+  // 60-minute prestige episode (e.g. Harry Potter 2026 Ep 1): 4% tail = 144s before EOF
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 3600,
+    }),
+    3456,
+  );
+  // 60-minute prestige episode with unnamed final chapter at 3360s (93.3%, 240s tail) opens 1s before
+  assert.equal(
+    m.ratingWindow.resolveRatingWindowStart({
+      detectedOutro: null,
+      chapters: [
+        { title: "Chapter 1", time: 0 },
+        { title: "Chapter 6", time: 3360 },
+      ],
+      durationSecs: 3600,
+    }),
+    3359,
+  );
 });
 
 test("Ratings 2.1: half-point scores (6.5, 7.5), normalization, summary, and 1..10 gradient palette", async () => {

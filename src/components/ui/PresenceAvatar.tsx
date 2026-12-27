@@ -7,6 +7,7 @@ import { ProfileAvatar, type AvatarId } from "./ProfileAvatar";
  * sculpted crystal jewel with an integrated obsidian cutout (zero misaligned borders).
  */
 export type PresenceStatus = "none" | "ready" | "notReady" | "mismatch" | "muted" | "alert";
+export type PresenceConnectionTone = "none" | "reconnecting" | "blocked";
 
 interface PresenceAvatarProps {
   avatarId: AvatarId;
@@ -14,6 +15,8 @@ interface PresenceAvatarProps {
   /** Person is audibly talking right now. Draws the single calm green speaking ring. */
   speaking?: boolean;
   status?: PresenceStatus;
+  /** Subtle warm-amber glow halo when a peer's voice route is reconnecting or unavailable. */
+  connectionTone?: PresenceConnectionTone;
   title?: string;
   /** Applied to the outer wrapper (spacing, margins). */
   className?: string;
@@ -24,6 +27,7 @@ interface PresenceAvatarProps {
 /**
  * One avatar, one job per channel:
  *  - Ring  = voice activity only (green, compositor-only fade, no glow, no pulse).
+ *  - Halo  = calm warm-amber glow when voice route is reconnecting / unavailable.
  *  - Badge = concentric sculpted crystal jewel (ready / notReady / mismatch / muted / alert).
  */
 export const PresenceAvatar = memo(function PresenceAvatar({
@@ -31,6 +35,7 @@ export const PresenceAvatar = memo(function PresenceAvatar({
   size = 24,
   speaking = false,
   status = "none",
+  connectionTone = "none",
   title,
   className = "",
   avatarClassName = "",
@@ -53,10 +58,14 @@ export const PresenceAvatar = memo(function PresenceAvatar({
       data-small={small ? "true" : "false"}
       data-speaking={speaking ? "true" : "false"}
       data-flagged={status !== "none" ? "true" : "false"}
+      data-conn={connectionTone !== "none" ? connectionTone : undefined}
       style={style}
     >
       <ProfileAvatar avatarId={avatarId} size={size} title={title} className={avatarClassName} />
       <span aria-hidden="true" className="ep-presence-ring" />
+      {connectionTone !== "none" && (
+        <span aria-hidden="true" className="ep-presence-conn-halo" />
+      )}
       {status !== "none" && (
         <span aria-hidden="true" className="ep-presence-badge" data-status={status}>
           <PresenceStatusBadgeIcon status={status} size={badgePx} />

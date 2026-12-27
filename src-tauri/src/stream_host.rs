@@ -13,7 +13,7 @@ use epilod_core::fmp4::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -155,12 +155,14 @@ pub struct ProbedMediaInfo {
     pub pix_fmt: Option<String>,
     pub fps_num: u32,
     pub fps_den: u32,
+    pub is_interlaced: bool,
     pub is_hdr10: bool,
     pub is_hlg: bool,
     pub is_dovi_p5: bool,
     pub has_audio: bool,
     pub audio_codec: Option<String>,
     pub audio_channels: u32,
+    pub audio_stream_channels: Vec<(u32, u32)>,
     pub audio_bitrate_kbps: Option<u32>,
     pub audio_lang: Option<String>,
     pub audio_title: Option<String>,
@@ -226,6 +228,82 @@ pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -
         media.total_bitrate_kbps,
         Some(br) if br > 0 && br <= target_kbps.saturating_add(120)
     )
+}
+
+/// Returns true only when SmartRemux keyframe intervals are short and tightly aligned
+/// to the transcode grid (`grid_seg_secs`, ~3.0s) so P2P viewers (which use a uniform
+/// `seg_duration_secs` without per-segment duration tables) never drift from host indices,
+/// never stall on 8–10s x265 segments, and stay aligned if ABR later switches to Transcode.
+pub(crate) fn are_remux_durations_p2p_safe(durs: &[f64], grid_seg_secs: f64) -> bool {
+    if durs.is_empty() || !grid_seg_secs.is_finite() || grid_seg_secs <= 0.0 {
+        return false;
+    }
+    let inspected = if durs.len() > 1 {
+        let last = durs[durs.len() - 1];
+        if !last.is_finite() || last > 4.5 {
+            return false;
+        }
+        &durs[..durs.len() - 1]
+    } else {
+        durs
+    };
+    let mut min_d = f64::INFINITY;
+    let mut max_d = f64::NEG_INFINITY;
+    let mut sum_d = 0.0;
+    for &d in inspected {
+        if !d.is_finite() || d <= 0.25 || d > 4.25 {
+            return false;
+        }
+        min_d = min_d.min(d);
+        max_d = max_d.max(d);
+        sum_d += d;
+    }
+    if max_d - min_d > 0.60 {
+        return false;
+    }
+    let avg_d = sum_d / inspected.len() as f64;
+    if (avg_d - grid_seg_secs).abs() > 0.60 {
+        return false;
+    }
+    let tol = avg_d * 0.15 + 0.15;
+    inspected.iter().all(|&d| (d - avg_d).abs() <= tol)
+}
+
+fn is_high_bitdepth_pix_fmt(pix_fmt: Option<&str>) -> bool {
+    let Some(pf) = pix_fmt else {
+        return false;
+    };
+    pf.contains("10") || pf.contains("12") || pf.contains("16")
+}
+
+fn is_unsupported_d3d11va_chroma(pix_fmt: Option<&str>) -> bool {
+    let Some(pf) = pix_fmt else {
+        return false;
+    };
+    let lower = pf.to_ascii_lowercase();
+    ["422", "444", "rgb", "bgr", "gbr", "gray", "pal", "ya"]
+        .iter()
+        .any(|pat| lower.contains(pat))
+}
+
+pub(crate) fn should_use_d3d11va_for_media(media: &ProbedMediaInfo) -> bool {
+    if !media.has_video {
+        return false;
+    }
+    if is_unsupported_d3d11va_chroma(media.pix_fmt.as_deref()) {
+        return false;
+    }
+    let vcodec = media.video_codec.as_deref().unwrap_or("");
+    if !matches!(vcodec, "h264" | "hevc" | "av1" | "vp9") {
+        return false;
+    }
+    if is_high_bitdepth_pix_fmt(media.pix_fmt.as_deref()) && media.width <= 2048 {
+        return false;
+    }
+    match vcodec {
+        "h264" | "hevc" => media.width > 1920 || media.height > 1080,
+        _ => true,
+    }
 }
 
 pub fn extract_remux_keyframes(path: &Path) -> Result<Vec<f64>, String> {
@@ -322,7 +400,7 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                 if matches!(a_codec, "aac" | "opus") && a_kbps <= 128 {
                     args.extend(["-c:a".to_string(), "copy".to_string()]);
                 } else {
-                    append_opus_audio_args(&mut args, &spec.media, target_k);
+                    append_opus_audio_args(&mut args, &spec.media, spec.audio_ff_index, target_k);
                 }
             }
             args.extend([
@@ -338,7 +416,10 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     }
 
     // Hardware decoding (no -hwaccel_output_format d3d11 so CPU scale/filters remain valid)
-    if spec.use_d3d11va_decode {
+    if spec.use_d3d11va_decode
+        && !is_unsupported_d3d11va_chroma(spec.media.pix_fmt.as_deref())
+        && !(is_high_bitdepth_pix_fmt(spec.media.pix_fmt.as_deref()) && spec.media.width <= 2048)
+    {
         let vcodec = spec.media.video_codec.as_deref().unwrap_or("");
         if matches!(vcodec, "h264" | "hevc" | "av1" | "vp9") {
             args.extend(["-hwaccel".to_string(), "d3d11va".to_string()]);
@@ -363,8 +444,11 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
         "-dn".to_string(),
     ]);
 
-    // Video filter graph: anamorphic-safe even-dimension scale (no upscale) + HDR tone-map + nv12
+    // Video filter graph: deinterlace (if needed) + anamorphic-safe even-dimension scale (no upscale) + HDR tone-map + nv12
     let mut vf_parts = Vec::new();
+    if spec.media.is_interlaced {
+        vf_parts.push("bwdif=mode=0:parity=-1:deint=1".to_string());
+    }
     let max_w = spec.max_width.max(320) & !1;
     let max_h = spec.max_height.max(180) & !1;
     vf_parts.push(format!(
@@ -378,10 +462,16 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
             );
         } else {
             // Downscale happened first above so CPU tone-map is ~9x faster than full 4K.
-            vf_parts.push(
-                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12"
-                    .to_string(),
-            );
+            // Prepend setparams so zscale always has explicit input BT.2020/transfer metadata
+            // even after scale drops or leaves transfer unset (avoids error 3074).
+            let hdr_trc = if spec.media.is_hlg && !spec.media.is_hdr10 {
+                "arib-std-b67"
+            } else {
+                "smpte2084"
+            };
+            vf_parts.push(format!(
+                "setparams=color_primaries=bt2020:color_trc={hdr_trc}:colorspace=bt2020nc:range=tv,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12"
+            ));
         }
     } else {
         vf_parts.push("format=nv12".to_string());
@@ -425,7 +515,7 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
             };
             args.extend([
                 "-preset".to_string(),
-                "p4".to_string(),
+                "p2".to_string(),
                 "-rc".to_string(),
                 "vbr".to_string(),
                 "-cq".to_string(),
@@ -482,6 +572,8 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                 "0".to_string(),
                 "-bf".to_string(),
                 "2".to_string(),
+                "-rc-lookahead".to_string(),
+                "4".to_string(),
             ]);
         }
     }
@@ -504,7 +596,7 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     ]);
 
     if spec.media.has_audio {
-        append_opus_audio_args(&mut args, &spec.media, target_k);
+        append_opus_audio_args(&mut args, &spec.media, spec.audio_ff_index, target_k);
     }
 
     args.extend([
@@ -544,7 +636,12 @@ fn append_fmp4_or_tee_output(args: &mut Vec<String>, spec: &FfmpegCommandSpec) {
     ]);
 }
 
-fn append_opus_audio_args(args: &mut Vec<String>, media: &ProbedMediaInfo, target_kbps: u32) {
+fn append_opus_audio_args(
+    args: &mut Vec<String>,
+    media: &ProbedMediaInfo,
+    audio_ff_index: Option<u32>,
+    target_kbps: u32,
+) {
     let audio_k = if target_kbps <= 150 {
         "32k"
     } else if target_kbps <= 220 {
@@ -564,7 +661,16 @@ fn append_opus_audio_args(args: &mut Vec<String>, media: &ProbedMediaInfo, targe
         "-ac".to_string(),
         "2".to_string(),
     ]);
-    if media.audio_channels > 2 {
+    let selected_channels = audio_ff_index
+        .and_then(|idx| {
+            media
+                .audio_stream_channels
+                .iter()
+                .find(|&&(s, _)| s == idx)
+                .map(|&(_, ch)| ch)
+        })
+        .unwrap_or(media.audio_channels);
+    if selected_channels >= 6 {
         // Gentle ITU-R BS.775 stereo downmix (+1.5dB center) without aggressive dynaudnorm
         // so mpv's client-side Dialogue Boost remains clean.
         args.extend([
@@ -591,6 +697,44 @@ fn append_opus_audio_args(args: &mut Vec<String>, media: &ProbedMediaInfo, targe
     }
 }
 
+fn parse_ffmpeg_stream_index(line: &str) -> Option<u32> {
+    let pos = line.find("Stream #0:")?;
+    let after = &line[pos + "Stream #0:".len()..];
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+fn parse_audio_channel_count(fields: &[&str]) -> u32 {
+    for f in fields {
+        let fl = f.to_ascii_lowercase();
+        if fl == "mono" {
+            return 1;
+        } else if fl == "stereo" || fl == "downmix" {
+            return 2;
+        } else if fl.contains("2.1") || fl.contains("3.0") {
+            return 3;
+        } else if fl == "quad" || fl.contains("quad(") || fl.contains("4.0") || fl.contains("3.1") {
+            return 4;
+        } else if fl.contains("5.0") || fl.contains("4.1") {
+            return 5;
+        } else if fl.contains("5.1") {
+            return 6;
+        } else if fl.contains("6.1") || fl.contains("6.0") {
+            return 7;
+        } else if fl.contains("7.1") || fl.contains("7.0") || fl.contains("octagonal") {
+            return 8;
+        } else if let Some(ch_str) = fl.strip_suffix(" channels") {
+            if let Ok(v) = ch_str.split_whitespace().last().unwrap_or("").parse::<u32>() {
+                return v.clamp(1, 16);
+            }
+        }
+    }
+    0
+}
+
 /// Parses `ffmpeg.exe -hide_banner -i <path>` stderr output (zero `ffprobe.exe` needed).
 pub fn parse_ffmpeg_probe_stderr(stderr: &str) -> ProbedMediaInfo {
     let mut info = ProbedMediaInfo {
@@ -609,6 +753,9 @@ pub fn parse_ffmpeg_probe_stderr(stderr: &str) -> ProbedMediaInfo {
         info.is_dovi_p5 = true;
     }
 
+    let mut saw_fps = false;
+    let mut tbr_fps: Option<f64> = None;
+
     for line in stderr.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Duration:") {
@@ -626,6 +773,15 @@ pub fn parse_ffmpeg_probe_stderr(stderr: &str) -> ProbedMediaInfo {
         } else if t.starts_with("Stream #") && t.contains("Video:") && !t.contains("attached pic") {
             if !info.has_video {
                 info.has_video = true;
+                let tl = t.to_ascii_lowercase();
+                if tl.contains("top first")
+                    || tl.contains("bottom first")
+                    || tl.contains("top coded first")
+                    || tl.contains("bottom coded first")
+                    || tl.contains(", interlaced")
+                {
+                    info.is_interlaced = true;
+                }
                 if let Some(after) = t.split("Video:").nth(1) {
                     let fields: Vec<&str> = after.split(',').map(|s| s.trim()).collect();
                     if let Some(first) = fields.first() {
@@ -653,38 +809,54 @@ pub fn parse_ffmpeg_probe_stderr(stderr: &str) -> ProbedMediaInfo {
                                 let (n, d) = rational_from_fps(fps);
                                 info.fps_num = n;
                                 info.fps_den = d;
+                                saw_fps = true;
+                            }
+                        } else if let Some(tbr_str) = f.strip_suffix(" tbr") {
+                            if let Ok(v) = tbr_str.trim().parse::<f64>() {
+                                if v.is_finite() && v > 1.0 && v <= 240.0 {
+                                    tbr_fps = Some(v);
+                                }
                             }
                         }
                     }
                 }
             }
-        } else if t.starts_with("Stream #") && t.contains("Audio:") && !info.has_audio {
-            info.has_audio = true;
+        } else if t.starts_with("Stream #") && t.contains("Audio:") {
             if let Some(after) = t.split("Audio:").nth(1) {
                 let fields: Vec<&str> = after.split(',').map(|s| s.trim()).collect();
-                if let Some(first) = fields.first() {
-                    info.audio_codec = first
-                        .split_whitespace()
-                        .next()
-                        .map(|c| c.to_ascii_lowercase());
+                let ch = parse_audio_channel_count(&fields);
+                if ch > 0 {
+                    if let Some(sidx) = parse_ffmpeg_stream_index(t) {
+                        info.audio_stream_channels.push((sidx, ch));
+                    }
                 }
-                for f in &fields {
-                    let fl = f.to_ascii_lowercase();
-                    if fl == "mono" {
-                        info.audio_channels = 1;
-                    } else if fl == "stereo" {
-                        info.audio_channels = 2;
-                    } else if fl.contains("5.1") {
-                        info.audio_channels = 6;
-                    } else if fl.contains("7.1") {
-                        info.audio_channels = 8;
-                    } else if let Some(kb) = fl.strip_suffix(" kb/s") {
-                        if let Ok(v) = kb.split_whitespace().last().unwrap_or("").parse::<u32>() {
-                            info.audio_bitrate_kbps = Some(v);
+                if !info.has_audio {
+                    info.has_audio = true;
+                    if let Some(first) = fields.first() {
+                        info.audio_codec = first
+                            .split_whitespace()
+                            .next()
+                            .map(|c| c.to_ascii_lowercase());
+                    }
+                    info.audio_channels = ch;
+                    for f in &fields {
+                        let fl = f.to_ascii_lowercase();
+                        if let Some(kb) = fl.strip_suffix(" kb/s") {
+                            if let Ok(v) = kb.split_whitespace().last().unwrap_or("").parse::<u32>()
+                            {
+                                info.audio_bitrate_kbps = Some(v);
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+    if !saw_fps {
+        if let Some(v) = tbr_fps {
+            let (n, d) = rational_from_fps(v);
+            info.fps_num = n;
+            info.fps_den = d;
         }
     }
     info
@@ -754,12 +926,26 @@ pub async fn probe_media_file(ffmpeg_exe: &Path, file_path: &Path) -> ProbedMedi
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    let fallback = || ProbedMediaInfo {
+        has_video: true,
+        has_audio: true,
+        fps_num: 24,
+        fps_den: 1,
+        ..Default::default()
+    };
     let Ok(output) = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await else {
-        return ProbedMediaInfo::default();
+        return fallback();
     };
     match output {
-        Ok(out) => parse_ffmpeg_probe_stderr(&String::from_utf8_lossy(&out.stderr)),
-        Err(_) => ProbedMediaInfo::default(),
+        Ok(out) => {
+            let info = parse_ffmpeg_probe_stderr(&String::from_utf8_lossy(&out.stderr));
+            if !info.has_video && !info.has_audio {
+                fallback()
+            } else {
+                info
+            }
+        }
+        Err(_) => fallback(),
     }
 }
 
@@ -925,6 +1111,9 @@ struct ActiveHostSession {
     media: ProbedMediaInfo,
     mode: HostEncodeMode,
     encoder: StreamEncoderKind,
+    d3d11va_disabled: Arc<AtomicBool>,
+    hdr_fallback_stage: Arc<AtomicU8>,
+    fallback_encoder: Arc<std::sync::Mutex<Option<StreamEncoderKind>>>,
     vulkan_libplacebo: bool,
     target_kbps: u32,
     max_width: u32,
@@ -935,6 +1124,7 @@ struct ActiveHostSession {
     remux_durations: Option<Vec<f64>>,
     epoch: u16,
     epoch_start_secs: f64,
+    epoch_started_at_ms: u64,
     next_seg_idx: Arc<AtomicU32>,
     last_abr_handoff_seg: u32,
     encoded_frontier_bits: Arc<AtomicU64>,
@@ -1060,7 +1250,7 @@ const RECOVERY_SEG_DEDUP_MS: u64 = 150;
 const LOSS_BACKOFF_COOLDOWN_MS: u64 = 500;
 const MAX_QUEUED_RECOVERY_BLOCKS: usize = 640;
 const MAX_HOST_SEG_CACHE: usize = 80;
-const VIEWER_HOLD_STARVE_MS: u64 = 1_500;
+const VIEWER_HOLD_STARVE_MS: u64 = 2_500;
 const VIEWER_HOLD_RESUME_BUF_MS: u32 = 4_500;
 const ABR_DOWNGRADE_STREAK_MS: u64 = 2_500;
 const ABR_DOWNGRADE_COOLDOWN_MS: u64 = 10_000;
@@ -1100,6 +1290,64 @@ pub(crate) fn evaluate_urgent_seek_dispatch(
     }
 }
 
+/// Resolves the effective `(target_kbps, max_height)` from all active viewer quality requests.
+/// Picks the lowest requested rung so the weakest requesting viewer stays smooth, and respects
+/// the host's Data Saver ceiling when enabled. Returns `None` when all viewers are on `auto`.
+pub(crate) fn resolve_viewer_quality_target(
+    reqs: &std::collections::HashMap<String, (u32, u32)>,
+    host_data_saver: bool,
+) -> Option<(u32, u32)> {
+    if reqs.is_empty() {
+        return None;
+    }
+    let mut min_kbps = u32::MAX;
+    let mut min_height = u32::MAX;
+    for &(kbps, height) in reqs.values() {
+        if kbps > 0 && height > 0 {
+            min_kbps = min_kbps.min(kbps);
+            min_height = min_height.min(height);
+        }
+    }
+    if min_kbps == u32::MAX || min_height == u32::MAX {
+        return None;
+    }
+    let mut kbps = min_kbps.clamp(120, 2_500);
+    let mut height = min_height.clamp(360, 1_080);
+    if host_data_saver {
+        let cap = epilod_core::p2p_stream::DATA_SAVER_TARGET_RUNG;
+        kbps = kbps.min(cap.target_kbps);
+        height = height.min(cap.max_height);
+    }
+    Some((kbps, height))
+}
+
+/// Decides whether a seek target requires killing and restarting FFmpeg on a new epoch.
+/// Suppresses spurious double restarts right after an epoch starts and while segments are
+/// actively being encoded for the requested window.
+pub(crate) fn should_restart_host_for_seek(
+    target_secs: f64,
+    epoch_start_secs: f64,
+    oldest_seg: u32,
+    oldest_secs: f64,
+    frontier_secs: f64,
+    seg_dur: f64,
+    elapsed_since_epoch_start_ms: u64,
+) -> bool {
+    let t = target_secs.max(0.0);
+    let recently_started = elapsed_since_epoch_start_ms < 4_000;
+    if recently_started && t >= epoch_start_secs - 0.5 && t <= epoch_start_secs + seg_dur + 1.5 {
+        return false;
+    }
+    let ahead_margin = if recently_started {
+        seg_dur + 2.5
+    } else {
+        seg_dur + 1.0
+    };
+    t + 0.5 < epoch_start_secs
+        || (oldest_seg > 0 && oldest_secs > epoch_start_secs + 0.5 && t + 0.5 < oldest_secs)
+        || t > frontier_secs + ahead_margin
+}
+
 enum HostControlReq {
     SetAudioBranch(bool),
     SeekToSecs(f64),
@@ -1107,6 +1355,7 @@ enum HostControlReq {
         target_kbps: u32,
         max_height: u32,
         resume_secs: f64,
+        requested_by: Option<String>,
     },
 }
 
@@ -1332,6 +1581,8 @@ impl Default for StreamHostController {
 }
 
 enum HostP2pEvent {
+    /// Host picked a manual quality: lock ABR and drop stale viewer requests.
+    ManualQualityLock,
     Init {
         session_id: [u8; 16],
         bytes: Vec<u8>,
@@ -1367,6 +1618,11 @@ enum HostP2pEvent {
         from_seg: u32,
     },
     UpdateTargetKbps(u32),
+    BroadcastQuality {
+        session_id: [u8; 16],
+        target_kbps: u16,
+        max_height: u16,
+    },
 }
 
 fn decode_session_id_16(hex: &str) -> [u8; 16] {
@@ -1445,7 +1701,7 @@ fn spawn_host_p2p_pump(
         let t0 = std::time::Instant::now();
         let now_ms = || t0.elapsed().as_millis() as u64;
         let mut current_target_kbps = target_kbps.max(110);
-        let initial_peer_kbps = (current_target_kbps as f64 * 1.25).clamp(360.0, 1_400.0);
+        let initial_peer_kbps = (current_target_kbps as f64 * 1.85).clamp(520.0, 2_600.0);
         let mut coord = HostUplinkCoordinator::new_with_peer_initial(
             (current_target_kbps as f64 * 3.0).max(2_500.0),
             initial_peer_kbps,
@@ -1489,6 +1745,9 @@ fn spawn_host_p2p_pump(
             std::collections::HashMap::new();
         let mut viewer_status: std::collections::HashMap<String, ViewerStatusEntry> =
             std::collections::HashMap::new();
+        let mut viewer_quality_reqs: std::collections::HashMap<String, (u32, u32)> =
+            std::collections::HashMap::new();
+        let mut manual_quality_locked = false;
         let mut hold_strikes: std::collections::HashMap<String, u8> =
             std::collections::HashMap::new();
         let mut prev_hold_active = false;
@@ -2035,7 +2294,7 @@ fn spawn_host_p2p_pump(
                     let latest_ep = active_epoch.load(Ordering::Acquire);
                     let mut sent_this_tick = 0usize;
                     let mut rec_burst = 0u8;
-                    while sent_this_tick < 12 {
+                    while sent_this_tick < 24 {
                         let now_tick = now_ms();
                         let prefer_normal = rec_burst >= 4 && !normal_queue.is_empty();
                         let (from_recovery, next_item) = if prefer_normal {
@@ -2308,6 +2567,17 @@ fn spawn_host_p2p_pump(
 
                     // Prune stale viewer statuses (> 6s) and evaluate smart buffer-hold & live ABR.
                     viewer_status.retain(|_, v| now.saturating_sub(v.updated_ms) <= 6_000);
+                    let had_q_reqs = !viewer_quality_reqs.is_empty();
+                    if had_q_reqs {
+                        viewer_quality_reqs.retain(|k, _| {
+                            viewer_status.contains_key(k)
+                                || transport.peer_addrs_contains(k)
+                                || transport.peer_has_slot(k)
+                        });
+                        if viewer_quality_reqs.is_empty() {
+                            manual_quality_locked = false;
+                        }
+                    }
                     let active_video_entries: Vec<(String, ViewerStatusEntry)> = {
                         let a_set = audio_only_requesters
                             .lock()
@@ -2419,15 +2689,18 @@ fn spawn_host_p2p_pump(
                             cur_frontier_seg > prev_seg.saturating_add(1)
                                 || since_last_abr >= 20_000
                         });
-                        if abr_handoff_progressed
-                            && should_trigger_abr_downgrade(
+                        let allow_abr_down = if manual_quality_locked {
+                            !paused && any_starving && min_buf_ms < 500 && congestion_streak_ms >= 4_000
+                        } else {
+                            should_trigger_abr_downgrade(
                                 congestion_streak_ms,
                                 since_last_abr,
                                 min_buf_ms,
                                 any_starving,
                                 paused,
                             )
-                        {
+                        };
+                        if abr_handoff_progressed && allow_abr_down {
                             if let Some(raw_next) = abr_target_for_throughput(
                                 current_target_kbps,
                                 min_peer_kbps,
@@ -2462,10 +2735,12 @@ fn spawn_host_p2p_pump(
                                         target_kbps: next.target_kbps,
                                         max_height: next.max_height,
                                         resume_secs,
+                                        requested_by: None,
                                     });
                                 }
                             }
-                        } else if !paused
+                        } else if !manual_quality_locked
+                            && !paused
                             && healthy_streak_ms >= ABR_UPGRADE_STREAK_MS
                             && since_last_abr >= ABR_UPGRADE_COOLDOWN_MS
                         {
@@ -2486,6 +2761,7 @@ fn spawn_host_p2p_pump(
                                         target_kbps: next.target_kbps,
                                         max_height: next.max_height,
                                         resume_secs,
+                                        requested_by: None,
                                     });
                                 }
                             }
@@ -2526,6 +2802,11 @@ fn spawn_host_p2p_pump(
                             }
                             cached_init = Some((session_id, bytes, sig));
                         }
+                        HostP2pEvent::ManualQualityLock => {
+                            manual_quality_locked = true;
+                            viewer_quality_reqs.clear();
+                            last_abr_change_ms = Some(now_ms());
+                        }
                         HostP2pEvent::UpdateTargetKbps(new_kbps) => {
                             current_target_kbps = new_kbps.max(110);
                             coord.update_target_cap_kbps(
@@ -2533,6 +2814,33 @@ fn spawn_host_p2p_pump(
                             );
                             congestion_streak_ms = 0;
                             healthy_streak_ms = 0;
+                        }
+                        HostP2pEvent::BroadcastQuality {
+                            session_id,
+                            target_kbps,
+                            max_height,
+                        } => {
+                            let notice = StreamPacket::QualityNotice {
+                                session_id,
+                                target_kbps,
+                                max_height,
+                            };
+                            for peer in transport.list_direct_peers() {
+                                let _ = transport.send_packet(&peer, &notice).await;
+                                let _ = transport.send_packet(&peer, &notice).await;
+                            }
+                            if !relay_routes.is_empty() {
+                                if let Ok(payload) = notice.encode() {
+                                    for (helper_name, target_slot) in &relay_routes {
+                                        let rf = StreamPacket::RelayForward {
+                                            target_slot: *target_slot,
+                                            origin_slot: 0,
+                                            payload: payload.clone(),
+                                        };
+                                        let _ = transport.send_packet(helper_name, &rf).await;
+                                    }
+                                }
+                            }
                         }
                         HostP2pEvent::Segment { session_id, epoch, seg_idx, duration_ms, bytes } => {
                             let latest_epoch = active_epoch.load(Ordering::Acquire);
@@ -2890,6 +3198,55 @@ fn spawn_host_p2p_pump(
                                                     let _ =
                                                         transport.send_packet(&peer_key, &rf).await;
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(StreamPacket::QualityRequest {
+                                    session_id: psid,
+                                    target_kbps,
+                                    max_height,
+                                }) => {
+                                    if psid == current_sid {
+                                        if let Some(relayed_name) =
+                                            transport.peer_for_slot(origin_slot)
+                                        {
+                                            if target_kbps == 0 || max_height == 0 {
+                                                viewer_quality_reqs.remove(&relayed_name);
+                                            } else {
+                                                viewer_quality_reqs.insert(
+                                                    relayed_name.clone(),
+                                                    (
+                                                        (target_kbps as u32).clamp(120, 2_500),
+                                                        (max_height as u32).clamp(360, 1_080),
+                                                    ),
+                                                );
+                                            }
+                                            let is_saver_now = *data_mode
+                                                .read()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                == SwarmDataMode::DataSaver;
+                                            if let Some((eff_k, eff_h)) =
+                                                resolve_viewer_quality_target(
+                                                    &viewer_quality_reqs,
+                                                    is_saver_now,
+                                                )
+                                            {
+                                                manual_quality_locked = true;
+                                                last_abr_change_ms = Some(now);
+                                                let host_ph = f64::from_bits(
+                                                    host_playhead_bits.load(Ordering::Relaxed),
+                                                );
+                                                let _ = ctrl_req_tx.try_send(
+                                                    HostControlReq::AdaptBitrate {
+                                                        target_kbps: eff_k,
+                                                        max_height: eff_h,
+                                                        resume_secs: host_ph.max(0.0),
+                                                        requested_by: Some(relayed_name),
+                                                    },
+                                                );
+                                            } else {
+                                                manual_quality_locked = false;
                                             }
                                         }
                                     }
@@ -3256,6 +3613,53 @@ fn spawn_host_p2p_pump(
                             }
                             let slot = transport.assign_or_get_slot(&peer_key);
                             sched.update_peer_metrics(slot, rtt, 0.0, now);
+                        }
+                        StreamPacket::QualityRequest {
+                            session_id: psid,
+                            target_kbps,
+                            max_height,
+                        } => {
+                            if psid != current_sid {
+                                continue;
+                            }
+                            if target_kbps == 0 || max_height == 0 {
+                                viewer_quality_reqs.remove(&peer_key);
+                            } else {
+                                viewer_quality_reqs.insert(
+                                    peer_key.clone(),
+                                    (
+                                        (target_kbps as u32).clamp(120, 2_500),
+                                        (max_height as u32).clamp(360, 1_080),
+                                    ),
+                                );
+                            }
+                            let is_saver_now = *data_mode
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                == SwarmDataMode::DataSaver;
+                            if let Some((eff_k, eff_h)) =
+                                resolve_viewer_quality_target(&viewer_quality_reqs, is_saver_now)
+                            {
+                                manual_quality_locked = true;
+                                last_abr_change_ms = Some(now);
+                                let host_ph =
+                                    f64::from_bits(host_playhead_bits.load(Ordering::Relaxed));
+                                log_host(
+                                    &logger,
+                                    epilod_core::logging::LogLevel::Info,
+                                    &format!(
+                                        "QualityRequest from {peer_key}: effective {eff_k}k/{eff_h}p"
+                                    ),
+                                );
+                                let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
+                                    target_kbps: eff_k,
+                                    max_height: eff_h,
+                                    resume_secs: host_ph.max(0.0),
+                                    requested_by: Some(peer_key.clone()),
+                                });
+                            } else {
+                                manual_quality_locked = false;
+                            }
                         }
                         StreamPacket::AudioOnlyRequest { session_id, enabled } => {
                             let sid_match = session_id == current_sid;
@@ -3632,6 +4036,7 @@ impl StreamHostController {
     ) -> StreamPrewarmDto {
         let _ = probe_encoders_cached(&ffmpeg_exe).await;
         let media = probe_media_file(&ffmpeg_exe, &file_path).await;
+        let grid = compute_transcode_grid(media.fps_num, media.fps_den);
         let (mode_str, remux_keyframes, remux_durations) =
             if (!media.has_video && media.has_audio) || (target_kbps <= 112 && media.has_audio) {
                 ("audio_only", None, None)
@@ -3639,7 +4044,11 @@ impl StreamHostController {
                 match extract_remux_keyframes(&file_path) {
                     Ok(kfs) if !kfs.is_empty() => {
                         let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
-                        ("remux", Some(kfs), Some(durs))
+                        if are_remux_durations_p2p_safe(&durs, grid.seg_duration_secs) {
+                            ("remux", Some(kfs), Some(durs))
+                        } else {
+                            ("transcode", None, None)
+                        }
                     }
                     _ => ("transcode", None, None),
                 }
@@ -3722,6 +4131,7 @@ impl StreamHostController {
         self.active_epoch
             .store(next_epoch as u32, Ordering::Release);
         session.epoch_start_secs = aligned_secs;
+        session.epoch_started_at_ms = wall_now_ms();
         session.next_seg_idx.store(seg_idx, Ordering::Release);
         session
             .encoded_frontier_bits
@@ -3754,6 +4164,7 @@ impl StreamHostController {
             true,
             enabled,
             true,
+            lg.clone(),
         )?;
         Ok(enabled)
     }
@@ -3798,12 +4209,53 @@ impl StreamHostController {
         }
     }
 
+    /// Seamless host-initiated quality change when already streaming video.
+    /// Returns `Ok(true)` if handled in-place without restarting the room stream session,
+    /// or `Ok(false)` when caller should fall back to `stream_host_start(replace=true)`.
+    pub async fn set_manual_quality(
+        &self,
+        target_kbps: u32,
+        max_height: u32,
+    ) -> Result<bool, String> {
+        if target_kbps <= 112 {
+            return Ok(false);
+        }
+        let can_adapt = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().is_some_and(|s| {
+                !matches!(s.mode, HostEncodeMode::AudioOnly)
+            })
+        };
+        if !can_adapt {
+            return Ok(false);
+        }
+        let resume = self.playhead_secs().max(0.0);
+        self.adapt_bitrate_in_place_with_actor(target_kbps, max_height, resume, None, None)
+            .await?;
+        if let Some(ref tx) = *self.p2p_tx.lock().await {
+            let _ = tx.try_send(HostP2pEvent::ManualQualityLock);
+        }
+        Ok(true)
+    }
+
     pub async fn adapt_bitrate_in_place(
         &self,
         new_kbps: u32,
         new_height: u32,
         resume_secs: f64,
         viewer: Option<Arc<StreamViewerController>>,
+    ) -> Result<(), String> {
+        self.adapt_bitrate_in_place_with_actor(new_kbps, new_height, resume_secs, viewer, None)
+            .await
+    }
+
+    pub async fn adapt_bitrate_in_place_with_actor(
+        &self,
+        new_kbps: u32,
+        new_height: u32,
+        resume_secs: f64,
+        viewer: Option<Arc<StreamViewerController>>,
+        requested_by: Option<String>,
     ) -> Result<(), String> {
         let safe_kbps = new_kbps.clamp(100, 8_000);
         let safe_h = new_height.clamp(240, 1_080);
@@ -3835,6 +4287,10 @@ impl StreamHostController {
                 session.mode = HostEncodeMode::Transcode;
                 session.remux_keyframes = None;
                 session.remux_durations = None;
+                self.active_seg_dur_bits.store(
+                    session.grid.seg_duration_secs.clamp(0.5, 10.0).to_bits(),
+                    Ordering::Relaxed,
+                );
             }
             (old_kbps, old_h, was_transcode, audio_branch_active)
         };
@@ -3900,6 +4356,7 @@ impl StreamHostController {
                         true,
                         false,
                         false,
+                        lg.clone(),
                     )?;
                     log_host(
                         &lg,
@@ -3916,6 +4373,20 @@ impl StreamHostController {
             self.seek_internal(resume_secs.max(0.0), viewer).await?;
         }
 
+        let sid_for_notice = {
+            let guard = self.inner.lock().await;
+            guard
+                .as_ref()
+                .map(|s| decode_session_id_16(&s.session_id))
+        };
+        if let (Some(sid_b), Some(ref tx)) = (sid_for_notice, &*self.p2p_tx.lock().await) {
+            let _ = tx.try_send(HostP2pEvent::BroadcastQuality {
+                session_id: sid_b,
+                target_kbps: safe_kbps.min(u16::MAX as u32) as u16,
+                max_height: safe_h.min(u16::MAX as u32) as u16,
+            });
+        }
+
         let app_opt = self
             .app_handle
             .read()
@@ -3928,6 +4399,7 @@ impl StreamHostController {
                 serde_json::json!({
                     "bitrateKbps": safe_kbps,
                     "maxHeight": safe_h,
+                    "requestedBy": requested_by,
                 }),
             );
         }
@@ -4028,7 +4500,7 @@ impl StreamHostController {
                 .unwrap_or_default()
                 .subsec_nanos()
                 | 1;
-            let total_pkts: u16 = 24;
+            let total_pkts: u16 = 32;
             let t0 = std::time::Instant::now();
             let mut sent = 0u16;
             for seq in 0..total_pkts {
@@ -4042,12 +4514,13 @@ impl StreamHostController {
                 if t.send_packet(&peer, &pkt).await.is_ok() {
                     sent = sent.saturating_add(1);
                 }
-                tokio::time::sleep(Duration::from_millis(6)).await;
+                if (seq + 1) % 8 == 0 && seq + 1 < total_pkts {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
             }
             let mut acked_pkts = 0u16;
             let mut acked_bytes = 0u32;
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(UPLOAD_PROBE_DURATION_MS.saturating_sub(250));
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(900);
             while sent > 0 && acked_pkts < sent {
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
@@ -4211,13 +4684,15 @@ impl StreamHostController {
                             target_kbps,
                             max_height,
                             resume_secs,
+                            requested_by,
                         } => {
                             let _ = host_watch
-                                .adapt_bitrate_in_place(
+                                .adapt_bitrate_in_place_with_actor(
                                     target_kbps,
                                     max_height,
                                     resume_secs,
                                     viewer_watch.clone(),
+                                    requested_by,
                                 )
                                 .await;
                         }
@@ -4376,9 +4851,17 @@ impl StreamHostController {
             } else {
                 align_seek_to_grid(t, s.grid.seg_duration_secs).0
             };
-            let restart = t + 0.5 < s.epoch_start_secs
-                || (oldest_seg > 0 && t + 0.5 < oldest_secs)
-                || t > frontier + 1.0;
+            let seg_dur = s.grid.seg_duration_secs.clamp(0.5, 10.0);
+            let elapsed_since_start = wall_now_ms().saturating_sub(s.epoch_started_at_ms);
+            let restart = should_restart_host_for_seek(
+                t,
+                s.epoch_start_secs,
+                oldest_seg,
+                oldest_secs,
+                frontier,
+                seg_dur,
+                elapsed_since_start,
+            );
             (restart, tgt_seg)
         };
         if let Some(gen) = expected_gen {
@@ -4440,19 +4923,31 @@ impl StreamHostController {
                 && p.target_kbps == target_kbps
                 && p.probed_at.elapsed() < Duration::from_secs(120)
         });
+        let is_local_loopback = viewer.is_some();
         let (media, mode, remux_keyframes, remux_durations) = if let Some(p) = cached {
-            let mode = if (!p.media.has_video && p.media.has_audio)
+            let p_grid = compute_transcode_grid(p.media.fps_num, p.media.fps_den);
+            if (!p.media.has_video && p.media.has_audio)
                 || (target_kbps <= 112 && p.media.has_audio)
             {
-                HostEncodeMode::AudioOnly
-            } else if p.remux_keyframes.is_some() {
-                HostEncodeMode::SmartRemux
+                (p.media, HostEncodeMode::AudioOnly, None, None)
+            } else if p.remux_keyframes.is_some()
+                && (is_local_loopback
+                    || p.remux_durations
+                        .as_deref()
+                        .is_some_and(|d| are_remux_durations_p2p_safe(d, p_grid.seg_duration_secs)))
+            {
+                (
+                    p.media,
+                    HostEncodeMode::SmartRemux,
+                    p.remux_keyframes,
+                    p.remux_durations,
+                )
             } else {
-                HostEncodeMode::Transcode
-            };
-            (p.media, mode, p.remux_keyframes, p.remux_durations)
+                (p.media, HostEncodeMode::Transcode, None, None)
+            }
         } else {
             let media = probe_media_file(&ffmpeg_exe, &file_path).await;
+            let m_grid = compute_transcode_grid(media.fps_num, media.fps_den);
             let (mode, kfs, durs) = if (!media.has_video && media.has_audio)
                 || (target_kbps <= 112 && media.has_audio)
             {
@@ -4461,7 +4956,13 @@ impl StreamHostController {
                 match extract_remux_keyframes(&file_path) {
                     Ok(kfs) if !kfs.is_empty() => {
                         let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
-                        (HostEncodeMode::SmartRemux, Some(kfs), Some(durs))
+                        if is_local_loopback
+                            || are_remux_durations_p2p_safe(&durs, m_grid.seg_duration_secs)
+                        {
+                            (HostEncodeMode::SmartRemux, Some(kfs), Some(durs))
+                        } else {
+                            (HostEncodeMode::Transcode, None, None)
+                        }
                     }
                     _ => (HostEncodeMode::Transcode, None, None),
                 }
@@ -4519,6 +5020,7 @@ impl StreamHostController {
             (0, String::new())
         };
 
+        let initial_d3d11va_disabled = !should_use_d3d11va_for_media(&media);
         let frontier_bits = Arc::new(AtomicU64::new(aligned_start_secs.to_bits()));
         let mut session = ActiveHostSession {
             session_id: session_id.clone(),
@@ -4527,6 +5029,9 @@ impl StreamHostController {
             media,
             mode,
             encoder: probe.selected,
+            d3d11va_disabled: Arc::new(AtomicBool::new(initial_d3d11va_disabled)),
+            hdr_fallback_stage: Arc::new(AtomicU8::new(0)),
+            fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: probe.vulkan_libplacebo,
             target_kbps,
             max_width: max_w,
@@ -4537,6 +5042,7 @@ impl StreamHostController {
             remux_durations,
             epoch: 1,
             epoch_start_secs: aligned_start_secs,
+            epoch_started_at_ms: wall_now_ms(),
             next_seg_idx: Arc::new(AtomicU32::new(start_seg_idx)),
             last_abr_handoff_seg: 0,
             encoded_frontier_bits: frontier_bits,
@@ -4575,6 +5081,7 @@ impl StreamHostController {
             true,
             use_audio_branch,
             true,
+            self.logger.read().unwrap_or_else(|e| e.into_inner()).clone(),
         )?;
         *guard = Some(session);
         self.has_active_session.store(true, Ordering::Release);
@@ -4609,7 +5116,10 @@ impl StreamHostController {
         session.last_abr_handoff_seg = 0;
         self.active_epoch
             .store(next_epoch as u32, Ordering::Release);
+        self.oldest_cached_seg.store(seg_idx, Ordering::Release);
+        self.next_send_seg_atomic.store(seg_idx, Ordering::Release);
         session.epoch_start_secs = aligned_secs;
+        session.epoch_started_at_ms = wall_now_ms();
         session.next_seg_idx.store(seg_idx, Ordering::Release);
         session
             .encoded_frontier_bits
@@ -4636,6 +5146,7 @@ impl StreamHostController {
             true,
             use_audio_branch,
             true,
+            self.logger.read().unwrap_or_else(|e| e.into_inner()).clone(),
         )?;
         Ok((next_epoch, aligned_secs))
     }
@@ -4717,16 +5228,32 @@ impl StreamHostController {
         initial_d3d11va: bool,
         enable_audio_only_branch: bool,
         emit_init: bool,
+        logger: Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>,
     ) -> Result<(), String> {
         let ffmpeg_exe = session.ffmpeg_exe.clone();
         let frontier_bits = Arc::clone(&session.encoded_frontier_bits);
         let next_seg_slot = Arc::clone(&session.next_seg_idx);
+        let d3d11va_disabled = Arc::clone(&session.d3d11va_disabled);
+        let hdr_fallback_stage = Arc::clone(&session.hdr_fallback_stage);
+        let fallback_encoder = Arc::clone(&session.fallback_encoder);
+        let effective_encoder = fallback_encoder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(session.encoder);
+        let effective_d3d11va = initial_d3d11va && !d3d11va_disabled.load(Ordering::Acquire);
+        let hdr_stage = hdr_fallback_stage.load(Ordering::Acquire);
+        let mut effective_media = session.media.clone();
+        if hdr_stage >= 2 {
+            effective_media.is_hdr10 = false;
+            effective_media.is_hlg = false;
+            effective_media.is_dovi_p5 = false;
+        }
         let base_spec = FfmpegCommandSpec {
             input_path: session.file_path.clone(),
             mode: session.mode.clone(),
-            encoder: session.encoder,
-            use_d3d11va_decode: initial_d3d11va,
-            vulkan_libplacebo: session.vulkan_libplacebo,
+            encoder: effective_encoder,
+            use_d3d11va_decode: effective_d3d11va,
+            vulkan_libplacebo: session.vulkan_libplacebo && hdr_stage < 1,
             target_kbps: session.target_kbps,
             max_width: session.max_width,
             max_height: session.max_height,
@@ -4734,7 +5261,7 @@ impl StreamHostController {
             grid: session.grid,
             audio_ff_index: session.audio_ff_index,
             audio_only_tee_port: None,
-            media: session.media.clone(),
+            media: effective_media,
         };
         let stop_flag = Arc::clone(&session.stop_flag);
         let child_slot = Arc::clone(&session.child);
@@ -4749,7 +5276,7 @@ impl StreamHostController {
             let mut encoded_secs = 0.0f64;
             let mut attempt_spec = base_spec;
 
-            for attempt in 0..=1 {
+            for attempt in 0..=6 {
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
@@ -4869,14 +5396,38 @@ impl StreamHostController {
                 cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 
                 let Ok(mut child) = cmd.spawn() else {
-                    if attempt == 0 && !stop_flag.load(Ordering::Acquire) {
-                        attempt_spec.encoder = attempt_spec
-                            .encoder
-                            .fallback()
-                            .unwrap_or(StreamEncoderKind::Libx264);
-                        attempt_spec.use_d3d11va_decode = false;
-                        attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
-                        continue;
+                    if let Some(ab) = audio_branch_task {
+                        ab.abort();
+                    }
+                    if !stop_flag.load(Ordering::Acquire) {
+                        if attempt_spec.use_d3d11va_decode {
+                            log_host(
+                                &logger,
+                                epilod_core::logging::LogLevel::Warn,
+                                &format!(
+                                    "FFmpeg spawn failed (attempt={attempt}, encoder={:?}, d3d11va=true); disabling d3d11va",
+                                    attempt_spec.encoder
+                                ),
+                            );
+                            attempt_spec.use_d3d11va_decode = false;
+                            d3d11va_disabled.store(true, Ordering::Release);
+                            attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                            continue;
+                        } else if let Some(fb) = attempt_spec.encoder.fallback() {
+                            log_host(
+                                &logger,
+                                epilod_core::logging::LogLevel::Warn,
+                                &format!(
+                                    "FFmpeg spawn failed (attempt={attempt}, encoder={:?}); falling back to {fb:?}",
+                                    attempt_spec.encoder
+                                ),
+                            );
+                            attempt_spec.encoder = fb;
+                            *fallback_encoder.lock().unwrap_or_else(|e| e.into_inner()) = Some(fb);
+                            d3d11va_disabled.store(true, Ordering::Release);
+                            attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                            continue;
+                        }
                     }
                     break;
                 };
@@ -4888,22 +5439,38 @@ impl StreamHostController {
                 let Some(mut stdout) = child.stdout.take() else {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
+                    if let Some(ab) = audio_branch_task {
+                        ab.abort();
+                    }
                     break;
                 };
                 let stderr = child.stderr.take();
                 *child_slot.lock().await = Some(child);
 
-                if let Some(se) = stderr {
+                let stderr_tail: Arc<std::sync::Mutex<Vec<String>>> =
+                    Arc::new(std::sync::Mutex::new(Vec::new()));
+                let stderr_task = if let Some(se) = stderr {
                     let speed_slot = Arc::clone(&last_speed_milli);
-                    tokio::spawn(async move {
+                    let tail_slot = Arc::clone(&stderr_tail);
+                    Some(tokio::spawn(async move {
                         let mut lines = BufReader::new(se).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
                             if let Some(spd) = parse_ffmpeg_speed(&line) {
                                 speed_slot.store((spd * 1000.0) as u64, Ordering::Relaxed);
                             }
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() && !trimmed.starts_with("frame=") {
+                                let mut t = tail_slot.lock().unwrap_or_else(|e| e.into_inner());
+                                if t.len() >= 4 {
+                                    t.remove(0);
+                                }
+                                t.push(trimmed.to_string());
+                            }
                         }
-                    });
-                }
+                    }))
+                } else {
+                    None
+                };
 
                 let mut splitter = Fmp4StreamSplitter::new();
                 let mut timescales: Vec<(u32, u32)> = Vec::new();
@@ -5034,6 +5601,9 @@ impl StreamHostController {
                 if let Some(ab) = audio_branch_task {
                     ab.abort();
                 }
+                if let Some(st) = stderr_task {
+                    let _ = tokio::time::timeout(Duration::from_millis(150), st).await;
+                }
 
                 if stop_flag.load(Ordering::Acquire) {
                     break;
@@ -5060,15 +5630,78 @@ impl StreamHostController {
                     }
                     break;
                 }
-                if attempt == 0 {
-                    // Single automatic early-crash fallback: step down encoder and disable d3d11va.
-                    if let Some(fb) = attempt_spec.encoder.fallback() {
-                        attempt_spec.encoder = fb;
-                    }
+                let tail_summary = stderr_tail
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .join(" | ");
+                if attempt_spec.use_d3d11va_decode {
+                    log_host(
+                        &logger,
+                        epilod_core::logging::LogLevel::Warn,
+                        &format!(
+                            "FFmpeg exited early (attempt={attempt}, encoder={:?}, d3d11va=true, encoded={encoded_secs:.1}s); disabling d3d11va. stderr=[{tail_summary}]",
+                            attempt_spec.encoder
+                        ),
+                    );
                     attempt_spec.use_d3d11va_decode = false;
+                    d3d11va_disabled.store(true, Ordering::Release);
                     attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
                     continue;
                 }
+                if attempt_spec.media.is_hdr10
+                    || attempt_spec.media.is_hlg
+                    || attempt_spec.media.is_dovi_p5
+                {
+                    if attempt_spec.vulkan_libplacebo {
+                        log_host(
+                            &logger,
+                            epilod_core::logging::LogLevel::Warn,
+                            &format!(
+                                "FFmpeg exited early (attempt={attempt}, hdr=libplacebo, encoded={encoded_secs:.1}s); falling back to CPU zscale. stderr=[{tail_summary}]"
+                            ),
+                        );
+                        attempt_spec.vulkan_libplacebo = false;
+                        hdr_fallback_stage.store(1, Ordering::Release);
+                        attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                        continue;
+                    }
+                    log_host(
+                        &logger,
+                        epilod_core::logging::LogLevel::Warn,
+                        &format!(
+                            "FFmpeg exited early (attempt={attempt}, hdr=zscale, encoded={encoded_secs:.1}s); bypassing HDR tone-map. stderr=[{tail_summary}]"
+                        ),
+                    );
+                    attempt_spec.media.is_hdr10 = false;
+                    attempt_spec.media.is_hlg = false;
+                    attempt_spec.media.is_dovi_p5 = false;
+                    hdr_fallback_stage.store(2, Ordering::Release);
+                    attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                    continue;
+                }
+                if let Some(fb) = attempt_spec.encoder.fallback() {
+                    log_host(
+                        &logger,
+                        epilod_core::logging::LogLevel::Warn,
+                        &format!(
+                            "FFmpeg exited early (attempt={attempt}, encoder={:?}, encoded={encoded_secs:.1}s); falling back to {fb:?}. stderr=[{tail_summary}]",
+                            attempt_spec.encoder
+                        ),
+                    );
+                    attempt_spec.encoder = fb;
+                    *fallback_encoder.lock().unwrap_or_else(|e| e.into_inner()) = Some(fb);
+                    d3d11va_disabled.store(true, Ordering::Release);
+                    attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                    continue;
+                }
+                log_host(
+                    &logger,
+                    epilod_core::logging::LogLevel::Warn,
+                    &format!(
+                        "FFmpeg exited early with no fallback left (attempt={attempt}, encoder={:?}, encoded={encoded_secs:.1}s). stderr=[{tail_summary}]",
+                        attempt_spec.encoder
+                    ),
+                );
                 break;
             }
         });
@@ -5753,6 +6386,9 @@ mod tests {
             media: ProbedMediaInfo::default(),
             mode: HostEncodeMode::Transcode,
             encoder: StreamEncoderKind::Libx264,
+            d3d11va_disabled: Arc::new(AtomicBool::new(false)),
+            hdr_fallback_stage: Arc::new(AtomicU8::new(0)),
+            fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: false,
             target_kbps: 750,
             max_width: 1280,
@@ -5763,6 +6399,7 @@ mod tests {
             remux_durations: None,
             epoch: 1,
             epoch_start_secs: 0.0,
+            epoch_started_at_ms: 0,
             next_seg_idx: Arc::new(AtomicU32::new(30)),
             last_abr_handoff_seg: 0,
             encoded_frontier_bits: Arc::new(AtomicU64::new(90.0f64.to_bits())),
@@ -5896,5 +6533,518 @@ mod tests {
         assert!(!q.contains_block("viewer_b", 1, 0, 6));
         assert!(!q.contains_block("viewer_b", 2, 0, 5));
         assert!(!q.contains_block("viewer_a", 1, 0, 5));
+    }
+
+    #[test]
+    fn should_restart_host_for_seek_suppresses_double_restarts_near_fresh_epoch() {
+        // Fresh epoch starting at 100s with frontier still at 100s (first segment encoding).
+        assert!(!should_restart_host_for_seek(
+            102.0, 100.0, 33, 99.0, 100.0, 3.0, 600
+        ));
+        // Far jump well past frontier + margin still restarts.
+        assert!(should_restart_host_for_seek(
+            500.0, 100.0, 33, 99.0, 100.0, 3.0, 600
+        ));
+        // Seek behind epoch_start_secs restarts.
+        assert!(should_restart_host_for_seek(
+            50.0, 100.0, 33, 99.0, 120.0, 3.0, 10_000
+        ));
+        // Oldest segment sitting at epoch_start_secs does not falsely trigger restart.
+        assert!(!should_restart_host_for_seek(
+            100.2, 100.0, 33, 100.0, 120.0, 3.0, 10_000
+        ));
+    }
+
+    #[test]
+    fn should_restart_host_for_seek_fast_path_is_asymmetric() {
+        // Recently started epoch at 100s, frontier still 100s: a seek far behind must restart.
+        assert!(should_restart_host_for_seek(
+            98.0, 100.0, 0, 0.0, 100.0, 3.0, 600
+        ));
+        // Within the 0.5s lower tolerance: suppressed.
+        assert!(!should_restart_host_for_seek(
+            99.6, 100.0, 0, 0.0, 100.0, 3.0, 600
+        ));
+    }
+
+    #[test]
+    fn resolve_viewer_quality_target_picks_min_rung_and_respects_saver_cap() {
+        let mut reqs = std::collections::HashMap::new();
+        assert_eq!(resolve_viewer_quality_target(&reqs, false), None);
+
+        reqs.insert("engy".to_string(), (750, 720));
+        assert_eq!(resolve_viewer_quality_target(&reqs, false), Some((750, 720)));
+
+        // Multi-viewer room: weakest viewer wins so nobody stalls.
+        reqs.insert("omar".to_string(), (380, 480));
+        assert_eq!(resolve_viewer_quality_target(&reqs, false), Some((380, 480)));
+
+        // Host Data Saver mode caps requested quality cleanly.
+        reqs.clear();
+        reqs.insert("engy".to_string(), (1450, 1080));
+        let saver = epilod_core::p2p_stream::DATA_SAVER_TARGET_RUNG;
+        assert_eq!(
+            resolve_viewer_quality_target(&reqs, true),
+            Some((saver.target_kbps, saver.max_height))
+        );
+    }
+
+    #[test]
+    fn are_remux_durations_p2p_safe_rejects_x265_variable_and_long_gops() {
+        assert!(!are_remux_durations_p2p_safe(&[], 3.0));
+        assert!(!are_remux_durations_p2p_safe(
+            &[2.4, 10.4, 4.1, 10.0, 3.2],
+            3.0
+        ));
+        assert!(!are_remux_durations_p2p_safe(&[8.0, 8.0, 8.0], 3.0));
+        assert!(!are_remux_durations_p2p_safe(&[2.0, 2.0, 2.0], 3.0));
+        assert!(!are_remux_durations_p2p_safe(&[3.0, 3.0, 5.2], 3.0));
+        assert!(are_remux_durations_p2p_safe(&[3.0, 3.0, 3.0, 1.2], 3.0));
+        assert!(are_remux_durations_p2p_safe(
+            &[3.003, 3.003, 2.999, 1.5],
+            3.003
+        ));
+    }
+
+    #[test]
+    fn should_use_d3d11va_for_media_skips_1080p_hevc_and_10bit_keeps_4k_8bit_and_av1() {
+        let base = ProbedMediaInfo {
+            has_video: true,
+            ..Default::default()
+        };
+        assert!(!should_use_d3d11va_for_media(&ProbedMediaInfo {
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p".into()),
+            width: 1920,
+            height: 1080,
+            ..base.clone()
+        }));
+        assert!(!should_use_d3d11va_for_media(&ProbedMediaInfo {
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p10le".into()),
+            width: 1920,
+            height: 1080,
+            ..base.clone()
+        }));
+        assert!(should_use_d3d11va_for_media(&ProbedMediaInfo {
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p".into()),
+            width: 3840,
+            height: 2160,
+            ..base.clone()
+        }));
+        assert!(should_use_d3d11va_for_media(&ProbedMediaInfo {
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p10le".into()),
+            width: 3840,
+            height: 2160,
+            ..base.clone()
+        }));
+        assert!(should_use_d3d11va_for_media(&ProbedMediaInfo {
+            video_codec: Some("av1".into()),
+            pix_fmt: Some("yuv420p".into()),
+            width: 1920,
+            height: 1080,
+            ..base
+        }));
+    }
+
+    #[test]
+    fn build_ffmpeg_args_omits_d3d11va_for_1080p_10bit_hevc() {
+        let base_spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\x265_10bit.mkv"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::HevcNvenc,
+            use_d3d11va_decode: true,
+            vulkan_libplacebo: false,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(24, 1),
+            audio_ff_index: None,
+            audio_only_tee_port: None,
+            media: ProbedMediaInfo {
+                has_video: true,
+                video_codec: Some("hevc".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                width: 1920,
+                height: 1080,
+                has_audio: true,
+                audio_channels: 2,
+                ..Default::default()
+            },
+        };
+        let args_1080p = build_ffmpeg_args(&base_spec).join(" ");
+        assert!(!args_1080p.contains("-hwaccel d3d11va"), "got: {args_1080p}");
+
+        let spec_4k = FfmpegCommandSpec {
+            media: ProbedMediaInfo {
+                width: 3840,
+                height: 2160,
+                ..base_spec.media.clone()
+            },
+            ..base_spec
+        };
+        let args_4k = build_ffmpeg_args(&spec_4k).join(" ");
+        assert!(args_4k.contains("-hwaccel d3d11va"), "got: {args_4k}");
+    }
+
+    #[test]
+    fn parses_multi_track_audio_interlaced_and_tbr_fallback() {
+        let stderr = r#"
+  Duration: 00:45:00.00, start: 0.000000, bitrate: 3200 kb/s
+  Stream #0:0[0x100]: Video: mpeg2video (Main), yuv420p(tv, bottom first), 720x480 [SAR 32:27 DAR 16:9], 29.97 tbr, 90k tbn
+  Stream #0:1(eng): Audio: eac3, 48000 Hz, 5.1(side), 640 kb/s
+  Stream #0:2(ara): Audio: aac, 48000 Hz, mono, 64 kb/s
+"#;
+        let info = parse_ffmpeg_probe_stderr(stderr);
+        assert!(info.has_video);
+        assert!(info.is_interlaced);
+        assert_eq!(info.fps_num, 30_000);
+        assert_eq!(info.fps_den, 1_001);
+        assert_eq!(info.audio_channels, 6);
+        assert_eq!(info.audio_stream_channels, vec![(1, 6), (2, 1)]);
+
+        let base_spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\multi.mkv"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::Libx264,
+            use_d3d11va_decode: false,
+            vulkan_libplacebo: false,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(info.fps_num, info.fps_den),
+            audio_ff_index: Some(2),
+            audio_only_tee_port: None,
+            media: info.clone(),
+        };
+        let args_mono = build_ffmpeg_args(&base_spec).join(" ");
+        assert!(!args_mono.contains("pan=stereo|"), "got: {args_mono}");
+        assert!(
+            args_mono.contains("bwdif=mode=0:parity=-1:deint=1"),
+            "got: {args_mono}"
+        );
+
+        let args_51 = build_ffmpeg_args(&FfmpegCommandSpec {
+            audio_ff_index: Some(1),
+            media: ProbedMediaInfo {
+                is_interlaced: false,
+                ..info
+            },
+            ..base_spec
+        })
+        .join(" ");
+        assert!(args_51.contains("pan=stereo|"), "got: {args_51}");
+        assert!(!args_51.contains("bwdif="), "got: {args_51}");
+    }
+
+    #[test]
+    fn build_ffmpeg_args_hdr10_hlg_setparams_zscale_and_444_d3d11va_guard() {
+        let base_media = ProbedMediaInfo {
+            has_video: true,
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p10le".into()),
+            width: 3840,
+            height: 2160,
+            has_audio: false,
+            ..Default::default()
+        };
+        let base_spec = FfmpegCommandSpec {
+            input_path: PathBuf::from(r"D:\Movies\hdr.mkv"),
+            mode: HostEncodeMode::Transcode,
+            encoder: StreamEncoderKind::Libx264,
+            use_d3d11va_decode: true,
+            vulkan_libplacebo: false,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            aligned_start_secs: 0.0,
+            grid: compute_transcode_grid(24, 1),
+            audio_ff_index: None,
+            audio_only_tee_port: None,
+            media: base_media.clone(),
+        };
+
+        let hdr10_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            media: ProbedMediaInfo {
+                is_hdr10: true,
+                ..base_media.clone()
+            },
+            ..base_spec.clone()
+        })
+        .join(" ");
+        assert!(
+            hdr10_args.contains(
+                "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,zscale=t=linear:npl=100"
+            ),
+            "got: {hdr10_args}"
+        );
+
+        let hlg_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            media: ProbedMediaInfo {
+                is_hlg: true,
+                is_hdr10: false,
+                ..base_media.clone()
+            },
+            ..base_spec.clone()
+        })
+        .join(" ");
+        assert!(
+            hlg_args.contains("color_trc=arib-std-b67"),
+            "got: {hlg_args}"
+        );
+
+        for pf in ["yuv444p", "yuv422p10le"] {
+            let m = ProbedMediaInfo {
+                pix_fmt: Some(pf.into()),
+                ..base_media.clone()
+            };
+            assert!(!should_use_d3d11va_for_media(&m), "expected false for {pf}");
+            let a = build_ffmpeg_args(&FfmpegCommandSpec {
+                media: m,
+                ..base_spec.clone()
+            })
+            .join(" ");
+            assert!(!a.contains("-hwaccel d3d11va"), "got for {pf}: {a}");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_universal_format_matrix_produces_valid_fmp4() {
+        let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("mpv")
+            .join("ffmpeg.exe");
+        if !ffmpeg.is_file() {
+            return;
+        }
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = wall_now_ms();
+        let dir = std::env::temp_dir().join(format!(
+            "epilod_fmt_matrix_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let _guard = TempDirGuard(dir.clone());
+
+        async fn run_ff_gen(ffmpeg: &Path, args: &[&str], out_path: &Path) -> bool {
+            let mut cmd = Command::new(ffmpeg);
+            cmd.args(["-hide_banner", "-nostdin", "-y"])
+                .args(args)
+                .arg(out_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.status().await.map(|s| s.success()).unwrap_or(false)
+        }
+
+        async fn verify_stream(
+            ffmpeg: &Path,
+            label: &str,
+            input: &Path,
+            mode: HostEncodeMode,
+            audio_ff_index: Option<u32>,
+        ) -> ProbedMediaInfo {
+            let media = probe_media_file(ffmpeg, input).await;
+            let grid = compute_transcode_grid(media.fps_num, media.fps_den);
+            let spec = FfmpegCommandSpec {
+                input_path: input.to_path_buf(),
+                mode,
+                encoder: StreamEncoderKind::Libx264,
+                use_d3d11va_decode: should_use_d3d11va_for_media(&media),
+                vulkan_libplacebo: false,
+                target_kbps: 500,
+                max_width: 854,
+                max_height: 480,
+                aligned_start_secs: 0.0,
+                grid,
+                audio_ff_index,
+                audio_only_tee_port: None,
+                media: media.clone(),
+            };
+            let args = build_ffmpeg_args(&spec);
+            let mut cmd = Command::new(ffmpeg);
+            cmd.args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{label}: spawn failed: {e}"));
+            let mut stdout = child.stdout.take().expect("stdout");
+            let stderr = child.stderr.take().expect("stderr");
+            let stderr_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut se = stderr;
+                let _ = se.read_to_end(&mut buf).await;
+                String::from_utf8_lossy(&buf).into_owned()
+            });
+            let mut splitter = Fmp4StreamSplitter::new();
+            let mut buf = vec![0u8; 32 * 1024];
+            let mut got_init = false;
+            let mut seg_count = 0usize;
+            loop {
+                let n = stdout.read(&mut buf).await.expect("read stdout");
+                if n == 0 {
+                    break;
+                }
+                let chunks = splitter
+                    .push(&buf[..n])
+                    .unwrap_or_else(|e| panic!("{label}: fMP4 split error: {e}"));
+                for ch in chunks {
+                    match ch {
+                        Fmp4Chunk::Init(_) => got_init = true,
+                        Fmp4Chunk::Segment(_) => seg_count += 1,
+                    }
+                }
+            }
+            let status = child.wait().await.expect("wait child");
+            let se_text = stderr_task.await.unwrap_or_default();
+            assert!(
+                status.success(),
+                "{label}: ffmpeg failed ({status}): {se_text}"
+            );
+            assert!(got_init, "{label}: missing init.mp4");
+            assert!(seg_count >= 1, "{label}: expected >= 1 segment, got 0");
+            media
+        }
+
+        // 1. HDR10 10-bit x265 (exercises CPU setparams + zscale tone-map)
+        let f_hdr10 = dir.join("hdr10.mkv");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
+                    "-pix_fmt", "yuv420p10le",
+                    "-color_primaries", "bt2020",
+                    "-color_trc", "smpte2084",
+                    "-colorspace", "bt2020nc",
+                    "-c:v", "libx265", "-preset", "ultrafast",
+                    "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
+                ],
+                &f_hdr10,
+            )
+            .await
+        );
+        let m_hdr10 = verify_stream(&ffmpeg, "hdr10_x265", &f_hdr10, HostEncodeMode::Transcode, None).await;
+        assert!(m_hdr10.is_hdr10);
+
+        // 2. HLG 10-bit x265 (exercises arib-std-b67 + zscale tone-map)
+        let f_hlg = dir.join("hlg.mkv");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
+                    "-pix_fmt", "yuv420p10le",
+                    "-color_primaries", "bt2020",
+                    "-color_trc", "arib-std-b67",
+                    "-colorspace", "bt2020nc",
+                    "-c:v", "libx265", "-preset", "ultrafast",
+                    "-x265-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error",
+                ],
+                &f_hlg,
+            )
+            .await
+        );
+        let m_hlg = verify_stream(&ffmpeg, "hlg_x265", &f_hlg, HostEncodeMode::Transcode, None).await;
+        assert!(m_hlg.is_hlg);
+
+        // 3. Odd-dimension 853x480 4:4:4 H.264 MKV
+        let f_444 = dir.join("odd_444.mkv");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "testsrc=size=853x480:rate=24:duration=2",
+                    "-pix_fmt", "yuv444p",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                ],
+                &f_444,
+            )
+            .await
+        );
+        verify_stream(&ffmpeg, "odd_853x480_yuv444p", &f_444, HostEncodeMode::Transcode, None).await;
+
+        // 4. Interlaced MPEG-2 .ts (verifies interlaced detection -> bwdif)
+        let f_int = dir.join("interlaced.ts");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=29.97:duration=2",
+                    "-flags", "+ilme+ildct",
+                    "-c:v", "mpeg2video",
+                ],
+                &f_int,
+            )
+            .await
+        );
+        let m_int = verify_stream(&ffmpeg, "interlaced_mpeg2_ts", &f_int, HostEncodeMode::Transcode, None).await;
+        assert!(m_int.is_interlaced, "expected interlaced detection on mpeg2 .ts");
+
+        // 5. Multi-track MKV (5.1 AC3 + mono AAC, selecting track 2)
+        let f_multi = dir.join("multi.mkv");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2,aformat=channel_layouts=5.1",
+                    "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=2,aformat=channel_layouts=mono",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-c:a:0", "ac3", "-c:a:1", "aac",
+                ],
+                &f_multi,
+            )
+            .await
+        );
+        let m_multi = verify_stream(&ffmpeg, "multitrack_51_mono_mkv", &f_multi, HostEncodeMode::Transcode, Some(2)).await;
+        assert!(m_multi.audio_stream_channels.contains(&(1, 6)));
+        assert!(m_multi.audio_stream_channels.contains(&(2, 1)));
+
+        // 6. Audio-only MP3 with attached cover art
+        let f_art = dir.join("art.jpg");
+        let f_mp3 = dir.join("track.mp3");
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &["-f", "lavfi", "-i", "color=c=blue:s=160x160:d=0.1", "-frames:v", "1"],
+                &f_art,
+            )
+            .await
+        );
+        assert!(
+            run_ff_gen(
+                &ffmpeg,
+                &[
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+                    "-i", f_art.to_str().unwrap(),
+                    "-map", "0:a", "-map", "1:v",
+                    "-c:a", "libmp3lame", "-c:v", "mjpeg",
+                    "-disposition:v", "attached_pic",
+                ],
+                &f_mp3,
+            )
+            .await
+        );
+        let m_mp3 = verify_stream(&ffmpeg, "mp3_attached_pic", &f_mp3, HostEncodeMode::AudioOnly, None).await;
+        assert!(!m_mp3.has_video);
+        assert!(m_mp3.has_audio);
     }
 }

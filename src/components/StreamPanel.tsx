@@ -3,9 +3,11 @@ import { useI18n } from "../i18n";
 import {
   mpvSetStreamShaders,
   safeMpvCall,
+  streamHostSetQuality,
   streamHostStop,
   streamSetDataMode,
   streamViewerLeave,
+  streamViewerRequestQuality,
   streamViewerSetAudioOnly,
 } from "../lib/mpv";
 import { playSoundCue } from "../lib/soundEffects";
@@ -346,84 +348,136 @@ export const StreamPanel = memo(function StreamPanel({
         </GlassHoverTip>
       </div>
 
-      {streamRole === "host" && (
-        <div className="space-y-1.5">
-          <div className="px-1.5 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-            <span className="inline-flex items-center gap-1.5">
-              <AppStreamQualityIcon size={13} className="shrink-0 text-white/60" />
-              <span>{isAr ? "الجودة" : "Quality"}</span>
-            </span>
-            <span
-              className={`num font-medium normal-case tracking-normal ${
-                switchingQuality ? "text-emerald-200/80" : "text-white/40"
-              }`}
-            >
-              {qualityDetailLabel}
-            </span>
-          </div>
-          <div className={switchingQuality ? "opacity-65 pointer-events-none" : undefined}>
-            <SegmentedTabs
-              ariaLabel={isAr ? "جودة البث" : "Stream quality"}
-              size="sm"
-              variant="tray"
-              fullWidth
-              value={streamQuality}
-              onHoverItem={setHoveredQuality}
-              items={(
-                [
-                  { value: "auto", label: t("stream.qualityAuto") },
-                  { value: "low", label: t("stream.qualityLow") },
-                  { value: "medium", label: t("stream.qualityMedium") },
-                  { value: "high", label: t("stream.qualityHigh") },
-                  { value: "audio", label: t("stream.qualityAudio") },
-                ] as Array<{ value: StreamQualityPreset; label: string }>
-              )}
-              onChange={(preset) => {
-                if (switchingQuality || stopping || preset === streamQuality) return;
+      <div className="space-y-1.5">
+        <div className="px-1.5 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
+          <span className="inline-flex items-center gap-1.5">
+            <AppStreamQualityIcon size={13} className="shrink-0 text-white/60" />
+            <span>{isAr ? "الجودة" : "Quality"}</span>
+          </span>
+          <span
+            className={`num font-medium normal-case tracking-normal ${
+              switchingQuality ? "text-emerald-200/80" : "text-white/40"
+            }`}
+          >
+            {qualityDetailLabel}
+          </span>
+        </div>
+        <div className={switchingQuality ? "opacity-65 pointer-events-none" : undefined}>
+          <SegmentedTabs
+            ariaLabel={isAr ? "جودة البث" : "Stream quality"}
+            size="sm"
+            variant="tray"
+            fullWidth
+            value={streamQuality}
+            onHoverItem={setHoveredQuality}
+            items={(
+              [
+                { value: "auto", label: t("stream.qualityAuto") },
+                { value: "low", label: t("stream.qualityLow") },
+                { value: "medium", label: t("stream.qualityMedium") },
+                { value: "high", label: t("stream.qualityHigh") },
+                { value: "audio", label: t("stream.qualityAudio") },
+              ] as Array<{ value: StreamQualityPreset; label: string }>
+            )}
+            onChange={(preset) => {
+              if (switchingQuality || stopping || preset === streamQuality) return;
+              const prevPreset = streamQuality;
+              if (streamRole === "viewer") {
                 setStreamQuality(preset);
-                if (!selectedFilePath) {
-                  const profile =
-                    preset === "auto"
-                      ? streamDataSaver
-                        ? STREAM_QUALITY_PROFILES.low
-                        : STREAM_QUALITY_PROFILES.medium
-                      : STREAM_QUALITY_PROFILES[preset];
-                  setStreamBitrateKbps(profile.targetKbps);
+                if (preset === "audio") {
+                  setAudioOnlyEmergency(true);
+                  void streamViewerSetAudioOnly(true).catch(() => undefined);
                   return;
                 }
+                if (audioOnlyEmergency) {
+                  setAudioOnlyEmergency(false);
+                  void streamViewerSetAudioOnly(false).catch(() => undefined);
+                }
+                const targetKbps =
+                  preset === "auto" ? 0 : STREAM_QUALITY_PROFILES[preset].targetKbps;
+                const maxHeight =
+                  preset === "auto" ? 0 : STREAM_QUALITY_PROFILES[preset].maxHeight;
                 setSwitchingQuality(true);
-                void startOrUpdateHostStream(
-                  preset,
-                  true,
-                  t("stream.subtitlesExtractedToast"),
-                )
+                void streamViewerRequestQuality(targetKbps, maxHeight)
                   .catch(() => {
-                    pushNote("error", t("stream.errorStart"));
-                    playSoundCue("errorTone");
+                    setStreamQuality(prevPreset);
+                    pushNote(
+                      "error",
+                      isAr ? "تعذّر إرسال طلب تغيير الجودة" : "Could not send quality request",
+                    );
                   })
                   .finally(() => {
                     setSwitchingQuality(false);
                   });
-              }}
-            />
-          </div>
-          <p className="px-1.5 text-[11px] text-white/55 leading-snug">
-            {qualityCaption}
-          </p>
-          {streamSwarmStats?.betterHostPeer &&
-            (streamSwarmStats.betterHostUploadKbps ?? 0) >= 1200 && (
-              <p className="px-1.5 pt-0.5 text-[11px] text-emerald-200/80 leading-snug">
-                {isAr
-                  ? `${streamSwarmStats.betterHostPeer} لديه نفس الملف وسرعة رفع أعلى (${(
-                      (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
-                    ).toFixed(1)} ميجا) — يمكنه الاستضافة لبث أكثر سلاسة`
-                  : `${streamSwarmStats.betterHostPeer} has the same file with faster upload (${(
-                      (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
-                    ).toFixed(1)} Mbps) — can host for smoother playback`}
-              </p>
-            )}
+                return;
+              }
+              setStreamQuality(preset);
+              if (!selectedFilePath) {
+                const profile =
+                  preset === "auto"
+                    ? streamDataSaver
+                      ? STREAM_QUALITY_PROFILES.low
+                      : STREAM_QUALITY_PROFILES.medium
+                    : STREAM_QUALITY_PROFILES[preset];
+                setStreamBitrateKbps(profile.targetKbps);
+                return;
+              }
+              setSwitchingQuality(true);
+              const handleSeamlessOrRestart = async () => {
+                if (preset !== "auto" && preset !== "audio") {
+                  const profile = STREAM_QUALITY_PROFILES[preset];
+                  try {
+                    const adapted = await streamHostSetQuality(
+                      profile.targetKbps,
+                      profile.maxHeight,
+                    );
+                    if (adapted) {
+                      setStreamBitrateKbps(profile.targetKbps);
+                      return;
+                    }
+                  } catch {
+                    // Fall through to full replace restart.
+                  }
+                }
+                await startOrUpdateHostStream(
+                  preset,
+                  true,
+                  t("stream.subtitlesExtractedToast"),
+                );
+              };
+              void handleSeamlessOrRestart()
+                .catch(() => {
+                  setStreamQuality(prevPreset);
+                  pushNote("error", t("stream.errorStart"));
+                  playSoundCue("errorTone");
+                })
+                .finally(() => {
+                  setSwitchingQuality(false);
+                });
+            }}
+          />
         </div>
-      )}
+        <p className="px-1.5 text-[11px] text-white/55 leading-snug">
+          {streamRole === "viewer" && previewQuality !== "audio" && previewQuality !== "auto"
+            ? isAr
+              ? `يضبط البث لجميع المشاهدين على ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
+              : `Requests ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps from host`
+            : qualityCaption}
+        </p>
+        {streamRole === "host" &&
+          streamSwarmStats?.betterHostPeer &&
+          (streamSwarmStats.betterHostUploadKbps ?? 0) >= 1200 && (
+            <p className="px-1.5 pt-0.5 text-[11px] text-emerald-200/80 leading-snug">
+              {isAr
+                ? `${streamSwarmStats.betterHostPeer} لديه نفس الملف وسرعة رفع أعلى (${(
+                    (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
+                  ).toFixed(1)} ميجا) — يمكنه الاستضافة لبث أكثر سلاسة`
+                : `${streamSwarmStats.betterHostPeer} has the same file with faster upload (${(
+                    (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
+                  ).toFixed(1)} Mbps) — can host for smoother playback`}
+            </p>
+          )}
+      </div>
 
       <div className="space-y-1.5">
         <div className="px-1.5 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
@@ -525,6 +579,14 @@ export const StreamPanel = memo(function StreamPanel({
             onClick={() => {
               const next = !audioOnlyEmergency;
               setAudioOnlyEmergency(next);
+              if (next) {
+                setStreamQuality("audio");
+              } else if (streamQuality === "audio") {
+                setStreamQuality("auto");
+                if (streamRole === "viewer") {
+                  void streamViewerRequestQuality(0, 0).catch(() => undefined);
+                }
+              }
               void streamViewerSetAudioOnly(next).catch(() => undefined);
             }}
             className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer"

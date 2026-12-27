@@ -55,8 +55,9 @@ import {
   FPS_PRESETS,
   isIdentityTransform,
 } from "../lib/sourceAlignment";
+import { archivePollToChat } from "../lib/pollArchive";
 import { triggerActiveRoomRetry } from "../lib/networkRecovery";
-import { syncSendPollCreate, syncSendPollVote, syncSendRoomName, syncSendRoomVoiceNote } from "../lib/syncplay";
+import { syncSendPollAddOption, syncSendPollCreate, syncSendPollVote, syncSendRoomName, syncSendRoomVoiceNote } from "../lib/syncplay";
 import { syncSendPartyBrb, syncSendTimelineHighlight, syncUserPause } from "../lib/syncplay";
 import { RoomVoiceNoteBubble } from "./ui/RoomVoiceNoteBubble";
 import {
@@ -131,7 +132,7 @@ import { useFriendsStore } from "../store/useFriendsStore";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { EmojiPickerTray } from "./ui/EmojiPickerTray";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
-import { GlassSwitchTrack } from "./ui/GlassSwitch";
+import { GlassSwitch, GlassSwitchTrack } from "./ui/GlassSwitch";
 import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { WatchPartyIcon } from "./ui/LobbyIcons";
@@ -417,11 +418,13 @@ export const ChatSidebar = memo(function ChatSidebar({
   const reactionPopoverPresence = usePresencePayload(reactionPopover, 170);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [pollDraftOpen, setPollDraftOpen] = useState(false);
+  const [pollAllowAddOptions, setPollAllowAddOptions] = useState(false);
   const [pollQuestion, setPollQuestion] = useState("");
   const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
   const [pollNowTick, setPollNowTick] = useState(() => Date.now());
   const activePoll = usePollStore((s) => s.activePoll);
   const createOrReceivePoll = usePollStore((s) => s.createOrReceivePoll);
+  const addOptionToPoll = usePollStore((s) => s.addOptionToPoll);
   const castOrReceiveVote = usePollStore((s) => s.castOrReceiveVote);
   const dismissPoll = usePollStore((s) => s.dismissPoll);
   const [editingQuickSlot, setEditingQuickSlot] = useState<number | null>(null);
@@ -1029,19 +1032,36 @@ export const ChatSidebar = memo(function ChatSidebar({
     const opts = pollOptions.map((o) => o.trim().slice(0, 32)).filter(Boolean).slice(0, 4);
     if (!q || opts.length < 2) return;
     const pollId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    createOrReceivePoll({
+    const ttlSecs = pollAllowAddOptions ? 60 : 30;
+    const allowAdd = pollAllowAddOptions;
+    const displaced = createOrReceivePoll({
       id: pollId,
       question: q,
       options: opts,
-      ttlSecs: 30,
+      ttlSecs,
+      allowAddOptions: allowAdd,
       creator: effectiveUsername,
     });
+    if (displaced) {
+      archivePollToChat(displaced, effectiveUsername);
+    }
     setPollDraftOpen(false);
     setPollQuestion("");
     setPollOptions(["", ""]);
-    await syncSendPollCreate({ id: pollId, question: q, options: opts, ttlSecs: 30 }).catch(
-      () => undefined,
-    );
+    setPollAllowAddOptions(false);
+    await syncSendPollCreate({
+      id: pollId,
+      question: q,
+      options: opts,
+      ttlSecs,
+      allowAddOptions: allowAdd,
+    }).catch(() => undefined);
+  };
+
+  const handleAddPollOption = async (pollId: string, text: string) => {
+    if (syncStatus.state !== "connected") return;
+    if (!addOptionToPoll(pollId, text, effectiveUsername)) return;
+    await syncSendPollAddOption(pollId, text).catch(() => undefined);
   };
 
   const handleVotePoll = async (pollId: string, optionIdx: number) => {
@@ -3081,6 +3101,47 @@ export const ChatSidebar = memo(function ChatSidebar({
                         );
                       }
 
+                      if (msg.pollResult) {
+                        const pr = msg.pollResult;
+                        return (
+                          <div key={msg.id} className="py-1">
+                            {showSessionDivider && (
+                              <div className="my-3 flex items-center gap-2.5 select-none">
+                                <div className="h-px flex-1 bg-white/[0.08]" />
+                                <span className="text-[10px] font-medium uppercase tracking-wider text-muted/75">
+                                  {isAr ? "جلسة جديدة" : "New session"}
+                                </span>
+                                <div className="h-px flex-1 bg-white/[0.08]" />
+                              </div>
+                            )}
+                            {showUnreadDivider && (
+                              <div className="my-2.5 text-center">
+                                <span className="px-2.5 py-0.5 rounded-full bg-accent/20 text-[10px] font-medium uppercase tracking-wider text-accent-soft">
+                                  {isAr ? "جديد" : "New"}
+                                </span>
+                              </div>
+                            )}
+                            <PollCardSurface
+                              poll={{
+                                id: pr.id,
+                                question: pr.question,
+                                options: pr.options,
+                                allowAddOptions: false,
+                                addedBy: pr.addedBy,
+                                creator: pr.creator,
+                                createdAtMs: pr.endedAtMs,
+                                expiresAtMs: pr.endedAtMs,
+                                closed: true,
+                                votes: pr.votes,
+                              }}
+                              variant="archived"
+                              nowMs={pr.endedAtMs}
+                              effectiveUsername={effectiveUsername}
+                            />
+                          </div>
+                        );
+                      }
+
                       const showTimeDivider = itemIdx > 0 && shouldShowTimeDivider(messages, idx);
                 const groupPos = computeMessageGroupPosition(messages, idx);
                 const showSenderHeader =
@@ -3089,6 +3150,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 const prevHasBottomChips = Boolean(
                   prevMsg &&
                     ((prevMsg.kind === "message" &&
+                      !prevMsg.pollResult &&
                       Object.values(prevMsg.reactions).some((u) => u.length > 0)) ||
                       (seenPeersByMsgId[prevMsg.id]?.length ?? 0) > 0),
                 );
@@ -3732,8 +3794,14 @@ export const ChatSidebar = memo(function ChatSidebar({
               effectiveUsername={effectiveUsername}
               canClose={canClose}
               onVote={(idx) => void handleVotePoll(activePoll.id, idx)}
+              onAddOption={(text) => void handleAddPollOption(activePoll.id, text)}
               onClosePoll={() => void handleVotePoll(activePoll.id, 255)}
-              onDismiss={dismissPoll}
+              onDismiss={() => {
+                if (activePoll.closed || Date.now() >= activePoll.expiresAtMs) {
+                  archivePollToChat(activePoll, effectiveUsername);
+                }
+                dismissPoll();
+              }}
             />
           );
         })()}
@@ -3742,7 +3810,13 @@ export const ChatSidebar = memo(function ChatSidebar({
           <div className="mb-2.5 rounded-2xl border border-white/15 bg-gradient-to-b from-white/[0.08] to-white/[0.03] p-3 space-y-2.5 shadow-[0_10px_30px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.14)]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-accent-soft">
-                {isAr ? "تصويت سريع جديد (30 ث)" : "New Quick Poll (30s)"}
+                {pollAllowAddOptions
+                  ? isAr
+                    ? "تصويت سريع جديد (60 ث)"
+                    : "New Quick Poll (60s)"
+                  : isAr
+                    ? "تصويت سريع جديد (30 ث)"
+                    : "New Quick Poll (30s)"}
               </span>
               <button
                 type="button"
@@ -3813,6 +3887,20 @@ export const ChatSidebar = memo(function ChatSidebar({
                   )}
                 </div>
               ))}
+            </div>
+            <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+              <span
+                onClick={() => setPollAllowAddOptions((v) => !v)}
+                className="text-[11px] text-secondary hover:text-white transition-colors cursor-pointer select-none"
+              >
+                {isAr ? "السماح للأعضاء بإضافة خيارات" : "Let members add options"}
+              </span>
+              <GlassSwitch
+                size="sm"
+                checked={pollAllowAddOptions}
+                onChange={() => setPollAllowAddOptions((v) => !v)}
+                ariaLabel={isAr ? "السماح للأعضاء بإضافة خيارات" : "Let members add options"}
+              />
             </div>
             <div className="flex items-center justify-between gap-2 pt-0.5">
               {pollOptions.length < 4 ? (

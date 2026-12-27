@@ -342,6 +342,7 @@ pub struct StreamViewerController {
     is_p2p_viewer: Arc<std::sync::atomic::AtomicBool>,
     live_playhead_bits: Arc<std::sync::atomic::AtomicU64>,
     audio_only_mode: Arc<std::sync::atomic::AtomicBool>,
+    requested_quality: Arc<std::sync::Mutex<Option<(u16, u16)>>>,
     active_host_peer: Arc<std::sync::RwLock<Option<String>>>,
     active_session_id: Arc<std::sync::RwLock<Option<[u8; 16]>>>,
     pending_big_seek_secs: Arc<std::sync::Mutex<Option<f64>>>,
@@ -405,6 +406,7 @@ impl StreamViewerController {
             is_p2p_viewer: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             live_playhead_bits: Arc::new(std::sync::atomic::AtomicU64::new(0.0f64.to_bits())),
             audio_only_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            requested_quality: Arc::new(std::sync::Mutex::new(None)),
             active_host_peer: Arc::new(std::sync::RwLock::new(None)),
             active_session_id: Arc::new(std::sync::RwLock::new(None)),
             pending_big_seek_secs: Arc::new(std::sync::Mutex::new(None)),
@@ -513,6 +515,72 @@ impl StreamViewerController {
                 &lg,
                 epilod_core::logging::LogLevel::Info,
                 &format!("set_audio_only_mode({enabled}) host={host} send_res={res:?}"),
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn request_quality(
+        &self,
+        target_kbps: u16,
+        max_height: u16,
+    ) -> Result<(), String> {
+        let is_auto = target_kbps == 0 || max_height == 0;
+        let normalized = if is_auto {
+            (0u16, 0u16)
+        } else {
+            (target_kbps.clamp(120, 2_500), max_height.clamp(360, 1_080))
+        };
+        *self
+            .requested_quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = if is_auto { None } else { Some(normalized) };
+        let maybe_transport = self
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let maybe_host = self
+            .active_host_peer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let maybe_sid = *self
+            .active_session_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (Some(t), Some(host), Some(session_id)) = (maybe_transport, maybe_host, maybe_sid) {
+            let pkt = epilod_core::p2p_stream::StreamPacket::QualityRequest {
+                session_id,
+                target_kbps: normalized.0,
+                max_height: normalized.1,
+            };
+            if t.peer_addrs_contains(&host) {
+                let _ = t.send_packet(&host, &pkt).await;
+                let _ = t.send_packet(&host, &pkt).await;
+            } else if let Some(relay_peer) = t.list_direct_peers().into_iter().next() {
+                if let Ok(payload) = pkt.encode() {
+                    let rf = epilod_core::p2p_stream::StreamPacket::RelayForward {
+                        target_slot: 0,
+                        origin_slot: 0, // relay re-wraps with the sender's slot
+                        payload,
+                    };
+                    let _ = t.send_packet(&relay_peer, &rf).await;
+                    let _ = t.send_packet(&relay_peer, &rf).await;
+                }
+            }
+            let lg = self
+                .logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            log_viewer(
+                &lg,
+                epilod_core::logging::LogLevel::Info,
+                &format!(
+                    "request_quality({}k/{}p) host={host}",
+                    normalized.0, normalized.1
+                ),
             );
         }
         Ok(())
@@ -689,6 +757,10 @@ impl StreamViewerController {
         self.set_pending_big_seek(None);
         self.audio_only_mode
             .store(false, std::sync::atomic::Ordering::Release);
+        *self
+            .requested_quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.is_p2p_viewer
             .store(true, std::sync::atomic::Ordering::Release);
         self.live_playhead_bits.store(
@@ -968,7 +1040,7 @@ impl StreamViewerController {
                         _ = nack_tick.tick() => {
                             let now = now_ms();
                             if let Some((pend_ep, pend_start_seg)) = pending_epoch_reload {
-                                if now.saturating_sub(pending_epoch_reload_since_ms) >= 2_500
+                                if now.saturating_sub(pending_epoch_reload_since_ms) >= 1_200
                                     && me.has_init().await
                                 {
                                     pending_epoch_reload = None;
@@ -1088,11 +1160,16 @@ impl StreamViewerController {
                                     }
                                 }
                             }
-                            // Quiet-wire 1-block probe: only poke when nothing is in flight and wire
-                            // has been quiet >= 900ms, preventing premature NACK floods on slow links.
+                            // Quiet-wire 1-block probe: poke faster while seeking or low buffer,
+                            // wait longer when healthy to avoid premature NACK floods on slow links.
+                            let quiet_probe_ms = if me.pending_big_seek().is_some() || ahead_secs < 2.0 {
+                                500
+                            } else {
+                                900
+                            };
                             if !probed_unstarted
                                 && in_flight_segs.is_empty()
-                                && now.saturating_sub(last_any_block_rx_ms) >= 900
+                                && now.saturating_sub(last_any_block_rx_ms) >= quiet_probe_ms
                             {
                                 let target_secs = me.pending_big_seek().unwrap_or(ph);
                                 let base_seg = me.seg_idx_for_time(target_secs).await;
@@ -1123,7 +1200,7 @@ impl StreamViewerController {
                                     }
                                 }
                             }
-                            let nack_interval_ms = if ahead_secs >= 2.0 { 420 } else { 340 };
+                            let nack_interval_ms = if ahead_secs >= 2.0 { 320 } else { 180 };
                             for (&sidx, &(first_ms, last_rx_ms)) in in_flight_segs.iter().take(2) {
                                 if me.has_segment(sidx).await {
                                     continue;
@@ -1132,7 +1209,8 @@ impl StreamViewerController {
                                 if now.saturating_sub(last_ms) < nack_interval_ms {
                                     continue;
                                 }
-                                let tail_stalled = now.saturating_sub(last_rx_ms) >= 650;
+                                let tail_ms = if ahead_secs < 3.0 { 220 } else { 480 };
+                                let tail_stalled = now.saturating_sub(last_rx_ms) >= tail_ms;
                                 if is_audio {
                                     if let Some((start_block, bitmap)) =
                                         audio_seg_asm.missing_nack_bitmap_below_frontier(
@@ -1312,7 +1390,7 @@ impl StreamViewerController {
                                                     me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                                 }
                                             } else if let Some(ref init_b) = latest_video_init {
-                                                if now.saturating_sub(latest_video_init_at_ms) <= 3_000 {
+                                                if now.saturating_sub(latest_video_init_at_ms) <= 15_000 {
                                                     me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                                 }
                                             }
@@ -1344,7 +1422,14 @@ impl StreamViewerController {
                                 StreamPacket::RelayForward { target_slot, origin_slot, payload } => {
                                     let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                                     if dm != SwarmDataMode::DataSaver && !t.local_on_battery() {
-                                        if let Some(target_peer) = t.peer_for_slot(target_slot) {
+                                        if target_slot == 0 {
+                                            // Slot 0 is the Host: re-wrap with the sender's slot so Host can attribute it.
+                                            if peer_key != host_lower && t.peer_addrs_contains(&host_lower) {
+                                                let _ = origin_slot;
+                                                let origin = t.assign_or_get_slot(&peer_key);
+                                                let _ = t.send_packet(&host_lower, &StreamPacket::RelayForward { target_slot: 0, origin_slot: origin, payload }).await;
+                                            }
+                                        } else if let Some(target_peer) = t.peer_for_slot(target_slot) {
                                             if target_peer != peer_key {
                                                 // Forward strictly 1 hop (nested RelayForward already rejected by codec).
                                                 if let Ok(inner) = StreamPacket::decode(&payload) {
@@ -1575,7 +1660,7 @@ impl StreamViewerController {
                                         last_seg_nack_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_video_init {
-                                            if now.saturating_sub(latest_video_init_at_ms) <= 3_000 {
+                                            if now.saturating_sub(latest_video_init_at_ms) <= 15_000 {
                                                 me.push_init(&sid_str, active_epoch, init_b.clone()).await;
                                             }
                                         }
@@ -2166,6 +2251,24 @@ impl StreamViewerController {
                                         }
                                     }
                                 }
+                                StreamPacket::QualityNotice {
+                                    session_id: psid,
+                                    target_kbps,
+                                    max_height,
+                                } => {
+                                    if psid == sid_bytes && target_kbps > 0 {
+                                        if let Some(ref app) = app_handle {
+                                            use tauri::Emitter;
+                                            let _ = app.emit(
+                                                "stream://bitrate-adapted",
+                                                serde_json::json!({
+                                                    "bitrateKbps": target_kbps,
+                                                    "maxHeight": max_height,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                }
                                 StreamPacket::StreamEof { session_id: psid, epoch, .. } => {
                                     if psid == sid_bytes {
                                         me.mark_eof(&sid_str, epoch as u16).await;
@@ -2183,9 +2286,9 @@ impl StreamViewerController {
             }
         }
         if let Some(rx) = boot_rx {
-            // Wait up to 1.8s so the initial mpv load targets the host's real (epoch, start_seg)
+            // Wait up to 1.2s so the initial mpv load targets the host's real (epoch, start_seg)
             // with init.mp4 + first segment already in RAM.
-            let _ = tokio::time::timeout(Duration::from_millis(1_800), rx).await;
+            let _ = tokio::time::timeout(Duration::from_millis(1_200), rx).await;
         }
         let (settled_epoch, settled_start_secs) = {
             let guard = self.inner.lock().await;
@@ -2300,15 +2403,21 @@ impl StreamViewerController {
                 w.playhead_secs = live_ph;
             }
             w.insert_segment(seg_idx, data);
-            let ready_target = self
+            let ready_payload = self
                 .pending_big_seek()
-                .filter(|&target| w.is_buffered(target));
-            if ready_target.is_some() {
+                .filter(|&target| w.is_buffered(target))
+                .map(|target| {
+                    let target_seg = w.seg_idx_for_time(target);
+                    let gap_skipped = target_seg > w.epoch_start_seg
+                        && !w.segments.contains_key(&target_seg.saturating_sub(1));
+                    (target, w.session_id.clone(), w.epoch, gap_skipped)
+                });
+            if ready_payload.is_some() {
                 self.set_pending_big_seek(None);
             }
             drop(w);
             notify.notify_waiters();
-            if let Some(target) = ready_target {
+            if let Some((target, sid_emit, ep_emit, gap_skipped)) = ready_payload {
                 if let Some(app) = self
                     .app_handle
                     .read()
@@ -2318,11 +2427,59 @@ impl StreamViewerController {
                     use tauri::Emitter;
                     let _ = app.emit(
                         "stream://big-seek-ready",
-                        serde_json::json!({ "targetSecs": target }),
+                        serde_json::json!({
+                            "targetSecs": target,
+                            "sessionId": sid_emit,
+                            "epoch": ep_emit,
+                            "gapSkipped": gap_skipped,
+                        }),
                     );
                 }
             }
         }
+    }
+
+    /// Atomically checks whether a pending big-seek target is buffered and clears it.
+    /// Returns `(target_secs, session_id, epoch, gap_skipped)` so callers can trigger an
+    /// immediate `loadfile replace` instead of deadlocking on a missing prior segment.
+    pub async fn take_ready_big_seek(&self) -> Option<(f64, String, u16, bool)> {
+        let pending = self.pending_big_seek()?;
+        let buf = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.buffer))
+        }?;
+        let r = buf.read().await;
+        if !r.is_buffered(pending) {
+            return None;
+        }
+        let target_seg = r.seg_idx_for_time(pending);
+        let gap_skipped = target_seg > r.epoch_start_seg
+            && !r.segments.contains_key(&target_seg.saturating_sub(1));
+        let out = (pending, r.session_id.clone(), r.epoch, gap_skipped);
+        drop(r);
+        // Compare-and-clear: don't clobber a newer urgent seek set meanwhile.
+        if self.pending_big_seek() == Some(pending) {
+            self.set_pending_big_seek(None);
+        } else {
+            return None;
+        }
+        Some(out)
+    }
+
+    /// Cancels in-flight loopback HTTP long-polls without shutting down the accept loop.
+    pub async fn cancel_stale_long_polls(&self) {
+        let (notify, cancel_tx) = {
+            let guard = self.inner.lock().await;
+            let Some(srv) = guard.as_ref() else {
+                return;
+            };
+            (Arc::clone(&srv.notify), srv.cancel_tx.clone())
+        };
+        let next = cancel_tx.borrow().saturating_add(1);
+        if next != u64::MAX {
+            let _ = cancel_tx.send(next);
+        }
+        notify.notify_waiters();
     }
 
     pub async fn mark_eof(&self, session_id: &str, epoch: u16) {
@@ -2522,6 +2679,10 @@ impl StreamViewerController {
     pub async fn stop(&self) {
         self.audio_only_mode
             .store(false, std::sync::atomic::Ordering::Release);
+        *self
+            .requested_quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.is_p2p_viewer
             .store(false, std::sync::atomic::Ordering::Release);
         self.live_playhead_bits
@@ -2792,11 +2953,12 @@ async fn handle_http_connection(
     mut cancel_rx: watch::Receiver<u64>,
 ) {
     let mut pending = Vec::with_capacity(1024);
-    let initial_gen = *cancel_rx.borrow();
     loop {
         if *cancel_rx.borrow() == u64::MAX {
             break;
         }
+        // Capture the cancel generation per request, not once per connection.
+        let initial_gen = *cancel_rx.borrow();
         let Ok(Some(raw_hdr)) = read_http_headers(&mut stream, &mut pending).await else {
             break;
         };

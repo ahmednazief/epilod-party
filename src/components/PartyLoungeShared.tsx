@@ -62,6 +62,78 @@ export function voiceTransportLabel(transport: string | undefined): string {
   }
 }
 
+/**
+ * Suppresses brief (< delayMs) "unavailable" voice-route blips so the "Reconnecting" badge
+ * only appears when a peer is genuinely stuck without a direct or relay route.
+ * Peers leave the confirmed set immediately once they recover or exit voice.
+ */
+export function useDebouncedUnavailablePeers(
+  unavailableKeys: readonly string[],
+  delayMs = 1500,
+): ReadonlySet<string> {
+  const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(() => new Set());
+  const timersRef = useRef<Map<string, number>>(new Map());
+  const keysSignature = unavailableKeys.join("|");
+
+  useEffect(() => {
+    const activeSet = new Set(unavailableKeys);
+    const timers = timersRef.current;
+
+    // Cancel timers for recovered peers immediately.
+    for (const [key, timerId] of timers.entries()) {
+      if (!activeSet.has(key)) {
+        window.clearTimeout(timerId);
+        timers.delete(key);
+      }
+    }
+
+    // Immediately drop recovered peers from confirmed set.
+    setConfirmed((prev) => {
+      let changed = false;
+      for (const k of prev) {
+        if (!activeSet.has(k)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (activeSet.has(k)) next.add(k);
+      }
+      return next;
+    });
+
+    // Schedule confirmation timers for newly unavailable peers.
+    for (const key of activeSet) {
+      if (timers.has(key)) continue;
+      const timerId = window.setTimeout(() => {
+        timers.delete(key);
+        setConfirmed((prev) => {
+          if (prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.add(key);
+          return next;
+        });
+      }, delayMs);
+      timers.set(key, timerId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keysSignature, delayMs]);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  return confirmed;
+}
+
 export interface PeerPingInfo {
   rttMs: number | null;
   lossPct: number;

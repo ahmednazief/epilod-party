@@ -39,6 +39,17 @@ export interface RoomVoiceNoteAttachment {
   waveform: number[];
 }
 
+export interface ChatPollSnapshot {
+  id: string;
+  question: string;
+  options: string[];
+  addedBy: Record<number, string>;
+  creator: string;
+  votes: Record<string, number>;
+  totalVotes: number;
+  endedAtMs: number;
+}
+
 export interface ChatMessage {
   id: string;
   kind: "message" | "system";
@@ -55,6 +66,7 @@ export interface ChatMessage {
   deliveryError?: string | null;
   image?: ChatImageAttachment;
   voiceNote?: RoomVoiceNoteAttachment;
+  pollResult?: ChatPollSnapshot;
 }
 
 export interface ChatPeekItem {
@@ -168,6 +180,10 @@ interface ChatState {
     via: ChatTransportVia;
     timestampMs?: number;
   }) => void;
+  appendPollResultMessage: (
+    snapshot: ChatPollSnapshot,
+    options: { text: string; avatarId?: string; isSelf?: boolean },
+  ) => ChatMessage | null;
   appendLocalImageMessage: (msg: {
     id: string;
     sender: string;
@@ -260,18 +276,19 @@ interface ChatState {
 export const CHAT_EDIT_WINDOW_MS = 5 * 60 * 1000;
 
 export function canEditChatMessage(
-  msg: Pick<ChatMessage, "kind" | "isSelf" | "text" | "timestampMs">,
+  msg: Pick<ChatMessage, "kind" | "isSelf" | "text" | "timestampMs" | "pollResult">,
   nowMs = Date.now(),
 ): boolean {
   return (
     msg.kind === "message" &&
+    !msg.pollResult &&
     msg.isSelf &&
     msg.text.trim().length > 0 &&
     nowMs - msg.timestampMs <= CHAT_EDIT_WINDOW_MS
   );
 }
 
-const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|N|B|H|CR|CS|C):/;
+const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|O|N|B|H|CR|CS|C):/;
 
 export function isInternalWireChatPayload(text: string): boolean {
   return INTERNAL_WIRE_CHAT_RE.test(text.trim());
@@ -332,6 +349,37 @@ export const useChatStore = create<ChatState>((set, get) => ({
         unreadCount: s.chatOpen || msg.isSelf ? s.unreadCount : s.unreadCount + 1,
       };
     }),
+
+  appendPollResultMessage: (snapshot, options) => {
+    const msgId = `poll-res-${snapshot.id}`;
+    if (get().messages.some((m) => m.id === msgId)) return null;
+    const nextMsg: ChatMessage = {
+      id: msgId,
+      kind: "message",
+      sender: snapshot.creator,
+      avatarId: options.avatarId ?? "",
+      text: options.text,
+      replyToId: null,
+      isSelf: Boolean(options.isSelf),
+      timestampMs: snapshot.endedAtMs,
+      editedAtMs: null,
+      reactions: {},
+      via: "system",
+      deliveryStatus: "delivered",
+      pollResult: snapshot,
+    };
+    set((s) => {
+      if (s.messages.some((m) => m.id === msgId)) return s;
+      const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
+      const counts = !(s.chatOpen || options.isSelf);
+      return {
+        messages,
+        unreadCount: counts ? s.unreadCount + 1 : s.unreadCount,
+        unreadSinceId: counts ? s.unreadSinceId ?? nextMsg.id : s.unreadSinceId,
+      };
+    });
+    return nextMsg;
+  },
 
   setReplyToId: (replyToId) =>
     set((s) => ({

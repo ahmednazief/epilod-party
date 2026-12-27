@@ -84,6 +84,8 @@ const PKT_AUDIO_INIT_CHUNK: u8 = 0x0F;
 const PKT_AUDIO_SEGMENT_META: u8 = 0x10;
 const PKT_AUDIO_BLOCK: u8 = 0x11;
 const PKT_FEC_BLOCK: u8 = 0x12;
+const PKT_QUALITY_REQ: u8 = 0x13;
+const PKT_QUALITY_NOTICE: u8 = 0x14;
 
 /// Fast wire check for whether a UDP datagram belongs to the P2P stream protocol (`0x80..=0xBF`).
 #[inline]
@@ -651,6 +653,18 @@ pub enum StreamPacket {
         xor_len: u16,
         data: Vec<u8>,
     },
+    /// Viewer -> Host request to adjust stream quality (`0, 0` clears lock back to Auto ABR).
+    QualityRequest {
+        session_id: [u8; 16],
+        target_kbps: u16,
+        max_height: u16,
+    },
+    /// Host -> Viewers notice when active encoding bitrate/height changes.
+    QualityNotice {
+        session_id: [u8; 16],
+        target_kbps: u16,
+        max_height: u16,
+    },
 }
 
 fn take_bytes<'a>(buf: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
@@ -1040,6 +1054,26 @@ impl StreamPacket {
                 out.extend_from_slice(&(data.len() as u16).to_be_bytes());
                 out.extend_from_slice(data);
             }
+            Self::QualityRequest {
+                session_id,
+                target_kbps,
+                max_height,
+            } => {
+                out.push(PKT_QUALITY_REQ);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&target_kbps.to_be_bytes());
+                out.extend_from_slice(&max_height.to_be_bytes());
+            }
+            Self::QualityNotice {
+                session_id,
+                target_kbps,
+                max_height,
+            } => {
+                out.push(PKT_QUALITY_NOTICE);
+                out.extend_from_slice(session_id);
+                out.extend_from_slice(&target_kbps.to_be_bytes());
+                out.extend_from_slice(&max_height.to_be_bytes());
+            }
         }
         Ok(out)
     }
@@ -1377,6 +1411,16 @@ impl StreamPacket {
                     data,
                 }
             }
+            PKT_QUALITY_REQ => Self::QualityRequest {
+                session_id: take_arr::<16>(&mut buf)?,
+                target_kbps: take_u16(&mut buf)?,
+                max_height: take_u16(&mut buf)?,
+            },
+            PKT_QUALITY_NOTICE => Self::QualityNotice {
+                session_id: take_arr::<16>(&mut buf)?,
+                target_kbps: take_u16(&mut buf)?,
+                max_height: take_u16(&mut buf)?,
+            },
             _ => return Err("unknown stream packet type"),
         };
         if !buf.is_empty() {
@@ -2194,7 +2238,7 @@ impl PerPeerLedbatPacer {
             .min(global_cap_kbps)
             .max(STREAM_MIN_BITRATE_KBPS);
         let bytes_per_ms = (effective_kbps * 1000.0 / 8.0) / 1000.0;
-        let burst_cap = (bytes_per_ms * 45.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
+        let burst_cap = (bytes_per_ms * 70.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
         self.tokens_bytes = (self.tokens_bytes + bytes_per_ms * (elapsed_ms as f64)).min(burst_cap);
     }
 
@@ -3984,6 +4028,21 @@ mod tests {
                 block_idx: 0,
                 total_blocks: 1,
                 data: vec![7u8; 1100],
+            },
+            StreamPacket::QualityRequest {
+                session_id: sid,
+                target_kbps: 750,
+                max_height: 720,
+            },
+            StreamPacket::QualityRequest {
+                session_id: sid,
+                target_kbps: 0,
+                max_height: 0,
+            },
+            StreamPacket::QualityNotice {
+                session_id: sid,
+                target_kbps: 380,
+                max_height: 480,
             },
         ];
         for p in packets {

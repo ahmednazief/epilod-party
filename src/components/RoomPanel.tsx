@@ -98,7 +98,8 @@ import {
   PlayerReadyIcon,
   PlayerResyncIcon,
 } from "./ui/PlayerIcons";
-import { PresenceAvatar } from "./ui/PresenceAvatar";
+import { useDebouncedUnavailablePeers } from "./PartyLoungeShared";
+import { PresenceAvatar, type PresenceConnectionTone } from "./ui/PresenceAvatar";
 import { resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { Scrubber } from "./ui/Scrubber";
@@ -444,9 +445,6 @@ export const RoomPanel = memo(function RoomPanel({
   const voiceControlsPresence = useAnimatedPresence(voiceEnabled && voiceJoined, 180);
 
   const voicePeersInCall = voiceRoster.filter((r) => r.inVoice);
-  const blockedVoicePeers = voicePeersInCall.filter(
-    (r) => r.transport === "blocked" || r.transport === "unavailable",
-  );
   const relayedVoicePeers = voicePeersInCall.filter((r) => r.transport === "relayed");
 
   const toggleMemberMenu = useCallback((peerKey: string) => {
@@ -684,6 +682,22 @@ export const RoomPanel = memo(function RoomPanel({
   const endpointSummary = describeSyncEndpoint(status, serverEndpoint);
   const syncConnected = status.state === "connected";
   const effectiveUsername = resolveEffectiveUsername(status, username);
+  const unavailablePeerKeys = useMemo(() => {
+    const norm = (n: string | null | undefined) => (n ?? "").trim().toLowerCase();
+    const selfKey = norm(effectiveUsername);
+    const keys: string[] = [];
+    for (const p of participants) {
+      const key = norm(p.username);
+      if (!key || key === selfKey) continue;
+      const r = voiceRoster.find((e) => norm(e.username) === key);
+      const inVoice = Boolean(p.inVoice) || Boolean(r?.inVoice);
+      if (!inVoice) continue;
+      const transport = r?.transport ?? "unavailable";
+      if (transport === "unavailable") keys.push(key);
+    }
+    return keys.sort();
+  }, [participants, voiceRoster, effectiveUsername]);
+  const confirmedUnavailablePeers = useDebouncedUnavailablePeers(unavailablePeerKeys, 1500);
   const ctrlLock = getControllerLockState(
     syncConnected,
     participants,
@@ -1969,8 +1983,7 @@ export const RoomPanel = memo(function RoomPanel({
                       detail={
                         !voiceCaptureHealthy ||
                         voiceBtHfpDropped ||
-                        voiceSpeakerLeak ||
-                        blockedVoicePeers.length > 0
+                        voiceSpeakerLeak
                           ? isAr
                             ? "تنبيه صوتي — افحص الأجهزة أو حالة الصوت"
                             : "Voice alert — inspect audio or Voice Health"
@@ -2085,8 +2098,7 @@ export const RoomPanel = memo(function RoomPanel({
                     voiceBtHfpDropped ||
                     voiceSpeakerLeak ||
                     voiceLowBandwidth ||
-                    relayedVoicePeers.length > 0 ||
-                    blockedVoicePeers.length > 0)
+                    relayedVoicePeers.length > 0)
                 }
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-secondary px-0.5 pt-0.5">
@@ -2150,16 +2162,6 @@ export const RoomPanel = memo(function RoomPanel({
                           : `Relayed via ${relayedVoicePeers[0].relayVia}`}
                       </span>
                     </GlassHoverTip>
-                  )}
-                  {blockedVoicePeers.length > 0 && (
-                    <span className="text-warn">
-                      {isAr ? "الصوت محجوب لـ " : "Voice blocked for "}
-                      {blockedVoicePeers
-                        .map((b) =>
-                          b.healthReason ? `${b.username} (${b.healthReason})` : b.username,
-                        )
-                        .join(", ")}
-                    </span>
                   )}
                 </div>
               </AnimatedCollapse>
@@ -2268,7 +2270,10 @@ export const RoomPanel = memo(function RoomPanel({
                     : formatDisplayMediaTitle(p.fileName).title || readablePeer.label
                   : null;
                 const peerVoiceBlocked =
-                  voiceEntry?.transport === "blocked" || voiceEntry?.transport === "unavailable";
+                  peerInVoice &&
+                  (voiceEntry?.transport === "blocked" ||
+                    (voiceEntry?.transport === "unavailable" &&
+                      confirmedUnavailablePeers.has(peerKey)));
                 const baseTransport =
                   voiceEntry?.transport === "relayed" && voiceEntry.relayVia
                     ? isAr
@@ -2347,6 +2352,13 @@ export const RoomPanel = memo(function RoomPanel({
                       size={26}
                       speaking={peerSpeaking && !peerLocallyMuted}
                       status={badge.isMismatch ? "mismatch" : "none"}
+                      connectionTone={
+                        !peerVoiceBlocked
+                          ? "none"
+                          : voiceEntry?.transport === "unavailable"
+                            ? ("reconnecting" as PresenceConnectionTone)
+                            : ("blocked" as PresenceConnectionTone)
+                      }
                       className="mt-0.5"
                     />
                     <div className="min-w-0 flex-1 space-y-0.5">

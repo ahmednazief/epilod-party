@@ -48,6 +48,7 @@ import {
   resolvePeerPingInfo,
   resolveSelfPingInfo,
   useAvatarHopRef,
+  useDebouncedUnavailablePeers,
 } from "./PartyLoungeShared";
 import {
   AppAlertIcon,
@@ -78,7 +79,7 @@ import {
   PlayerMoreIcon,
   PlayerSettingsIcon,
 } from "./ui/PlayerIcons";
-import { PresenceAvatar } from "./ui/PresenceAvatar";
+import { PresenceAvatar, type PresenceConnectionTone } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
@@ -272,16 +273,9 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     streamStatus: voiceStreamStatus,
   });
 
-  const blockedVoicePeers = useMemo(
-    () =>
-      voiceRoster.filter(
-        (r) => r.inVoice && (r.transport === "blocked" || r.transport === "unavailable"),
-      ),
-    [voiceRoster],
-  );
   const hasVoiceWarning =
     voiceJoined &&
-    (!voiceCaptureHealthy || voiceSpeakerLeak || voiceLowBandwidth || blockedVoicePeers.length > 0);
+    (!voiceCaptureHealthy || voiceSpeakerLeak || voiceLowBandwidth);
 
   const voiceWarningText = useMemo(() => {
     if (!hasVoiceWarning) return null;
@@ -310,13 +304,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
         ? "سرعة الرفع منخفضة — تم تكييف الصوت"
         : "Low upload bandwidth — voice adapted";
     }
-    if (blockedVoicePeers.length > 0) {
-      const names = blockedVoicePeers.map((b) => b.username).join(", ");
-      return isAr ? `الصوت محجوب لـ ${names}` : `Voice blocked for ${names}`;
-    }
     return null;
   }, [
-    blockedVoicePeers,
     hasVoiceWarning,
     isAr,
     voiceBtHfpDropped,
@@ -405,6 +394,18 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
       watcherEntries: watchingOnly,
     };
   }, [ctrlLock.localIsHost, effectiveUsername, getMemberMeta, localReady, participants, roomCode, selectedFileName]);
+
+  const unavailablePeerKeys = useMemo(
+    () =>
+      voiceEntries
+        .filter(
+          (m) => m.meta.peerVoiceBlocked && m.meta.voiceEntry?.transport === "unavailable",
+        )
+        .map((m) => m.meta.peerKey)
+        .sort(),
+    [voiceEntries],
+  );
+  const confirmedUnavailablePeers = useDebouncedUnavailablePeers(unavailablePeerKeys, 1500);
 
   const inVoiceStage = voiceJoined || voiceEntries.length > 0;
   if (voiceEntries.length > 0) {
@@ -1411,7 +1412,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         />
 
                         {/* Top-left role badge (Host / Admin) */}
-                        <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1">
+                        <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1">
                           {meta.isRowHost && (
                             <span
                               title={isAr ? "المضيف" : "Host"}
@@ -1437,7 +1438,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         </div>
 
                         {/* Top-right indicators: high-ping warning + muted/deafened pill + 3-dots profile/controls */}
-                        <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1">
+                        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1">
                           {ping && ping.isPoor && (
                             <GlassHoverTip
                               placement="top"
@@ -1459,38 +1460,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                                 className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-bad/15"
                               >
                                 <PartySignalIcon tier="poor" size={13} />
-                              </span>
-                            </GlassHoverTip>
-                          )}
-
-                          {meta.peerVoiceBlocked && (
-                            <GlassHoverTip
-                              placement="top"
-                              accent="warn"
-                              tintRgb="251, 191, 36"
-                              showDot={false}
-                              label={
-                                meta.voiceEntry?.transport === "unavailable"
-                                  ? isAr
-                                    ? "إعادة اتصال مسار الصوت"
-                                    : "Reconnecting voice route"
-                                  : isAr
-                                    ? "مسار الصوت محجوب (تعذّر الاتصال المباشر أو عبر الخادم الوسيط)"
-                                    : "Voice route blocked (no direct/relay path)"
-                              }
-                              delayMs={65}
-                            >
-                              <span
-                                onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center justify-center h-6 px-2 rounded-full bg-warn/15 text-warn text-[10px] font-medium"
-                              >
-                                {meta.voiceEntry?.transport === "unavailable"
-                                  ? isAr
-                                    ? "إعادة اتصال"
-                                    : "Reconnecting"
-                                  : isAr
-                                    ? "محجوب"
-                                    : "Blocked"}
                               </span>
                             </GlassHoverTip>
                           )}
@@ -1530,20 +1499,53 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         </div>
 
                         {/* Center Avatar */}
-                        <div
-                          className={`relative z-10 transition-[transform,opacity] duration-200 ${
-                            isTileSpeaking ? "scale-[1.03]" : "group-hover:scale-[1.02]"
-                          } ${isTileMuted ? "opacity-65" : ""}`}
-                        >
-                          <StageHopAvatarSpan peerKey={meta.peerKey} exiting={exiting}>
-                            <PresenceAvatar
-                              avatarId={tileAvatarId}
-                              size={avatarSize}
-                              status={tileAvatarStatus}
-                              speaking={false}
-                            />
-                          </StageHopAvatarSpan>
-                        </div>
+                        {(() => {
+                          const tileConnTone: PresenceConnectionTone = !meta.peerVoiceBlocked
+                            ? "none"
+                            : meta.voiceEntry?.transport === "unavailable"
+                              ? confirmedUnavailablePeers.has(meta.peerKey)
+                                ? "reconnecting"
+                                : "none"
+                              : "blocked";
+                          const avatarEl = (
+                            <div
+                              className={`relative z-10 transition-[transform,opacity] duration-200 ${
+                                isTileSpeaking ? "scale-[1.03]" : "group-hover:scale-[1.02]"
+                              } ${isTileMuted ? "opacity-65" : ""}`}
+                            >
+                              <StageHopAvatarSpan peerKey={meta.peerKey} exiting={exiting}>
+                                <PresenceAvatar
+                                  avatarId={tileAvatarId}
+                                  size={avatarSize}
+                                  status={tileAvatarStatus}
+                                  connectionTone={tileConnTone}
+                                  speaking={false}
+                                />
+                              </StageHopAvatarSpan>
+                            </div>
+                          );
+                          return (
+                            <GlassHoverTip
+                              disabled={tileConnTone === "none"}
+                              placement="top"
+                              accent="warn"
+                              tintRgb="251, 191, 36"
+                              showDot={false}
+                              delayMs={65}
+                              label={
+                                tileConnTone === "reconnecting"
+                                  ? isAr
+                                    ? "إعادة اتصال الصوت…"
+                                    : "Reconnecting voice…"
+                                  : isAr
+                                    ? "تعذّر ربط الصوت حالياً"
+                                    : "Voice route unavailable"
+                              }
+                            >
+                              {avatarEl}
+                            </GlassHoverTip>
+                          );
+                        })()}
 
                         {/* Centered Nameplate directly below Avatar */}
                         <div className="relative z-10 w-full min-w-0 flex items-center justify-center gap-1.5 px-2">

@@ -30,6 +30,7 @@ export function resolveRatingWindowStart({
   }
 
   const isMovie = durationSecs > 4500;
+  const isLongEpisode = !isMovie && durationSecs > 2900;
 
   if (detectedOutro && Number.isFinite(detectedOutro.startSecs) && detectedOutro.startSecs >= 0) {
     return Math.max(0, detectedOutro.startSecs - RATING_LEAD_SECS);
@@ -47,11 +48,13 @@ export function resolveRatingWindowStart({
       }
     }
     const lastCh = chapters[chapters.length - 1];
-    const minRatio = isMovie ? 0.85 : 0.9;
+    const minRatio = isMovie ? 0.85 : isLongEpisode ? 0.87 : 0.9;
     const minTailSecs = isMovie ? 25 : 20;
     const maxUnnamedTail = isMovie
       ? Math.min(720, durationSecs * 0.14)
-      : Math.min(360, durationSecs * 0.08);
+      : isLongEpisode
+        ? Math.min(420, durationSecs * 0.12)
+        : Math.min(360, durationSecs * 0.08);
     if (
       lastCh &&
       Number.isFinite(lastCh.time) &&
@@ -65,6 +68,8 @@ export function resolveRatingWindowStart({
 
   const fallbackWindowSecs = isMovie
     ? Math.min(330, Math.max(120, Math.round(durationSecs * 0.045)))
-    : Math.min(45, Math.max(15, Math.round(durationSecs * 0.035)));
+    : isLongEpisode
+      ? Math.min(180, Math.max(90, Math.round(durationSecs * 0.04)))
+      : Math.min(45, Math.max(15, Math.round(durationSecs * 0.035)));
   return Math.max(5, durationSecs - fallbackWindowSecs);
 }

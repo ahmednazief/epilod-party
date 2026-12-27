@@ -541,13 +541,14 @@ export function computeMessageGroupPosition(
   index: number,
 ): ChatBubblePosition {
   const cur = messages[index];
-  if (!cur || cur.kind === "system") return "solo";
+  if (!cur || cur.kind === "system" || cur.pollResult) return "solo";
   const prev = index > 0 ? messages[index - 1] : null;
   const next = index + 1 < messages.length ? messages[index + 1] : null;
 
   const sameAsPrev =
     prev !== null &&
     prev.kind === "message" &&
+    !prev.pollResult &&
     prev.isSelf === cur.isSelf &&
     prev.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
     isSameCalendarDay(prev.timestampMs, cur.timestampMs) &&
@@ -556,6 +557,7 @@ export function computeMessageGroupPosition(
   const sameAsNext =
     next !== null &&
     next.kind === "message" &&
+    !next.pollResult &&
     next.isSelf === cur.isSelf &&
     next.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
     isSameCalendarDay(cur.timestampMs, next.timestampMs) &&

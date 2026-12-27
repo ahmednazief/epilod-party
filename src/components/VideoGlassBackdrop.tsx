@@ -674,7 +674,7 @@ export function VideoGlassBackdrop({
     }
 
     const regions = Array.from(document.querySelectorAll<HTMLElement>("[data-glass-region]")).filter(
-      (el) => !el.closest(".ep-scrubber"),
+      (el) => !el.closest(".ep-scrubber") && !el.closest('[data-docked-sidebar="true"]'),
     );
     if (regions.length === 0) {
       if (typeof document !== "undefined") {

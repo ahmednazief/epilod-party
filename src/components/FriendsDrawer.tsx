@@ -3154,25 +3154,25 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     <div key="friends-hub" className="flex-1 min-h-0 flex flex-col relative ep-pane-pop-in">
       {/* Header (shown in standalone HomeScreen dock; in WatchRoom, ChatSidebar hosts the top switcher) */}
       <header
-        className={`px-4 pb-2 flex items-center justify-between gap-2 shrink-0 ${
+        className={`px-3.5 pb-2 flex items-center justify-between gap-1.5 shrink-0 ${
           standalone ? "pt-[52px]" : "pt-2.5"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           {standalone && (
-            <h2 className="text-[14px] font-semibold text-white tracking-tight">
+            <h2 className="text-[14px] font-semibold text-white tracking-tight whitespace-nowrap shrink-0">
               {isAr ? "الأصدقاء" : "Friends"}
             </h2>
           )}
           {onlineCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary num">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-secondary num whitespace-nowrap min-w-0">
               <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-              <span>{isAr ? `${onlineCount} متصل` : `${onlineCount} online`}</span>
+              <span className="truncate">{isAr ? `${onlineCount} متصل` : `${onlineCount} online`}</span>
             </span>
           )}
         </div>
 
-        <div ref={quietMenuRef} className="flex items-center gap-1 shrink-0 relative">
+        <div ref={quietMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
           <GlassHoverTip label={isAr ? "مجموعات المشاهدة" : "Watch Squads"}>
             <button
               type="button"
@@ -3240,7 +3240,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 }
               }}
               aria-label={isAr ? "إضافة صديق" : "Add friend"}
-              className={`ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
+              className={`ep-press h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
                 addExpanded
                   ? "ep-glass-primary-pill text-white"
                   : "ep-bar-pill text-secondary hover:text-white"

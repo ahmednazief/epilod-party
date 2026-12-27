@@ -789,6 +789,113 @@ fn make_outro_segment(
     }
 }
 
+fn strip_cue_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_brace = false;
+    let mut in_angle = false;
+    for ch in text.chars() {
+        match ch {
+            '{' => in_brace = true,
+            '}' => in_brace = false,
+            '<' => in_angle = true,
+            '>' => in_angle = false,
+            _ if !in_brace && !in_angle => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_credit_or_non_dialogue_cue(text: &str) -> bool {
+    let stripped = strip_cue_markup(text).replace("\\N", " ").replace("\\n", " ");
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('♪') || trimmed.contains('♫') {
+        let non_music: String = trimmed
+            .chars()
+            .filter(|c| !matches!(c, '♪' | '♫' | '-' | '–' | '—' | '.' | ',' | '!' | '?' | ':' | ';') && !c.is_whitespace())
+            .collect();
+        if non_music.is_empty() || trimmed.starts_with('♪') || trimmed.starts_with('♫') {
+            return true;
+        }
+    }
+    if (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('(') && trimmed.ends_with(')'))
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_MARKERS: &[&str] = &[
+        "translated",
+        "subtitles by",
+        "synced by",
+        "caption",
+        "opensubtitles",
+        "subscene",
+        "www.",
+        "http",
+        "encoding",
+        "timing",
+    ];
+    if EN_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    const AR_MARKERS: &[&str] = &[
+        "ترجمة",
+        "تعريب",
+        "تعديل",
+        "توقيت",
+        "مراجعة",
+        "دمج",
+        "إعداد",
+    ];
+    AR_MARKERS.iter().any(|m| trimmed.contains(m))
+}
+
+fn detect_outro_from_last_dialogue_cue(
+    cues: &[SubtitleCue],
+    duration_secs: f64,
+) -> Option<DetectedIntro> {
+    if !duration_secs.is_finite() || duration_secs < 900.0 || cues.len() < 15 {
+        return None;
+    }
+    let last_end = cues
+        .iter()
+        .filter_map(|cue| {
+            let end_secs = cue.end_ms as f64 / 1000.0;
+            if end_secs > duration_secs + 1.0 || is_credit_or_non_dialogue_cue(&cue.text) {
+                None
+            } else {
+                Some(end_secs)
+            }
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !last_end.is_finite() {
+        return None;
+    }
+
+    let outro_start = (last_end + 3.0).min(duration_secs - 5.0);
+    let tail = duration_secs - outro_start;
+    let in_bounds = if duration_secs > 4500.0 {
+        outro_start >= duration_secs * 0.85 && (60.0..=720.0).contains(&tail)
+    } else if duration_secs > 2400.0 {
+        outro_start >= duration_secs * 0.86 && (45.0..=420.0).contains(&tail)
+    } else {
+        outro_start >= duration_secs * 0.86 && (35.0..=240.0).contains(&tail)
+    };
+    if !in_bounds {
+        return None;
+    }
+    Some(make_outro_segment(
+        outro_start,
+        duration_secs,
+        IntroSource::SubtitleCue,
+        IntroConfidence::Medium,
+    ))
+}
+
 pub fn detect_intro_from_subtitle_text(
     raw_text: &str,
     ext_hint: Option<&str>,
@@ -799,6 +906,7 @@ pub fn detect_intro_from_subtitle_text(
         .unwrap_or_else(|| raw_text.contains("[Events]") && raw_text.contains("Dialogue:"));
 
     let mut ass_ed_outro: Option<DetectedIntro> = None;
+    let mut ass_op_intro: Option<DetectedIntro> = None;
     if is_ass {
         let (op_span, ed_span) = detect_ass_cue_spans(raw_text, duration_secs);
         if let Some((es, ee)) = ed_span {
@@ -810,7 +918,7 @@ pub fn detect_intro_from_subtitle_text(
             ));
         }
         if let Some((start, end)) = op_span {
-            return IntroDetectionOutcome::from_segments(vec![DetectedIntro {
+            ass_op_intro = Some(DetectedIntro {
                 start_secs: start,
                 end_secs: end,
                 skip_target_secs: end,
@@ -820,13 +928,20 @@ pub fn detect_intro_from_subtitle_text(
                 label: "Skip Intro".to_string(),
                 similarity: None,
                 matched_episodes: 1,
-            }])
-            .with_outro(ass_ed_outro);
+            });
+            if ass_ed_outro.is_some() {
+                return IntroDetectionOutcome::from_segments(vec![ass_op_intro.unwrap()])
+                    .with_outro(ass_ed_outro);
+            }
         }
     }
 
     let Ok(cues) = parse_subtitles(raw_text) else {
-        return IntroDetectionOutcome::empty().with_outro(ass_ed_outro);
+        return if let Some(intro) = ass_op_intro {
+            IntroDetectionOutcome::from_segments(vec![intro]).with_outro(ass_ed_outro)
+        } else {
+            IntroDetectionOutcome::empty().with_outro(ass_ed_outro)
+        };
     };
     let start_limit = opening_start_limit(duration_secs);
     let end_min = closing_start_min(duration_secs);
@@ -836,25 +951,29 @@ pub fn detect_intro_from_subtitle_text(
         f64::INFINITY
     };
 
-    let intro_seg = find_subtitle_span(&cues, 0.0, start_limit, is_explicit_opening_cue_text).map(
-        |(s, e, confidence)| DetectedIntro {
-            start_secs: s,
-            end_secs: e,
-            skip_target_secs: e,
-            kind: IntroSegmentKind::Intro,
-            source: IntroSource::SubtitleCue,
-            confidence,
-            label: "Skip Intro".to_string(),
-            similarity: None,
-            matched_episodes: 1,
-        },
-    );
-
-    let outro = ass_ed_outro.or_else(|| {
-        find_subtitle_span(&cues, end_min, max_end_pos, is_explicit_ending_cue_text).map(
-            |(s, e, confidence)| make_outro_segment(s, e, IntroSource::SubtitleCue, confidence),
+    let intro_seg = ass_op_intro.or_else(|| {
+        find_subtitle_span(&cues, 0.0, start_limit, is_explicit_opening_cue_text).map(
+            |(s, e, confidence)| DetectedIntro {
+                start_secs: s,
+                end_secs: e,
+                skip_target_secs: e,
+                kind: IntroSegmentKind::Intro,
+                source: IntroSource::SubtitleCue,
+                confidence,
+                label: "Skip Intro".to_string(),
+                similarity: None,
+                matched_episodes: 1,
+            },
         )
     });
+
+    let outro = ass_ed_outro
+        .or_else(|| {
+            find_subtitle_span(&cues, end_min, max_end_pos, is_explicit_ending_cue_text).map(
+                |(s, e, confidence)| make_outro_segment(s, e, IntroSource::SubtitleCue, confidence),
+            )
+        })
+        .or_else(|| detect_outro_from_last_dialogue_cue(&cues, duration_secs));
 
     if let Some(intro) = intro_seg {
         IntroDetectionOutcome::from_segments(vec![intro]).with_outro(outro)
@@ -2022,5 +2141,40 @@ Dialogue: 0,0:22:28.00,0:22:55.00,ED-Romaji,,0,0,0,,ED line 3
         assert!(detect_intro_from_chapters(&ep_chaps, 2100.0)
             .outro
             .is_none());
+    }
+
+    #[test]
+    fn test_subtitle_tail_last_dialogue_cue_detects_outro_skipping_credit_watermark() {
+        let mut srt = String::new();
+        for i in 0..16 {
+            let start = i * 200;
+            let end = if i == 15 { 3420 } else { start + 4 };
+            let s_h = start / 3600;
+            let s_m = (start % 3600) / 60;
+            let s_s = start % 60;
+            let e_h = end / 3600;
+            let e_m = (end % 3600) / 60;
+            let e_s = end % 60;
+            srt.push_str(&format!(
+                "{}\n{:02}:{:02}:{:02},000 --> {:02}:{:02}:{:02},000\nDialogue line {}\n\n",
+                i + 1,
+                s_h,
+                s_m,
+                s_s,
+                e_h,
+                e_m,
+                e_s,
+                i + 1
+            ));
+        }
+        srt.push_str("17\n00:59:35,000 --> 00:59:40,000\nترجمة فلان\n\n");
+        let outcome = detect_intro_from_subtitle_text(&srt, Some("srt"), 3600.0);
+        let outro = outcome
+            .outro
+            .expect("last dialogue cue outro should be detected");
+        assert_eq!(outro.kind, IntroSegmentKind::Outro);
+        assert_eq!(outro.source, IntroSource::SubtitleCue);
+        assert!((outro.start_secs - 3423.0).abs() < 0.01);
+        assert!((outro.end_secs - 3600.0).abs() < 0.01);
     }
 }

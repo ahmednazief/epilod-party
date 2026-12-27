@@ -9,14 +9,14 @@ use epilod_core::matching::{
 };
 use epilod_core::mpv_ipc::set_speed_cmd;
 use epilod_core::p2p::{
-    decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epp_poll_create,
-    decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating,
-    encode_ep2_avatar, encode_epcr_chat_react, encode_epn_room_name, encode_epr_reaction,
-    encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket,
-    EptChatReassembler, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
-    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_POLL_CREATE_PREFIX,
-    EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX, EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX,
-    MAX_REACTION_BURST_COUNT,
+    decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epo_poll_add_option,
+    decode_epp_poll_create, decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk,
+    decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react, encode_epn_room_name,
+    encode_epr_reaction, encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket,
+    ChatReactFallbackPacket, EptChatReassembler, RatingVotePacket, ReactionFallbackPacket,
+    EP2_AVATAR_PREFIX, EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX,
+    EP_POLL_ADD_OPTION_PREFIX, EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX,
+    EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX, MAX_REACTION_BURST_COUNT,
 };
 use epilod_core::room_code::{
     generate as generate_room_code, is_six_digit_code, normalize as normalize_room_code,
@@ -2828,6 +2828,7 @@ where
                                         "question": pkt.question,
                                         "options": pkt.options,
                                         "ttlSecs": pkt.ttl_secs,
+                                        "allowAddOptions": pkt.allow_add_options,
                                         "creator": sender,
                                     }),
                                 );
@@ -2841,6 +2842,19 @@ where
                                     serde_json::json!({
                                         "pollId": pkt.poll_id,
                                         "optionIdx": pkt.option_idx,
+                                        "username": sender,
+                                    }),
+                                );
+                            }
+                        } else if trimmed.starts_with(EP_POLL_ADD_OPTION_PREFIX)
+                            && !sender.eq_ignore_ascii_case(&active_username)
+                        {
+                            if let Some(pkt) = decode_epo_poll_add_option(trimmed) {
+                                let _ = app.emit(
+                                    "sync://poll-add-option",
+                                    serde_json::json!({
+                                        "pollId": pkt.poll_id,
+                                        "text": pkt.text,
                                         "username": sender,
                                     }),
                                 );
@@ -2919,7 +2933,30 @@ where
                                                         "question": poll_pkt.question,
                                                         "options": poll_pkt.options,
                                                         "ttlSecs": poll_pkt.ttl_secs,
+                                                        "allowAddOptions": poll_pkt.allow_add_options,
                                                         "creator": sender,
+                                                    }),
+                                                );
+                                            }
+                                        } else if pkt.text.trim_start().starts_with(EP_POLL_VOTE_PREFIX) {
+                                            if let Some(vote_pkt) = decode_epq_poll_vote(pkt.text.trim()) {
+                                                let _ = app.emit(
+                                                    "sync://poll-vote",
+                                                    serde_json::json!({
+                                                        "pollId": vote_pkt.poll_id,
+                                                        "optionIdx": vote_pkt.option_idx,
+                                                        "username": sender,
+                                                    }),
+                                                );
+                                            }
+                                        } else if pkt.text.trim_start().starts_with(EP_POLL_ADD_OPTION_PREFIX) {
+                                            if let Some(add_pkt) = decode_epo_poll_add_option(pkt.text.trim()) {
+                                                let _ = app.emit(
+                                                    "sync://poll-add-option",
+                                                    serde_json::json!({
+                                                        "pollId": add_pkt.poll_id,
+                                                        "text": add_pkt.text,
+                                                        "username": sender,
                                                     }),
                                                 );
                                             }

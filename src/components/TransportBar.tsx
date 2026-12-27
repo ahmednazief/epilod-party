@@ -539,10 +539,15 @@ const ResyncButton = memo(function ResyncButton({
   const timelineScale = useSyncStore((s) => s.timelineScale);
   const timelineSegments = useSyncStore((s) => s.timelineSegments);
   const username = useAppStore((s) => s.username);
-  const posFloored = usePlayerStore((s) => Math.floor(s.positionSecs));
+  // 1Hz subscription tick; read exact float position below to avoid 0.99s floor sawtooth.
+  usePlayerStore((s) => Math.floor(s.positionSecs));
+  const exactLocalPosSecs = usePlayerStore.getState().positionSecs;
+  const streamRole = useStreamStore((s) => s.role);
+  const streamSeekSettling = useStreamStore((s) => s.bigSeekPendingSecs !== null);
   const flashFeedback = usePlayerStore((s) => s.flashFeedback);
   const pushNote = useNotificationStore((s) => s.push);
   const [busy, setBusy] = useState(false);
+  const [driftWarnConfirmed, setDriftWarnConfirmed] = useState(false);
   const { locale } = useI18n();
   const isAr = locale === "ar";
   const resyncTimerRef = useRef<number | null>(null);
@@ -562,12 +567,31 @@ const ResyncButton = memo(function ResyncButton({
     participants,
     localUsername: effectiveUser,
     localLoaded: loaded,
-    localPositionSecs: posFloored,
+    localPositionSecs: exactLocalPosSecs,
     roomPositionSecs: liveRoomPositionSecs,
     timelineOffsetSecs,
     timelineScale,
     timelineSegments,
+    streamRole,
+    streamSeekSettling,
   });
+
+  const isConnectionWarn = syncStatus.state === "error" || syncStatus.state === "reconnecting";
+  const rawDriftWarn = !isConnectionWarn && health.needsResync;
+  useEffect(() => {
+    if (!rawDriftWarn) {
+      setDriftWarnConfirmed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDriftWarnConfirmed(true);
+    }, 3_500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [rawDriftWarn]);
+  const showWarn = isConnectionWarn || (rawDriftWarn && driftWarnConfirmed);
+  const effectiveStatusLabel = showWarn ? health.statusLabel : (isAr ? "متزامن" : "In sync");
 
   const handleResync = async () => {
     if (busy) return;
@@ -606,26 +630,26 @@ const ResyncButton = memo(function ResyncButton({
           ? isAr
             ? "افتح ملف فيديو أولاً"
             : "Load a video file first"
-          : health.needsResync
+          : showWarn
             ? isAr
-              ? `إعادة المزامنة الآن (${health.statusLabel}${health.maxDriftSecs >= 2.0 ? ` · فرق ${health.maxDriftSecs.toFixed(1)}ث` : ""}) — يطابق التشغيل مع الغرفة`
-              : `Resync now (${health.statusLabel}${health.maxDriftSecs >= 2.0 ? ` · ${health.maxDriftSecs.toFixed(1)}s drift` : ""}) — snaps playback back in sync`
+              ? `إعادة المزامنة الآن (${effectiveStatusLabel}${health.maxDriftSecs >= 2.0 ? ` · فرق ${health.maxDriftSecs.toFixed(1)}ث` : ""}) — يطابق التشغيل مع الغرفة`
+              : `Resync now (${effectiveStatusLabel}${health.maxDriftSecs >= 2.0 ? ` · ${health.maxDriftSecs.toFixed(1)}s drift` : ""}) — snaps playback back in sync`
             : isAr
-              ? "إجبار المزامنة الفورية مع توقيت الغرفة"
-              : "Force instant resync with party timestamp"
+              ? "متزامن — إجبار المزامنة الفورية مع توقيت الغرفة"
+              : "In sync — force instant resync with party timestamp"
       }
       className={`ep-bar-icon-btn relative ${sizeClass} rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-        health.needsResync
+        showWarn
           ? "text-amber-300 hover:text-amber-200"
           : "text-secondary hover:text-white"
       }`}
     >
       <PlayerResyncIcon
-        tone={health.needsResync ? "warn" : "ok"}
+        tone={showWarn ? "warn" : "ok"}
         size={15}
         className={`shrink-0 ${busy ? "animate-spin" : ""}`}
       />
-      {health.needsResync && !showLabel && (
+      {showWarn && !showLabel && (
         <span
           aria-hidden="true"
           className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"

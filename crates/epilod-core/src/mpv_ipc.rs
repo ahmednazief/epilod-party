@@ -757,10 +757,12 @@ struct PendingSeekState {
     outstanding_seeks: u32,
     active_mpv_seeks: u32,
     saw_seeking_true: bool,
+    saw_seeking_false: bool,
     saw_restart_after_seek: bool,
     latest_req_acked: bool,
     saw_seek_after_latest_ack: bool,
     restarted: bool,
+    last_observed_pos: Option<f64>,
     req_ids: VecDeque<u64>,
 }
 
@@ -816,10 +818,12 @@ impl PendingSeekTracker {
                 s.started_at = now;
                 s.outstanding_seeks = s.outstanding_seeks.saturating_add(1);
                 s.saw_seeking_true = false;
+                s.saw_seeking_false = false;
                 s.saw_restart_after_seek = false;
                 s.latest_req_acked = false;
                 s.saw_seek_after_latest_ack = false;
                 s.restarted = false;
+                s.last_observed_pos = None;
                 if let Some(id) = req_id {
                     s.req_ids.push_back(id);
                 }
@@ -836,10 +840,12 @@ impl PendingSeekTracker {
             outstanding_seeks: 1,
             active_mpv_seeks: 0,
             saw_seeking_true: false,
+            saw_seeking_false: false,
             saw_restart_after_seek: false,
             latest_req_acked: false,
             saw_seek_after_latest_ack: false,
             restarted: false,
+            last_observed_pos: None,
             req_ids,
         });
     }
@@ -876,6 +882,9 @@ impl PendingSeekTracker {
                 s.saw_seek_after_latest_ack = true;
             }
             s.restarted = false;
+            // New seek cycle: drop stale state from an older overlapping seek.
+            s.saw_seeking_false = false;
+            s.last_observed_pos = None;
         }
     }
 
@@ -906,28 +915,51 @@ impl PendingSeekTracker {
         let s = self.active.as_mut()?;
         if seeking {
             s.saw_seeking_true = true;
+            s.saw_seeking_false = false;
+            s.last_observed_pos = None;
             return None;
         }
+        s.saw_seeking_false = true;
         if s.restarted
             || (s.outstanding_seeks == 0
                 && s.active_mpv_seeks == 0
                 && s.saw_seeking_true
                 && s.saw_restart_after_seek)
         {
-            let target = s.target;
+            let pos = s.last_observed_pos.unwrap_or(s.target);
             self.active = None;
-            return Some(target);
+            return Some(pos);
+        }
+        None
+    }
+
+    /// Returns the settled position immediately on `playback-restart` when `seeking=false`
+    /// already arrived (clearing `active`), or leaves `active` in place when `seeking=false`
+    /// has not yet fired so the next `time-pos` still triggers `AcceptAfterSeek`.
+    pub fn take_settled_position_on_restart(&mut self) -> Option<f64> {
+        let s = self.active.as_ref()?;
+        if !s.restarted {
+            return None;
+        }
+        if s.saw_seeking_false {
+            let pos = s.last_observed_pos.unwrap_or(s.target);
+            self.active = None;
+            return Some(pos);
         }
         None
     }
 
     pub fn filter_time_pos(&mut self, position: f64, now: Instant) -> TimePosDecision {
-        let Some(ref s) = self.active else {
+        let Some(ref mut s) = self.active else {
             return TimePosDecision::Accept(position);
         };
         if now.duration_since(s.started_at) >= Self::effective_timeout(s) || s.restarted {
             self.active = None;
             return TimePosDecision::AcceptAfterSeek(position);
+        }
+        if (s.active_mpv_seeks > 0 || s.saw_seeking_true) && position.is_finite() && position >= 0.0
+        {
+            s.last_observed_pos = Some(position);
         }
         TimePosDecision::Drop
     }
@@ -1168,19 +1200,35 @@ impl MpvIpcLoadTracker {
     }
 }
 
-/// Defers `TrackList` and `ChapterList` metadata events that arrive after `start-file`
+/// Defers `TrackList`, `ChapterList`, and `TimePos` events that arrive after `start-file`
 /// and before `file-loaded` while `loading_media` is true, and discards them if the
 /// load is superseded, fails, or becomes stale.
 #[derive(Debug, Clone, Default)]
 pub struct DeferredLoadMetadata {
     tracks: Option<Vec<MpvTrack>>,
     chapters: Option<Vec<MpvChapter>>,
+    time_pos: Option<f64>,
 }
 
 impl DeferredLoadMetadata {
     pub fn clear(&mut self) {
         self.tracks = None;
         self.chapters = None;
+        self.time_pos = None;
+    }
+
+    pub fn on_time_pos(&mut self, position: f64, stale_load: bool, loading_media: bool) {
+        if stale_load {
+            self.clear();
+            return;
+        }
+        if loading_media && position.is_finite() && position >= 0.0 {
+            self.time_pos = Some(position);
+        }
+    }
+
+    pub fn take_time_pos_on_file_loaded(&mut self) -> Option<f64> {
+        self.time_pos.take()
     }
 
     pub fn on_tracks(
@@ -2608,5 +2656,64 @@ mod tests {
         let val: Value = serde_json::from_str(&shader).unwrap();
         assert_eq!(val["command"][1], "glsl-shaders");
         assert!(val["command"][2].is_array());
+    }
+
+    #[test]
+    fn deferred_load_metadata_captures_time_pos_during_loading_and_flushes_on_file_loaded() {
+        let mut meta = DeferredLoadMetadata::default();
+        meta.on_time_pos(125.5, false, true);
+        meta.on_time_pos(126.0, false, true);
+        assert_eq!(meta.take_time_pos_on_file_loaded(), Some(126.0));
+        assert_eq!(meta.take_time_pos_on_file_loaded(), None);
+
+        // Stale load clears any previously captured time_pos.
+        meta.on_time_pos(200.0, false, true);
+        meta.on_time_pos(10.0, true, true);
+        assert_eq!(meta.take_time_pos_on_file_loaded(), None);
+    }
+
+    #[test]
+    fn pending_seek_emits_position_when_seeking_false_precedes_playback_restart() {
+        let mut tracker = PendingSeekTracker::new();
+        let t0 = Instant::now();
+        tracker.note_dispatched_seek(540.0, Some(91), t0);
+        tracker.on_reply_success(91);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        assert_eq!(
+            tracker.filter_time_pos(540.12, t0 + Duration::from_millis(50)),
+            TimePosDecision::Drop
+        );
+        // seeking=false arrives before playback-restart
+        assert_eq!(tracker.on_seeking_prop(false), None);
+        assert!(tracker.on_playback_restart());
+        assert_eq!(tracker.take_settled_position_on_restart(), Some(540.12));
+        assert!(!tracker.is_active());
+    }
+
+    #[test]
+    fn overlapping_seeks_do_not_settle_on_older_seek_position() {
+        let mut tracker = PendingSeekTracker::new();
+        let t0 = Instant::now();
+        tracker.note_dispatched_seek(100.0, Some(1), t0);
+        tracker.on_reply_success(1);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        assert_eq!(
+            tracker.filter_time_pos(100.2, t0 + Duration::from_millis(10)),
+            TimePosDecision::Drop
+        );
+        assert_eq!(tracker.on_seeking_prop(false), None);
+        // Second seek issued before the first fully settled; no time-pos in between.
+        tracker.note_dispatched_seek(500.0, Some(2), t0 + Duration::from_millis(20));
+        tracker.on_reply_success(2);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        let _ = tracker.on_playback_restart();
+        let _ = tracker.on_playback_restart();
+        let settled = tracker
+            .on_seeking_prop(false)
+            .or_else(|| tracker.take_settled_position_on_restart());
+        assert_eq!(settled, Some(500.0));
     }
 }

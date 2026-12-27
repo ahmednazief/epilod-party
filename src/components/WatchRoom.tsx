@@ -143,6 +143,7 @@ import {
   onStreamStopped,
   streamHostStop,
   streamHostStart,
+  streamProbeEncoders,
   streamGetSwarmStats,
   streamSetDataMode,
   streamRequestFromHost,
@@ -162,7 +163,7 @@ import {
   captureStreamSeekFrame,
 } from "../lib/mpv";
 import { isNetworkMetered } from "../lib/updater";
-import { useStreamStore } from "../store/useStreamStore";
+import { STREAM_QUALITY_PROFILES, useStreamStore } from "../store/useStreamStore";
 import { classifyMpvEnd } from "../lib/playbackEnd";
 import {
   formatReadableMediaName,
@@ -299,6 +300,7 @@ import {
   onSyncHealth,
   onSyncIntroSkipVote,
   onSyncPeerAvatar,
+  onSyncPollAddOption,
   onSyncPollCreate,
   onSyncPollVote,
   onSyncPartyBrb,
@@ -401,6 +403,7 @@ import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
+import { archivePollToChat } from "../lib/pollArchive";
 import { usePollStore } from "../store/usePollStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { TopFriendsPill } from "./ui/TopFriendsPill";
@@ -991,6 +994,34 @@ export function WatchRoom() {
       cancelled = true;
     };
   }, [roomCode, serverEndpoint, literalRoom]);
+
+  const activePollForArchive = usePollStore((s) => s.activePoll);
+  const activePollArchiveId = activePollForArchive?.id ?? null;
+  const activePollArchiveClosed = activePollForArchive?.closed ?? false;
+  const activePollArchiveExpiresAt = activePollForArchive?.expiresAtMs ?? 0;
+  useEffect(() => {
+    if (!activePollArchiveId) return;
+    const finalizePoll = (pollId: string) => {
+      const cur = usePollStore.getState().activePoll;
+      if (!cur || cur.id !== pollId) return;
+      if (!cur.closed && Date.now() < cur.expiresAtMs) return;
+      const effUser = resolveEffectiveUsername(
+        useSyncStore.getState().status,
+        useAppStore.getState().username,
+      );
+      archivePollToChat(cur, effUser);
+      usePollStore.getState().dismissPoll();
+    };
+    if (activePollArchiveClosed || Date.now() >= activePollArchiveExpiresAt) {
+      finalizePoll(activePollArchiveId);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => finalizePoll(activePollArchiveId),
+      Math.max(0, activePollArchiveExpiresAt - Date.now()) + 250,
+    );
+    return () => window.clearTimeout(timer);
+  }, [activePollArchiveId, activePollArchiveClosed, activePollArchiveExpiresAt]);
   const effectiveChatSidebarOpen = (Boolean(roomCode) ? chatSidebarOpen : soloLoungeOpen) && !miniMode;
   const chatSidebarPresence = useAnimatedPresence(effectiveChatSidebarOpen, 280);
   const {
@@ -1018,6 +1049,10 @@ export function WatchRoom() {
   const presencePopupTimersRef = useRef<Map<string, number>>(new Map());
   const knownPresencePeersRef = useRef<Set<string> | null>(null);
   const recentPresenceLeftAtRef = useRef<Map<string, number>>(new Map());
+  const recentPresenceJoinedAtRef = useRef<Map<string, number>>(new Map());
+  const roomConnectInFlightRef = useRef(0);
+  const presencePopupLastShownRef = useRef<Map<string, number>>(new Map());
+  const roomEnteredAtRef = useRef(0);
   const episodeSwitchSettlingUntilRef = useRef<number>(0);
   const syncErrorGraceTimerRef = useRef<number | null>(null);
   const seamlessSeriesSwitchRef = useRef<boolean>(false);
@@ -1064,10 +1099,14 @@ export function WatchRoom() {
       if (!shouldShowRoomNotification(useNotificationPrefsStore.getState().prefs)) return;
       const clean = peerName.trim();
       if (!clean || clean.startsWith("__ep_peek_")) return;
-      const id = `${kind}:${clean.toLowerCase()}:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`;
-      setPresencePopups([
-        { id, username: clean, kind, didPause, exiting: false },
-      ]);
+      const lower = clean.toLowerCase();
+      const dupKey = `${kind}:${lower}`;
+      const nowTs = Date.now();
+      const lastShown = presencePopupLastShownRef.current.get(dupKey);
+      if (lastShown !== undefined && nowTs - lastShown < 2800) return;
+      presencePopupLastShownRef.current.set(dupKey, nowTs);
+      const id = `${kind}:${lower}:${nowTs}:${Math.random().toString(36).slice(2, 6)}`;
+      setPresencePopups([{ id, username: clean, kind, didPause, exiting: false }]);
       const hideTimer = window.setTimeout(() => {
         presencePopupTimersRef.current.delete(id);
         setPresencePopups((prev) =>
@@ -1257,6 +1296,7 @@ export function WatchRoom() {
     windowStartMs: 0,
   });
   const prewarmedNextPathRef = useRef<string | null>(null);
+  const encoderPreprobedRef = useRef(false);
   const hwdecWatchStartRef = useRef<{ startedAtMs: number; initialDrops: number | null }>({
     startedAtMs: 0,
     initialDrops: null,
@@ -1385,6 +1425,8 @@ export function WatchRoom() {
       onStreamBigSeekStart(({ targetSecs }) => {
         if (!active) return;
         streamEpochReloadAtRef.current = Date.now();
+        lastTimePosRef.current = targetSecs;
+        usePlayerStore.getState().setPositionSecs(targetSecs);
         useStreamStore.getState().setBigSeekPendingSecs(targetSecs);
         void captureStreamSeekFrame()
           .then((snap) => {
@@ -1393,14 +1435,39 @@ export function WatchRoom() {
           })
           .catch(() => undefined);
       }),
-      onStreamBigSeekReady(({ targetSecs }) => {
+      onStreamBigSeekReady(({ targetSecs, sessionId, epoch, gapSkipped }) => {
         if (!active) return;
         const st = useStreamStore.getState();
-        if (st.role !== "viewer" || st.bigSeekPendingSecs === null) return;
-        safeMpvCall(
-          mpvSeek(targetSecs, { preview: false, clientSeekSeq: nextClientSeekSeq() }),
-          "streamBigSeekReady:mpvSeek",
-        );
+        if (st.role !== "viewer") return;
+        lastTimePosRef.current = targetSecs;
+        usePlayerStore.getState().setPositionSecs(targetSecs);
+        if (
+          gapSkipped &&
+          sessionId &&
+          typeof epoch === "number" &&
+          st.activeStream?.sessionId === sessionId
+        ) {
+          const liveRoomPos = useSyncStore.getState().liveRoomPositionSecs;
+          const settledTargetSecs =
+            Number.isFinite(liveRoomPos) &&
+            liveRoomPos >= targetSecs &&
+            liveRoomPos <= targetSecs + 6.0
+              ? Math.max(targetSecs, liveRoomPos)
+              : targetSecs;
+          lastTimePosRef.current = settledTargetSecs;
+          usePlayerStore.getState().setPositionSecs(settledTargetSecs);
+          void loadP2pStreamIntoMpvRef.current?.({
+            sessionId,
+            epoch,
+            startSecs: settledTargetSecs,
+            isEpochReload: true,
+          });
+        } else {
+          safeMpvCall(
+            mpvSeek(targetSecs, { preview: false, clientSeekSeq: nextClientSeekSeq() }),
+            "streamBigSeekReady:mpvSeek",
+          );
+        }
         if (!useSyncStore.getState().localReady) {
           window.setTimeout(() => {
             if (!active) return;
@@ -1531,18 +1598,20 @@ export function WatchRoom() {
               ? Math.max(pending.startSecs, liveRoomPos)
               : pending.startSecs;
           streamEpochReloadAtRef.current = Date.now();
+          lastTimePosRef.current = settledStartSecs;
+          usePlayerStore.getState().setPositionSecs(settledStartSecs);
           void loadP2pStreamIntoMpvRef.current?.({
             sessionId: pending.sessionId,
             epoch: pending.epoch,
             startSecs: settledStartSecs,
             isEpochReload: true,
           });
-        }, 160);
+        }, 45);
       }),
-      onStreamBitrateAdapted(({ bitrateKbps, maxHeight }) => {
+      onStreamBitrateAdapted(({ bitrateKbps, maxHeight, requestedBy }) => {
         if (!active) return;
         const st = useStreamStore.getState();
-        if (st.role !== "host") return;
+        if (st.role !== "host" && st.role !== "viewer") return;
         st.setBitrateKbps(bitrateKbps);
         if (st.activeStream) {
           st.setActiveStream({
@@ -1550,12 +1619,23 @@ export function WatchRoom() {
             bitrateKbps,
           });
         }
-        pushNote(
-          "info",
-          tr("stream.bitrateAdapted", { kbps: String(bitrateKbps), height: String(maxHeight) }),
-          3500,
-          "stream:abr",
-        );
+        if (st.qualityPreset !== "audio" && !st.audioOnlyEmergency && maxHeight > 0) {
+          const candidates = (["low", "medium", "high"] as const).map((k) => ({
+            k,
+            d: Math.abs(STREAM_QUALITY_PROFILES[k].maxHeight - maxHeight),
+          }));
+          candidates.sort((a, b) => a.d - b.d);
+          const matched = candidates[0].k;
+          if (st.qualityPreset !== matched) st.setQualityPreset(matched);
+        }
+        if (st.role !== "host") return;
+        const isArNow = getLocale() === "ar";
+        const msg = requestedBy
+          ? isArNow
+            ? `عدّل ${requestedBy} جودة البث إلى ${maxHeight}p`
+            : `${requestedBy} adjusted stream quality to ${maxHeight}p`
+          : tr("stream.bitrateAdapted", { kbps: String(bitrateKbps), height: String(maxHeight) });
+        pushNote("info", msg, 3500, "stream:abr");
       }),
       onStreamViewerBufferingHold(({ holding }) => {
         if (!active) return;
@@ -1760,6 +1840,20 @@ export function WatchRoom() {
       window.clearInterval(timer);
     };
   }, [streamRole]);
+
+  useEffect(() => {
+    if (
+      encoderPreprobedRef.current ||
+      syncStatus.state !== "connected" ||
+      !loaded ||
+      !selectedFilePath ||
+      streamRole !== "idle"
+    ) {
+      return;
+    }
+    encoderPreprobedRef.current = true;
+    void streamProbeEncoders().catch(() => undefined);
+  }, [syncStatus.state, loaded, selectedFilePath, streamRole]);
 
   useEffect(() => {
     if (streamRole !== "host" || durationSecs <= 60) return;
@@ -3295,61 +3389,67 @@ export function WatchRoom() {
     (endpoint: string, password: string) => {
       if (!isDesktop() || !roomCode) return;
       manualDisconnectRef.current = false;
+      roomConnectInFlightRef.current += 1;
       void enqueueSyncLifecycle(async () => {
-        await listenersReadyPromiseRef.current;
-        if (!mountedRef.current) return;
-        if (useAppStore.getState().roomCode !== roomCode) return;
-        useSyncStore.getState().reset();
-        roomEventFilterRef.current.beginSession(roomCode);
-        const appNow = useAppStore.getState();
-        const claimEmpty =
-          !literalRoom &&
-          /^\d{6}$/.test(roomCode) &&
-          (appNow.creatingRoom || pendingClaimEmptyRoomRef.current === roomCode);
-        if (claimEmpty) {
-          pendingClaimEmptyRoomRef.current = roomCode;
-          pendingCreatedRoomNameRef.current = generateRandomRoomName(
-            useRecentRoomsStore.getState().rooms.map((r) => r.nickname ?? ""),
-          );
-        } else {
-          pendingClaimEmptyRoomRef.current = null;
-          pendingCreatedRoomNameRef.current = null;
-        }
         try {
-          const sessionGen = await syncConnect({
-            endpoint,
-            username,
-            roomCode,
-            literalRoom,
-            password: password || null,
-            hostOnly: appNow.hostOnlyRoom,
-            claimEmpty,
-          });
+          await listenersReadyPromiseRef.current;
+          if (!mountedRef.current) return;
+          if (useAppStore.getState().roomCode !== roomCode) return;
+          knownPresencePeersRef.current = null;
+          useSyncStore.getState().reset();
+          roomEventFilterRef.current.beginSession(roomCode);
+          const appNow = useAppStore.getState();
+          const claimEmpty =
+            !literalRoom &&
+            /^\d{6}$/.test(roomCode) &&
+            (appNow.creatingRoom || pendingClaimEmptyRoomRef.current === roomCode);
           if (claimEmpty) {
-            appNow.setCreatingRoom(false);
-            if (pendingClaimEmptyRoomRef.current === roomCode) {
-              pendingClaimEmptyRoomRef.current = null;
+            pendingClaimEmptyRoomRef.current = roomCode;
+            pendingCreatedRoomNameRef.current = generateRandomRoomName(
+              useRecentRoomsStore.getState().rooms.map((r) => r.nickname ?? ""),
+            );
+          } else {
+            pendingClaimEmptyRoomRef.current = null;
+            pendingCreatedRoomNameRef.current = null;
+          }
+          try {
+            const sessionGen = await syncConnect({
+              endpoint,
+              username,
+              roomCode,
+              literalRoom,
+              password: password || null,
+              hostOnly: appNow.hostOnlyRoom,
+              claimEmpty,
+            });
+            if (claimEmpty) {
+              appNow.setCreatingRoom(false);
+              if (pendingClaimEmptyRoomRef.current === roomCode) {
+                pendingClaimEmptyRoomRef.current = null;
+              }
             }
+            if (typeof sessionGen === "number" && sessionGen > 0) {
+              roomEventFilterRef.current.bindSessionGen(sessionGen);
+            }
+          } catch (err) {
+            roomEventFilterRef.current.beginDisconnect();
+            const msg = formatUserError(
+              err,
+              getLocale() === "ar"
+                ? "تعذّر الاتصال بخادم Syncplay."
+                : "Could not connect to Syncplay server.",
+            );
+            useSyncStore.getState().setStatus({
+              state: "error",
+              endpoint,
+              message: msg,
+              suggestBackup: false,
+              circuitOpen: false,
+            });
+            pushNote("error", msg);
           }
-          if (typeof sessionGen === "number" && sessionGen > 0) {
-            roomEventFilterRef.current.bindSessionGen(sessionGen);
-          }
-        } catch (err) {
-          roomEventFilterRef.current.beginDisconnect();
-          const msg = formatUserError(
-            err,
-            getLocale() === "ar"
-              ? "تعذّر الاتصال بخادم Syncplay."
-              : "Could not connect to Syncplay server.",
-          );
-          useSyncStore.getState().setStatus({
-            state: "error",
-            endpoint,
-            message: msg,
-            suggestBackup: false,
-            circuitOpen: false,
-          });
-          pushNote("error", msg);
+        } finally {
+          roomConnectInFlightRef.current = Math.max(0, roomConnectInFlightRef.current - 1);
         }
       });
     },
@@ -3428,13 +3528,19 @@ export function WatchRoom() {
 
     const wakeRecovery = createNetworkWakeRecovery({
       shouldRecoverRoom: () => {
+        if (roomConnectInFlightRef.current > 0) return false;
+        if (roomEventFilterRef.current.getState().phase === "awaiting_connect") return false;
+        const syncState = useSyncStore.getState().status.state;
+        if (syncState === "disconnected" && Date.now() - roomEnteredAtRef.current < 4000) {
+          return false;
+        }
         const appNow = useAppStore.getState();
         return shouldTriggerRoomWakeRecovery({
           inRoom: appNow.screen === "room" && appNow.roomCode === targetRoomCode,
           roomCode: appNow.roomCode,
           manualDisconnect: manualDisconnectRef.current,
           roomTransitionBusy: roomTransitionGuard.isBusy(),
-          syncState: useSyncStore.getState().status.state,
+          syncState,
         });
       },
       recoverRoom: () => retryController.retry(targetRoomCode),
@@ -4417,6 +4523,7 @@ export function WatchRoom() {
                 status.state === "disconnected" ||
                 (status.state === "error" && status.circuitOpen)
               ) {
+                knownPresencePeersRef.current = null;
                 diagnosticsReqSeqRef.current += 1;
                 useVoiceStore.getState().clearRoster();
               }
@@ -4506,20 +4613,28 @@ export function WatchRoom() {
               }
             }
             if (syncState.status.state === "connected") {
+              const nowMs = Date.now();
               if (knownPresencePeersRef.current === null) {
                 if (list.length > 0) {
                   knownPresencePeersRef.current = nextKeys;
+                  for (const k of nextKeys) {
+                    recentPresenceJoinedAtRef.current.set(k, nowMs);
+                  }
                 }
               } else {
-                const nowMs = Date.now();
                 for (const p of list) {
                   const k = normalizePeerBaseKey(p.username);
                   if (!k || k === effBase || p.username.trim().startsWith("__ep_peek_")) continue;
                   if (!knownPresencePeersRef.current.has(k) && !pendingPeerLeftTimers.has(k)) {
                     const leftAt = recentPresenceLeftAtRef.current.get(k);
-                    if (leftAt === undefined || nowMs - leftAt >= 25_000) {
+                    const joinedAt = recentPresenceJoinedAtRef.current.get(k);
+                    if (
+                      (leftAt === undefined || nowMs - leftAt >= 25_000) &&
+                      (joinedAt === undefined || nowMs - joinedAt >= 25_000)
+                    ) {
                       pushPresencePopup(p.username, "joined");
                     }
+                    recentPresenceJoinedAtRef.current.set(k, nowMs);
                     recentPresenceLeftAtRef.current.delete(k);
                   }
                 }
@@ -4664,6 +4779,7 @@ export function WatchRoom() {
                 return;
               }
               recentPresenceLeftAtRef.current.set(baseKey, Date.now());
+              knownPresencePeersRef.current?.delete(baseKey);
               const didPause = handlePeerDisconnected(cleanPeer);
               pushPresencePopup(cleanPeer, "left", didPause);
             }, graceMs);
@@ -4834,13 +4950,20 @@ export function WatchRoom() {
               useAppStore.getState().setPeerAvatar(vote.username, vote.avatarId);
             }
             const rStore = useRatingStore.getState();
-            const currentFileName = useAppStore.getState().selectedFileName;
+            const streamNow = useStreamStore.getState();
+            const localSelected = useAppStore.getState().selectedFileName;
+            const currentFileName =
+              streamNow.role === "viewer"
+                ? (streamNow.activeStream?.mediaName ?? localSelected)
+                : localSelected;
+            const rawDur = usePlayerStore.getState().durationSecs;
+            const currentDur =
+              streamNow.role === "viewer" && (streamNow.activeStream?.durationSecs ?? 0) > 0
+                ? (streamNow.activeStream?.durationSecs ?? 0)
+                : rawDur;
             const localKey =
               rStore.activeKey ??
-              buildRatingKey(
-                currentFileName,
-                usePlayerStore.getState().durationSecs,
-              );
+              buildRatingKey(currentFileName, currentDur);
             rStore.receivePeerVote(
               vote.key,
               vote.username,
@@ -5075,12 +5198,15 @@ export function WatchRoom() {
           }),
           onSyncPollCreate((poll) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
-            usePollStore.getState().createOrReceivePoll(poll);
-            const chatOpenNow = useChatStore.getState().chatOpen;
             const effUserNow = resolveEffectiveUsername(
               useSyncStore.getState().status,
               useAppStore.getState().username,
             );
+            const displaced = usePollStore.getState().createOrReceivePoll(poll);
+            if (displaced) {
+              archivePollToChat(displaced, effUserNow);
+            }
+            const chatOpenNow = useChatStore.getState().chatOpen;
             if (!chatOpenNow && poll.creator.trim().toLowerCase() !== effUserNow.trim().toLowerCase()) {
               const ar = getLocale() === "ar";
               pushNote(
@@ -5101,6 +5227,10 @@ export function WatchRoom() {
           onSyncPollVote((pv) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             usePollStore.getState().castOrReceiveVote(pv.pollId, pv.username, pv.optionIdx);
+          }),
+          onSyncPollAddOption((pa) => {
+            if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
+            usePollStore.getState().addOptionToPoll(pa.pollId, pa.text, pa.username);
           }),
           onSyncPartySpeed((ps) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
@@ -5340,7 +5470,7 @@ export function WatchRoom() {
                       onClick: () => useAppStore.getState().openSettings("voice"),
                     },
                   );
-                }, 4000);
+                }, 12000);
               }
             } else {
               if (blockedVoiceTimer !== null) {
@@ -5902,6 +6032,9 @@ export function WatchRoom() {
 
   // Subtle room audio cues when joining, peers entering/leaving, or all viewers ready
   useEffect(() => {
+    if (roomCode) {
+      roomEnteredAtRef.current = Date.now();
+    }
     soundTrackerRef.current.reset();
     syncDisconnectTrackerRef.current.reset();
     peerFileObservationsRef.current.clear();
@@ -5911,6 +6044,7 @@ export function WatchRoom() {
     hadLoadedFileInRoomRef.current = false;
     knownPresencePeersRef.current = null;
     recentPresenceLeftAtRef.current.clear();
+    recentPresenceJoinedAtRef.current.clear();
     for (const timerId of presencePopupTimersRef.current.values()) {
       window.clearTimeout(timerId);
     }
@@ -5926,6 +6060,7 @@ export function WatchRoom() {
       hadLoadedFileInRoomRef.current = false;
       knownPresencePeersRef.current = null;
       recentPresenceLeftAtRef.current.clear();
+      recentPresenceJoinedAtRef.current.clear();
       for (const timerId of presencePopupTimersRef.current.values()) {
         window.clearTimeout(timerId);
       }
@@ -5934,9 +6069,6 @@ export function WatchRoom() {
   }, [roomCode]);
 
   useEffect(() => {
-    if (syncStatus.state !== "connected") {
-      knownPresencePeersRef.current = null;
-    }
     const cues = soundTrackerRef.current.update(syncStatus, participants, username);
     if (cues.length === 0) return;
     const player = usePlayerStore.getState();
@@ -6202,14 +6334,29 @@ export function WatchRoom() {
     const prev = prevRatingPeerCountRef.current;
     prevRatingPeerCountRef.current = participants.length;
     if (participants.length <= prev || syncStatus.state !== "connected" || !loaded) return;
-    const key = buildRatingKey(selectedFileName, durationSecs);
+    const effFileName =
+      streamRole === "viewer" ? (activeStream?.mediaName ?? selectedFileName) : selectedFileName;
+    const effDurationSecs =
+      streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
+        ? (activeStream?.durationSecs ?? 0)
+        : durationSecs;
+    const key = buildRatingKey(effFileName, effDurationSecs);
     if (!key) return;
     const rState = useRatingStore.getState();
     const myScore = rState.myScoreByKey[key];
     if (myScore != null) {
       void syncSendRatingVote(key, myScore, useAppStore.getState().avatarId).catch(() => undefined);
     }
-  }, [durationSecs, loaded, participants.length, selectedFileName, syncStatus.state]);
+  }, [
+    activeStream?.durationSecs,
+    activeStream?.mediaName,
+    durationSecs,
+    loaded,
+    participants.length,
+    selectedFileName,
+    streamRole,
+    syncStatus.state,
+  ]);
 
   const wasAllReadyRef = useRef<boolean>(false);
   const allReadyTimerRef = useRef<number | null>(null);
@@ -7624,59 +7771,64 @@ export function WatchRoom() {
           },
         ] satisfies ContextMenuEntry[])),
 
-    ...(loaded && selectedFileName
-      ? (() => {
-          const ratingKey = buildRatingKey(selectedFileName, durationSecs);
-          if (!ratingKey) return [] as ContextMenuEntry[];
-          const mediaId = buildEpisodeRatingId(selectedFileName);
-          const rState = useRatingStore.getState();
-          const rawScore =
-            rState.myScoreByKey[ratingKey] ??
-            (mediaId ? rState.personalByMediaId[mediaId]?.score ?? null : null);
-          const currentScore = rawScore !== null && rawScore > 0 ? rawScore : null;
-          const currentHearted =
-            rState.myHeartByKey[ratingKey] ??
-            (mediaId ? Boolean(rState.personalByMediaId[mediaId]?.hearted) : false);
-          return [
-            {
-              id: "rate-current-watch",
-              label: hasFolderEpisodes
-                ? isAr
-                  ? "تقييم الحلقة…"
-                  : "Rate Episode…"
-                : isAr
-                  ? "تقييم هذا الفيديو…"
-                  : "Rate This Video…",
-              badge:
-                currentScore !== null
-                  ? `${currentHearted ? "♥" : "★"} ${currentScore}`
-                  : currentHearted
-                    ? "♥"
-                    : undefined,
-              icon: currentHearted ? (
-                <PlayerRatingHeartIcon size={14} active />
-              ) : (
-                <PlayerRatingStarIcon
-                  size={14}
-                  active={currentScore !== null}
-                  tone={currentScore !== null ? "personal" : "gold"}
-                />
-              ),
-              onSelect: () => {
-                const displayTitle =
-                  formatCleanMediaLabel(selectedFileName) ||
-                  selectedFileName.replace(/\.[^.]+$/, "");
-                const syncState = useSyncStore.getState();
-                const appState = useAppStore.getState();
-                useRatingStore.getState().reopenForKey(ratingKey, displayTitle, selectedFileName, {
-                  username: resolveEffectiveUsername(syncState.status, appState.username),
-                  avatarId: appState.avatarId,
-                });
-              },
-            },
-          ] satisfies ContextMenuEntry[];
-        })()
-      : []),
+    ...(() => {
+      const effFileName =
+        streamRole === "viewer" ? (activeStream?.mediaName ?? selectedFileName) : selectedFileName;
+      const effDurationSecs =
+        streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
+          ? (activeStream?.durationSecs ?? 0)
+          : durationSecs;
+      if (!loaded || !effFileName) return [] as ContextMenuEntry[];
+      const ratingKey = buildRatingKey(effFileName, effDurationSecs);
+      if (!ratingKey) return [] as ContextMenuEntry[];
+      const mediaId = buildEpisodeRatingId(effFileName);
+      const rState = useRatingStore.getState();
+      const rawScore =
+        rState.myScoreByKey[ratingKey] ??
+        (mediaId ? rState.personalByMediaId[mediaId]?.score ?? null : null);
+      const currentScore = rawScore !== null && rawScore > 0 ? rawScore : null;
+      const currentHearted =
+        rState.myHeartByKey[ratingKey] ??
+        (mediaId ? Boolean(rState.personalByMediaId[mediaId]?.hearted) : false);
+      return [
+        {
+          id: "rate-current-watch",
+          label: hasFolderEpisodes
+            ? isAr
+              ? "تقييم الحلقة…"
+              : "Rate Episode…"
+            : isAr
+              ? "تقييم هذا الفيديو…"
+              : "Rate This Video…",
+          badge:
+            currentScore !== null
+              ? `${currentHearted ? "♥" : "★"} ${currentScore}`
+              : currentHearted
+                ? "♥"
+                : undefined,
+          icon: currentHearted ? (
+            <PlayerRatingHeartIcon size={14} active />
+          ) : (
+            <PlayerRatingStarIcon
+              size={14}
+              active={currentScore !== null}
+              tone={currentScore !== null ? "personal" : "gold"}
+            />
+          ),
+          onSelect: () => {
+            const displayTitle =
+              formatCleanMediaLabel(effFileName) ||
+              effFileName.replace(/\.[^.]+$/, "");
+            const syncState = useSyncStore.getState();
+            const appState = useAppStore.getState();
+            useRatingStore.getState().reopenForKey(ratingKey, displayTitle, effFileName, {
+              username: resolveEffectiveUsername(syncState.status, appState.username),
+              avatarId: appState.avatarId,
+            });
+          },
+        },
+      ] satisfies ContextMenuEntry[];
+    })(),
 
     ...(roomCode && syncStatus.state === "connected"
       ? [

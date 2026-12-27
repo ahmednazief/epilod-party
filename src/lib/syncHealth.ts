@@ -10,6 +10,7 @@ export interface RoomSyncHealth {
 }
 
 export const RESYNC_DRIFT_WARN_SECS = 2.0;
+export const STREAM_RESYNC_DRIFT_WARN_SECS = 4.5;
 
 export function computeRoomSyncHealth(params: {
   syncStatus: SyncStatusPayload;
@@ -21,6 +22,8 @@ export function computeRoomSyncHealth(params: {
   timelineOffsetSecs?: number;
   timelineScale?: number;
   timelineSegments?: readonly TimelineSegment[];
+  streamRole?: "idle" | "host" | "viewer";
+  streamSeekSettling?: boolean;
 }): RoomSyncHealth {
   const {
     syncStatus,
@@ -32,6 +35,8 @@ export function computeRoomSyncHealth(params: {
     timelineOffsetSecs = 0,
     timelineScale = 1,
     timelineSegments,
+    streamRole = "idle",
+    streamSeekSettling = false,
   } = params;
   const peerCount = participants.length;
 
@@ -78,6 +83,14 @@ export function computeRoomSyncHealth(params: {
     timelineScale,
     timelineSegments,
   );
+  if (streamRole === "viewer" && streamSeekSettling) {
+    return {
+      maxDriftSecs: 0,
+      peerCount,
+      needsResync: false,
+      statusLabel: isAr ? "متزامن" : "In sync",
+    };
+  }
   const hasAlignment =
     !isIdentityTransform({
       offsetSecs: timelineOffsetSecs,
@@ -86,6 +99,25 @@ export function computeRoomSyncHealth(params: {
 
   const localKey = localUsername.trim().toLowerCase();
   let maxDriftSecs = 0;
+
+  if (streamRole === "host") {
+    if (
+      typeof roomPositionSecs === "number" &&
+      Number.isFinite(roomPositionSecs) &&
+      roomPositionSecs > 0
+    ) {
+      maxDriftSecs = Math.abs(localRoomPos - roomPositionSecs);
+    }
+    const needsResync = maxDriftSecs >= STREAM_RESYNC_DRIFT_WARN_SECS;
+    return {
+      maxDriftSecs,
+      peerCount,
+      needsResync,
+      statusLabel: isAr
+        ? (needsResync ? `فرق ${maxDriftSecs.toFixed(1)} ث` : "متزامن")
+        : (needsResync ? `Drift ${maxDriftSecs.toFixed(1)}s` : "In sync"),
+    };
+  }
 
   for (const peer of participants) {
     if (peer.username.trim().toLowerCase() === localKey) {
@@ -127,7 +159,9 @@ export function computeRoomSyncHealth(params: {
     }
   }
 
-  const needsResync = maxDriftSecs >= RESYNC_DRIFT_WARN_SECS;
+  const warnThreshold =
+    streamRole === "viewer" ? STREAM_RESYNC_DRIFT_WARN_SECS : RESYNC_DRIFT_WARN_SECS;
+  const needsResync = maxDriftSecs >= warnThreshold;
   return {
     maxDriftSecs,
     peerCount,

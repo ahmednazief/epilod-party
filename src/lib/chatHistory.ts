@@ -5,6 +5,7 @@ import {
   isInternalWireChatPayload,
   useChatStore,
   type ChatMessage,
+  type ChatPollSnapshot,
   type ChatTransportVia,
 } from "../store/useChatStore";
 import {
@@ -111,13 +112,44 @@ function sanitizeTransportVia(raw: string): ChatTransportVia {
   return "syncplay";
 }
 
+const POLL_RESULT_PREFIX = "~EPPOLL1:";
+
+function encodePollResultText(msg: ChatMessage): string {
+  if (!msg.pollResult) return msg.text;
+  try {
+    return POLL_RESULT_PREFIX + JSON.stringify({ s: msg.pollResult, t: msg.text });
+  } catch {
+    return msg.text;
+  }
+}
+
+function decodePollResultText(
+  raw: string,
+): { text: string; pollResult?: ChatPollSnapshot } {
+  if (!raw.startsWith(POLL_RESULT_PREFIX)) return { text: raw };
+  try {
+    const parsed = JSON.parse(raw.slice(POLL_RESULT_PREFIX.length)) as {
+      s?: ChatPollSnapshot;
+      t?: string;
+    };
+    if (parsed?.s && typeof parsed.s.id === "string" && Array.isArray(parsed.s.options)) {
+      return { text: typeof parsed.t === "string" ? parsed.t : "", pollResult: parsed.s };
+    }
+  } catch {
+    // fall through
+  }
+  return { text: "" };
+}
+
 function dtoToChatMessage(dto: PersistedChatMessageDto): ChatMessage {
+  const decoded = decodePollResultText(dto.text);
   return {
     id: dto.id,
     kind: "message",
     sender: dto.sender,
     avatarId: dto.avatarId,
-    text: dto.text,
+    text: decoded.text,
+    ...(decoded.pollResult ? { pollResult: decoded.pollResult } : {}),
     replyToId: dto.replyToId ?? null,
     isSelf: dto.isSelf,
     timestampMs: dto.timestampMs,
@@ -192,7 +224,7 @@ export function persistChatMessage(msg: ChatMessage): void {
     id: msg.id,
     sender: msg.sender,
     avatarId: msg.avatarId,
-    text: msg.text,
+    text: encodePollResultText(msg),
     replyToId: msg.replyToId ?? null,
     isSelf: msg.isSelf,
     timestampMs: msg.timestampMs,

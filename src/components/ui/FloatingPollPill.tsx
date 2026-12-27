@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../../i18n";
-import { syncSendPollVote } from "../../lib/syncplay";
+import { syncSendPollAddOption, syncSendPollVote } from "../../lib/syncplay";
 import { resolveEffectiveUsername } from "../../lib/syncController";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
@@ -17,6 +17,7 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
   const { locale } = useI18n();
   const isAr = locale === "ar";
   const activePoll = usePollStore((s) => s.activePoll);
+  const addOptionToPoll = usePollStore((s) => s.addOptionToPoll);
   const castOrReceiveVote = usePollStore((s) => s.castOrReceiveVote);
   const dismissPoll = usePollStore((s) => s.dismissPoll);
   const syncStatus = useSyncStore((s) => s.status);
@@ -43,6 +44,12 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
     void syncSendPollVote(activePoll.id, idx).catch(() => {});
   };
 
+  const handleAddOption = (text: string) => {
+    if (syncStatus.state !== "connected") return;
+    if (!addOptionToPoll(activePoll.id, text, effectiveUser)) return;
+    void syncSendPollAddOption(activePoll.id, text).catch(() => {});
+  };
+
   return (
     <aside
       aria-label={isAr ? "تصويت مباشر" : "Live party poll"}
@@ -57,6 +64,7 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
         nowMs={nowMs}
         effectiveUsername={effectiveUser}
         onVote={handleVote}
+        onAddOption={handleAddOption}
         onDismiss={dismissPoll}
         onOpenChat={onOpenChat}
       />
