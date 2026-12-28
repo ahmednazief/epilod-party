@@ -138,7 +138,7 @@ test("Animation and compositor performance invariants hold in UI primitives and 
   assert.equal(scrubberSrc.includes("left-[7px] right-[7px]"), true);
   assert.equal(scrubberSrc.includes("tooltipPlacement"), true);
   assert.equal(scrubberSrc.includes("tooltipVariant"), true);
-  assert.equal(scrubberSrc.includes('data-glass-region="true"'), true);
+  assert.equal(scrubberSrc.includes('data-glass-region="true"'), false);
   const transportBarSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
@@ -358,7 +358,7 @@ test("Real-time liquid-glass backdrop sampling and convex bezel lens invariants 
     "utf8",
   );
   assert.equal(notifSrc.includes('data-glass-region="true"'), true);
-  assert.equal(watchSrc.includes("glassControls={showVideoBackdrop}"), true);
+  assert.equal(watchSrc.includes("glassControls={liveVideoGlassActive}"), true);
 
   const globalsCss = fs.readFileSync(path.join(REPO_ROOT, "src/styles/globals.css"), "utf8");
   assert.equal(globalsCss.includes("epilod-liquid-lens"), false);

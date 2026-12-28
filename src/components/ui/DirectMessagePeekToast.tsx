@@ -227,7 +227,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               onError={() => setPosterFailed(true)}
               className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
             />
-            <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+            <span className="absolute -bottom-1 -end-1 rounded-full ring-2 ring-[#12111c] inline-flex">
               <ProfileAvatar avatarId={avatarId} size={18} />
             </span>
           </button>
@@ -246,13 +246,13 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             {peek.kind === "partyInvite" ? (
               <span
                 aria-hidden="true"
-                className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
+                className="absolute -bottom-0.5 -end-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
               >
                 <AppWatchInviteTicketIcon size={9} />
               </span>
             ) : (
               <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12111c] ${
+                className={`absolute -bottom-0.5 -end-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12111c] ${
                   peek.kind === "knock" ? "bg-accent-bright" : "bg-ok"
                 }`}
               />
@@ -264,9 +264,9 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         <button
           type="button"
           onClick={handleOpenChat}
-          className="flex-1 min-w-0 text-start cursor-pointer"
+          className="flex-1 min-w-0 flex flex-col items-start text-start cursor-pointer"
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="inline-flex items-center gap-[3px] min-w-0">
               <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
                 {peek.fromUsername}
@@ -286,7 +286,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             )}
           </div>
           {peek.kind === "partyInvite" && inviteDisplay ? (
-            <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug mt-0.5">
+            <div dir="auto" className="flex items-center gap-1 min-w-0 max-w-full text-[12px] leading-snug mt-0.5">
               {inviteDisplay.mediaTitleClean ? (
                 <>
                   <span className="font-medium text-white/82 truncate">
@@ -303,7 +303,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               )}
             </div>
           ) : (
-            <p dir="auto" className="text-[12px] text-white/62 truncate leading-snug mt-0.5">
+            <p dir="auto" className="text-[12px] text-white/62 truncate leading-snug mt-0.5 max-w-full rtl:text-right">
               {peek.kind === "friendRequest"
                 ? isAr
                   ? "أرسل لك طلب صداقة"

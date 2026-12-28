@@ -149,6 +149,7 @@ export function RoomVoiceNoteBubble({
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
       <div
+        dir="ltr"
         onClick={handleSeek}
         className="flex flex-1 items-center gap-[2px] h-6 cursor-pointer"
         title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
@@ -172,7 +173,7 @@ export function RoomVoiceNoteBubble({
           })
         )}
       </div>
-      <span className="num text-[10px] font-mono text-white/75 shrink-0">
+      <span dir="ltr" className="num text-[10px] font-mono text-white/75 shrink-0">
         {durationLabel}
       </span>
     </div>

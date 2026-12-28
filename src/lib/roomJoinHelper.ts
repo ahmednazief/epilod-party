@@ -30,6 +30,24 @@ import {
   type RecentRoomEntry,
 } from "../store/useRecentRoomsStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
+import { useStreamStore } from "../store/useStreamStore";
+import { resolveBackdropPrewarmTarget } from "./roomBackdrop";
+import { fetchStreamBackdrop, preloadStreamBackdropImage } from "./streamBackdrop";
+
+function prewarmRoomBackdrop(fileName: string): void {
+  try {
+    if (!fileName || useStreamStore.getState().dataMode === "saver") return;
+    void fetchStreamBackdrop(fileName)
+      .then((art) => {
+        if (art?.url) {
+          preloadStreamBackdropImage(art.url);
+        }
+      })
+      .catch(() => undefined);
+  } catch {
+    // Best-effort backdrop pre-warm must never interrupt room entry
+  }
+}
 
 export async function loadMediaForRecentRoom(
   room: RecentRoomEntry,
@@ -47,6 +65,15 @@ export async function loadMediaForRecentRoom(
           .setPlaylist(scan.items, idx, scan.folderName || linkedSeries.folderName);
         const target = scan.items[idx];
         setSelectedFile(target.path, target.fileName);
+        useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+        prewarmRoomBackdrop(
+          resolveBackdropPrewarmTarget(
+            target.fileName,
+            target.episodeBadge,
+            scan.folderName || linkedSeries.folderName,
+            target.path,
+          ),
+        );
         return true;
       }
     } catch {
@@ -61,12 +88,22 @@ export async function loadMediaForRecentRoom(
         usePlaylistStore.getState().setPlaylist(scan.items, idx, scan.folderName);
         const target = scan.items[idx];
         setSelectedFile(target.path, target.fileName);
+        useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+        prewarmRoomBackdrop(
+          resolveBackdropPrewarmTarget(
+            target.fileName,
+            target.episodeBadge,
+            scan.folderName,
+            target.path,
+          ),
+        );
         return true;
       }
     } catch {
       // File may have been moved or removed; still enter the room cleanly
     }
   }
+  useAppStore.getState().setRoomEntryPrePlayEligible?.(false);
   return false;
 }
 

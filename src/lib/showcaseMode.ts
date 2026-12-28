@@ -31,6 +31,7 @@ export type ShowcaseScene =
   | "stream-lobby"
   | "stream-curtain"
   | "stream-sidebar"
+  | "room-backdrop"
   | "notifications";
 
 export interface ShowcaseConfig {
@@ -52,6 +53,7 @@ const VALID_SCENES = new Set<string>([
   "stream-lobby",
   "stream-curtain",
   "stream-sidebar",
+  "room-backdrop",
   "notifications",
 ]);
 
@@ -106,6 +108,7 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
     scene === "buffering" ||
     scene === "stream-lobby" ||
     scene === "stream-curtain" ||
+    scene === "room-backdrop" ||
     scene === "notifications"
   ) {
     return {
@@ -699,6 +702,217 @@ export function initShowcaseMode(): void {
         hasHdr: false,
       },
     });
+  } else if (scene === "room-backdrop") {
+    const params = new URLSearchParams(window.location.search);
+    const variant = params.get("variant") ?? "preplay";
+    const isEn = params.get("lang") === "en";
+    const chatOpen = params.get("chat") === "1";
+    const peersRaw = Number(params.get("peers") ?? "0");
+    const targetPeerCount = Number.isFinite(peersRaw) && peersRaw > 4 ? Math.min(12, Math.floor(peersRaw)) : 0;
+    const mediaName = params.get("media") || "The.X-Files.S03E02.1080p.BluRay.mkv";
+    const locale = isEn ? "en" : "ar";
+
+    const extraPeerNames = ["Salma", "Youssef", "Laila", "Karim", "Hana", "Ziad", "Rami", "Dina"];
+    const extraPeerAvatars: Record<string, string> = {
+      salma: "zoe",
+      youssef: "leo",
+      laila: "iris",
+      karim: "milo",
+      hana: "nina",
+      ziad: "sam",
+      rami: "ace",
+      dina: "eva",
+    };
+
+    useAppStore.getState().setLocale(locale);
+    syncDocumentLocale(locale);
+    useAppStore.setState({
+      peerAvatars: {
+        maya: "maya",
+        tariq: "kai",
+        omar: "omar",
+        ...extraPeerAvatars,
+      },
+    });
+    useChatStore.getState().setChatOpen(chatOpen);
+    usePlaylistStore.setState({
+      folderName: "The X-Files — Season 3",
+      currentIndex: 1,
+      items: [],
+    });
+
+    const buildExtraPeers = (fileName: string | undefined, ready: boolean) => {
+      if (targetPeerCount <= 4) return [];
+      const extraNeeded = targetPeerCount - 4;
+      return extraPeerNames.slice(0, extraNeeded).map((name) => ({
+        username: name,
+        room: "epilod-482917",
+        position: 2894,
+        fileName,
+        fileDuration: fileName ? 2700 : undefined,
+        isReady: ready,
+        isController: false,
+        isHost: false,
+        fileMatch: fileName ? ("matched" as const) : ("noFile" as const),
+      }));
+    };
+
+    if (variant === "peer" || variant === "stream") {
+      useAppStore.setState({
+        selectedFileName: null,
+        selectedFilePath: null,
+        roomEntryPrePlayEligible: false,
+      });
+      usePlayerStore.setState({
+        loaded: false,
+        paused: true,
+        playerError: null,
+        engineSurfaceVisible: false,
+        frozenFrame: null,
+      });
+      useSyncStore.setState((s) => ({
+        participants: [
+          ...s.participants.map((p) => {
+            if (p.username === "Noor") {
+              return { ...p, fileName: undefined, fileDuration: undefined, isReady: false, isHost: false };
+            }
+            if (p.username === "Maya") {
+              return { ...p, fileName: mediaName, fileDuration: 2700, isReady: true, isHost: true };
+            }
+            return { ...p, fileName: mediaName, fileDuration: 2700, isReady: true };
+          }),
+          ...buildExtraPeers(mediaName, true),
+        ],
+        roomControl: {
+          hostControlActive: true,
+          localIsHost: false,
+          localIsAdmin: false,
+          hostUsername: "Maya",
+          adminUsernames: [],
+        },
+      }));
+      useVoiceStore.setState({ joined: false, joining: false, roster: [], speakingPeers: [] });
+      useStreamStore.setState({
+        role: "idle",
+        dataMode: "balanced",
+        activeStream:
+          variant === "stream"
+            ? {
+                sessionId: "showcase-room-stream",
+                hostUsername: "Maya",
+                mode: "remux",
+                mediaName,
+                durationSecs: 2700,
+                segDurationMs: 3000,
+                bitrateKbps: 1450,
+              }
+            : null,
+      });
+    } else {
+      const isHostLocked = variant === "host-locked";
+      const isVoice = variant === "voice";
+      useAppStore.setState({
+        selectedFileName: mediaName,
+        selectedFilePath: `D:\\Shows\\The X-Files\\Season 3\\${mediaName}`,
+        roomEntryPrePlayEligible: true,
+      });
+      usePlayerStore.setState({
+        loaded: true,
+        paused: true,
+        positionSecs: 860,
+        durationSecs: 2700,
+        playerError: null,
+        engineSurfaceVisible: false,
+        frozenFrame: null,
+      });
+      useSyncStore.setState((s) => ({
+        participants: [
+          ...s.participants.map((p) => ({
+            ...p,
+            fileName: mediaName,
+            fileDuration: 2700,
+            isReady: true,
+            isHost: isHostLocked ? p.username === "Maya" : p.username === "Noor",
+            isController: isHostLocked ? p.username === "Maya" : p.isController,
+            isAdmin: isHostLocked ? false : p.isAdmin,
+          })),
+          ...buildExtraPeers(mediaName, true),
+        ],
+        roomControl: isHostLocked
+          ? {
+              hostControlActive: true,
+              localIsHost: false,
+              localIsAdmin: false,
+              hostUsername: "Maya",
+              adminUsernames: [],
+            }
+          : {
+              hostControlActive: false,
+              localIsHost: true,
+              localIsAdmin: false,
+              hostUsername: "Noor",
+              adminUsernames: ["Maya"],
+            },
+      }));
+      useStreamStore.setState({
+        role: "idle",
+        dataMode: "balanced",
+        activeStream: null,
+      });
+      if (isVoice) {
+        useVoiceStore.setState({
+          voiceEnabled: true,
+          joined: true,
+          joining: false,
+          muted: false,
+          deafened: false,
+          localGateOpen: true,
+          localLevelDb: -16,
+          localSpeechProb: 0.94,
+          speakingPeers: ["Maya"],
+          streamStatus: "live",
+          streamError: null,
+          roster: [
+            {
+              username: "Maya",
+              voiceId: 1,
+              epoch: 1,
+              inVoice: true,
+              muted: false,
+              deafened: false,
+              transport: "directLan",
+              relayVia: null,
+              rttMs: 4,
+              lossPct: 0,
+              jitterMs: 1.2,
+              bitrateKbps: 48,
+              qualityBars: 4,
+              healthReason: null,
+              healthFix: null,
+            },
+            {
+              username: "Tariq",
+              voiceId: 2,
+              epoch: 1,
+              inVoice: true,
+              muted: true,
+              deafened: false,
+              transport: "directWan",
+              relayVia: null,
+              rttMs: 28,
+              lossPct: 0.1,
+              jitterMs: 3.1,
+              bitrateKbps: 48,
+              qualityBars: 4,
+              healthReason: null,
+              healthFix: null,
+            },
+          ],
+        });
+      } else {
+        useVoiceStore.setState({ joined: false, joining: false, roster: [], speakingPeers: [] });
+      }
+    }
   } else if (scene === "buffering") {
     const seekRaw = new URLSearchParams(window.location.search).get("seek");
     const seekSecs = seekRaw !== null && Number.isFinite(Number(seekRaw)) ? Number(seekRaw) : null;

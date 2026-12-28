@@ -6,6 +6,7 @@ import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useI18n } from "../i18n";
 import { formatPlural } from "../i18n/plural";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import {
   AppAlertIcon,
   AppChevronIcon,
@@ -146,15 +147,16 @@ export function FileMismatchBanner({
               <p title={item.message} className="text-[11px] text-secondary leading-snug mt-0.5 line-clamp-2">{item.message}</p>
             </div>
 
-            <button
-              type="button"
-              onClick={onDismiss}
-              aria-label={isAr ? "إغلاق تنبيه اختلاف الملف" : "Dismiss mismatch warning"}
-              title={isAr ? "إغلاق التنبيه" : "Dismiss warning"}
-              className="ep-bar-icon-btn h-6 w-6 -me-1 -mt-0.5 rounded-full flex items-center justify-center text-muted hover:text-white shrink-0 cursor-pointer"
-            >
-              <AppCloseIcon size={13} />
-            </button>
+            <GlassHoverTip label={isAr ? "إغلاق التنبيه" : "Dismiss warning"} className="inline-flex shrink-0 -me-1 -mt-0.5">
+              <button
+                type="button"
+                onClick={onDismiss}
+                aria-label={isAr ? "إغلاق تنبيه اختلاف الملف" : "Dismiss mismatch warning"}
+                className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white shrink-0 cursor-pointer"
+              >
+                <AppCloseIcon size={13} />
+              </button>
+            </GlassHoverTip>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -204,23 +206,24 @@ export function FileMismatchBanner({
 
             {activeLocalMatch && onOpenLocalMatch && (
               <>
-                <button
-                  type="button"
-                  title={`${activeLocalMatch.path}\n${activeLocalMatch.reason}`}
-                  onClick={() => onOpenLocalMatch(activeLocalMatch)}
-                  className="ep-warning-action ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white cursor-pointer max-w-[260px]"
-                >
-                  <PlayerPlayIcon size={11} className="shrink-0" />
-                  <span className="truncate">
-                    {activeLocalMatch.isCloudPlaceholder
-                      ? isAr
-                        ? `تنزيل ومزامنة: ${activeLocalMatch.fileName}`
-                        : `Download & Sync: ${activeLocalMatch.fileName}`
-                      : isAr
-                        ? `فتح ومزامنة: ${activeLocalMatch.fileName}`
-                        : `Open & Sync: ${activeLocalMatch.fileName}`}
-                  </span>
-                </button>
+                <GlassHoverTip label={activeLocalMatch.fileName} detail={activeLocalMatch.reason || activeLocalMatch.path} className="inline-flex max-w-[260px]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenLocalMatch(activeLocalMatch)}
+                    className="ep-warning-action ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-semibold text-white cursor-pointer max-w-[260px]"
+                  >
+                    <PlayerPlayIcon size={11} className="shrink-0" />
+                    <span className="truncate">
+                      {activeLocalMatch.isCloudPlaceholder
+                        ? isAr
+                          ? `تنزيل ومزامنة: ${activeLocalMatch.fileName}`
+                          : `Download & Sync: ${activeLocalMatch.fileName}`
+                        : isAr
+                          ? `فتح ومزامنة: ${activeLocalMatch.fileName}`
+                          : `Open & Sync: ${activeLocalMatch.fileName}`}
+                    </span>
+                  </button>
+                </GlassHoverTip>
                 {localMatches.length > 1 && (
                   <button
                     type="button"
@@ -238,9 +241,9 @@ export function FileMismatchBanner({
                       })}
                     </span>
                     <AppChevronIcon
-                      direction="right"
+                      direction={isAr ? "left" : "right"}
                       size={10}
-                      className={`transition-transform duration-150 ${pickerOpen ? "rotate-90" : ""}`}
+                      className={`transition-transform duration-150 ${pickerOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""}`}
                     />
                   </button>
                 )}
@@ -312,19 +315,23 @@ export function FileMismatchBanner({
                 {!searchingLocalMatches &&
                   onRescanLocalMatches &&
                   (item.kind === "notOpenOnPc" || item.kind === "differentFile") && (
-                    <button
-                      type="button"
-                      title={
+                    <GlassHoverTip
+                      label={isAr ? "إعادة البحث في مجلدات الوسائط" : "Re-scan media folders"}
+                      detail={
                         isAr
-                          ? "إعادة البحث في مجلدات الوسائط عن ملف تم تنزيله حديثاً"
-                          : "Re-scan your media folders for a newly downloaded file"
+                          ? "البحث عن ملف تم تنزيله حديثاً"
+                          : "Look for a newly downloaded file"
                       }
-                      onClick={onRescanLocalMatches}
-                      className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                     >
-                      <AppResetIcon size={11} />
-                      <span>{isAr ? "إعادة البحث" : "Rescan"}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={onRescanLocalMatches}
+                        className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+                      >
+                        <AppResetIcon size={11} />
+                        <span>{isAr ? "إعادة البحث" : "Rescan"}</span>
+                      </button>
+                    </GlassHoverTip>
                   )}
               </>
             )}
@@ -332,18 +339,22 @@ export function FileMismatchBanner({
             {partyAutoOpenMedia === "ask" &&
               (activeLocalMatch || item.matchedPlaylistItem) &&
               onEnableAutoOpen && (
-                <button
-                  type="button"
-                  title={
+                <GlassHoverTip
+                  label={isAr ? "فتح تلقائي دائماً" : "Always auto-open"}
+                  detail={
                     isAr
                       ? "فتح فيديوهات الغرفة المطابقة تلقائياً بدون سؤال"
-                      : "Automatically open matching party videos without asking"
+                      : "Open matching party videos without asking"
                   }
-                  onClick={onEnableAutoOpen}
-                  className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
                 >
-                  <span>{isAr ? "فتح تلقائي دائماً" : "Always auto-open"}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={onEnableAutoOpen}
+                    className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
+                  >
+                    <span>{isAr ? "فتح تلقائي دائماً" : "Always auto-open"}</span>
+                  </button>
+                </GlassHoverTip>
               )}
 
             {hasSecondaryDetails && (
@@ -355,9 +366,9 @@ export function FileMismatchBanner({
               >
                 <span>{detailsOpen ? (isAr ? "أقل" : "Less") : (isAr ? "التفاصيل" : "Details")}</span>
                 <AppChevronIcon
-                  direction="right"
+                  direction={isAr ? "left" : "right"}
                   size={10}
-                  className={`transition-transform duration-150 ${detailsOpen ? "rotate-90" : ""}`}
+                  className={`transition-transform duration-150 ${detailsOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""}`}
                 />
               </button>
             )}

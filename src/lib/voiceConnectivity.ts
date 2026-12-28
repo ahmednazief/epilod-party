@@ -16,7 +16,8 @@ export function mergeParticipantVoiceEntry(
   },
   voiceEntry: VoicePeerRosterDto | null,
 ): VoicePeerRosterDto | null {
-  if (!participant.inVoice) return voiceEntry;
+  if (participant.inVoice === false) return null;
+  if (participant.inVoice === undefined) return voiceEntry;
   if (voiceEntry) {
     if (voiceEntry.inVoice) return voiceEntry;
     return {
@@ -50,15 +51,17 @@ export function mergeParticipantVoiceEntry(
 
 export function resolveVoiceConnectivity(
   voiceEntry: Pick<VoicePeerRosterDto, "inVoice" | "transport"> | null,
+  options?: { localJoined?: boolean },
 ): VoiceConnectivityState {
   const peerInVoice = Boolean(voiceEntry?.inVoice);
-  const peerVoiceBlocked =
-    peerInVoice &&
-    (voiceEntry?.transport === "blocked" || voiceEntry?.transport === "unavailable");
+  const localJoined = options?.localJoined ?? true;
+  const isBlockedOrUnavailable =
+    voiceEntry?.transport === "blocked" || voiceEntry?.transport === "unavailable";
+  const peerVoiceBlocked = peerInVoice && localJoined && isBlockedOrUnavailable;
   return {
     peerInVoice,
     peerVoiceBlocked,
-    peerVoiceUsable: peerInVoice && !peerVoiceBlocked,
+    peerVoiceUsable: peerInVoice && !isBlockedOrUnavailable,
   };
 }
 

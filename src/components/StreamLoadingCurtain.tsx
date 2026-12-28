@@ -49,12 +49,12 @@ export function StreamLoadingCurtain({
     setCandidateIdx((prev) => prev + 1);
   };
 
-  const bottomPaddingClass =
+  const bottomPaddingStyle =
     clearanceBottom === "extended"
-      ? "pb-[min(12.5rem,26vh)]"
+      ? { paddingBottom: "min(12.5rem, 26vh)" }
       : clearanceBottom === "bar"
-        ? "pb-32"
-        : "pb-10";
+        ? { paddingBottom: "var(--ep-playbar-clearance, 128px)" }
+        : { paddingBottom: "40px" };
 
   return (
     <div
@@ -95,7 +95,8 @@ export function StreamLoadingCurtain({
       <div className="ep-stream-curtain-scrim absolute inset-0" aria-hidden="true" />
 
       <div
-        className={`relative z-10 flex h-full w-full flex-col justify-end px-8 sm:px-12 ${bottomPaddingClass}`}
+        style={bottomPaddingStyle}
+        className="relative z-10 flex h-full w-full flex-col justify-end px-8 sm:px-12 transition-[padding-bottom] duration-300"
       >
         <div className="flex items-end justify-between gap-6">
           <div className="ep-stream-curtain-meta min-w-0 max-w-2xl space-y-1.5">

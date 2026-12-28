@@ -19,6 +19,14 @@ export interface SyncRatingVotePayload {
   via: "syncplay" | "cloud";
 }
 
+export interface SyncOutroHintPayload {
+  username: string;
+  key: string;
+  startSecs: number;
+  endSecs: number;
+  via: "syncplay" | "cloud";
+}
+
 export interface RatingSummary {
   totalVotes: number;
   average: number;
@@ -295,6 +303,31 @@ export async function onSyncRatingVote(
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return () => {};
   return listen<SyncRatingVotePayload>("sync://rating-vote", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendOutroHint(
+  key: string,
+  startSecs: number,
+  endSecs = 0,
+): Promise<void> {
+  if (!isDesktop()) return;
+  if (!Number.isFinite(startSecs) || startSecs < 0 || startSecs > 86_400) return;
+  const cleanEnd =
+    Number.isFinite(endSecs) && endSecs >= 0 && endSecs <= 86_400 ? endSecs : 0;
+  await safeInvoke("sync_send_outro_hint", {
+    key,
+    startSecs,
+    endSecs: cleanEnd,
+  });
+}
+
+export async function onSyncOutroHint(
+  cb: (payload: SyncOutroHintPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return () => {};
+  return listen<SyncOutroHintPayload>("sync://outro-hint", (e) => {
     if (e.payload) cb(e.payload);
   });
 }

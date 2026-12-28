@@ -364,34 +364,37 @@ export const EpisodesPanel = memo(function EpisodesPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenSeasonFolder}
-            title={isAr ? "تغيير مجلد الموسم" : "Change season folder"}
-            aria-label={isAr ? "تغيير مجلد الموسم" : "Change season folder"}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
-          >
-            <AppFolderIcon size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={onAddEpisodes}
-            title={isAr ? "إضافة ملفات حلقات" : "Add episode files"}
-            aria-label={isAr ? "إضافة ملفات حلقات" : "Add episode files"}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
-          >
-            <AppPlusIcon size={14} />
-          </button>
-          {onClose && (
+          <GlassHoverTip label={isAr ? "تغيير مجلد الموسم" : "Change season folder"}>
             <button
               type="button"
-              onClick={onClose}
-              aria-label={isAr ? "إغلاق قائمة الحلقات" : "Close episodes list"}
-              title={isAr ? "إغلاق الحلقات (Esc)" : "Close episodes (Esc)"}
-              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/50 hover:text-white cursor-pointer"
+              onClick={onOpenSeasonFolder}
+              aria-label={isAr ? "تغيير مجلد الموسم" : "Change season folder"}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
             >
-              <AppCloseIcon size={13.5} />
+              <AppFolderIcon size={14} />
             </button>
+          </GlassHoverTip>
+          <GlassHoverTip label={isAr ? "إضافة ملفات حلقات" : "Add episode files"}>
+            <button
+              type="button"
+              onClick={onAddEpisodes}
+              aria-label={isAr ? "إضافة ملفات حلقات" : "Add episode files"}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
+            >
+              <AppPlusIcon size={14} />
+            </button>
+          </GlassHoverTip>
+          {onClose && (
+            <GlassHoverTip label={isAr ? "إغلاق الحلقات" : "Close episodes"} detail="Esc">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={isAr ? "إغلاق قائمة الحلقات" : "Close episodes list"}
+                className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/50 hover:text-white cursor-pointer"
+              >
+                <AppCloseIcon size={13.5} />
+              </button>
+            </GlassHoverTip>
           )}
         </div>
       </div>
@@ -492,13 +495,6 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     setEpContextMenu({ x: e.clientX, y: e.clientY, index: idx });
                   }}
                   data-droplet={active && indicator.visible ? "true" : undefined}
-                  title={`${epTitle}${
-                    item.subtitlePath
-                      ? isAr
-                        ? " (ترجمة مرفقة)"
-                        : " (Paired subtitle)"
-                      : ""
-                  }${progressPct > 0 ? ` · ${progressPct}%` : ""}`}
                   className={`group relative z-10 w-full rounded-[14px] p-1.5 text-start flex items-center gap-3 ep-menu-row overflow-hidden ${
                     active
                       ? "ep-episode-active text-white"
@@ -1151,7 +1147,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
       </div>
 
       {/* Open Liquid Glass Footer Capsules (Zero Backing Card) */}
-      <div className="flex items-center justify-between gap-2 shrink-0 px-0.5 pt-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0 px-0.5 pt-0.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -1380,13 +1376,14 @@ export const EpisodesPanel = memo(function EpisodesPanel({
             return (
               <div
                 ref={breakdownRef}
+                dir={dir}
+                data-glass-region="true"
                 role="dialog"
                 aria-label={isAr ? "تفاصيل تقييم الغرفة" : "Party rating breakdown"}
                 style={{
                   left: `${left}px`,
                   top: `${top}px`,
                   width: `${popW}px`,
-                  backgroundColor: "rgba(10, 10, 16, 0.97)",
                 }}
                 className={`ep-glass-submenu fixed z-[80] rounded-2xl p-3 space-y-2.5 text-xs ${
                   breakdownPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"

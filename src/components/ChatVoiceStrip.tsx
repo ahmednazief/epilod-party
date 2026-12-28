@@ -63,7 +63,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   expanded,
   onExpandedChange,
 }: ChatVoiceStripProps) {
-  const { locale } = useI18n();
+  const { locale, dir } = useI18n();
   const isAr = locale === "ar";
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
@@ -711,18 +711,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => onExpandedChange(!expanded)}
-                title={
-                  isAr
-                    ? "توسيع الصوت وضبط مستوى الأعضاء"
-                    : "Expand Voice Lounge & per-peer volume"
-                }
                 className={`ep-press flex-1 min-w-0 min-h-[30px] py-0.5 rounded-full inline-flex items-center gap-1.5 hover:bg-white/[0.06] text-start cursor-pointer focus:outline-none overflow-visible ${
                   !hideParticipants && renderedVoiceMembers.length > 0
-                    ? "pl-1 pr-1"
-                    : "pl-2 pr-1"
+                    ? "ps-1 pe-1"
+                    : "ps-2 pe-1"
                 }`}
               >
-                <div className="flex items-center gap-2 shrink-0 overflow-visible">
+                <div className="flex items-center gap-2 min-w-0 overflow-visible">
                   {!hideParticipants && renderedVoiceMembers.length > 0 ? (
                     <div className="flex items-center gap-[9px] shrink-0 overflow-visible">
                       {renderedVoiceMembers.slice(0, 2).map(({ entry: { participant: p, meta }, exiting }) => {
@@ -814,7 +809,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     />
                   )}
 
-                  <span className="inline-flex items-center gap-1 pl-0.5 shrink-0">
+                  <span className="inline-flex items-center gap-1 ps-0.5 min-w-0 overflow-hidden">
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 rounded-full shrink-0 ${
@@ -826,8 +821,15 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       }`}
                     />
                     <span
-                      dir="ltr"
-                      className={`text-[11.5px] font-medium whitespace-nowrap num [unicode-bidi:isolate] ${
+                      dir={
+                        !voiceJoining &&
+                        voiceCaptureHealthy &&
+                        !voiceDeafened &&
+                        (voiceInputMode === "ptt" || (!hideParticipants && activeVoiceMemberCount > 2))
+                          ? "ltr"
+                          : dir
+                      }
+                      className={`text-[11.5px] font-medium whitespace-nowrap truncate min-w-0 num [unicode-bidi:isolate] ${
                         hasVoiceWarning || !voiceCaptureHealthy
                           ? "text-warn"
                           : voiceDeafened
@@ -924,7 +926,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                             data-speaking={isTileSpeaking ? "true" : "false"}
                             className={`${
                               exiting ? "ep-voice-row-out pointer-events-none" : "ep-voice-row-in"
-                            } ep-voice-tile group relative min-w-0 overflow-hidden rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
+                            } ep-voice-tile group relative min-w-0 overflow-hidden rounded-[20px] px-2.5 py-3.5 flex flex-col items-center justify-center gap-1 text-center ${
                               meta.hasMemberActions ? "cursor-pointer" : ""
                             }`}
                           >
@@ -1384,12 +1386,12 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
         createPortal(
           <div
             ref={voiceSetupBoxRef}
+            data-glass-region="true"
             style={{
               left: `${voiceSetupPresence.value.left}px`,
               top: `${voiceSetupPresence.value.top}px`,
               width: `${voiceSetupPresence.value.width}px`,
               transformOrigin: "top right",
-              backgroundColor: "rgba(10, 10, 16, 0.96)",
             }}
             className={`ep-glass-submenu fixed z-[80] rounded-2xl p-2 ${
               voiceSetupPresence.exiting

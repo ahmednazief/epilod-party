@@ -254,7 +254,7 @@ const VoiceLevelMeter = memo(function VoiceLevelMeter({
   return (
     <div className="space-y-1.5">
       {/* Live dBFS meter */}
-      <div className="relative h-2 rounded-full bg-white/10 overflow-hidden">
+      <div dir="ltr" className="relative h-2 rounded-full bg-white/10 overflow-hidden">
         <div
           className={`h-full transition-[width] duration-75 ${
             voiceGateOpen ? "bg-ok" : "bg-white/35"
@@ -1537,7 +1537,7 @@ function SettingsModalContent({
                         }, 2200);
                         pushNote("success", isAr ? "تم مسح سجل المشاهدة." : "Watch history cleared.");
                       }}
-                      className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer transition-colors duration-200 ${
+                      className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
                         historyCleared
                           ? "bg-ok/15 border border-ok/35 text-ok"
                           : "bg-white/[0.08] hover:bg-white/[0.14] border border-transparent text-secondary hover:text-white"
@@ -3524,20 +3524,20 @@ function SettingsModalContent({
 
                       {/* Storage & Cache Card */}
                       <div className="rounded-2xl bg-white/[0.035] p-4 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[11px] font-medium uppercase tracking-wider text-muted whitespace-nowrap">
                               {isAr ? "التخزين والملفات المؤقتة" : "Storage & Cache"}
                             </span>
                             {storageStats && (
-                              <span className="inline-flex items-center gap-1.5 text-[11px] text-secondary num">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-secondary num whitespace-nowrap shrink-0">
                                 <span aria-hidden="true">·</span>
                                 <span dir="ltr" className="[unicode-bidi:isolate]">{formatBytesCompact(totalUsedBytes)}</span>
                                 <span>{isAr ? "مستخدم" : "used"}</span>
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-3 shrink-0">
                             {isDesktop() && (
                               <button
                                 type="button"
@@ -3556,7 +3556,7 @@ function SettingsModalContent({
                                     ),
                                   )
                                 }
-                                className="text-[11px] text-secondary hover:text-white cursor-pointer"
+                                className="text-[11px] text-secondary hover:text-white cursor-pointer whitespace-nowrap"
                               >
                                 {isAr ? "فتح المجلد" : "Open folder"}
                               </button>
@@ -3565,7 +3565,7 @@ function SettingsModalContent({
                               type="button"
                               onClick={() => void refreshStorageStats()}
                               disabled={storageLoading}
-                              className="text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
+                              className="text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
                               {storageLoading ? (isAr ? "جارٍ التحديث…" : "Refreshing…") : (isAr ? "تحديث" : "Refresh")}
                             </button>
@@ -3595,7 +3595,7 @@ function SettingsModalContent({
                                       )}
                                     </span>{" "}
                                     <span className="text-accent-soft">
-                                      {chatRoomsExpanded ? (isAr ? "▾ إخفاء" : "▾ Hide") : (isAr ? "▸ إدارة" : "▸ Manage")}
+                                      {chatRoomsExpanded ? (isAr ? "▾ إخفاء" : "▾ Hide") : (isAr ? "◂ إدارة" : "▸ Manage")}
                                     </span>
                                   </button>
                                 ) : (
@@ -3881,7 +3881,7 @@ function SettingsModalContent({
             {tab === "updates" && (
               <div className="anim-tab-in space-y-5 px-3">
                 {/* 1. Version Status & Primary Action Header */}
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <span
@@ -4006,7 +4006,7 @@ function SettingsModalContent({
                     <div className="space-y-1.5">
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                         <div
-                          className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
+                          className={`ep-scrubber-fill h-full w-full ${isAr ? "origin-right" : "origin-left"} transition-transform duration-150 ease-out`}
                           style={{ transform: `scaleX(${progressFraction})` }}
                         />
                       </div>
@@ -4402,10 +4402,10 @@ function ActiveSessionsSection() {
   return (
     <div className="px-3 pt-2">
       <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AppLinkedDevicesIcon size={14} className="text-accent-bright shrink-0" />
-            <span className="text-xs font-medium text-white">
+            <span className="text-xs font-medium text-white truncate">
               {isAr ? "الأجهزة المرتبطة" : "Linked Presence Sessions"}
             </span>
           </div>
@@ -4414,7 +4414,7 @@ function ActiveSessionsSection() {
               type="button"
               disabled={loading}
               onClick={() => void loadSessions()}
-              className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer"
+              className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer whitespace-nowrap shrink-0"
             >
               {loading
                 ? (isAr ? "جارٍ الفحص…" : "Checking...")
@@ -4427,7 +4427,7 @@ function ActiveSessionsSection() {
                 type="button"
                 disabled={revoking}
                 onClick={() => void handleRevokeOthers()}
-                className="ep-press h-6.5 px-2.5 rounded-full bg-bad/15 hover:bg-bad/25 border border-bad/25 text-[11px] font-medium text-bad cursor-pointer"
+                className="ep-press h-6.5 px-2.5 rounded-full bg-bad/15 hover:bg-bad/25 border border-bad/25 text-[11px] font-medium text-bad cursor-pointer whitespace-nowrap shrink-0"
               >
                 {revoking
                   ? (isAr ? "جارٍ الخروج…" : "Signing out...")

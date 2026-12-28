@@ -232,7 +232,6 @@ export function Scrubber({
           </div>
         ) : (
           <div
-            data-glass-region="true"
             className={`anim-pop-in ep-glass-pill pointer-events-none absolute z-30 -translate-x-1/2 px-2.5 py-0.5 text-[11px] font-medium num text-primary rounded-full whitespace-nowrap ${
               tooltipPlacement === "bottom" ? "top-7" : "-top-8"
             }`}

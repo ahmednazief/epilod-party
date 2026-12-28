@@ -362,7 +362,7 @@ export function VoiceQuickSettingsTray({
             </span>
             <span dir="ltr" className="num text-muted">{sensitivityDb} dB</span>
           </div>
-          <div className="h-[3px] rounded-full bg-white/10 overflow-hidden mb-1">
+          <div dir="ltr" className="h-[3px] rounded-full bg-white/10 overflow-hidden mb-1">
             <div
               className={`h-full transition-[width] duration-75 ${
                 localGateOpen ? "bg-[#38BDF8]" : "bg-white/35"

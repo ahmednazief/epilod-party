@@ -10,16 +10,19 @@ import {
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
+import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
 import { AppCloseIcon } from "./ui/AppIcons";
 import { PlayerSkipEpisodeIcon } from "./ui/PlayerIcons";
 
 const AUTO_NEXT_OUTRO_DELAY_MS = 4500;
-const AUTO_NEXT_POST_RATING_DELAY_MS = 1200;
+const AUTO_NEXT_POST_RATING_SOLO_MS = 1500;
+const AUTO_NEXT_POST_RATING_PARTY_MS = 5000;
 
 interface NextEpisodeOverlayProps {
   popoverOpen: boolean;
   lockedForLocalUser: boolean;
+  chromeVisible?: boolean;
   onNextEpisode: () => void;
 }
 
@@ -33,6 +36,7 @@ interface ActiveOutroPayload {
 export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   popoverOpen,
   lockedForLocalUser,
+  chromeVisible = true,
   onNextEpisode,
 }: NextEpisodeOverlayProps) {
   const { dir, locale } = useI18n();
@@ -62,6 +66,9 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   const markOutroAutoAdvanced = useIntroStore((s) => s.markOutroAutoAdvanced);
   const waitingForRating = useRatingStore(
     (s) => s.open && s.activeKey !== null && s.myScoreByKey[s.activeKey] == null,
+  );
+  const hasCompanions = useSyncStore(
+    (s) => s.status.state === "connected" && s.participants.length > 1,
   );
   const [ratingWaitExpired, setRatingWaitExpired] = useState(false);
   const [postRatingQuickAdvance, setPostRatingQuickAdvance] = useState(false);
@@ -160,7 +167,9 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   const [autoProgress, setAutoProgress] = useState(0);
 
   const activeDelayMs = postRatingQuickAdvance
-    ? AUTO_NEXT_POST_RATING_DELAY_MS
+    ? hasCompanions
+      ? AUTO_NEXT_POST_RATING_PARTY_MS
+      : AUTO_NEXT_POST_RATING_SOLO_MS
     : AUTO_NEXT_OUTRO_DELAY_MS;
 
   useEffect(() => {
@@ -222,9 +231,11 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   return (
     <div
       style={{
-        bottom: `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`,
+        bottom: chromeVisible
+          ? `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`
+          : "24px",
       }}
-      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center ${
+      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center transition-[bottom] duration-300 ${
         fullWidthPlayBar ? "px-4 sm:px-6" : "px-4"
       }`}
     >
@@ -246,7 +257,9 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
             {shouldAutoAdvance && (
               <span
                 aria-hidden="true"
-                className="ep-intro-countdown-fill absolute inset-0 pointer-events-none origin-left"
+                className={`ep-intro-countdown-fill absolute inset-0 pointer-events-none ${
+                  isAr ? "origin-right" : "origin-left"
+                }`}
                 style={{ transform: `scaleX(${autoProgress})` }}
               />
             )}

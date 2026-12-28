@@ -481,7 +481,7 @@ export function buildMemberMeta({
         voiceRoster.find((r) => normName(r.username) === peerKey) ?? null,
       );
   const { peerInVoice, peerVoiceBlocked, peerVoiceUsable } =
-    resolveVoiceConnectivity(voiceEntry);
+    resolveVoiceConnectivity(voiceEntry, { localJoined: voiceJoined });
   const peerSpeaking = isSelf
     ? localSpeaking
     : peerVoiceUsable &&
@@ -803,6 +803,7 @@ export function MemberActionMenuPortal({
       ref={menuBoxRef}
       dir={dir}
       role="dialog"
+      data-glass-region="true"
       aria-label={isAr ? `ملف ${menuPeer.username}` : `Profile for ${menuPeer.username}`}
       style={
         {
@@ -950,6 +951,7 @@ export function MemberActionMenuPortal({
               driftInfo &&
               driftInfo.level !== "ok" && (
                 <span
+                  dir="ltr"
                   title={driftInfo.detail}
                   className={`num text-[10.5px] font-medium px-1.5 py-0.5 rounded-md shrink-0 ${
                     driftInfo.level === "bad"
@@ -1211,7 +1213,7 @@ export function MemberActionMenuPortal({
                       setVoicePeerVolume(menuPeer.username, 1, menuMeta.peerVolOv.muted);
                     }
                   }}
-                  className={`num text-[11px] font-medium w-9 text-right shrink-0 select-none transition-colors ${
+                  className={`num text-[11px] font-medium w-9 text-end shrink-0 select-none transition-colors ${
                     menuMeta.peerLocallyMuted
                       ? "text-white/40"
                       : Math.round(menuMeta.peerVolOv.volume * 100) !== 100
@@ -1381,12 +1383,14 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
 
     const now = performance.now();
     let prev: RecordedAvatarSpot | undefined;
+    let matchedSourceEl: HTMLSpanElement | null = null;
     for (const live of liveAvatarRefs.values()) {
       if (live.zone === zone || !live.el.isConnected) continue;
       // Match same peerKey prefix stored under `<zone>:<peerKey>`
       if (live.el.dataset.hopPeer !== peerKey) continue;
       const lr = live.el.getBoundingClientRect();
       if (lr.width > 0 && lr.height > 0) {
+        matchedSourceEl = live.el;
         prev = {
           zone: live.zone,
           left: lr.left,
@@ -1418,6 +1422,7 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
     let rafId = 0;
     let activeClone: HTMLElement | null = null;
     const prevOpacity = el.style.opacity;
+    const prevSourceVis = matchedSourceEl ? matchedSourceEl.style.visibility : "";
 
     const cleanup = () => {
       if (rafId) {
@@ -1425,6 +1430,9 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
         rafId = 0;
       }
       el.style.opacity = prevOpacity;
+      if (matchedSourceEl?.isConnected) {
+        matchedSourceEl.style.visibility = prevSourceVis;
+      }
       if (activeClone?.parentNode) {
         activeClone.parentNode.removeChild(activeClone);
       }
@@ -1465,6 +1473,9 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone) {
         activeClone = clone;
 
         el.style.opacity = "0";
+        if (matchedSourceEl) {
+          matchedSourceEl.style.visibility = "hidden";
+        }
 
         const durationMs = isStageHop ? 460 : 360;
         const startMs = performance.now();

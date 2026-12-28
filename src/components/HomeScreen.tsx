@@ -336,7 +336,7 @@ function LivePresencePill({
   showHoverRoster?: boolean;
   hideLiveDot?: boolean;
 }) {
-  const { locale } = useI18n();
+  const { locale, dir } = useI18n();
   const isAr = locale === "ar";
   const peers = resolveOccupancyPeers(occupancy);
   const totalCount = occupancy?.onlineCount ?? 0;
@@ -491,6 +491,7 @@ function LivePresencePill({
     ? createPortal(
         <div
           ref={rosterPopoverRef}
+          dir={dir}
           role={variant === "strip" ? "dialog" : "tooltip"}
           aria-label={isAr ? "المتواجدون في الغرفة" : "People in room"}
           style={popoverStyle}
@@ -564,6 +565,7 @@ function LivePresencePill({
   const waveTipPortal = waveHover && waveTipStyle && typeof document !== "undefined"
     ? createPortal(
         <div
+          dir={dir}
           role="tooltip"
           style={waveTipStyle}
           className="ep-live-roster-popover rounded-full px-2.5 py-1 inline-flex items-center gap-1.5 whitespace-nowrap"
@@ -2275,11 +2277,19 @@ export function HomeScreen() {
       setJoinInput(room.roomName);
       const hostOnly = Boolean(room.hostOnly);
 
+      const safeLoadMedia = async (): Promise<boolean> => {
+        try {
+          return await loadMediaForRecentRoom(room);
+        } catch {
+          return false;
+        }
+      };
+
       if (!room.hasPassword) {
         setServerPassword("");
         setPasswordRoomId(null);
         setPendingRecentHostOnly(false);
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2293,7 +2303,7 @@ export function HomeScreen() {
         setServerPassword(savedPass);
         setPasswordRoomId(null);
         setPendingRecentHostOnly(false);
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2337,7 +2347,7 @@ export function HomeScreen() {
         setRecentRoomEncryptedPassword(room.id, undefined);
       }
       if (!useAppStore.getState().selectedFilePath) {
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2598,7 +2608,6 @@ export function HomeScreen() {
       seriesProgress,
       subLabel,
       seriesHostLabel,
-      clickTitle,
     } = getRoomDisplayFields(room);
 
     const isCopied = copiedRoomId === room.id;
@@ -2640,7 +2649,6 @@ export function HomeScreen() {
         <div
           role="button"
           tabIndex={0}
-          title={clickTitle}
           onClick={() => void handleJoinRecentRoom(room)}
           onKeyDown={(e) => {
             if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -2914,7 +2922,6 @@ export function HomeScreen() {
       seriesProgress,
       subLabel,
       seriesHostLabel,
-      clickTitle,
     } = getRoomDisplayFields(room);
 
     const isCopied = copiedRoomId === room.id;
@@ -2950,7 +2957,6 @@ export function HomeScreen() {
         key={room.id}
         role={isEditing ? undefined : "button"}
         tabIndex={isEditing ? undefined : 0}
-        title={isEditing ? undefined : clickTitle}
         data-menu-open={isMenuOpen ? "true" : undefined}
         onClick={() => {
           if (!isEditing) void handleJoinRecentRoom(room);
@@ -3217,31 +3223,37 @@ export function HomeScreen() {
         <TitleBar
           onOpenUpdates={() => openSettings("updates")}
           leftSlot={
-            <button
-              type="button"
-              onClick={() => {
-                if (editingName) {
-                  commitUsername();
-                }
-                setEditingName((v) => !v);
-              }}
-              title={isAr ? "تعديل اسم العرض والصورة الشخصية" : "Edit your display name and profile avatar"}
-              aria-expanded={editingName}
-              className="ep-vt-topbar-profile ep-glass-pill ep-press h-7 inline-flex items-center gap-2 pl-1 pr-3 rounded-full cursor-pointer"
+            <GlassHoverTip
+              disabled={editingName}
+              label={isAr ? "تعديل الملف الشخصي" : "Edit Profile"}
+              detail={isAr ? "الاسم والصورة" : "Name & avatar"}
+              className="inline-flex items-center min-w-0 max-w-full"
             >
-              <ProfileAvatar avatarId={avatarId} size={22} />
-              <span className="inline-flex items-center gap-[3px] min-w-0">
-                <span
-                  className={`text-xs font-medium max-w-[96px] sm:max-w-[140px] truncate ${
-                    sanitizeUsername(username) ? "text-primary" : "text-warn"
-                  }`}
-                >
-                  {resolveDisplayNameLabel(username, isAr ? "اكتب اسمك" : "Set name")}
+              <button
+                type="button"
+                onClick={() => {
+                  if (editingName) {
+                    commitUsername();
+                  }
+                  setEditingName((v) => !v);
+                }}
+                aria-expanded={editingName}
+                className="ep-vt-topbar-profile ep-glass-pill ep-press h-7 min-w-0 max-w-full overflow-hidden inline-flex items-center gap-2 ps-1 pe-3 rounded-full cursor-pointer"
+              >
+                <ProfileAvatar avatarId={avatarId} size={22} />
+                <span className="inline-flex items-center gap-[3px] min-w-0">
+                  <span
+                    className={`text-xs font-medium max-w-[96px] sm:max-w-[140px] truncate ${
+                      sanitizeUsername(username) ? "text-primary" : "text-warn"
+                    }`}
+                  >
+                    {resolveDisplayNameLabel(username, isAr ? "اكتب اسمك" : "Set name")}
+                  </span>
+                  {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
                 </span>
-                {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
-              </span>
-              <AppEditIcon size={12} className="text-accent-soft opacity-85" />
-            </button>
+                <AppEditIcon size={12} className="text-accent-soft opacity-85 shrink-0" />
+              </button>
+            </GlassHoverTip>
           }
           rightActions={
             <>
@@ -3253,30 +3265,34 @@ export function HomeScreen() {
                   setAvatarStudioOpen(false);
                 }}
               />
-              <button
-                type="button"
-                onClick={(e) => {
-                  if (!arabicHintSeen) markArabicHintSeen();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const next = locale === "ar" ? "en" : "ar";
-                  switchLocaleWithTransition(next, {
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                  });
-                  playSoundCue("tabSlide");
-                }}
-                aria-label={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
-                title={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
-                className="ep-vt-topbar-globe ep-glass-pill ep-press relative w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-white cursor-pointer"
+              <GlassHoverTip
+                label={isAr ? "تبديل اللغة" : "Switch Language"}
+                detail={isAr ? "English" : "العربية"}
               >
-                <AppGlobeIcon size={14} className="shrink-0" />
-                {locale === "en" && !arabicHintSeen && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-accent-bright pointer-events-none"
-                  />
-                )}
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (!arabicHintSeen) markArabicHintSeen();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const next = locale === "ar" ? "en" : "ar";
+                    switchLocaleWithTransition(next, {
+                      x: rect.left + rect.width / 2,
+                      y: rect.top + rect.height / 2,
+                    });
+                    playSoundCue("tabSlide");
+                  }}
+                  aria-label={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
+                  className="ep-vt-topbar-globe ep-glass-pill ep-press relative w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-white cursor-pointer"
+                >
+                  <AppGlobeIcon size={14} className="shrink-0" />
+                  {locale === "en" && !arabicHintSeen && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-accent-bright pointer-events-none"
+                    />
+                  )}
+                </button>
+              </GlassHoverTip>
               <button
                 type="button"
                 dir={dir}
@@ -3601,7 +3617,7 @@ export function HomeScreen() {
                                   void handleContinueMovie(item, { solo: true });
                                 }
                               }}
-                              className="flex-1 flex items-center gap-3 min-w-0 overflow-hidden text-start cursor-pointer"
+                              className="flex-1 flex items-center gap-3 min-w-0 p-0.5 text-start cursor-pointer"
                             >
                               {posterUrl ? (
                                 <img
@@ -3685,7 +3701,7 @@ export function HomeScreen() {
                             </div>
                           </div>
                           {isMissing && item.seriesEntry && (
-                            <div className="flex items-center justify-between gap-2 pl-[52px]">
+                            <div className="flex items-center justify-between gap-2 ps-[52px]">
                               <span className="text-[11px] text-warn">
                                 {isAr ? "المجلد غير موجود" : "Folder not found"}
                               </span>
@@ -4063,7 +4079,7 @@ export function HomeScreen() {
                     data-mask-top={recentsScrollMask.top ? "true" : undefined}
                     data-mask-bottom={recentsScrollMask.bottom ? "true" : undefined}
                     aria-label={isAr ? "الغرف الأخيرة" : "Recent rooms"}
-                    className="ep-menu-scroll ep-recents-scroll -mr-3 pr-3 space-y-2 max-h-[248px] overflow-y-auto py-1"
+                    className="ep-menu-scroll ep-recents-scroll -me-3 pe-3 ps-1 space-y-2 max-h-[248px] overflow-y-auto py-1"
                   >
                     {sortedRecentRooms.map((room, idx) =>
                       renderRoomListRow(room, {
@@ -4102,6 +4118,7 @@ export function HomeScreen() {
 
       {dragBanner.mounted && (
         <div
+          dir={dir}
           role="status"
           className={`ep-glass-sheet ${
             dragBanner.exiting ? "anim-pop-out" : "anim-pop-in"

@@ -22,6 +22,7 @@ const AUTO_SKIP_DELAY_MS = 1600;
 interface SkipIntroOverlayProps {
   popoverOpen: boolean;
   lockedForLocalUser: boolean;
+  chromeVisible?: boolean;
 }
 
 interface ActiveIntroPayload {
@@ -32,6 +33,7 @@ interface ActiveIntroPayload {
 export const SkipIntroOverlay = memo(function SkipIntroOverlay({
   popoverOpen,
   lockedForLocalUser,
+  chromeVisible = true,
 }: SkipIntroOverlayProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
@@ -212,9 +214,11 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
   return (
     <div
       style={{
-        bottom: `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`,
+        bottom: chromeVisible
+          ? `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`
+          : "24px",
       }}
-      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center ${
+      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center transition-[bottom] duration-300 ${
         fullWidthPlayBar ? "px-4 sm:px-6" : "px-4"
       }`}
     >
@@ -237,7 +241,9 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           {shouldAutoSkip && (
             <span
               aria-hidden="true"
-              className="ep-intro-countdown-fill absolute inset-0 pointer-events-none origin-left"
+              className={`ep-intro-countdown-fill absolute inset-0 pointer-events-none ${
+                isAr ? "origin-right" : "origin-left"
+              }`}
               style={{ transform: `scaleX(${autoProgress})` }}
             />
           )}

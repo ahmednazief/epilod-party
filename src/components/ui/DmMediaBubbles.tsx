@@ -144,7 +144,7 @@ export function DmImageBubble({
           onClick={handleSave}
           disabled={saving}
           title={isAr ? "حفظ الصورة على الجهاز" : "Save photo to PC"}
-          className="ep-press absolute bottom-1.5 end-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 transition-opacity cursor-pointer"
+          className="ep-press absolute bottom-1.5 end-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 cursor-pointer"
         >
           {saving ? (isAr ? "جارٍ الحفظ…" : "Saving...") : (isAr ? "حفظ" : "Save")}
         </button>
@@ -337,6 +337,7 @@ export function DmVoiceNoteBubble({
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
       <div
+        dir="ltr"
         onClick={handleSeek}
         className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer"
         title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
@@ -358,7 +359,7 @@ export function DmVoiceNoteBubble({
           })
         )}
       </div>
-      <span className="num text-[10px] font-mono text-secondary shrink-0">{durationLabel}</span>
+      <span dir="ltr" className="num text-[10px] font-mono text-secondary shrink-0">{durationLabel}</span>
     </div>
   );
 }

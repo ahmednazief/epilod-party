@@ -31,6 +31,7 @@ const RATE_LIMITS = {
   ping: { max: 6, windowMs: 10_000 },
   control: { max: 16, windowMs: 5_000 },
   status: { max: 4, windowMs: 4_000 },
+  voiceStatus: { max: 16, windowMs: 4_000 },
   voiceNote: { max: 4, windowMs: 15_000 },
   turnCreds: { max: 12, windowMs: 3_600_000 },
   diagToken: { max: 6, windowMs: 60_000 },
@@ -310,7 +311,11 @@ export class RoomDO extends DurableObject {
   saveAttachment(ws, att) {
     this.bumpUsage("sqlite_writes", 1);
     this.attCache.set(ws, att);
-    ws.serializeAttachment(att);
+    try {
+      ws.serializeAttachment(att);
+    } catch {
+      // Socket may already be closing or attachment temporarily over budget.
+    }
   }
 
   getMetrics(ws) {
@@ -1838,7 +1843,7 @@ export class RoomDO extends DurableObject {
           username: targetEntry.att.username,
           by: att.username,
         });
-        this.broadcastParticipants(att.room, state);
+        await this.handleDisconnect(targetEntry.ws, { suppressPeerLeft: true });
         return;
       }
 
@@ -1908,7 +1913,7 @@ export class RoomDO extends DurableObject {
 
       case "voiceStatus": {
         this.bumpUsage("voice_signaling", 1);
-        if (!this.checkRateLimit(ws, "status")) return;
+        if (!this.checkRateLimit(ws, "voiceStatus")) return;
         const nextInVoice = Boolean(msg.inVoice);
         if (nextInVoice && att.adminControls?.voiceMuted) {
           this.sendJson(ws, { type: "adminMuted", scope: "voice" });
@@ -1919,11 +1924,16 @@ export class RoomDO extends DurableObject {
         if (
           Boolean(att.inVoice) !== nextInVoice ||
           Boolean(att.voiceMuted) !== nextMuted ||
-          Boolean(att.voiceDeafened) !== nextDeafened
+          Boolean(att.voiceDeafened) !== nextDeafened ||
+          (!nextInVoice && att.voiceStatePayload)
         ) {
           att.inVoice = nextInVoice;
           att.voiceMuted = nextMuted;
           att.voiceDeafened = nextDeafened;
+          if (!nextInVoice) {
+            att.voiceStatePayload = null;
+            att.voiceStateSentAt = 0;
+          }
           this.saveAttachment(ws, att);
           this.broadcastParticipants(att.room, state);
           this.syncRoomAnalytics(att.room, nowMs, true);
@@ -2131,6 +2141,7 @@ export class RoomDO extends DurableObject {
               }
             } catch {}
           }
+          if (!att.joined) return;
           this.saveAttachment(ws, att);
         } else if (isVoiceState) {
           att.voiceStatePayload = payload.slice(0, 260);
@@ -2543,15 +2554,15 @@ export class RoomDO extends DurableObject {
       if (state.locked && !isValidHostReconnect) {
         const lowerName = String(msg.username || "").trim().toLowerCase();
         const isReturningAdmin = lowerName && state.admins.some((a) => a.toLowerCase() === lowerName);
-        const isAlreadyInRoom = active.some(
-          ({ att: otherAtt }) =>
-            (att.clientKey && otherAtt.clientKey === att.clientKey) ||
-            (att.clientId && otherAtt.clientId === att.clientId)
-        );
         const incomingClientIdForLock =
           typeof msg.clientId === "string" && msg.clientId.trim().length > 0
             ? msg.clientId.trim()
             : null;
+        const isAlreadyInRoom = active.some(
+          ({ att: otherAtt }) =>
+            (att.clientKey && otherAtt.clientKey === att.clientKey) ||
+            (incomingClientIdForLock && otherAtt.clientId === incomingClientIdForLock)
+        );
         const admitted =
           state.admittedClientKeys && typeof state.admittedClientKeys === "object"
             ? state.admittedClientKeys
@@ -2773,20 +2784,14 @@ export class RoomDO extends DurableObject {
           payload: otherAtt.watcherPayload,
         });
       }
-      if (
-        otherAtt.beaconPayload &&
-        (!otherAtt.beaconSentAt || sendMs - otherAtt.beaconSentAt < 240_000)
-      ) {
+      if (otherAtt.beaconPayload) {
         this.sendJson(ws, {
           type: "p2pSignal",
           username: otherAtt.username,
           payload: otherAtt.beaconPayload,
         });
       }
-      if (
-        otherAtt.voiceStatePayload &&
-        (!otherAtt.voiceStateSentAt || sendMs - otherAtt.voiceStateSentAt < 240_000)
-      ) {
+      if (otherAtt.inVoice && otherAtt.voiceStatePayload) {
         this.sendJson(ws, {
           type: "p2pSignal",
           username: otherAtt.username,
@@ -2827,7 +2832,7 @@ export class RoomDO extends DurableObject {
     await this.handleDisconnect(ws);
   }
 
-  async handleDisconnect(ws) {
+  async handleDisconnect(ws, opts = {}) {
     const att = this.getAttachment(ws);
     if (!att || att.watcher || !att.joined) return;
 
@@ -2858,6 +2863,11 @@ export class RoomDO extends DurableObject {
     };
     att.joined = false;
     att.isHost = false;
+    att.inVoice = false;
+    att.voiceMuted = false;
+    att.voiceDeafened = false;
+    att.voiceStatePayload = null;
+    att.voiceStateSentAt = 0;
     this.saveAttachment(ws, att);
 
     const state = this.loadState();
@@ -2901,7 +2911,9 @@ export class RoomDO extends DurableObject {
         state.coordEpoch = (state.coordEpoch || 1) + 1;
       }
       this.saveState(state);
-      this.broadcastJson({ type: "peerLeft", username: departedUsername });
+      if (!opts.suppressPeerLeft) {
+        this.broadcastJson({ type: "peerLeft", username: departedUsername });
+      }
       if (stoppedStreamId) {
         const stopRaw = JSON.stringify({
           type: "streamStop",

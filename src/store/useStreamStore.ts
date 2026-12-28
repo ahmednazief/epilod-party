@@ -18,6 +18,8 @@ export interface StreamSwarmStats {
   epochStartSecs: number;
   betterHostPeer?: string | null;
   betterHostUploadKbps?: number | null;
+  dualTierActive?: boolean;
+  qualityPriority?: boolean;
 }
 
 export interface ActiveStreamInfo {
@@ -39,7 +41,7 @@ export const STREAM_QUALITY_PROFILES: Record<
   low: { targetKbps: 380, maxHeight: 480, labelKey: "stream.qualityLow" },
   medium: { targetKbps: 750, maxHeight: 720, labelKey: "stream.qualityMedium" },
   high: { targetKbps: 1450, maxHeight: 1080, labelKey: "stream.qualityHigh" },
-  audio: { targetKbps: 96, maxHeight: 360, labelKey: "stream.qualityAudio" },
+  audio: { targetKbps: 64, maxHeight: 240, labelKey: "stream.qualityAudio" },
 };
 
 export const STREAM_REQUEST_AUTO_JOIN_MS = 90_000;
@@ -54,6 +56,7 @@ interface StreamState {
   qualityPreset: StreamQualityPreset;
   dataMode: StreamDataMode;
   dataSaver: boolean;
+  qualityPriority: boolean;
   swarmStats: StreamSwarmStats | null;
   natBlocked: boolean;
   failoverNotice: string | null;
@@ -78,6 +81,7 @@ interface StreamState {
   setQualityPreset: (preset: StreamQualityPreset) => void;
   setDataMode: (mode: StreamDataMode) => void;
   setDataSaver: (enabled: boolean) => void;
+  setQualityPriority: (enabled: boolean) => void;
   setSwarmStats: (stats: StreamSwarmStats | null) => void;
   setNatBlocked: (blocked: boolean) => void;
   setFailoverNotice: (notice: string | null) => void;
@@ -107,6 +111,7 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   qualityPreset: "auto",
   dataMode: "balanced",
   dataSaver: false,
+  qualityPriority: false,
   swarmStats: null,
   natBlocked: false,
   failoverNotice: null,
@@ -136,6 +141,7 @@ export const useStreamStore = create<StreamState>((set, get) => ({
       dataSaver,
       dataMode: dataSaver ? "saver" : s.dataMode === "saver" ? "balanced" : s.dataMode,
     })),
+  setQualityPriority: (qualityPriority) => set({ qualityPriority }),
   setSwarmStats: (swarmStats) =>
     set((s) => {
       const prev = s.swarmStats;
@@ -154,7 +160,9 @@ export const useStreamStore = create<StreamState>((set, get) => ({
         prev.epoch === swarmStats.epoch &&
         prev.epochStartSecs === swarmStats.epochStartSecs &&
         (prev.betterHostPeer ?? null) === (swarmStats.betterHostPeer ?? null) &&
-        (prev.betterHostUploadKbps ?? null) === (swarmStats.betterHostUploadKbps ?? null)
+        (prev.betterHostUploadKbps ?? null) === (swarmStats.betterHostUploadKbps ?? null) &&
+        (prev.dualTierActive ?? false) === (swarmStats.dualTierActive ?? false) &&
+        (prev.qualityPriority ?? false) === (swarmStats.qualityPriority ?? false)
       ) {
         return s;
       }
@@ -257,5 +265,6 @@ export const useStreamStore = create<StreamState>((set, get) => ({
       audioOnlyEmergency: false,
       hwdecFallbackActive: false,
       shaderCasUserOverride: false,
+      qualityPriority: false,
     }),
 }));

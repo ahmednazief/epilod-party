@@ -12,6 +12,7 @@ import {
   AppSkinIcon,
   AppSmileIcon,
 } from "../AppIcons";
+import { GlassHoverTip } from "../GlassHoverTip";
 import { SegmentedTabs, type SegmentedTabItem } from "../SegmentedTabs";
 import { CustomAvatarSvgContent, type AvatarMannequinMode } from "./CustomAvatarRenderer";
 import {
@@ -459,16 +460,17 @@ export function AvatarCustomizerStudio({
       <div className="shrink-0 space-y-2.5">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <div className="justify-self-start">
-            <button
-              type="button"
-              onClick={onBack}
-              title={isAr ? "العودة للقوالب" : "Back to Presets"}
-              aria-label={isAr ? "العودة للقوالب" : "Back to Presets"}
-              className="ep-glass-pill ep-press h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
-            >
-              <AppArrowIcon direction={isAr ? "right" : "left"} size={12} />
-              <span>{isAr ? "القوالب" : "Presets"}</span>
-            </button>
+            <GlassHoverTip label={isAr ? "العودة للقوالب" : "Back to Presets"}>
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label={isAr ? "العودة للقوالب" : "Back to Presets"}
+                className="ep-glass-pill ep-press h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+              >
+                <AppArrowIcon direction={isAr ? "right" : "left"} size={12} />
+                <span>{isAr ? "القوالب" : "Presets"}</span>
+              </button>
+            </GlassHoverTip>
           </div>
 
           <div className="w-[116px] justify-self-center">
@@ -486,29 +488,31 @@ export function AvatarCustomizerStudio({
           </div>
 
           <div className="flex items-center gap-1 justify-self-end">
-            <button
-              type="button"
-              onClick={handleRandomize}
-              title={isAr ? "مظهر عشوائي" : "Randomize look"}
-              aria-label={isAr ? "مظهر عشوائي" : "Randomize look"}
-              className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-            >
-              <AppShuffleIcon
-                size={12}
-                className={`transition-transform duration-250 ${
-                  shuffleSpin ? "rotate-180" : ""
-                }`}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              title={isAr ? "إعادة الضبط" : "Reset changes"}
-              aria-label={isAr ? "إعادة الضبط" : "Reset changes"}
-              className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-            >
-              <AppResetIcon size={12} />
-            </button>
+            <GlassHoverTip label={isAr ? "مظهر عشوائي" : "Randomize look"}>
+              <button
+                type="button"
+                onClick={handleRandomize}
+                aria-label={isAr ? "مظهر عشوائي" : "Randomize look"}
+                className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+              >
+                <AppShuffleIcon
+                  size={12}
+                  className={`transition-transform duration-250 ${
+                    shuffleSpin ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </GlassHoverTip>
+            <GlassHoverTip label={isAr ? "إعادة الضبط" : "Reset changes"}>
+              <button
+                type="button"
+                onClick={handleReset}
+                aria-label={isAr ? "إعادة الضبط" : "Reset changes"}
+                className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+              >
+                <AppResetIcon size={12} />
+              </button>
+            </GlassHoverTip>
             <button
               type="button"
               onClick={onBack}
@@ -563,32 +567,33 @@ export function AvatarCustomizerStudio({
           )}
           {STUDIO_ICON_TABS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
+            const localizedLabel = isAr ? STUDIO_TAB_AR[id] : label;
             return (
-              <button
-                key={id}
-                ref={(el) => {
-                  railButtonRefs.current[id] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-label={isAr ? STUDIO_TAB_AR[id] : label}
-                title={isAr ? STUDIO_TAB_AR[id] : label}
-                onPointerDown={() => {
-                  if (active) setRailPressed(true);
-                }}
-                onPointerUp={() => setRailPressed(false)}
-                onPointerCancel={() => setRailPressed(false)}
-                onPointerLeave={() => setRailPressed(false)}
-                onClick={() => setActiveTab(id)}
-                className={`ep-press relative z-10 h-7.5 rounded-full flex items-center justify-center cursor-pointer ${
-                  active
-                    ? "text-white"
-                    : "ep-tray-option text-secondary hover:text-white"
-                }`}
-              >
-                <Icon size={15} />
-              </button>
+              <GlassHoverTip key={id} label={localizedLabel} className="flex w-full">
+                <button
+                  ref={(el) => {
+                    railButtonRefs.current[id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={localizedLabel}
+                  onPointerDown={() => {
+                    if (active) setRailPressed(true);
+                  }}
+                  onPointerUp={() => setRailPressed(false)}
+                  onPointerCancel={() => setRailPressed(false)}
+                  onPointerLeave={() => setRailPressed(false)}
+                  onClick={() => setActiveTab(id)}
+                  className={`ep-press relative z-10 h-7.5 w-full rounded-full flex items-center justify-center cursor-pointer ${
+                    active
+                      ? "text-white"
+                      : "ep-tray-option text-secondary hover:text-white"
+                  }`}
+                >
+                  <Icon size={15} />
+                </button>
+              </GlassHoverTip>
             );
           })}
         </div>
@@ -597,7 +602,7 @@ export function AvatarCustomizerStudio({
       {/* Concise Scrollable Options Area with Smooth Edge Fade */}
       <div
         key={activeTab}
-        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden pl-0.5 pr-1.5 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
+        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden ps-0.5 pe-1.5 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
       >
         {activeTab === "skin" && (
           <div className="space-y-2">

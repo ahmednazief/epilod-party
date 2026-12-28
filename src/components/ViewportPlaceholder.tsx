@@ -126,7 +126,11 @@ export function ViewportPlaceholder({
                     ? "اسحب فيلماً أو مجلد موسم هنا"
                     : "Drop a movie or season folder"}
             </p>
-            <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto truncate">
+            <p
+              className={`text-xs text-secondary leading-relaxed max-w-xs mx-auto ${
+                activeStreamMedia && activeStreamHost && !isDragActive ? "truncate" : ""
+              }`}
+            >
               {activeStreamMedia && activeStreamHost && !isDragActive
                 ? isAr ? (
                     <>

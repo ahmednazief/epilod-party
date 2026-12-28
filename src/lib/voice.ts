@@ -149,6 +149,7 @@ export interface VoiceLevelPayload {
 export interface VoiceLocalStatePayload {
   muted: boolean;
   deafened: boolean;
+  preDeafenMuted?: boolean;
   pttActive?: boolean;
   source?: "hotkey" | "ptt" | "command" | string;
 }

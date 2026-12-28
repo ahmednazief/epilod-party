@@ -2605,4 +2605,95 @@ describe("RoomDO baseline & hardening", () => {
     legacy.close();
     host.close();
   });
+
+  it("isolates voiceStatus rate limit, clears voiceStatePayload on leave, and replays active >240s state", async () => {
+    const room = `vr-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.1" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", claimEmpty: true, hostOnly: true });
+
+    // Helper to consume participant updates until predicate matches.
+    const waitParticipants = async (client, predicate) => {
+      for (let i = 0; i < 12; i++) {
+        const msg = await client.nextMsg("participants");
+        if (predicate(msg.participants)) return msg;
+      }
+      throw new Error("Timed out waiting for matching participants update");
+    };
+
+    // Exhaust the general `status` bucket with rapid file/ready bursts.
+    for (let i = 0; i < 6; i++) {
+      alice.send({ type: "ready", isReady: i % 2 === 0 });
+    }
+    // `voiceStatus` uses its own bucket and must still succeed immediately.
+    alice.send({ type: "voiceStatus", inVoice: true, muted: false, deafened: false });
+    const pJoin = await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Alice")?.inVoice === true,
+    );
+    expect(pJoin.participants.find((p) => p.username === "Alice")?.inVoice).toBe(true);
+
+    // Send a beacon + voiceState payload and backdate timestamps >240s.
+    const beacon = "~EP2:V2:FAKEBEACON123456";
+    const voiceState = "~EP2:VS:FAKEVS123456";
+    alice.send({ type: "p2pSignal", payload: beacon });
+    alice.send({ type: "p2pSignal", payload: voiceState });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+    await runInDurableObject(stub, async (instance) => {
+      for (const { ws, att } of instance.getActiveSockets()) {
+        if (att.username === "Alice") {
+          att.beaconSentAt = Date.now() - 300_000;
+          att.voiceStateSentAt = Date.now() - 300_000;
+          instance.saveAttachment(ws, att);
+        }
+      }
+    });
+
+    // Late joiner Bob must still receive both beacon and active voiceState (>240s old).
+    const bob = await connect(room, { "CF-Connecting-IP": "10.99.88.2" });
+    expect(bob.status).toBe(101);
+    await hello(bob, { username: "Bob" });
+    const sig1 = await bob.nextMsg("p2pSignal");
+    const sig2 = await bob.nextMsg("p2pSignal");
+    const payloads = [sig1.payload, sig2.payload];
+    expect(payloads).toContain(beacon);
+    expect(payloads).toContain(voiceState);
+
+    // Alice leaves voice -> voiceStatePayload must be cleared so Charlie does NOT receive it.
+    alice.send({ type: "voiceStatus", inVoice: false, muted: false, deafened: false });
+    const pLeave = await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Alice")?.inVoice === false,
+    );
+    expect(pLeave.participants.find((p) => p.username === "Alice")?.inVoice).toBe(false);
+
+    const charlie = await connect(room, { "CF-Connecting-IP": "10.99.88.3" });
+    expect(charlie.status).toBe(101);
+    await hello(charlie, { username: "Charlie" });
+    const charlieSig = await charlie.nextMsg("p2pSignal");
+    expect(charlieSig.payload).toBe(beacon);
+    const gotStaleVs = await charlie.nextMsg("p2pSignal", 250).then(() => true, () => false);
+    expect(gotStaleVs).toBe(false);
+
+    // Host kicks Bob while Bob is in voice -> participants broadcast immediately excludes Bob.
+    bob.send({ type: "voiceStatus", inVoice: true, muted: false, deafened: false });
+    await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Bob")?.inVoice === true,
+    );
+    alice.send({ type: "kickPeer", username: "Bob" });
+    await alice.nextMsg("peerKicked");
+    const afterKick = await waitParticipants(
+      alice,
+      (list) => !list.some((p) => p.username === "Bob"),
+    );
+    expect(afterKick.participants.some((p) => p.username === "Bob")).toBe(false);
+
+    charlie.close();
+    bob.close();
+    alice.close();
+  });
 });

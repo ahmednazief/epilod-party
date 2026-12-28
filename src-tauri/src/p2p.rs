@@ -147,6 +147,7 @@ pub struct StreamTransportHandle {
     pub on_battery: AtomicBool,
     pub voice_active: AtomicBool,
     pub est_upload_kbps: AtomicU32,
+    measured_upload_kbps: AtomicU32,
     pub wire_room: std::sync::RwLock<String>,
     pub local_ed25519_seed: std::sync::RwLock<Option<[u8; 32]>>,
 }
@@ -173,6 +174,7 @@ impl StreamTransportHandle {
             on_battery: AtomicBool::new(false),
             voice_active: AtomicBool::new(false),
             est_upload_kbps: AtomicU32::new(UplinkBandwidthTracker::INITIAL_KBPS),
+            measured_upload_kbps: AtomicU32::new(0),
             wire_room: std::sync::RwLock::new(String::new()),
             local_ed25519_seed: std::sync::RwLock::new(None),
         }
@@ -194,6 +196,16 @@ impl StreamTransportHandle {
         self.est_upload_kbps
             .load(Ordering::Relaxed)
             .min(u16::MAX as u32) as u16
+    }
+
+    pub fn set_measured_upload_kbps(&self, kbps: u32) {
+        let clamped = kbps.clamp(120, 50_000);
+        self.measured_upload_kbps.store(clamped, Ordering::Relaxed);
+        self.est_upload_kbps.store(clamped, Ordering::Relaxed);
+    }
+
+    pub fn measured_upload_kbps(&self) -> u32 {
+        self.measured_upload_kbps.load(Ordering::Relaxed)
     }
 
     pub fn assign_or_get_slot(&self, peer_key_lower: &str) -> u8 {
@@ -264,6 +276,24 @@ impl StreamTransportHandle {
         let direct = self.list_direct_peers();
         let mut mask = 0u16;
         for p in direct {
+            let slot = self.assign_or_get_slot(&p);
+            if (slot as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                mask |= 1u16 << slot;
+            }
+        }
+        mask
+    }
+
+    /// Reachable peer bitmask excluding `exclude_peer_lower` (e.g., excluding the host
+    /// when a viewer advertises peer-to-peer mesh reachability, so the host never
+    /// collides with another viewer's slot `1..15`).
+    pub fn reachable_peers_mask_excluding(&self, exclude_peer_lower: &str) -> u16 {
+        let direct = self.list_direct_peers();
+        let mut mask = 0u16;
+        for p in direct {
+            if p == exclude_peer_lower {
+                continue;
+            }
             let slot = self.assign_or_get_slot(&p);
             if (slot as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
                 mask |= 1u16 << slot;
@@ -3134,6 +3164,17 @@ fn rebuild_voice_routing(
                 a.peer_key != b.peer_key
                     || a.addr != b.addr
                     || !Arc::ptr_eq(&a.tx_crypto, &b.tx_crypto)
+                    || a.turn_sink != b.turn_sink
+                    || !match (&a.turn_udp_sock, &b.turn_udp_sock) {
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                    || !match (&a.turn_tls_tx, &b.turn_tls_tx) {
+                        (Some(x), Some(y)) => x.same_channel(y),
+                        (None, None) => true,
+                        _ => false,
+                    }
                     || a.relayed_e2e_targets.len() != b.relayed_e2e_targets.len()
                     || a.relayed_e2e_targets
                         .iter()
@@ -3360,7 +3401,9 @@ fn try_handle_voice_udp(
             }
             if !p.voice_in_call
                 || !p.voice_allow_relayed_voice
-                || is_direct_peer(p)
+                || (is_direct_peer(p)
+                    && p.bidirectional_verified
+                    && p.last_rx_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)))
                 || p.voice_id != voice_id
                 || p.voice_epoch != epoch
                 || p.prev_voice_epoch == Some(epoch)
@@ -3670,7 +3713,7 @@ fn spawn_network_discovery(
 /// Disables Windows `SIO_UDP_CONNRESET` so ICMP port-unreachable responses from peers
 /// whose NAT mapping closed do not surface as `WSAECONNRESET` errors on `recv_from`.
 #[cfg(windows)]
-fn disable_udp_connreset(sock: &UdpSocket) {
+pub(crate) fn disable_udp_connreset(sock: &UdpSocket) {
     use std::os::windows::io::AsRawSocket;
     const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
     unsafe extern "system" {
@@ -3704,7 +3747,7 @@ fn disable_udp_connreset(sock: &UdpSocket) {
 }
 
 #[cfg(not(windows))]
-fn disable_udp_connreset(_sock: &UdpSocket) {}
+pub(crate) fn disable_udp_connreset(_sock: &UdpSocket) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UdpRecvErrorKind {
@@ -3883,7 +3926,7 @@ fn apply_peer_voice_state(
     on_battery: bool,
     est_upload_kbps: u32,
     relay_cap: u8,
-    clean_blocked: Vec<String>,
+    clean_blocked: Option<Vec<String>>,
 ) -> bool {
     if msg_session_id != 0 {
         if retired_sessions
@@ -3960,7 +4003,9 @@ fn apply_peer_voice_state(
         peer.voice_relay_cap = relay_cap;
     }
     peer.last_voice_state_rx = Some(Instant::now());
-    peer.voice_blocked_peers = clean_blocked;
+    if let Some(blocked) = clean_blocked {
+        peer.voice_blocked_peers = blocked;
+    }
     true
 }
 
@@ -5891,7 +5936,7 @@ async fn run_p2p_actor_inner(
                                     pending_vs.on_battery,
                                     pending_vs.est_upload_kbps as u32,
                                     pending_vs.relay_cap,
-                                    Vec::new(),
+                                    None,
                                 );
                             }
                         }
@@ -7054,7 +7099,7 @@ async fn run_p2p_actor_inner(
                                 vs.on_battery,
                                 vs.est_upload_kbps as u32,
                                 vs.relay_cap,
-                                Vec::new(),
+                                None,
                             )
                         } else {
                             false
@@ -8317,9 +8362,6 @@ async fn run_p2p_actor_inner(
                     let needs_realloc = turn_alloc
                         .as_ref()
                         .is_some_and(|a| a.created_at.elapsed() >= TURN_REALLOC_AFTER);
-                    if needs_realloc {
-                        turn_prefer_tls = false;
-                    }
                     if (turn_alloc.is_none() || needs_realloc)
                         && !turn_alloc_in_flight
                         && turn_alloc_failed_until.is_none_or(|t| Instant::now() >= t)
@@ -8446,6 +8488,8 @@ async fn run_p2p_actor_inner(
                     }
                     if alloc.last_refresh_at.elapsed() >= Duration::from_secs(180) {
                         let _ = alloc.refresh(600).await;
+                    }
+                    if alloc.last_bindings_refresh_at.elapsed() >= Duration::from_secs(180) {
                         let _ = alloc.refresh_all_bindings().await;
                     }
                     let should_teardown = if !voice_active {
@@ -9471,7 +9515,12 @@ async fn handle_turn_allocated_event(
                 *beacon_echo_pending = true;
             }
             if let Some(mut prev) = turn_alloc.take() {
-                let _ = tokio::time::timeout(Duration::from_millis(120), prev.refresh(0)).await;
+                // Keep the previous allocation alive briefly so in-flight media and peers
+                // migrating to the new relayed address from the beacon we just sent don't drop.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    let _ = tokio::time::timeout(Duration::from_millis(200), prev.refresh(0)).await;
+                });
             }
             *turn_alloc = Some(alloc);
             *turn_unused_since = None;
@@ -9676,13 +9725,16 @@ async fn handle_udp_packet_with_provenance(
             }
         }
         P2pWireFrame::KeepAlive { ts_ms: echo_ts_ms } => {
-            // Inbound KeepAlive proves inbound reachability only; never mark outbound healthy on it.
+            // Inbound KeepAlive proves inbound reachability only; never promote out of
+            // FallbackSyncplay or mark outbound healthy until bidirectional verification succeeds.
             if !via_turn {
-                peer.state = if is_lan_ip(active.ip()) {
-                    LinkTransportState::DirectLan
-                } else {
-                    LinkTransportState::DirectWan
-                };
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified {
+                    peer.state = if is_lan_ip(active.ip()) {
+                        LinkTransportState::DirectLan
+                    } else {
+                        LinkTransportState::DirectWan
+                    };
+                }
                 if let Some(pkt) = peer.crypto.seal(&P2pWireFrame::PunchPong { echo_ts_ms }) {
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
@@ -9691,11 +9743,13 @@ async fn handle_udp_packet_with_provenance(
         }
         P2pWireFrame::Datagram { data } => {
             if !via_turn {
-                peer.state = if is_lan_ip(active.ip()) {
-                    LinkTransportState::DirectLan
-                } else {
-                    LinkTransportState::DirectWan
-                };
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified {
+                    peer.state = if is_lan_ip(active.ip()) {
+                        LinkTransportState::DirectLan
+                    } else {
+                        LinkTransportState::DirectWan
+                    };
+                }
                 if !peer.bidirectional_verified {
                     let rev_ts =
                         insert_unique_probe(&mut peer.pending_pings, epoch_ms(start_instant));
@@ -9711,7 +9765,7 @@ async fn handle_udp_packet_with_provenance(
                 .map(|m| UdpPacketEvent::Datagram(peer_key, m))
         }
         other => {
-            if !via_turn {
+            if !via_turn && (peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified) {
                 peer.state = if is_lan_ip(active.ip()) {
                     LinkTransportState::DirectLan
                 } else {
@@ -10065,7 +10119,7 @@ async fn handle_peer_app_msg(
                 on_battery,
                 est_upload_kbps,
                 relay_cap,
-                clean_blocked.clone(),
+                Some(clean_blocked.clone()),
             )
         } else {
             false
@@ -22201,8 +22255,10 @@ mod tests {
             sink: crate::turn::TurnTransportSink::Tls { tx: tls_tx },
             lifetime_secs: 600,
             last_refresh_at: Instant::now(),
+            last_bindings_refresh_at: Instant::now(),
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
+            assigned_channels: HashMap::new(),
             pending_binds: HashMap::new(),
             failed_binds: HashMap::new(),
             recent_bind_failure: false,
@@ -22821,5 +22877,40 @@ mod tests {
             .find(|r| r.username == "Bob")
             .expect("Bob in roster");
         assert_eq!(bob.transport, "unavailable");
+    }
+
+    #[test]
+    fn reachable_peers_mask_excluding_omits_host_slot_collision() {
+        let th = StreamTransportHandle::new(0);
+        let id_local = P2pIdentity::generate();
+        let id_host = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let c_host = id_local
+            .try_establish_stream_with_psk(id_host.pubkey, id_host.session_id, None)
+            .unwrap();
+        let c_b = id_local
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        th.register_peer("host", c_host, None);
+        th.set_peer_addr("host", "127.0.0.1:40001".parse().unwrap());
+        // Only host reachable -> excluding host MUST be 0 (never collide with another viewer's slot 1).
+        assert_eq!(th.reachable_peers_mask_excluding("host"), 0);
+        assert_ne!(th.reachable_peers_mask(), 0);
+        // Once another viewer is directly reachable, its bit appears.
+        th.register_peer("viewer_b", c_b, None);
+        th.set_peer_addr("viewer_b", "127.0.0.1:40002".parse().unwrap());
+        let mask = th.reachable_peers_mask_excluding("host");
+        let vb_slot = th.assign_or_get_slot("viewer_b");
+        assert_eq!(mask, 1u16 << vb_slot);
+    }
+
+    #[test]
+    fn measured_upload_kbps_starts_zero_until_explicitly_probed() {
+        let th = StreamTransportHandle::new(0);
+        assert_eq!(th.measured_upload_kbps(), 0);
+        assert_eq!(th.local_upload_kbps(), 1_000);
+        th.set_measured_upload_kbps(250);
+        assert_eq!(th.measured_upload_kbps(), 250);
+        assert_eq!(th.local_upload_kbps(), 250);
     }
 }

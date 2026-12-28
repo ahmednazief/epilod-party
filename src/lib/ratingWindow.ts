@@ -6,25 +6,44 @@ export const RATING_LEAD_SECS = 1;
 const CREDITS_TITLE_PATTERN =
   /\b(?:credits?|end\s*credits?|end\s*titles?|closing|outro|ending|epilogue|after\s*credits?|post[-\s]?credits?|the\s+end|end|fin|finale|cast|staff)\b|النهاية|تتر/i;
 
+export type RatingWindowSource =
+  | "detected-outro"
+  | "peer-outro"
+  | "credits-chapter"
+  | "final-chapter"
+  | "fallback";
+
+export interface RatingWindowResolution {
+  startSecs: number;
+  source: RatingWindowSource;
+  confirmed: boolean;
+}
+
 export interface RatingWindowInput {
   detectedOutro: DetectedIntro | null;
   chapters: readonly MpvChapter[];
   durationSecs: number;
+  peerOutroStartSecs?: number | null;
 }
 
 /**
- * Resolves the playback position (seconds) at which the RatingOverlay should open.
+ * Resolves the playback position (seconds) and confidence source at which the RatingOverlay should open.
  * Priority:
- *  1. Detected outro start minus lead time.
- *  2. Explicit credits/outro chapter in the tail 25% of the video minus lead time.
- *  3. Unnamed final chapter (movies >75m: tail 15%, 25s..720s; episodes: tail 10%, 20s..360s).
- *  4. Adaptive tail window (episodes: 15s..45s; movies >75m: 2m..5m30s).
+ *  1. Detected outro start minus lead time (`confirmed: true`).
+ *  2. Peer/host synced outro hint minus lead time (`confirmed: true`).
+ *  3. Explicit credits/outro chapter in the tail 25% of the video minus lead time (`confirmed: true`).
+ *  4. Unnamed final chapter (movies >75m: tail 15%, 25s..720s; episodes: tail 10%, 20s..360s) (`confirmed: true`).
+ *  5. Tightened adaptive tail fallback (`confirmed: false`):
+ *     - standard episodes: 15s..40s (3%)
+ *     - long episodes (>48m): 40s..75s (2%)
+ *     - movies (>75m): 60s..150s (2%)
  */
-export function resolveRatingWindowStart({
+export function resolveRatingWindow({
   detectedOutro,
   chapters,
   durationSecs,
-}: RatingWindowInput): number | null {
+  peerOutroStartSecs,
+}: RatingWindowInput): RatingWindowResolution | null {
   if (!Number.isFinite(durationSecs) || durationSecs < 60) {
     return null;
   }
@@ -33,7 +52,24 @@ export function resolveRatingWindowStart({
   const isLongEpisode = !isMovie && durationSecs > 2900;
 
   if (detectedOutro && Number.isFinite(detectedOutro.startSecs) && detectedOutro.startSecs >= 0) {
-    return Math.max(0, detectedOutro.startSecs - RATING_LEAD_SECS);
+    return {
+      startSecs: Math.max(0, detectedOutro.startSecs - RATING_LEAD_SECS),
+      source: "detected-outro",
+      confirmed: true,
+    };
+  }
+
+  if (
+    typeof peerOutroStartSecs === "number" &&
+    Number.isFinite(peerOutroStartSecs) &&
+    peerOutroStartSecs >= 0 &&
+    peerOutroStartSecs < durationSecs
+  ) {
+    return {
+      startSecs: Math.max(0, peerOutroStartSecs - RATING_LEAD_SECS),
+      source: "peer-outro",
+      confirmed: true,
+    };
   }
 
   if (chapters.length > 0) {
@@ -44,7 +80,11 @@ export function resolveRatingWindowStart({
       }
       const title = (ch.title ?? "").trim();
       if (title && CREDITS_TITLE_PATTERN.test(title)) {
-        return Math.max(0, ch.time - RATING_LEAD_SECS);
+        return {
+          startSecs: Math.max(0, ch.time - RATING_LEAD_SECS),
+          source: "credits-chapter",
+          confirmed: true,
+        };
       }
     }
     const lastCh = chapters[chapters.length - 1];
@@ -62,14 +102,29 @@ export function resolveRatingWindowStart({
       durationSecs - lastCh.time >= minTailSecs &&
       durationSecs - lastCh.time <= maxUnnamedTail
     ) {
-      return Math.max(0, lastCh.time - RATING_LEAD_SECS);
+      return {
+        startSecs: Math.max(0, lastCh.time - RATING_LEAD_SECS),
+        source: "final-chapter",
+        confirmed: true,
+      };
     }
   }
 
   const fallbackWindowSecs = isMovie
-    ? Math.min(330, Math.max(120, Math.round(durationSecs * 0.045)))
+    ? Math.min(150, Math.max(60, Math.round(durationSecs * 0.02)))
     : isLongEpisode
-      ? Math.min(180, Math.max(90, Math.round(durationSecs * 0.04)))
-      : Math.min(45, Math.max(15, Math.round(durationSecs * 0.035)));
-  return Math.max(5, durationSecs - fallbackWindowSecs);
+      ? Math.min(75, Math.max(40, Math.round(durationSecs * 0.02)))
+      : Math.min(40, Math.max(15, Math.round(durationSecs * 0.03)));
+  return {
+    startSecs: Math.max(5, durationSecs - fallbackWindowSecs),
+    source: "fallback",
+    confirmed: false,
+  };
+}
+
+/**
+ * Convenience wrapper returning only the start position (seconds) for the rating window.
+ */
+export function resolveRatingWindowStart(input: RatingWindowInput): number | null {
+  return resolveRatingWindow(input)?.startSecs ?? null;
 }

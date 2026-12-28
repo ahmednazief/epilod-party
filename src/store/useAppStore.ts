@@ -212,6 +212,8 @@ interface AppState {
   myRatingsOpen: boolean;
   selectedFilePath: string | null;
   selectedFileName: string | null;
+  roomEntryPrePlayEligible: boolean;
+  setRoomEntryPrePlayEligible: (eligible: boolean) => void;
   pendingDeepLinkPasswordRoomId: string | null;
   setPendingDeepLinkPasswordRoomId: (roomId: string | null) => void;
   setUsername: (name: string) => void;
@@ -577,6 +579,8 @@ export const useAppStore = create<AppState>((set) => ({
   myRatingsOpen: false,
   selectedFilePath: null,
   selectedFileName: null,
+  roomEntryPrePlayEligible: false,
+  setRoomEntryPrePlayEligible: (roomEntryPrePlayEligible) => set({ roomEntryPrePlayEligible }),
   pendingDeepLinkPasswordRoomId: null,
   setPendingDeepLinkPasswordRoomId: (pendingDeepLinkPasswordRoomId) =>
     set({ pendingDeepLinkPasswordRoomId }),
@@ -1024,26 +1028,36 @@ export const useAppStore = create<AppState>((set) => ({
   openMyRatings: () => set({ myRatingsOpen: true, settingsOpen: false, shortcutsOpen: false }),
   closeMyRatings: () => set({ myRatingsOpen: false }),
 
-  enterRoom: (code, literalRoom, hostOnlyRoom, creatingRoom) =>
-    set((s) => {
-      const lit = literalRoom ?? s.literalRoom;
-      const cleaned = sanitizeRoomCodeInput(code, lit);
-      const switchingRooms = s.screen === "room" && s.roomCode !== cleaned;
-      return {
-        screen: "room",
-        roomCode: cleaned,
-        literalRoom: lit,
-        serverPassword: switchingRooms || creatingRoom ? "" : s.serverPassword,
-        hostOnlyRoom: hostOnlyRoom ?? false,
-        creatingRoom: Boolean(creatingRoom && !lit && cleaned),
-        partySidebarOpen: s.partyDisplayMode === "sidebar",
-        peerAvatars: {},
-        peerWatcherIds: {},
-        settingsOpen: false,
-        shortcutsOpen: false,
-        myRatingsOpen: false,
-      };
-    }),
+  enterRoom: (code, literalRoom, hostOnlyRoom, creatingRoom) => {
+    const prev = useAppStore.getState();
+    const lit = literalRoom ?? prev.literalRoom;
+    const cleaned = sanitizeRoomCodeInput(code, lit);
+    const switchingRooms = Boolean(prev.roomCode && prev.roomCode !== cleaned);
+    if (switchingRooms) {
+      const voiceState = useVoiceStore.getState();
+      if (voiceState.joined || voiceState.joining) {
+        void voiceLeave().catch(() => undefined);
+      }
+      const noteStore = useNotificationStore.getState();
+      noteStore.dismissByTag(VOICE_HEALTH_NOTE_TAG);
+      noteStore.dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);
+      useVoiceStore.getState().resetSession();
+    }
+    set((s) => ({
+      screen: "room",
+      roomCode: cleaned,
+      literalRoom: lit,
+      serverPassword: switchingRooms || creatingRoom ? "" : s.serverPassword,
+      hostOnlyRoom: hostOnlyRoom ?? false,
+      creatingRoom: Boolean(creatingRoom && !lit && cleaned),
+      partySidebarOpen: s.partyDisplayMode === "sidebar",
+      peerAvatars: {},
+      peerWatcherIds: {},
+      settingsOpen: false,
+      shortcutsOpen: false,
+      myRatingsOpen: false,
+    }));
+  },
 
   leaveParty: () => {
     const voiceState = useVoiceStore.getState();
@@ -1073,6 +1087,7 @@ export const useAppStore = create<AppState>((set) => ({
       creatingRoom: false,
       peerAvatars: {},
       peerWatcherIds: {},
+      roomEntryPrePlayEligible: false,
     });
   },
 
@@ -1113,6 +1128,7 @@ export const useAppStore = create<AppState>((set) => ({
       peerWatcherIds: {},
       selectedFilePath: null,
       selectedFileName: null,
+      roomEntryPrePlayEligible: false,
       settingsOpen: false,
       shortcutsOpen: false,
       myRatingsOpen: false,
@@ -1126,10 +1142,11 @@ export const useAppStore = create<AppState>((set) => ({
     useSyncStore.getState().resetTimelineAlignment();
     useSubtitleStore.getState().clearLoadedTrack();
     useSubtitleStore.getState().clearSecondaryTrack();
-    set({
+    set((s) => ({
       selectedFilePath: path,
       selectedFileName: name,
-    });
+      roomEntryPrePlayEligible: path ? s.roomEntryPrePlayEligible : false,
+    }));
   },
 }));
 

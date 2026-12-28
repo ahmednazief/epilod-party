@@ -80,7 +80,7 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
             ? `تذكرة دخول · ${new Date(ticket.watchedAtMs).toLocaleDateString("ar-EG-u-nu-latn")}`
             : `Admit One · ${new Date(ticket.watchedAtMs).toLocaleDateString()}`}
         </div>
-        <div dir="auto" className="mt-0.5 text-xs font-semibold text-white truncate">
+        <div dir="auto" className="mt-0.5 text-xs font-semibold text-white truncate rtl:text-right">
           {ticket.title}
         </div>
         <div className="mt-1 text-[10.5px] text-white/55 truncate">

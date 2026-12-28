@@ -163,7 +163,7 @@ export function LocalLibraryShelf({
                 </div>
               </div>
               <div className="p-2">
-                <div dir="auto" className="text-[11px] font-semibold text-white truncate">
+                <div dir="auto" className="text-[11px] font-semibold text-white truncate rtl:text-right">
                   {card.title}
                 </div>
                 <div className="text-[9.5px] text-white/50 truncate">{card.subtitle}</div>

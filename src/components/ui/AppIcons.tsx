@@ -3824,3 +3824,100 @@ export function AppStreamModeFullIcon({ size = 16, className = "" }: AppIconProp
     </svg>
   );
 }
+
+/**
+ * Custom faceted smoked-lavender cinema viewport icon for revealing the player surface.
+ */
+export function AppRevealPlayerIcon({ size = 16, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const frameGradId = `ep-rpl-frame-${uid}`;
+  const sheenGradId = `ep-rpl-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={frameGradId} x1="2.75" y1="4.5" x2="21.25" y2="19.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#DDD6FE" />
+        </linearGradient>
+        <linearGradient id={sheenGradId} x1="3" y1="4.5" x2="21" y2="19.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5F3FF" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.07" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="2.75"
+        y="4.5"
+        width="18.5"
+        height="15"
+        rx="3.4"
+        fill={`url(#${sheenGradId})`}
+        stroke={`url(#${frameGradId})`}
+        strokeWidth="1.65"
+      />
+      <path
+        d="M10.4 9.1Q10.4 8.35 11.05 8.75L14.2 10.65Q14.85 11.05 14.2 11.45L11.05 13.35Q10.4 13.75 10.4 13V9.1Z"
+        fill="#F5F3FF"
+        fillOpacity="0.94"
+      />
+      <line
+        x1="6"
+        y1="16.2"
+        x2="18"
+        y2="16.2"
+        stroke="#DDD6FE"
+        strokeOpacity="0.38"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <line
+        x1="6"
+        y1="16.2"
+        x2="11.2"
+        y2="16.2"
+        stroke="#C4B5FD"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <circle cx="11.2" cy="16.2" r="1.15" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+/**
+ * Custom faceted straight-spine cinema prism play icon for the Pre-Play Lounge CTA.
+ */
+export function AppCinemaPlayIcon({ size = 15, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const clipId = `ep-cplay-clip-${uid}`;
+  const sheenId = `ep-cplay-sheen-${uid}`;
+  const prismPath =
+    "M5.6 6.05C5.6 4.92 6.82 4.24 7.78 4.83L17.65 10.78C18.55 11.33 18.55 12.67 17.65 13.22L7.78 19.17C6.82 19.76 5.6 19.08 5.6 17.95V6.05Z";
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <clipPath id={clipId}>
+          <path d={prismPath} />
+        </clipPath>
+        <linearGradient id={sheenId} x1="5.6" y1="4.8" x2="18.4" y2="19.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="52%" stopColor="#EDE9FE" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#7C3AED" stopOpacity="0.22" />
+        </linearGradient>
+      </defs>
+      <path d={prismPath} fill="#FFFFFF" />
+      <g clipPath={`url(#${clipId})`}>
+        <path d="M5.6 12H18.8L5.6 19.8Z" fill="#DDD6FE" fillOpacity="0.55" />
+        <path d={prismPath} fill={`url(#${sheenId})`} />
+        <path
+          d="M7.5 5.55L16.85 11.2"
+          stroke="#FFFFFF"
+          strokeOpacity="0.9"
+          strokeWidth="0.85"
+          strokeLinecap="round"
+        />
+      </g>
+    </svg>
+  );
+}

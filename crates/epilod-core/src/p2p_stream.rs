@@ -2121,6 +2121,7 @@ pub struct PerPeerLedbatPacer {
     tokens_bytes: f64,
     last_refill_ms: u64,
     last_congest_ms: Option<u64>,
+    last_rtt_congest_ms: Option<u64>,
 }
 
 impl PerPeerLedbatPacer {
@@ -2137,6 +2138,7 @@ impl PerPeerLedbatPacer {
             tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64,
             last_refill_ms: now_ms,
             last_congest_ms: None,
+            last_rtt_congest_ms: None,
         }
     }
 
@@ -2154,6 +2156,11 @@ impl PerPeerLedbatPacer {
     #[inline]
     pub fn last_congest_ms(&self) -> Option<u64> {
         self.last_congest_ms
+    }
+
+    #[inline]
+    pub fn last_rtt_congest_ms(&self) -> Option<u64> {
+        self.last_rtt_congest_ms
     }
 
     #[inline]
@@ -2191,14 +2198,22 @@ impl PerPeerLedbatPacer {
             Some(prev) => prev * 0.75 + rtt_ms * 0.25,
         });
         let queue_delay_ms = rtt_ms - base;
-        let effective_target = self.target_queue_ms + (self.rtt_var_ms * 0.45).min(14.0);
+        let low_rate_pkt_ms = if self.rate_kbps <= 350.0 {
+            ((STREAM_BLOCK_PAYLOAD_BYTES + 64) as f64 * 8.0 / self.rate_kbps.max(120.0)).min(40.0)
+                * 0.5
+        } else {
+            0.0
+        };
+        let effective_target =
+            self.target_queue_ms + (self.rtt_var_ms * 0.45).min(14.0) + low_rate_pkt_ms;
         if queue_delay_ms > effective_target {
             self.rate_kbps = (self.rate_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
             self.last_congest_ms = Some(now_ms);
+            self.last_rtt_congest_ms = Some(now_ms);
             true
         } else {
             let gain = ((effective_target - queue_delay_ms) / effective_target).clamp(0.0, 1.0);
-            let step = (self.rate_kbps * 0.22).clamp(35.0, 180.0);
+            let step = (self.rate_kbps * 0.12).clamp(20.0, 110.0);
             self.rate_kbps = (self.rate_kbps + step * gain)
                 .clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
             false
@@ -2238,7 +2253,14 @@ impl PerPeerLedbatPacer {
             .min(global_cap_kbps)
             .max(STREAM_MIN_BITRATE_KBPS);
         let bytes_per_ms = (effective_kbps * 1000.0 / 8.0) / 1000.0;
-        let burst_cap = (bytes_per_ms * 70.0).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
+        let burst_ms = if effective_kbps <= 1_500.0 {
+            45.0
+        } else if effective_kbps >= 3_000.0 {
+            70.0
+        } else {
+            45.0 + 25.0 * ((effective_kbps - 1_500.0) / 1_500.0)
+        };
+        let burst_cap = (bytes_per_ms * burst_ms).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
         self.tokens_bytes = (self.tokens_bytes + bytes_per_ms * (elapsed_ms as f64)).min(burst_cap);
     }
 
@@ -2343,12 +2365,13 @@ impl HostUplinkCoordinator {
             .ensure_peer(peer_sid, now_ms)
             .on_rtt_sample(now_ms, rtt_ms);
         if !congested {
-            // Gently recover global cap if nobody has congested recently.
-            let quiet = self.peers.values().all(|p| {
-                p.last_congest_ms()
-                    .is_none_or(|t| now_ms.saturating_sub(t) > 3_000)
-            });
-            if quiet {
+            // Recover global cap on uncongested RTT samples once the last correlated
+            // host-uplink backoff has cooled down, so a single slow/lossy peer never
+            // permanently pins the shared cap down and starves healthy viewers.
+            let backoff_cooled = self
+                .last_global_backoff_ms
+                .is_none_or(|t| now_ms.saturating_sub(t) >= 2_000);
+            if backoff_cooled {
                 self.global_cap_kbps = (self.global_cap_kbps + 50.0).min(self.max_global_cap_kbps);
             }
             return false;
@@ -2358,7 +2381,7 @@ impl HostUplinkCoordinator {
             .peers
             .values()
             .filter(|p| {
-                p.last_congest_ms()
+                p.last_rtt_congest_ms()
                     .is_some_and(|t| now_ms.saturating_sub(t) <= STREAM_CORRELATION_WINDOW_MS)
             })
             .count();
@@ -3059,9 +3082,11 @@ pub fn recommend_profile_from_probe(
     let safe_elapsed = elapsed_ms.max(1) as u64;
     let measured_kbps = ((received_bytes as u64).saturating_mul(8) / safe_elapsed) as u32;
     let headroom = ((measured_kbps as f64) * 0.70).round() as u32;
-    let cap = if data_saver { 420 } else { 1_450 };
-    let target_kbps = headroom.clamp(180, cap);
-    let max_height = if target_kbps < 260 {
+    let cap = if data_saver { 420 } else { 3_800 };
+    let target_kbps = headroom.clamp(80, cap);
+    let max_height = if target_kbps < 150 {
+        240
+    } else if target_kbps < 260 {
         360
     } else if target_kbps < 550 {
         480
@@ -3084,6 +3109,10 @@ pub struct AbrRung {
 }
 
 pub const STREAM_ABR_LADDER: &[AbrRung] = &[
+    AbrRung {
+        target_kbps: 80,
+        max_height: 240,
+    },
     AbrRung {
         target_kbps: 110,
         max_height: 240,
@@ -3110,6 +3139,14 @@ pub const STREAM_ABR_LADDER: &[AbrRung] = &[
     },
     AbrRung {
         target_kbps: 1_450,
+        max_height: 1_080,
+    },
+    AbrRung {
+        target_kbps: 2_400,
+        max_height: 1_080,
+    },
+    AbrRung {
+        target_kbps: 3_800,
         max_height: 1_080,
     },
 ];
@@ -3150,7 +3187,7 @@ pub fn abr_target_for_throughput(
     data_saver: bool,
 ) -> Option<AbrRung> {
     let budget = if measured_kbps.is_finite() && measured_kbps > 0.0 {
-        ((measured_kbps * 0.78) - audio_kbps).max(110.0)
+        ((measured_kbps * 0.78) - audio_kbps).max(80.0)
     } else {
         (current_kbps as f64) * 0.65
     };
@@ -3183,12 +3220,43 @@ pub fn abr_step_up(current_kbps: u32, data_saver: bool) -> Option<AbrRung> {
     let max_kbps = if data_saver {
         DATA_SAVER_MAX_KBPS
     } else {
-        1_450
+        3_800
     };
     STREAM_ABR_LADDER
         .iter()
         .copied()
         .find(|rung| rung.target_kbps > current_kbps && rung.target_kbps <= max_kbps)
+}
+
+/// One-shot jump-up ABR target strictly above `current_kbps` when bandwidth recovers.
+/// Respects `headroom_mult`, `overhead_kbps`, `data_saver`, and `max_ceiling_kbps`
+/// (e.g. source media bitrate) so high-speed links jump straight back to HD without
+/// overshooting source quality or ping-ponging.
+pub fn abr_target_up_for_throughput(
+    current_kbps: u32,
+    measured_kbps: f64,
+    overhead_kbps: f64,
+    headroom_mult: f64,
+    data_saver: bool,
+    max_ceiling_kbps: u32,
+) -> Option<AbrRung> {
+    if !measured_kbps.is_finite() || measured_kbps <= 0.0 || !headroom_mult.is_finite() {
+        return None;
+    }
+    let cap = if data_saver {
+        DATA_SAVER_MAX_KBPS.min(max_ceiling_kbps)
+    } else {
+        max_ceiling_kbps.min(3_800)
+    };
+    STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .rev()
+        .find(|rung| {
+            rung.target_kbps > current_kbps
+                && rung.target_kbps <= cap
+                && ((rung.target_kbps as f64) + overhead_kbps) * headroom_mult <= measured_kbps
+        })
 }
 
 #[cfg(test)]
@@ -3465,6 +3533,39 @@ mod tests {
     }
 
     #[test]
+    fn slow_peer_loss_never_ratchets_global_cap_or_blocks_recovery() {
+        let mut coord = HostUplinkCoordinator::new(2_500.0);
+        // Baseline RTTs for fast viewer A and slow/lossy viewer B.
+        coord.on_peer_rtt("viewer_a", 0, 80.0);
+        coord.on_peer_rtt("viewer_b", 0, 180.0);
+
+        // Viewer B suffers continuous downlink packet loss & ping timeouts.
+        coord.on_peer_loss("viewer_b", 1_000);
+        coord.on_peer_ping_timeout("viewer_b", 1_100);
+        // Viewer A gets a single transient RTT spike within 500ms:
+        // must NOT collide with Viewer B's isolated downlink loss to slash global_cap_kbps.
+        assert!(!coord.on_peer_rtt("viewer_a", 1_200, 200.0));
+        assert!((coord.global_cap_kbps() - 2_500.0).abs() < 0.01);
+
+        // Now trigger a genuine correlated RTT congestion event on BOTH peers within 500ms.
+        assert!(!coord.on_peer_rtt("viewer_a", 2_000, 220.0));
+        assert!(coord.on_peer_rtt("viewer_b", 2_100, 350.0));
+        let slashed = coord.global_cap_kbps();
+        assert!(slashed < 2_500.0);
+
+        // Even while Viewer B keeps suffering isolated downlink loss, healthy RTT samples
+        // from Viewer A after the 2s cooldown must recover global_cap_kbps cleanly.
+        coord.on_peer_loss("viewer_b", 3_500);
+        coord.on_peer_loss("viewer_b", 4_200);
+        coord.on_peer_rtt("viewer_a", 4_300, 80.0);
+        assert!(
+            coord.global_cap_kbps() > slashed,
+            "global_cap_kbps must recover past {slashed} despite isolated slow-peer loss (got {})",
+            coord.global_cap_kbps()
+        );
+    }
+
+    #[test]
     fn phase3_packet_codec_and_nested_relay_rejection() {
         let sid = [0x21u8; 16];
         let packets = vec![
@@ -3695,11 +3796,12 @@ mod tests {
                 (280, 360),
                 (180, 360),
                 (110, 240),
+                (80, 240),
             ]
         );
-        assert_eq!(abr_step_down(110, false), None);
+        assert_eq!(abr_step_down(80, false), None);
 
-        // Saver jumps straight down from 700 -> 280 -> 180 -> 110 -> None
+        // Saver jumps straight down from 700 -> 280 -> 180 -> 110 -> 80 -> None
         assert_eq!(abr_step_down(700, true), Some(DATA_SAVER_TARGET_RUNG));
         assert_eq!(
             abr_step_down(280, true),
@@ -3715,9 +3817,23 @@ mod tests {
                 max_height: 240
             })
         );
-        assert_eq!(abr_step_down(110, true), None);
+        assert_eq!(
+            abr_step_down(110, true),
+            Some(AbrRung {
+                target_kbps: 80,
+                max_height: 240
+            })
+        );
+        assert_eq!(abr_step_down(80, true), None);
 
         // Step up respects data saver cap (<= 420)
+        assert_eq!(
+            abr_step_up(80, true),
+            Some(AbrRung {
+                target_kbps: 110,
+                max_height: 240
+            })
+        );
         assert_eq!(
             abr_step_up(110, true),
             Some(AbrRung {
@@ -3747,7 +3863,58 @@ mod tests {
                 max_height: 1_080
             })
         );
-        assert_eq!(abr_step_up(1_450, false), None);
+        assert_eq!(
+            abr_step_up(1_450, false),
+            Some(AbrRung {
+                target_kbps: 2_400,
+                max_height: 1_080
+            })
+        );
+        assert_eq!(
+            abr_step_up(2_400, false),
+            Some(AbrRung {
+                target_kbps: 3_800,
+                max_height: 1_080
+            })
+        );
+        assert_eq!(abr_step_up(3_800, false), None);
+
+        // One-shot jump up respects headroom, source ceiling, and Data Saver.
+        assert_eq!(
+            abr_target_up_for_throughput(180, 1_500.0, 70.0, 1.35, false, 3_800),
+            Some(AbrRung {
+                target_kbps: 950,
+                max_height: 720
+            })
+        );
+        assert_eq!(
+            abr_target_up_for_throughput(180, 6_000.0, 70.0, 1.35, false, 1_450),
+            Some(AbrRung {
+                target_kbps: 1_450,
+                max_height: 1_080
+            })
+        );
+        assert_eq!(
+            abr_target_up_for_throughput(180, 6_000.0, 70.0, 1.35, true, 3_800),
+            Some(AbrRung {
+                target_kbps: 420,
+                max_height: 480
+            })
+        );
+        assert_eq!(
+            abr_target_up_for_throughput(280, 350.0, 70.0, 1.35, false, 3_800),
+            None
+        );
+
+        // Probe recommendations cover ultra-low 250 kbps and high-speed 5 Mbps links.
+        let low_probe = recommend_profile_from_probe(46_875, 1_500, false);
+        assert_eq!(low_probe.measured_kbps, 250);
+        assert_eq!(low_probe.target_kbps, 175);
+        assert_eq!(low_probe.max_height, 360);
+        let fast_probe = recommend_profile_from_probe(937_500, 1_500, false);
+        assert_eq!(fast_probe.measured_kbps, 5_000);
+        assert_eq!(fast_probe.target_kbps, 3_500);
+        assert_eq!(fast_probe.max_height, 1_080);
 
         let mut coord = HostUplinkCoordinator::new(2_500.0);
         assert_eq!(coord.min_peer_rate_kbps(), None);
@@ -4100,8 +4267,18 @@ mod tests {
         assert_eq!(r2.target_kbps, 280);
         assert_eq!(r2.max_height, 360);
 
-        // Already at floor 110k -> None.
-        assert_eq!(abr_target_for_throughput(110, 100.0, 32.0, false), None);
+        // 250 kbps uplink with 32k voice: budget = 250*0.78 - 32 = 163 -> lands on 110k @ 240p.
+        let r_250 = abr_target_for_throughput(750, 250.0, 32.0, false).expect("250k rung");
+        assert_eq!(r_250.target_kbps, 110);
+        assert_eq!(r_250.max_height, 240);
+
+        // 180 kbps uplink with 32k voice: budget = 180*0.78 - 32 = 108.4 -> lands on 80k @ 240p.
+        let r_180 = abr_target_for_throughput(750, 180.0, 32.0, false).expect("180k rung");
+        assert_eq!(r_180.target_kbps, 80);
+        assert_eq!(r_180.max_height, 240);
+
+        // Already at floor 80k -> None.
+        assert_eq!(abr_target_for_throughput(80, 100.0, 24.0, false), None);
 
         // Data saver clamps <= 280k.
         let r3 = abr_target_for_throughput(1_450, 1_200.0, 48.0, true).expect("saver rung");
@@ -4364,13 +4541,13 @@ mod tests {
         pacer.on_packet_loss(1_500);
         assert!((pacer.rate_kbps() - 312.0).abs() < 0.05);
 
-        // On a 220 kbps link, proportional AIMD gain steps gently (~+48.4 kbps) instead of +150 kbps.
+        // On a 220 kbps link, proportional AIMD gain steps gently (~+26.4 kbps) instead of +150 kbps.
         let mut slow = PerPeerLedbatPacer::new(0, 220.0);
-        assert!(!slow.on_rtt_sample(0, 40.0)); // baseline = 40, gain = 1.0, step = max(35, 220*0.22=48.4)
+        assert!(!slow.on_rtt_sample(0, 40.0)); // baseline = 40, gain = 1.0, step = max(20, 220*0.12=26.4)
         let after = slow.rate_kbps();
         assert!(
-            (after - 268.4).abs() < 0.5,
-            "expected proportional ~268.4 kbps ramp, got {after}"
+            (after - 246.4).abs() < 0.5,
+            "expected proportional ~246.4 kbps ramp, got {after}"
         );
     }
 

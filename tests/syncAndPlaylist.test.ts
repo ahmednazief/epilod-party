@@ -437,7 +437,7 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
     "utf8",
   );
   assert.match(transportSrc, /const hasFolderEpisodes = Boolean\(folderName\) \|\| playlistItems\.length > 1;/);
-  assert.match(transportSrc, /\{hasFolderEpisodes && \(\s*<button[\s\S]*?onClick=\{\(\) => onToggleTab\("episodes"\)\}/);
+  assert.match(transportSrc, /\{hasFolderEpisodes && \(\s*(?:<GlassHoverTip[\s\S]*?>\s*)?<button[\s\S]*?onClick=\{\(\) => onToggleTab\("episodes"\)\}/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("subtitles"\)\}[\s\S]*?>[\s\S]*?CC/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("playback"\)\}[\s\S]*?>[\s\S]*?Audio/);
   assert.match(transportSrc, /onClick=\{\(\) => openSettings\("prefs"\)\}/);
@@ -456,7 +456,7 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   // Full-bleed video backdrop: play bar & title bar float over the video with zero black-bar flex squeezing
   assert.match(watchRoomSrc, /ref=\{viewportRef\}\s*className=\{`absolute inset-0 z-0/);
   assert.match(watchRoomSrc, /className="absolute bottom-0 inset-x-0 z-30 pointer-events-none">\s*<TransportBar/);
-  assert.match(watchRoomSrc, /classList\.toggle\("ep-video-active", showVideoBackdrop\)/);
+  assert.match(watchRoomSrc, /classList\.toggle\("ep-video-active", liveVideoGlassActive\)/);
   assert.equal(
     transportSrc.includes("flex justify-center select-none bg-canvas"),
     false,

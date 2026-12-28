@@ -15,6 +15,7 @@ import {
 } from "../../lib/avatarAccent";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { AnimatedCollapse } from "./AnimatedCollapse";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { getLocale, useI18n } from "../../i18n";
 import { LtrToken } from "./LtrToken";
@@ -1054,15 +1055,16 @@ export function AvatarPicker({
             </span>
             <div className="flex items-center gap-2 shrink-0">
               {isCustomActive && (
-                <button
-                  type="button"
-                  onClick={handleCustomizeClick}
-                  title={getLocale() === "ar" ? "تعديل الشخصية في الاستوديو" : "Edit custom character in Studio"}
-                  className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
-                >
-                  <AppEditIcon size={10.5} className="shrink-0" />
-                  <span>{getLocale() === "ar" ? "تعديل" : "Edit"}</span>
-                </button>
+                <GlassHoverTip label={getLocale() === "ar" ? "تعديل الشخصية في الاستوديو" : "Edit custom character in Studio"}>
+                  <button
+                    type="button"
+                    onClick={handleCustomizeClick}
+                    className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
+                  >
+                    <AppEditIcon size={10.5} className="shrink-0" />
+                    <span>{getLocale() === "ar" ? "تعديل" : "Edit"}</span>
+                  </button>
+                </GlassHoverTip>
               )}
               <span className="text-[10px] text-muted num">
                 {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
@@ -1087,37 +1089,45 @@ export function AvatarPicker({
                   >
                     <ProfileAvatar avatarId={customId} size={avatarSize} />
                   </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteSavedCustom(customId);
-                    }}
-                    aria-label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
-                    title={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
-                    className="ep-bar-icon-btn ep-press opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute -top-1 -right-1 w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                  <GlassHoverTip
+                    label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
+                    className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -end-1 inline-flex"
                   >
-                    <AppCloseIcon size={10} />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteSavedCustom(customId);
+                      }}
+                      aria-label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
+                      className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <AppCloseIcon size={10} />
+                    </button>
+                  </GlassHoverTip>
                 </div>
               );
             })}
 
             {savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS && (
-              <button
-                type="button"
-                onClick={handleNewCustomClick}
-                aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
-                title={getLocale() === "ar" ? "إنشاء شخصية جديدة" : "Create new character"}
-                className="ep-press rounded-2xl py-2 px-1 flex items-center justify-center bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
+              <GlassHoverTip
+                label={getLocale() === "ar" ? "إنشاء شخصية جديدة" : "Create new character"}
+                className="flex w-full"
               >
-                <span
-                  style={{ width: avatarSize, height: avatarSize }}
-                  className="rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center"
+                <button
+                  type="button"
+                  onClick={handleNewCustomClick}
+                  aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
+                  className="ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
                 >
-                  <AppPlusIcon size={18} />
-                </span>
-              </button>
+                  <span
+                    style={{ width: avatarSize, height: avatarSize }}
+                    className="rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center"
+                  >
+                    <AppPlusIcon size={18} />
+                  </span>
+                </button>
+              </GlassHoverTip>
             )}
           </div>
         </div>
@@ -1140,25 +1150,27 @@ export function AvatarPicker({
           }}
           trailing={
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleRandomAvatar}
-                title={t("avatar.random")}
-                aria-label={t("avatar.random")}
-                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              >
-                <AppShuffleIcon size={12} />
-              </button>
-              {savedCustoms.length === 0 && (
+              <GlassHoverTip label={t("avatar.random")}>
                 <button
                   type="button"
-                  onClick={handleCustomizeClick}
-                  title={t("avatar.customTip")}
-                  className="ep-glass-pill ep-press h-6 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/90 hover:text-white whitespace-nowrap cursor-pointer"
+                  onClick={handleRandomAvatar}
+                  aria-label={t("avatar.random")}
+                  className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
                 >
-                  <AppStudioIcon size={11} className="shrink-0" />
-                  <span>{t("avatar.custom")}</span>
+                  <AppShuffleIcon size={12} />
                 </button>
+              </GlassHoverTip>
+              {savedCustoms.length === 0 && (
+                <GlassHoverTip label={t("avatar.customTip")}>
+                  <button
+                    type="button"
+                    onClick={handleCustomizeClick}
+                    className="ep-glass-pill ep-press h-6 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/90 hover:text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <AppStudioIcon size={11} className="shrink-0" />
+                    <span>{t("avatar.custom")}</span>
+                  </button>
+                </GlassHoverTip>
               )}
             </div>
           }
@@ -1174,29 +1186,33 @@ export function AvatarPicker({
                 hidden: !expanded,
                 revealed: expanded,
               })}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setExpanded(true);
-                }}
-                aria-expanded={expanded}
-                aria-hidden={expanded || undefined}
-                inert={expanded || undefined}
-                tabIndex={expanded ? -1 : undefined}
-                aria-label={
+              <GlassHoverTip
+                disabled={expanded}
+                label={
                   getLocale() === "ar"
                     ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
                     : t("avatar.showMore", { count: hiddenCount })
                 }
-                title={
-                  getLocale() === "ar"
-                    ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
-                    : t("avatar.showMore", { count: hiddenCount })
-                }
-                data-revealed={expanded ? "true" : "false"}
-                className="ep-avatar-more-slot ep-press absolute inset-0 rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer"
+                className={`absolute inset-0 flex ${expanded ? "pointer-events-none" : ""}`}
               >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setExpanded(true);
+                  }}
+                  aria-expanded={expanded}
+                  aria-hidden={expanded || undefined}
+                  inert={expanded || undefined}
+                  tabIndex={expanded ? -1 : undefined}
+                  aria-label={
+                    getLocale() === "ar"
+                      ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
+                      : t("avatar.showMore", { count: hiddenCount })
+                  }
+                  data-revealed={expanded ? "true" : "false"}
+                  className="ep-avatar-more-slot ep-press w-full h-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer"
+                >
                 <span
                   style={{ width: avatarSize, height: avatarSize }}
                   className="ep-avatar-more-orb relative overflow-hidden rounded-full flex flex-col items-center justify-center text-white/95"
@@ -1205,6 +1221,7 @@ export function AvatarPicker({
                   <span className="relative z-10 text-[9.5px] font-medium leading-tight text-secondary">{t("avatar.more")}</span>
                 </span>
               </button>
+              </GlassHoverTip>
             </div>
           )}
         </div>

@@ -32,6 +32,59 @@ const HD_MIN_WIDTH = 1200;
 const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
 const ARABIC_SERIES_TOKEN_TEST_RE = /(?:^|\s)(?:الحلقة|حلقة|الموسم|الجزء)\s*\d+/u;
 const ARABIC_SERIES_TOKEN_STRIP_RE = /(?:^|\s)(?:الحلقة|حلقة|الموسم|الجزء)\s*\d+/gu;
+const GENERIC_MEDIA_NAMES = new Set([
+  "video",
+  "movie",
+  "film",
+  "clip",
+  "sample",
+  "recording",
+  "screen",
+  "test",
+  "final",
+  "episode",
+  "season",
+  "part",
+  "untitled",
+  "download",
+  "new",
+  "media",
+  "temp",
+  "output",
+  "vid",
+  "img",
+  "mov",
+]);
+
+function hasCredibleTitleMatch(targetNorm: string, candNorm: string): boolean {
+  if (!targetNorm || !candNorm) return false;
+  if (candNorm === targetNorm) return true;
+  if (targetNorm.length >= 3 && candNorm.startsWith(targetNorm)) return true;
+  if (targetNorm.length >= 3 && ` ${candNorm} `.includes(` ${targetNorm} `)) return true;
+  const targetTokens = targetNorm.split(" ").filter(Boolean);
+  if (targetTokens.length === 0) return false;
+  const candTokens = new Set(candNorm.split(" ").filter(Boolean));
+  let matched = 0;
+  for (const tok of targetTokens) {
+    if (candTokens.has(tok)) matched += 1;
+  }
+  return matched / targetTokens.length >= 0.5;
+}
+
+function isUsableBackdropQuery(cleanQuery: string, preferredYear: number | null): boolean {
+  const compact = cleanQuery.replace(/\s+/g, "");
+  if (compact.length < 2) return false;
+  const norm = normalizeForMatch(cleanQuery);
+  if (!norm) return false;
+  if (GENERIC_MEDIA_NAMES.has(norm)) return false;
+  const withoutTrailingDigits = norm.replace(/\s*\d+$/g, "").trim();
+  if (withoutTrailingDigits && GENERIC_MEDIA_NAMES.has(withoutTrailingDigits)) return false;
+  const hasArabic = ARABIC_CHAR_RE.test(cleanQuery);
+  if (!hasArabic && preferredYear === null && /^[a-z\s]+$/i.test(cleanQuery) && compact.length < 3) {
+    return false;
+  }
+  return true;
+}
 
 // Ephemeral in-memory LRU cache only — zero localStorage or disk persistence.
 const backdropCache = new Map<string, CachedBackdropEntry>();
@@ -125,6 +178,7 @@ function parseMediaTarget(rawMediaName: string): ParsedBackdropTarget | null {
   if (!cleanQuery) return null;
 
   const preferredYear = extractYearFromText(rawTitle) ?? extractYearFromText(baseName);
+  if (!isUsableBackdropQuery(cleanQuery, preferredYear)) return null;
   const isSeries = epCode !== null || hasArabicSeriesHint;
   const season = epCode && epCode.season !== null && epCode.season > 0 ? epCode.season : null;
   const episode = epCode && epCode.episode > 0 ? epCode.episode : null;
@@ -279,6 +333,7 @@ function pickBestTvMazeShowId(
       const show = hit.show;
       if (!show || typeof show.id !== "number") return null;
       const candNorm = normalizeForMatch(show.name ?? "");
+      if (!hasCredibleTitleMatch(targetNorm, candNorm)) return null;
       const titleBoost =
         candNorm === targetNorm ? 1.2 : candNorm.startsWith(targetNorm) ? 0.45 : 0;
       const weightBoost = ((show.weight ?? 0) / 100) * 0.25;
@@ -366,6 +421,7 @@ async function fetchCinemetaBackgrounds(
       const bg = explicitBg || derivedBg;
       if (!bg) return null;
       const candNorm = normalizeForMatch(meta?.name ?? "");
+      if (!hasCredibleTitleMatch(targetNorm, candNorm)) return null;
       const exactTitle = candNorm === targetNorm ? 2.0 : candNorm.startsWith(targetNorm) ? 0.8 : 0;
       const yearStr = String(meta?.releaseInfo ?? meta?.year ?? "");
       const yearMatch = preferredYear && yearStr.includes(String(preferredYear)) ? 1.0 : 0;

@@ -413,4 +413,7 @@ export const ar = {
   "stream.hwdecFallbackToast": "تم التحويل لفك الترميز البرمجي لضمان سلاسة البث.",
   "stream.subtitlesExtractedToast": "تمت مشاركة الترجمات المدمجة مع الغرفة.",
   "stream.autoNextSeamlessToast": "تم انتقال البث تلقائياً للحلقة التالية بسلاسة.",
+  "stream.qualityPriority": "أولوية الجودة",
+  "stream.qualityPriorityDesc": "يخزّن بفر أكبر للحفاظ على 480p+ أثناء الهبوط المؤقت.",
+  "stream.dualTierActive": "بث مزدوج نشط · عزل المشاهد البطيء",
 } satisfies Record<TranslationKey, string>;

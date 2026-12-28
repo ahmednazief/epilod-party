@@ -144,7 +144,7 @@ export function FriendProfileCardModal({
         }
         className={`ep-glass-sheet ${
           exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
-        } relative z-10 w-full max-w-[360px] rounded-[28px] p-5 shadow-2xl overflow-hidden`}
+        } relative z-10 w-full max-w-[360px] max-h-[calc(100vh-2rem)] flex flex-col rounded-[28px] shadow-2xl overflow-hidden`}
       >
         <div
           aria-hidden="true"
@@ -155,11 +155,12 @@ export function FriendProfileCardModal({
           type="button"
           onClick={onClose}
           aria-label={isAr ? "إغلاق البطاقة" : "Close profile card"}
-          className="ep-bar-icon-btn absolute end-4 top-4 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+          className="ep-bar-icon-btn absolute end-4 top-4 z-10 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
         >
           <AppCloseIcon size={11} />
         </button>
 
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden ep-menu-scroll p-5">
         {/* Centered Profile Hero */}
         <div className="flex flex-col items-center text-center pt-1">
           <div className="relative">
@@ -426,7 +427,7 @@ export function FriendProfileCardModal({
                 <div className="rounded-2xl bg-white/[0.035] px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0 text-[10.5px] font-mono text-white/75 tracking-wider">
                     <AppSafetyFingerprintIcon size={12} className="text-white/40 shrink-0" />
-                    <span className="truncate">{safetyNumber}</span>
+                    <span dir="ltr" className="truncate [unicode-bidi:isolate]">{safetyNumber}</span>
                   </div>
                   <button
                     type="button"
@@ -451,6 +452,7 @@ export function FriendProfileCardModal({
               </AnimatedCollapse>
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>,
@@ -559,10 +561,7 @@ export function MyQrShareModal({
   };
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[109] flex items-center justify-center p-4"
-      data-glass-region="true"
-    >
+    <div className="fixed inset-0 z-[109] flex items-center justify-center p-4">
       <div
         onPointerDown={onClose}
         className={`ep-modal-backdrop fixed inset-0 ${

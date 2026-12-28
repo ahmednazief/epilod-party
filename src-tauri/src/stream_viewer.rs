@@ -629,6 +629,8 @@ impl StreamViewerController {
             epoch_start_secs,
             better_host_peer: None,
             better_host_upload_kbps: None,
+            dual_tier_active: false,
+            quality_priority: false,
         }
     }
 
@@ -871,7 +873,7 @@ impl StreamViewerController {
                         {
                             last_quick_advert_ms = $now_q;
                             let direct_peers_q = t.list_direct_peers();
-                            let mask_q = t.reachable_peers_mask();
+                            let mask_q = t.reachable_peers_mask_excluding(&host_lower);
                             let has_file_q = has_local.load(std::sync::atomic::Ordering::Relaxed);
                             let base_seg_q = {
                                 let ph_q = me.playhead_secs().await;
@@ -954,7 +956,7 @@ impl StreamViewerController {
                             }
                             sched.update_mirrors(now);
                             let direct_peers = t.list_direct_peers();
-                            let mask = t.reachable_peers_mask();
+                            let mask = t.reachable_peers_mask_excluding(&host_lower);
                             let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                             let on_bat = t.local_on_battery();
                             let has_file = has_local.load(std::sync::atomic::Ordering::Relaxed);

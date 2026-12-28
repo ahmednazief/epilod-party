@@ -92,14 +92,14 @@ export const DmPartyInviteCard = memo(function DmPartyInviteCard({
           </div>
         )}
 
-        <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+        <div className="flex-1 min-w-0 flex flex-col items-start text-start gap-0.5">
           <bdi
             dir="auto"
-            className="text-[13px] font-semibold text-white leading-snug truncate"
+            className="text-[13px] font-semibold text-white leading-snug truncate max-w-full rtl:text-right"
           >
             {roomDisplay}
           </bdi>
-          <div dir="auto" className="flex items-center gap-1 min-w-0 text-[11.5px] leading-snug">
+          <div dir="auto" className="flex items-center gap-1 min-w-0 max-w-full text-[11.5px] leading-snug">
             {mediaTitleClean ? (
               <>
                 <span className="text-white/70 truncate">{mediaTitleClean}</span>

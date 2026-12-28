@@ -23,6 +23,7 @@ import {
   AppPaperPlaneInviteIcon,
   AppUserAddIcon,
 } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { GlassSwitchTrack } from "./GlassSwitch";
 import { PartyLinkIcon } from "./PlayerIcons";
 import { PresenceAvatar } from "./PresenceAvatar";
@@ -40,6 +41,7 @@ interface PopoverCoords {
   top?: number;
   bottom?: number;
   transformOrigin: string;
+  openUpward: boolean;
 }
 
 function formatLastSeen(ts: number, isAr: boolean): string {
@@ -123,7 +125,8 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
       const vh = window.innerHeight;
       const margin = 12;
 
-      const preferRightAlign = placement === "bottom-end" || placement === "top-end";
+      const isEnd = placement === "bottom-end" || placement === "top-end";
+      const preferRightAlign = isAr ? !isEnd : isEnd;
       let left = preferRightAlign ? rect.right - width : rect.left;
       left = Math.max(margin, Math.min(vw - width - margin, left));
 
@@ -133,12 +136,14 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
           left,
           bottom: Math.max(margin, vh - rect.top + 8),
           transformOrigin: preferRightAlign ? "bottom right" : "bottom left",
+          openUpward: true,
         });
       } else {
         setCoords({
           left,
           top: Math.max(margin, rect.bottom + 8),
           transformOrigin: preferRightAlign ? "top right" : "top left",
+          openUpward: false,
         });
       }
     };
@@ -146,7 +151,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open, anchorRef, placement]);
+  }, [open, anchorRef, placement, isAr]);
 
   useEffect(() => {
     if (!open) return;
@@ -276,7 +281,13 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
         ...(presence.value.bottom !== undefined ? { bottom: `${presence.value.bottom}px` } : {}),
       }}
       className={`ep-glass-submenu fixed z-[82] w-[316px] rounded-[20px] p-3 space-y-2.5 ${
-        presence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+        presence.exiting
+          ? presence.value.openUpward
+            ? "ep-popover-bloom-out pointer-events-none"
+            : "ep-popover-drop-out pointer-events-none"
+          : presence.value.openUpward
+            ? "ep-popover-bloom"
+            : "ep-popover-drop"
       }`}
     >
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -431,19 +442,8 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                   )}
 
                   {!watcher.isFriend && watcher.inviteCap && (
-                    <button
-                      type="button"
-                      disabled={friendRequested}
-                      aria-label={
-                        friendRequested
-                          ? isAr
-                            ? `تم إرسال طلب صداقة إلى ${watcher.username}`
-                            : `Friend request sent to ${watcher.username}`
-                          : isAr
-                            ? `إضافة ${watcher.username} كصديق`
-                            : `Add ${watcher.username} as Friend`
-                      }
-                      title={
+                    <GlassHoverTip
+                      label={
                         friendRequested
                           ? isAr
                             ? "تم إرسال الطلب"
@@ -452,37 +452,54 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                             ? "إضافة كصديق"
                             : "Add as Friend"
                       }
-                      onClick={() =>
-                        void sendFriendRequest({
-                          watcherId: watcher.watcherId,
-                          inviteCap: watcher.inviteCap,
-                        })
-                      }
-                      className={`ep-bar-icon-btn h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer ${
-                        friendRequested
-                          ? "text-ok opacity-75"
-                          : "text-accent-soft hover:text-white"
-                      }`}
                     >
-                      {friendRequested ? <AppCheckIcon size={10} /> : <AppUserAddIcon size={11} />}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={friendRequested}
+                        aria-label={
+                          friendRequested
+                            ? isAr
+                              ? `تم إرسال طلب صداقة إلى ${watcher.username}`
+                              : `Friend request sent to ${watcher.username}`
+                            : isAr
+                              ? `إضافة ${watcher.username} كصديق`
+                              : `Add ${watcher.username} as Friend`
+                        }
+                        onClick={() =>
+                          void sendFriendRequest({
+                            watcherId: watcher.watcherId,
+                            inviteCap: watcher.inviteCap,
+                          })
+                        }
+                        className={`ep-bar-icon-btn h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer ${
+                          friendRequested
+                            ? "text-ok opacity-75"
+                            : "text-accent-soft hover:text-white"
+                        }`}
+                      >
+                        {friendRequested ? <AppCheckIcon size={10} /> : <AppUserAddIcon size={11} />}
+                      </button>
+                    </GlassHoverTip>
                   )}
 
                   {!watcher.isFriend && (
                     <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        aria-label={isAr ? `إزالة ${watcher.username}` : `Remove ${watcher.username}`}
-                        title={
+                      <GlassHoverTip
+                        label={
                           isAr
                             ? `إزالة ${watcher.username} من القائمة`
                             : `Remove ${watcher.username} from recent watchers`
                         }
-                        onClick={() => removeWatcher(watcher.watcherId)}
-                        className="ep-bar-icon-btn h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-bad cursor-pointer"
                       >
-                        <AppCloseIcon size={10} />
-                      </button>
+                        <button
+                          type="button"
+                          aria-label={isAr ? `إزالة ${watcher.username}` : `Remove ${watcher.username}`}
+                          onClick={() => removeWatcher(watcher.watcherId)}
+                          className="ep-bar-icon-btn h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-bad cursor-pointer"
+                        >
+                          <AppCloseIcon size={10} />
+                        </button>
+                      </GlassHoverTip>
                     </span>
                   )}
                 </div>

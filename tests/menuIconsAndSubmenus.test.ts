@@ -351,13 +351,32 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
     assert.equal(topEdge.resolvedPlacement, "bottom");
     assert.equal(topEdge.top, 45);
 
+    // Multi-line tooltip threshold (minSpace=88) flips near top edge and stays "top" when clear
+    const multiFlip = tipMod.computeGlassHoverTipCoords({ left: 100, width: 32, top: 60, bottom: 88 }, 720, "top", true, 88);
+    assert.equal(multiFlip.resolvedPlacement, "bottom");
+    const multiClear = tipMod.computeGlassHoverTipCoords({ left: 100, width: 32, top: 120, bottom: 148 }, 720, "top", true, 88);
+    assert.equal(multiClear.resolvedPlacement, "top");
+
     // Horizontal clamping prevents left/right viewport overflow
     assert.equal(tipMod.computeGlassHoverTipNudgeX(20, 120, 1280), 52); // minCenter=72 -> +52
     assert.equal(tipMod.computeGlassHoverTipNudgeX(1265, 120, 1280), -57); // maxCenter=1208 -> -57
     assert.equal(tipMod.computeGlassHoverTipNudgeX(640, 120, 1280), 0);
+
+    // Bottom-placed tooltips shift right past the cursor while still clamping inside viewport
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(640, 120, 1280, 12, "bottom"), 66);
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(1240, 120, 1280, 12, "bottom"), -32);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+
+  const homeScreen = readRepoFile("src/components/HomeScreen.tsx");
+  const globeIdx = homeScreen.indexOf("<AppGlobeIcon");
+  assert.ok(globeIdx > 0, "Language toggle AppGlobeIcon must exist in HomeScreen.tsx");
+  const tipStart = homeScreen.lastIndexOf("<GlassHoverTip", globeIdx);
+  const tipEnd = homeScreen.indexOf("</GlassHoverTip>", globeIdx);
+  assert.ok(tipStart > 0 && tipEnd > globeIdx, "Language toggle must be wrapped in GlassHoverTip");
+  const globeSlice = homeScreen.slice(tipStart, tipEnd);
+  assert.equal(globeSlice.includes("title={"), false, "Language toggle must not use native title tooltip");
 
   const tipSource = readRepoFile("src/components/ui/GlassHoverTip.tsx");
   assert.equal(tipSource.includes('placement = "top"'), true);

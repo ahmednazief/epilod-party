@@ -217,7 +217,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             safeMpvCall(mpvSetVolume(rounded), "mpvSetVolume");
           }}
         />
-        <span className="num text-[11px] font-medium text-white/60 w-9 text-right shrink-0">
+        <span className="num text-[11px] font-medium text-white/60 w-9 text-end shrink-0">
           {muted ? "0%" : `${Math.round(volume)}%`}
         </span>
       </div>
@@ -431,6 +431,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             </span>
           </GlassHoverTip>
           <span
+            dir="ltr"
             className={`text-[11px] num ${
               Math.abs(audioDelaySecs) >= 0.001 ? "text-accent-soft font-medium" : "text-muted"
             }`}
@@ -438,7 +439,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             {formatAudioDelayMs(audioDelaySecs)}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div dir="ltr" className="flex items-center gap-2">
           <button
             type="button"
             disabled={!loaded || audioDelaySecs <= AUDIO_DELAY_MIN_SECS}

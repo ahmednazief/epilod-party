@@ -35,6 +35,7 @@ import {
   AppTrashIcon as TrashIcon,
 } from "./AppIcons";
 import { SegmentedTabs } from "./SegmentedTabs";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 type RatingFilter = "all" | "loved" | "series" | "movies";
 type RatingSort = "recent" | "highest" | "lowest";
@@ -107,7 +108,7 @@ function RatingsSortMenu({
         aria-label={locale === "ar" ? "ترتيب التقييمات" : "Sort ratings"}
         onClick={() => setOpen((o) => !o)}
         style={pillWidth ? { width: `${pillWidth}px` } : undefined}
-        className={`ep-press h-9 px-3.5 rounded-xl overflow-hidden inline-flex items-center justify-center text-[12px] font-medium shrink-0 cursor-pointer transition-[width,background-color,box-shadow,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`ep-press h-9 px-3.5 rounded-xl overflow-hidden inline-flex items-center justify-center text-[12px] font-medium shrink-0 cursor-pointer transition-[transform,width,background-color,box-shadow,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           open
             ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)]"
             : "bg-white/[0.06] hover:bg-white/[0.09] text-white/75 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)]"
@@ -125,7 +126,7 @@ function RatingsSortMenu({
           aria-label={locale === "ar" ? "ترتيب التقييمات" : "Sort ratings"}
           className={`${
             menuPresence.exiting ? "ep-ratings-menu-out pointer-events-none" : "ep-ratings-menu-in"
-          } absolute end-0 top-[calc(100%+6px)] z-30 min-w-[152px] overflow-hidden rounded-2xl bg-[#18151f] p-2 flex flex-col gap-0.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_18px_40px_-10px_rgba(0,0,0,0.75)]`}
+          } ep-glass-submenu absolute end-0 top-[calc(100%+6px)] z-30 min-w-[152px] overflow-hidden rounded-2xl p-2 flex flex-col gap-0.5`}
         >
           {SORT_CYCLE.map((opt) => {
             const active = opt === value;
@@ -879,19 +880,20 @@ function InlineRatingEditor({
         </span>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleHeart}
-            title={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
-            aria-label={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
-            className={`ep-press w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
-              item.entry.hearted
-                ? "bg-rose-500/15 text-rose-400"
-                : "text-white/45 hover:text-white/85 hover:bg-white/[0.07]"
-            }`}
-          >
-            <HeartIcon filled={Boolean(item.entry.hearted)} size={13} />
-          </button>
+          <GlassHoverTip label={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}>
+            <button
+              type="button"
+              onClick={handleToggleHeart}
+              aria-label={item.entry.hearted ? t("ratings.loved") : t("ratings.love")}
+              className={`ep-press w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
+                item.entry.hearted
+                  ? "bg-rose-500/15 text-rose-400"
+                  : "text-white/45 hover:text-white/85 hover:bg-white/[0.07]"
+              }`}
+            >
+              <HeartIcon filled={Boolean(item.entry.hearted)} size={13} />
+            </button>
+          </GlassHoverTip>
 
           {confirmDelete ? (
             <button
@@ -902,15 +904,16 @@ function InlineRatingEditor({
               {t("common.confirmRemove")}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={handleDelete}
-              title={t("common.remove")}
-              aria-label={t("common.remove")}
-              className="ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-            >
-              <TrashIcon size={13} />
-            </button>
+            <GlassHoverTip label={t("common.remove")}>
+              <button
+                type="button"
+                onClick={handleDelete}
+                aria-label={t("common.remove")}
+                className="ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/40 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+              >
+                <TrashIcon size={13} />
+              </button>
+            </GlassHoverTip>
           )}
         </div>
       </div>

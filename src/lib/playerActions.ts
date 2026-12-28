@@ -88,7 +88,12 @@ export async function runWithHiddenMpvSurface<T>(
       const appState = useAppStore.getState();
       const pState = usePlayerStore.getState();
       safeMpvCall(
-        mpvSetVisible(!appState.settingsOpen && !appState.shortcutsOpen && !pState.playerError),
+        mpvSetVisible(
+          !appState.settingsOpen &&
+            !appState.shortcutsOpen &&
+            !appState.myRatingsOpen &&
+            !pState.playerError,
+        ),
         "mpvSetVisible",
       );
     }

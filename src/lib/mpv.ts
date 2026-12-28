@@ -1080,6 +1080,8 @@ export interface StreamSwarmStatsDto {
   bufferedAheadMs: number;
   epoch: number;
   epochStartSecs: number;
+  dualTierActive?: boolean;
+  qualityPriority?: boolean;
 }
 
 export interface StreamUploadProbeDto {
@@ -1092,6 +1094,11 @@ export interface StreamUploadProbeDto {
 export async function streamSetDataMode(mode: "balanced" | "saver" | "full"): Promise<void> {
   if (!isDesktop()) return;
   await safeInvoke<void>("stream_set_data_mode", { mode });
+}
+
+export async function streamSetQualityPriority(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_set_quality_priority", { enabled });
 }
 
 export async function streamGetSwarmStats(): Promise<StreamSwarmStatsDto | null> {
@@ -1242,6 +1249,11 @@ export async function onStreamEpochReload(
       }
     },
   );
+}
+
+export async function mpvSetStreamCinemaRestore(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  return safeInvoke<void>("mpv_set_stream_cinema_restore", { enabled });
 }
 
 export async function onStreamBitrateAdapted(

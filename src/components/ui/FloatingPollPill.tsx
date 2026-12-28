@@ -10,10 +10,21 @@ import { PollCardSurface } from "./PollCardSurface";
 
 interface FloatingPollPillProps {
   chatOpen: boolean;
+  popoverOpen?: boolean;
+  miniMode?: boolean;
+  chromeVisible?: boolean;
+  edgeTabClearance?: boolean;
   onOpenChat: () => void;
 }
 
-export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps) {
+export function FloatingPollPill({
+  chatOpen,
+  popoverOpen = false,
+  miniMode = false,
+  chromeVisible = true,
+  edgeTabClearance = false,
+  onOpenChat,
+}: FloatingPollPillProps) {
   const { locale } = useI18n();
   const isAr = locale === "ar";
   const activePoll = usePollStore((s) => s.activePoll);
@@ -25,15 +36,15 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const expired = !activePoll || activePoll.closed || nowMs >= activePoll.expiresAtMs;
-  const visible = Boolean(activePoll && !chatOpen && !expired);
+  const visible = Boolean(activePoll && !chatOpen && !popoverOpen && !miniMode && !expired);
   const { mounted, exiting } = useAnimatedPresence(visible, 180);
 
   useEffect(() => {
-    if (!activePoll || activePoll.closed || chatOpen) return;
+    if (!activePoll || activePoll.closed || chatOpen || popoverOpen || miniMode) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(id);
-  }, [activePoll, chatOpen]);
+  }, [activePoll, chatOpen, popoverOpen, miniMode]);
 
   if (!mounted || !activePoll) return null;
 
@@ -53,8 +64,14 @@ export function FloatingPollPill({ chatOpen, onOpenChat }: FloatingPollPillProps
   return (
     <aside
       aria-label={isAr ? "تصويت مباشر" : "Live party poll"}
-      style={{ bottom: "calc(var(--ep-playbar-clearance, 124px) + 62px)" }}
-      className={`pointer-events-auto absolute end-6 z-30 origin-bottom-right rtl:origin-bottom-left transition-[bottom] duration-300 ${
+      style={{
+        bottom: chromeVisible
+          ? "calc(var(--ep-playbar-clearance, 124px) + 62px)"
+          : "24px",
+      }}
+      className={`pointer-events-auto absolute ${
+        edgeTabClearance ? "end-14" : "end-6"
+      } z-30 origin-bottom-right rtl:origin-bottom-left transition-[bottom,inset-inline-end] duration-300 ${
         exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
       }`}
     >

@@ -479,6 +479,8 @@ export const ChatSidebar = memo(function ChatSidebar({
   const [editingRoomName, setEditingRoomName] = useState(false);
   const [roomNameDraft, setRoomNameDraft] = useState("");
   const inviteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const emojiTrayRef = useRef<HTMLDivElement | null>(null);
+  const emojiBtnRef = useRef<HTMLButtonElement | null>(null);
   const roomNameInputRef = useRef<HTMLInputElement | null>(null);
   const roomCopyTimerRef = useRef<number | null>(null);
   const roomLinkCopyTimerRef = useRef<number | null>(null);
@@ -853,13 +855,14 @@ export const ChatSidebar = memo(function ChatSidebar({
       }
       const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
       const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-      const approxWidth = expanded ? 256 : 176;
+      const approxWidth = expanded ? 280 : 176;
       const approxHeight = expanded ? 360 : 34;
+      const visualRight = dir === "rtl" ? !isSelf : isSelf;
       const preferredLeft = expanded
-        ? isSelf
+        ? visualRight
           ? rect.right - approxWidth
           : rect.left
-        : isSelf
+        : visualRight
           ? rect.right - approxWidth - 4
           : rect.left + 4;
       const left = Math.max(12, Math.min(Math.round(preferredLeft), vw - approxWidth - 12));
@@ -885,7 +888,7 @@ export const ChatSidebar = memo(function ChatSidebar({
         return { msgId, left, top, alignRight: isSelf, expanded };
       });
     },
-    [cancelHoverReactionClose],
+    [cancelHoverReactionClose, dir],
   );
 
   const handleSaveChatImage = useCallback(
@@ -1085,9 +1088,9 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
   }, [editTarget]);
 
-  // Close options & attach popovers on outside click
+  // Close options, attach, emoji & reaction popovers on outside click
   useEffect(() => {
-    if (!optionsOpen && !attachMenuOpen && !reactionPopover) return;
+    if (!optionsOpen && !attachMenuOpen && !emojiOpen && !reactionPopover) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (target instanceof Element && target.closest('[role="listbox"]')) {
@@ -1098,6 +1101,14 @@ export const ChatSidebar = memo(function ChatSidebar({
       }
       if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
         setAttachMenuOpen(false);
+      }
+      if (
+        emojiOpen &&
+        emojiTrayRef.current &&
+        !emojiTrayRef.current.contains(target) &&
+        (!emojiBtnRef.current || !emojiBtnRef.current.contains(target))
+      ) {
+        setEmojiOpen(false);
       }
       if (
         reactionPopover &&
@@ -1112,7 +1123,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [attachMenuOpen, optionsOpen, reactionPopover]);
+  }, [attachMenuOpen, emojiOpen, optionsOpen, reactionPopover]);
 
   useEffect(() => {
     if (!attachMenuOpen && !optionsOpen && !emojiOpen && !reactionPopover && !pollDraftOpen) return;
@@ -1991,7 +2002,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Minimal, Clean Header (zero tech jargon, zero separating strokes) */}
       <div
-        className={`ep-chat-header-zone relative z-30 px-4 pb-2 flex flex-col gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
+        className={`ep-chat-header-zone relative z-[35] px-4 pb-2 flex flex-col gap-2 shrink-0 transition-[padding-top] duration-200 ease-out ${
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
@@ -2029,7 +2040,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               </span>
               <div className="flex-1 min-w-0 flex flex-col gap-0">
                 {editingRoomName ? (
-                  <div className="ep-room-name-editor anim-inline-edit-in w-full min-w-0 h-8 pl-2.5 pr-1 rounded-lg flex items-center gap-1">
+                  <div className="ep-room-name-editor anim-inline-edit-in w-full min-w-0 h-8 ps-2.5 pe-1 rounded-lg flex items-center gap-1">
                     <input
                       ref={roomNameInputRef}
                       type="text"
@@ -2081,7 +2092,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         onClick={startEditingRoomName}
                         title={isAr ? "اضغط لتغيير اسم الغرفة" : "Click to rename room"}
                         aria-label={isAr ? "تغيير اسم الغرفة" : "Rename room"}
-                        className={`group/rname anim-inline-label-in -ml-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-start ${
+                        className={`group/rname anim-inline-label-in -ms-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-start ${
                           roomNickname ? "min-w-0 max-w-full" : "shrink-0"
                         }`}
                       >
@@ -2166,7 +2177,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                   </div>
                 )}
                 {roomCode && Boolean(roomNickname) && (
-                  <div className="flex items-center -ml-2.5 -mt-1 min-w-0">
+                  <div className="flex items-center -ms-2.5 -mt-1 min-w-0">
                     <GlassHoverTip
                       placement="top"
                       allowFlip={false}
@@ -2280,31 +2291,32 @@ export const ChatSidebar = memo(function ChatSidebar({
               </button>
             </GlassHoverTip>
           ) : voiceEnabled && voiceJoined && voiceExpanded ? (
-            <button
-              type="button"
-              onClick={() => handleVoiceExpandedChange(false)}
-              title={isAr ? "طي الصوت" : "Collapse Voice Lounge"}
-              aria-label={isAr ? "طي الصوت" : "Collapse Voice Lounge"}
-              className="ep-press transition-opacity duration-150 h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
-            >
-              <AppVoiceIcon active size={12} className="text-ok shrink-0" />
-              <span className="num">
-                {Math.max(
-                  1,
-                  participants.filter((p) => {
-                    const key = p.username.trim().toLowerCase();
-                    return (
-                      key === effectiveUsername.trim().toLowerCase() ||
-                      Boolean(p.inVoice) ||
-                      voiceRoster.some(
-                        (r) => r.inVoice && r.username.trim().toLowerCase() === key,
-                      )
-                    );
-                  }).length,
-                )}
-              </span>
-              <AppChevronIcon direction="up" size={10} className="text-muted/80 shrink-0" />
-            </button>
+            <GlassHoverTip label={isAr ? "طي الصوت" : "Collapse Voice Lounge"}>
+              <button
+                type="button"
+                onClick={() => handleVoiceExpandedChange(false)}
+                aria-label={isAr ? "طي الصوت" : "Collapse Voice Lounge"}
+                className="ep-press h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.10] inline-flex items-center gap-1 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
+              >
+                <AppVoiceIcon active size={12} className="text-ok shrink-0" />
+                <span className="num">
+                  {Math.max(
+                    1,
+                    participants.filter((p) => {
+                      const key = p.username.trim().toLowerCase();
+                      return (
+                        key === effectiveUsername.trim().toLowerCase() ||
+                        Boolean(p.inVoice) ||
+                        voiceRoster.some(
+                          (r) => r.inVoice && r.username.trim().toLowerCase() === key,
+                        )
+                      );
+                    }).length,
+                  )}
+                </span>
+                <AppChevronIcon direction="up" size={10} className="text-muted/80 shrink-0" />
+              </button>
+            </GlassHoverTip>
           ) : null)}
 
           {selfPing.isPoor && selfPing.rttMs !== null && (
@@ -2322,6 +2334,7 @@ export const ChatSidebar = memo(function ChatSidebar({
           )}
 
           {roomCode.trim() && (
+          <GlassHoverTip label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite recent watchers"}>
             <button
               ref={inviteBtnRef}
               type="button"
@@ -2332,45 +2345,47 @@ export const ChatSidebar = memo(function ChatSidebar({
               }}
               aria-label={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite recent watchers"}
               aria-expanded={inviteOpen}
-              title={isAr ? "دعوة من شاهدت معهم مؤخراً" : "Invite people you watched with before"}
               className={`ep-bar-icon-btn ep-press relative h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
                 inviteOpen ? "text-white bg-white/[0.12]" : "text-muted hover:text-white"
               }`}
             >
               <AppInviteFriendsIcon size={15} />
               {hasOnlineInviteTarget && (
-                <span className="ep-presence-pulse absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-good ring-1 ring-[#13111c]" />
+                <span className="animate-pulse absolute top-1 end-1 h-1.5 w-1.5 rounded-full bg-ok ring-1 ring-[#13111c]" />
               )}
             </button>
+          </GlassHoverTip>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setLeaveRoomConfirm(false);
-              setInviteOpen(false);
-              setOptionsOpen((v) => !v);
-            }}
-            aria-label={isAr ? "خيارات الغرفة والدردشة" : "Party Lounge options"}
-            aria-expanded={optionsOpen}
-            title={isAr ? "خيارات الغرفة والدردشة" : "Room & chat options"}
-            className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
-              optionsOpen ? "text-white bg-white/[0.12]" : "text-muted hover:text-white"
-            }`}
-          >
-            <PlayerMoreIcon size={16} />
-          </button>
-
-          {!docked && (
+          <GlassHoverTip label={isAr ? "خيارات الغرفة والدردشة" : "Room & chat options"}>
             <button
               type="button"
-              onClick={onClose}
-              aria-label={isAr ? "إغلاق الدردشة" : "Close Party Chat"}
-              title={isAr ? "إغلاق الدردشة (C)" : "Close chat (C)"}
-              className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+              onClick={() => {
+                setLeaveRoomConfirm(false);
+                setInviteOpen(false);
+                setOptionsOpen((v) => !v);
+              }}
+              aria-label={isAr ? "خيارات الغرفة والدردشة" : "Party Lounge options"}
+              aria-expanded={optionsOpen}
+              className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
+                optionsOpen ? "text-white bg-white/[0.12]" : "text-muted hover:text-white"
+              }`}
             >
-              <AppCloseIcon size={13} />
+              <PlayerMoreIcon size={16} />
             </button>
+          </GlassHoverTip>
+
+          {!docked && (
+            <GlassHoverTip label={isAr ? "إغلاق الدردشة" : "Close chat"} detail="C">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={isAr ? "إغلاق الدردشة" : "Close Party Chat"}
+                className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+              >
+                <AppCloseIcon size={13} />
+              </button>
+            </GlassHoverTip>
           )}
 
           {roomCode.trim() && (
@@ -2384,7 +2399,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
           {optionsPresence.mounted && (
             <div
-              className={`ep-glass-submenu ep-menu-scroll origin-top-end absolute end-0 top-9 z-30 w-[272px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
+              className={`ep-glass-submenu ep-menu-scroll origin-top-right rtl:origin-top-left absolute end-0 top-9 z-30 w-[292px] max-h-[75vh] overflow-y-auto rounded-2xl p-2.5 space-y-2 ${
                 optionsPresence.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
@@ -2645,10 +2660,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                           {timingSummaryText}
                         </span>
                         <AppChevronIcon
-                          direction="right"
+                          direction={isAr ? "left" : "right"}
                           size={11}
                           className={`text-muted transition-transform duration-150 ${
-                            timingMenuOpen || alignMode ? "rotate-90" : ""
+                            timingMenuOpen || alignMode ? (isAr ? "-rotate-90" : "rotate-90") : ""
                           }`}
                         />
                       </span>
@@ -2755,7 +2770,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
                         <SegmentedTabs
                           ariaLabel={isAr ? "نسبة معدل الإطارات" : "Framerate ratio"}
-                          size="sm"
+                          size="xs"
                           fullWidth
                           value={
                             FPS_PRESETS.find((p) => Math.abs(timelineScale - p.scale) <= 0.0002)?.id ??
@@ -3226,7 +3241,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                     }`}
                   >
                     {showSenderHeader && (
-                      <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
+                      <div className="flex items-center gap-1.5 mb-1.5 px-0.5 max-w-full min-w-0">
                         {!hideParticipants && (
                           <ProfileAvatar
                             avatarId={resolvedAvatar}
@@ -3241,13 +3256,13 @@ export const ChatSidebar = memo(function ChatSidebar({
                           {!hideParticipants && <VerifiedBadge username={msg.sender} size="xs" />}
                         </span>
                         {!hideParticipants && senderIsHost && (
-                          <span className="text-[10px] font-medium text-accent-soft/85">
+                          <span className="text-[10px] font-medium text-accent-soft/85 whitespace-nowrap shrink-0">
                             {isAr ? "· المضيف" : "· Host"}
                           </span>
                         )}
                         <span
                           title={formatChatFullDateTime(msg.timestampMs)}
-                          className="text-[10px] text-muted/70 num opacity-0 group-hover/msg:opacity-100 transition-opacity"
+                          className="text-[10px] text-muted/70 num opacity-0 group-hover/msg:opacity-100 transition-opacity whitespace-nowrap shrink-0"
                         >
                           {formatChatDateTime(msg.timestampMs)}
                         </span>
@@ -3261,8 +3276,8 @@ export const ChatSidebar = memo(function ChatSidebar({
                         onClick={() => jumpToMessage(quotedMsg.id)}
                         className={`mb-1 flex items-center gap-1.5 max-w-[85%] text-start cursor-pointer opacity-75 hover:opacity-100 transition-opacity ${
                           msg.isSelf
-                            ? "pr-2 border-r-2 border-accent-soft/55"
-                            : "pl-2 border-l-2 border-accent-soft/55"
+                            ? "pe-2 border-e-2 border-accent-soft/55"
+                            : "ps-2 border-s-2 border-accent-soft/55"
                         }`}
                       >
                         <span
@@ -3308,9 +3323,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                       }`}
                     >
                       <div
-                        title={`${formatChatFullDateTime(msg.timestampMs)} · ${
-                          isAr ? "انقر مرتين للتفاعل ❤️" : "Double-click to ❤️"
-                        }`}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -3502,7 +3514,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   type="button"
                                   onClick={() => onSeekToTimestamp(tsTok.secs)}
                                   title={isAr ? `الانتقال إلى ${tsTok.label}` : `Jump to ${tsTok.label}`}
-                                  className="ep-press mt-1 group/scene relative overflow-hidden rounded-xl border border-white/15 bg-black/40 flex items-center gap-2 pr-2.5 hover:border-white/30 cursor-pointer"
+                                  className="ep-press mt-1 group/scene relative overflow-hidden rounded-xl border border-white/15 bg-black/40 flex items-center gap-2 pe-2.5 hover:border-white/30 cursor-pointer"
                                 >
                                   <span
                                     aria-hidden="true"
@@ -3737,6 +3749,7 @@ export const ChatSidebar = memo(function ChatSidebar({
 
       {/* Collapsible Inline Emoji Tray */}
       <div
+        ref={emojiTrayRef}
         className="ep-collapse shrink-0"
         data-open={emojiOpen ? "true" : "false"}
         aria-hidden={!emojiOpen}
@@ -4065,23 +4078,26 @@ export const ChatSidebar = memo(function ChatSidebar({
             data-expanded={composerExpanded || Boolean(replyTarget) || Boolean(editTarget) || Boolean(pendingImage) ? "true" : "false"}
             className="ep-chat-composer-surface flex-1 min-w-0 flex items-end gap-1 p-1.5"
           >
-            <button
-              type="button"
-              disabled={syncStatus.state !== "connected"}
-              onClick={() => {
-                setEmojiOpen((v) => !v);
-              }}
-              aria-label={isAr ? "إدراج إيموجي" : "Insert emoji"}
-              aria-pressed={emojiOpen}
-              title={isAr ? "إيموجي" : "Emoji"}
-              className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
-                emojiOpen
-                  ? "text-accent-soft bg-white/[0.09]"
-                  : "text-muted hover:text-white hover:bg-white/[0.06]"
-              }`}
-            >
-              <PlayerSmileIcon size={16} />
-            </button>
+            <GlassHoverTip label={isAr ? "إيموجي" : "Emoji"}>
+              <button
+                ref={emojiBtnRef}
+                type="button"
+                disabled={syncStatus.state !== "connected"}
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  setEmojiOpen((v) => !v);
+                }}
+                aria-label={isAr ? "إدراج إيموجي" : "Insert emoji"}
+                aria-pressed={emojiOpen}
+                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
+                  emojiOpen
+                    ? "text-accent-soft bg-white/[0.09]"
+                    : "text-muted hover:text-white hover:bg-white/[0.06]"
+                }`}
+              >
+                <PlayerSmileIcon size={16} />
+              </button>
+            </GlassHoverTip>
 
             <textarea
               ref={textareaRef}
@@ -4115,7 +4131,7 @@ export const ChatSidebar = memo(function ChatSidebar({
             <div className="relative flex items-center gap-0.5 shrink-0" ref={attachMenuRef}>
               {trimmedDraftLen >= 380 && (
                 <span
-                  className={`text-[10px] num mr-1 ${
+                  className={`text-[10px] num me-1 ${
                     trimmedDraftLen > MAX_CHAT_MESSAGE_CHARS ? "text-bad" : "text-muted"
                   }`}
                 >
@@ -4123,30 +4139,34 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </span>
               )}
 
-              <button
-                type="button"
-                disabled={syncStatus.state !== "connected"}
-                onClick={() => setAttachMenuOpen((v) => !v)}
-                aria-label={isAr ? "إجراءات إضافية" : "More message actions"}
-                aria-expanded={attachMenuOpen}
-                title={isAr ? "إرفاق صورة أو لقطة أو توقيت" : "Attach photo, snap frame, or tag time"}
-                className={`h-8 w-8 rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
-                  attachMenuOpen || pendingImage
-                    ? "text-accent-soft bg-white/[0.09]"
-                    : "text-muted hover:text-white hover:bg-white/[0.06]"
-                }`}
-              >
-                <AppPlusIcon
-                  size={15}
-                  className={`transition-transform duration-200 ${attachMenuOpen ? "rotate-45" : ""}`}
-                />
-              </button>
+              <GlassHoverTip label={isAr ? "إرفاق صورة أو لقطة أو توقيت" : "Attach photo, snap frame, or tag time"}>
+                <button
+                  type="button"
+                  disabled={syncStatus.state !== "connected"}
+                  onClick={() => {
+                    setEmojiOpen(false);
+                    setAttachMenuOpen((v) => !v);
+                  }}
+                  aria-label={isAr ? "إجراءات إضافية" : "More message actions"}
+                  aria-expanded={attachMenuOpen}
+                  className={`h-8 w-8 rounded-full flex items-center justify-center focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 disabled:opacity-30 disabled:pointer-events-none cursor-pointer ${
+                    attachMenuOpen || pendingImage
+                      ? "text-accent-soft bg-white/[0.09]"
+                      : "text-muted hover:text-white hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <AppPlusIcon
+                    size={15}
+                    className={`transition-transform duration-200 ${attachMenuOpen ? "rotate-45" : ""}`}
+                  />
+                </button>
+              </GlassHoverTip>
 
               {attachMenuPresence.mounted && (
                 <div
                   role="menu"
                   aria-label={isAr ? "مرفقات الرسالة" : "Message attachments"}
-                  className={`ep-glass-submenu absolute right-0 bottom-10 z-30 w-48 rounded-2xl p-1.5 space-y-0.5 ${
+                  className={`ep-glass-submenu absolute end-0 bottom-10 z-30 w-48 rounded-2xl p-1.5 space-y-0.5 ${
                     attachMenuPresence.exiting
                       ? "anim-pop-out pointer-events-none"
                       : "anim-pop-in"
@@ -4409,19 +4429,24 @@ export const ChatSidebar = memo(function ChatSidebar({
       ? createPortal(
           <div
             ref={reactionPopoverRef}
+            dir={dir}
             onPointerDown={(e) => e.stopPropagation()}
             onMouseEnter={cancelHoverReactionClose}
             onMouseLeave={scheduleHoverReactionClose}
             style={{
               left: `${reactionPopoverPresence.value.left}px`,
               top: `${reactionPopoverPresence.value.top}px`,
-              transformOrigin: reactionPopoverPresence.value.alignRight
+              transformOrigin: (
+                dir === "rtl"
+                  ? !reactionPopoverPresence.value.alignRight
+                  : reactionPopoverPresence.value.alignRight
+              )
                 ? "bottom right"
                 : "bottom left",
             }}
             className={`ep-chat-hover-pill fixed z-[65] ${
               reactionPopoverPresence.value.expanded
-                ? "w-[256px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl p-2.5 space-y-2"
+                ? "w-[280px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl p-2.5 space-y-2"
                 : "rounded-full px-1 py-0.5 flex items-center gap-0.5"
             } ${
               reactionPopoverPresence.exiting
@@ -4583,7 +4608,20 @@ export const ChatSidebar = memo(function ChatSidebar({
                   size="xs"
                   fullWidth
                   value={reactionCategory}
-                  items={EMOJI_CATEGORY_TABS}
+                  items={EMOJI_CATEGORY_TABS.map((tab) => ({
+                    ...tab,
+                    label: isAr
+                      ? tab.value === "all"
+                        ? "الكل"
+                        : tab.value === "faces"
+                          ? "وجوه"
+                          : tab.value === "hype"
+                            ? "حماس"
+                            : tab.value === "cinema"
+                              ? "سينما"
+                              : "أيدي"
+                      : tab.label,
+                  }))}
                   onChange={setReactionCategory}
                 />
                 {customReactionEmoji && (

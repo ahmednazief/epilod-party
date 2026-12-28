@@ -135,10 +135,15 @@ pub struct TurnAllocation {
     pub sink: TurnTransportSink,
     pub lifetime_secs: u32,
     pub last_refresh_at: Instant,
+    /// Separate timer for periodic `ChannelBind` refreshes so UDP health probes never starve them.
+    pub last_bindings_refresh_at: Instant,
     /// ONLY confirmed (0x0109 ChannelBind Success) peer -> channel mappings.
     pub peer_channels: HashMap<SocketAddr, u16>,
     /// ONLY confirmed channel -> peer mappings.
     pub channel_peers: HashMap<u16, SocketAddr>,
+    /// Stable per-peer channel number assigned for the lifetime of this allocation (RFC 5766 §11.2).
+    /// Reusing the same channel across `438 Stale Nonce` rotations and re-binds avoids `400 Bad Request`.
+    pub assigned_channels: HashMap<SocketAddr, u16>,
     /// Unconfirmed ChannelBind requests awaiting 0x0109 matching `tx_id`.
     pub pending_binds: HashMap<SocketAddr, PendingChannelBind>,
     /// Peers whose ChannelBind exhausted retries on this allocation (with failure timestamp for cooldown).
@@ -175,6 +180,8 @@ impl TurnAllocation {
         peer_channels.insert(peer_addr, channel);
         let mut channel_peers = HashMap::new();
         channel_peers.insert(channel, peer_addr);
+        let mut assigned_channels = HashMap::new();
+        assigned_channels.insert(peer_addr, channel);
         (
             Self {
                 mode: TurnTransportMode::Tls,
@@ -187,8 +194,10 @@ impl TurnAllocation {
                 sink: TurnTransportSink::Tls { tx },
                 lifetime_secs: 600,
                 last_refresh_at: Instant::now(),
+                last_bindings_refresh_at: Instant::now(),
                 peer_channels,
                 channel_peers,
+                assigned_channels,
                 pending_binds: HashMap::new(),
                 failed_binds: HashMap::new(),
                 recent_bind_failure: false,
@@ -236,10 +245,26 @@ impl TurnAllocation {
         match latest {
             Some(n) if n != self.nonce => {
                 self.nonce = n;
-                self.peer_channels.clear();
-                self.channel_peers.clear();
                 self.failed_binds.clear();
                 self.needs_refresh_after_nonce = true;
+                // Preserve confirmed channel mappings (and `assigned_channels`) so in-flight
+                // media keeps flowing while we re-issue ChannelBinds on the SAME channel numbers.
+                let confirmed: Vec<(SocketAddr, u16)> = self
+                    .peer_channels
+                    .iter()
+                    .map(|(&addr, &ch)| (addr, ch))
+                    .collect();
+                for (addr, ch) in confirmed {
+                    self.pending_binds.entry(addr).or_insert_with(|| PendingChannelBind {
+                        peer_addr: addr,
+                        channel: ch,
+                        tx_id: [0u8; 12],
+                        sent_at: Instant::now()
+                            .checked_sub(CHANNEL_BIND_RETRY_INTERVAL)
+                            .unwrap_or_else(Instant::now),
+                        attempts: 0,
+                    });
+                }
                 for pending in self.pending_binds.values_mut() {
                     // Force immediate retry with the rotated nonce without burning an attempt.
                     pending.attempts = pending.attempts.saturating_sub(1);
@@ -324,11 +349,17 @@ impl TurnAllocation {
         if self.pending_binds.contains_key(&peer_addr) {
             return Ok(ChannelBindStatus::Pending);
         }
-        let ch = self.next_channel;
-        self.next_channel = if self.next_channel >= 0x7FFE {
-            0x4000
+        let ch = if let Some(&existing_ch) = self.assigned_channels.get(&peer_addr) {
+            existing_ch
         } else {
-            self.next_channel + 1
+            let allocated = self.next_channel;
+            self.next_channel = if self.next_channel >= 0x7FFE {
+                0x4000
+            } else {
+                self.next_channel + 1
+            };
+            self.assigned_channels.insert(peer_addr, allocated);
+            allocated
         };
 
         let tx_id = random_tx_id();
@@ -475,11 +506,17 @@ impl TurnAllocation {
         if let Some(&ch) = self.peer_channels.get(&peer_addr) {
             return Ok(ch);
         }
-        let ch = self.next_channel;
-        self.next_channel = if self.next_channel >= 0x7FFE {
-            0x4000
+        let ch = if let Some(&existing_ch) = self.assigned_channels.get(&peer_addr) {
+            existing_ch
         } else {
-            self.next_channel + 1
+            let allocated = self.next_channel;
+            self.next_channel = if self.next_channel >= 0x7FFE {
+                0x4000
+            } else {
+                self.next_channel + 1
+            };
+            self.assigned_channels.insert(peer_addr, allocated);
+            allocated
         };
 
         let key = self.long_term_key();
@@ -547,7 +584,8 @@ impl TurnAllocation {
 
     /// Re-sends `ChannelBind` for every active peer channel so RFC 5766 5-min Permissions and
     /// 10-min ChannelBindings never expire mid-call.
-    pub async fn refresh_all_bindings(&self) -> Result<(), String> {
+    pub async fn refresh_all_bindings(&mut self) -> Result<(), String> {
+        self.last_bindings_refresh_at = Instant::now();
         let key = self.long_term_key();
         for (&peer_addr, &ch) in &self.peer_channels {
             let tx_id = random_tx_id();
@@ -763,8 +801,10 @@ pub async fn allocate_turn_udp(
                 sink: TurnTransportSink::Udp { sock, server_addr },
                 lifetime_secs: challenge.lifetime.unwrap_or(600),
                 last_refresh_at: Instant::now(),
+                last_bindings_refresh_at: Instant::now(),
                 peer_channels: HashMap::new(),
                 channel_peers: HashMap::new(),
+                assigned_channels: HashMap::new(),
                 pending_binds: HashMap::new(),
                 failed_binds: HashMap::new(),
                 recent_bind_failure: false,
@@ -820,8 +860,10 @@ pub async fn allocate_turn_udp(
         sink: TurnTransportSink::Udp { sock, server_addr },
         lifetime_secs: ok_resp.lifetime.unwrap_or(600),
         last_refresh_at: Instant::now(),
+        last_bindings_refresh_at: Instant::now(),
         peer_channels: HashMap::new(),
         channel_peers: HashMap::new(),
+        assigned_channels: HashMap::new(),
         pending_binds: HashMap::new(),
         failed_binds: HashMap::new(),
         recent_bind_failure: false,
@@ -851,6 +893,7 @@ pub async fn allocate_turn_udp_dedicated(
             .await
             .map_err(|e| format!("TURN UDP bind failed: {e}"))?,
     );
+    crate::p2p::disable_udp_connreset(&sock);
     let mut alloc = allocate_turn_udp(Arc::clone(&sock), urls, username, credential).await?;
     let server_addr = alloc.server_addr;
     let integrity_key = (!alloc.realm.is_empty()).then(|| alloc.long_term_key());
@@ -1145,8 +1188,10 @@ async fn allocate_turn_tls_single(
         sink: TurnTransportSink::Tls { tx: tx_out },
         lifetime_secs: ok_resp.lifetime.unwrap_or(600),
         last_refresh_at: Instant::now(),
+        last_bindings_refresh_at: Instant::now(),
         peer_channels: HashMap::new(),
         channel_peers: HashMap::new(),
+        assigned_channels: HashMap::new(),
         pending_binds: HashMap::new(),
         failed_binds: HashMap::new(),
         recent_bind_failure: false,
@@ -1973,9 +2018,15 @@ mod tests {
             "438 Stale Nonce must rotate nonce"
         );
         assert_eq!(alloc.nonce, "nonce-new");
-        assert!(
-            alloc.channel_for(p1_addr).is_none(),
-            "stale bindings cleared for re-bind"
+        assert_eq!(
+            alloc.channel_for(p1_addr),
+            Some(0x4000),
+            "confirmed channel mapping is preserved during nonce rotation (RFC 5766 §11.2)"
+        );
+        assert_eq!(
+            alloc.pending_binds.get(&p1_addr).map(|p| p.channel),
+            Some(0x4000),
+            "re-bind after 438 must reuse the exact same channel number"
         );
     }
 
@@ -2364,8 +2415,10 @@ mod tests {
             sink: TurnTransportSink::Tls { tx: tx_out },
             lifetime_secs: 600,
             last_refresh_at: Instant::now(),
+            last_bindings_refresh_at: Instant::now(),
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
+            assigned_channels: HashMap::new(),
             pending_binds: HashMap::new(),
             failed_binds: HashMap::new(),
             recent_bind_failure: false,
@@ -2424,8 +2477,10 @@ mod tests {
             sink: TurnTransportSink::Tls { tx: tx_out },
             lifetime_secs: 600,
             last_refresh_at: Instant::now(),
+            last_bindings_refresh_at: Instant::now(),
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
+            assigned_channels: HashMap::new(),
             pending_binds: HashMap::new(),
             failed_binds: HashMap::new(),
             recent_bind_failure: false,
@@ -2760,5 +2815,34 @@ mod tests {
                 ("relay.example.com".to_string(), 5349),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn turn_438_stale_nonce_reuses_same_channel_and_health_probe_keeps_binding_timer() {
+        let srv: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let relayed: SocketAddr = "198.51.100.2:40000".parse().unwrap();
+        let peer_addr: SocketAddr = "203.0.113.21:40012".parse().unwrap();
+        let (mut alloc, mut rx_out) = TurnAllocation::new_for_test(srv, relayed, peer_addr, 0x4000);
+        let (nonce_tx, nonce_rx) = mpsc::channel::<String>(4);
+        alloc.nonce_rx = Some(nonce_rx);
+
+        // Simulate 438 Stale Nonce rotation while 0x4000 is already confirmed.
+        nonce_tx.try_send("nonce-rotated".to_string()).unwrap();
+        assert!(alloc.apply_nonce_updates());
+        assert_eq!(alloc.nonce, "nonce-rotated");
+        // Confirmed channel stays mapped and queued for refresh on the EXACT same channel number.
+        assert_eq!(alloc.channel_for(peer_addr), Some(0x4000));
+        assert_eq!(
+            alloc.pending_binds.get(&peer_addr).map(|p| p.channel),
+            Some(0x4000)
+        );
+
+        // Health probe must NOT reset last_bindings_refresh_at.
+        let past = Instant::now() - Duration::from_secs(200);
+        alloc.last_bindings_refresh_at = past;
+        let _ = alloc.send_health_probe().await.unwrap();
+        let _ = rx_out.try_recv().unwrap();
+        assert_eq!(alloc.last_bindings_refresh_at, past);
+        assert!(alloc.last_refresh_at.elapsed() < Duration::from_secs(5));
     }
 }

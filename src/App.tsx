@@ -631,6 +631,10 @@ export function App() {
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
   const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [quickSwitcherEverOpened, setQuickSwitcherEverOpened] = useState(false);
+  useEffect(() => {
+    if (quickSwitcherOpen) setQuickSwitcherEverOpened(true);
+  }, [quickSwitcherOpen]);
   const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
   const closeMyRatings = useAppStore((s) => s.closeMyRatings);
   const [myRatingsEverOpened, setMyRatingsEverOpened] = useState(myRatingsOpen);
@@ -827,7 +831,7 @@ export function App() {
           <WatchRoom />
         </Suspense>
         <SocialToastStack />
-        {quickSwitcherOpen && (
+        {(quickSwitcherOpen || quickSwitcherEverOpened) && (
           <Suspense fallback={null}>
             <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
           </Suspense>
@@ -858,7 +862,7 @@ export function App() {
       <FriendsHomeDock />
       <NotificationStrip belowTitleBar />
       <SocialToastStack />
-      {quickSwitcherOpen && (
+      {(quickSwitcherOpen || quickSwitcherEverOpened) && (
         <Suspense fallback={null}>
           <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
         </Suspense>

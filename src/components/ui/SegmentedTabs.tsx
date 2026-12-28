@@ -23,6 +23,7 @@ interface SegmentedTabsProps<T extends string> {
   variant?: "tray" | "subtle" | "underline";
   shape?: "pill" | "rounded";
   fullWidth?: boolean;
+  proportional?: boolean;
   trailing?: ReactNode;
   className?: string;
   onHoverItem?: (value: T | null) => void;
@@ -37,6 +38,7 @@ export function SegmentedTabs<T extends string>({
   variant = "tray",
   shape = "pill",
   fullWidth = false,
+  proportional = false,
   trailing,
   className = "",
   onHoverItem,
@@ -122,7 +124,9 @@ export function SegmentedTabs<T extends string>({
           ? "h-[24px] px-2.5 text-[11px]"
           : "h-[26px] px-2.5 text-[11px]"
         : size === "sm"
-          ? "h-8 px-2.5 text-[11px]"
+          ? proportional
+            ? "h-8 px-1.5 text-[11px]"
+            : "h-8 px-2.5 text-[11px]"
           : "h-8.5 px-3.5 py-1.5 text-xs";
 
   return (
@@ -197,8 +201,14 @@ export function SegmentedTabs<T extends string>({
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
-            className={`ep-press relative z-10 inline-flex items-center justify-center gap-1.5 ${
-              isUnderline ? "" : hasTip ? `w-full flex-1 ${itemRadius}` : `flex-1 ${itemRadius}`
+            className={`ep-press relative z-10 inline-flex items-center justify-center ${
+              proportional ? "gap-1" : "gap-1.5"
+            } ${
+              isUnderline
+                ? ""
+                : hasTip
+                  ? `w-full ${proportional ? "flex-auto" : "flex-1"} min-w-0 ${itemRadius}`
+                  : `${proportional ? "flex-auto" : "flex-1"} min-w-0 ${itemRadius}`
             } ${btnSizeClass} font-medium whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
               active
                 ? "text-white font-semibold"
@@ -210,9 +220,9 @@ export function SegmentedTabs<T extends string>({
             }`}
           >
             {item.icon && <span className="shrink-0 inline-flex items-center">{item.icon}</span>}
-            <span>{item.label}</span>
+            <span className="truncate">{item.label}</span>
             {item.badge !== undefined && (
-              <span className="num text-[10px] font-semibold opacity-70">{item.badge}</span>
+              <span className="num text-[10px] font-semibold opacity-70 shrink-0">{item.badge}</span>
             )}
           </button>
         );
@@ -221,7 +231,11 @@ export function SegmentedTabs<T extends string>({
             <GlassHoverTip
               key={item.value}
               placement="top"
-              className={isUnderline ? "inline-flex" : "flex-1 flex min-w-0"}
+              className={
+                isUnderline
+                  ? "inline-flex"
+                  : `${proportional ? "flex-auto" : "flex-1"} flex min-w-0`
+              }
               label={item.tipLabel}
               detail={item.tipDetail}
             >
@@ -232,7 +246,7 @@ export function SegmentedTabs<T extends string>({
         return btn;
       })}
       {isUnderline && trailing && (
-        <div className="ml-auto pl-2 pb-1.5 min-w-0 flex items-center justify-end">
+        <div className="ms-auto ps-2 pb-1.5 min-w-0 flex items-center justify-end">
           {trailing}
         </div>
       )}

@@ -786,10 +786,10 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
             </span>
           </span>
           <AppChevronIcon
-            direction="right"
+            direction={isAr ? "left" : "right"}
             size={14}
             className={`text-white/60 shrink-0 transition-transform duration-200 ${
-              showOnlineSearch ? "rotate-90" : ""
+              showOnlineSearch ? (isAr ? "-rotate-90" : "rotate-90") : ""
             }`}
           />
         </button>
@@ -1470,10 +1470,10 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
             <span className="truncate">{isAr ? "خيارات متقدمة" : "Advanced Options"}</span>
           </span>
           <AppChevronIcon
-            direction="right"
+            direction={isAr ? "left" : "right"}
             size={14}
-            className={`text-white/60 shrink-0 transition-transform duration-200 rtl:-scale-x-100 ${
-              showAdvanced ? "rotate-90" : ""
+            className={`text-white/60 shrink-0 transition-transform duration-200 ${
+              showAdvanced ? (isAr ? "-rotate-90" : "rotate-90") : ""
             }`}
           />
         </button>

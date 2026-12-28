@@ -260,10 +260,7 @@ export function QuickSwitcherModal({
   if (!mounted || typeof document === "undefined") return null;
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[115] flex items-start justify-center pt-[min(6rem,12vh)] px-4"
-      data-glass-region="true"
-    >
+    <div className="fixed inset-0 z-[115] flex items-start justify-center pt-[min(6rem,12vh)] px-4">
       <div
         onPointerDown={onClose}
         className={`ep-modal-backdrop fixed inset-0 ${
@@ -328,7 +325,13 @@ export function QuickSwitcherModal({
                   <div className="flex items-center gap-2.5 min-w-0">
                     {item.kind === "friend" ? (
                       <PresenceAvatar
-                        avatarId={resolvePeerAvatarId(item.friend.avatarId)}
+                        avatarId={resolvePeerAvatarId(
+                          item.friend.username,
+                          undefined,
+                          undefined,
+                          undefined,
+                          item.friend.avatarId,
+                        )}
                         size={26}
                         status={item.friend.online ? "ready" : "none"}
                         title={item.friend.username}

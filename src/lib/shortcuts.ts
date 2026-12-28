@@ -69,7 +69,7 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["C", "P"], label: "Toggle Party Lounge (in room)", category: "Room & Window" },
   { keys: ["E"], label: "Toggle live reaction bar (in party)", category: "Room & Window" },
   { keys: ["1–7"], label: "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)", category: "Room & Window" },
-  { keys: ["1–9", "X", "H"], label: "Rate 1–10 / Heart (in rating bar)", category: "Room & Window" },
+  { keys: ["1–9", "0", "H"], label: "Rate 1–10 / Heart (in rating bar)", category: "Room & Window" },
   { keys: ["?"], label: "Open keyboard shortcuts", category: "Room & Window" },
 ];
 

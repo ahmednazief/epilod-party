@@ -1,4 +1,4 @@
-//! Host-side `ffmpeg.exe` fMP4 pipe encoder engine for Epilod Live P2P Swarm Streaming.
+﻿//! Host-side `ffmpeg.exe` fMP4 pipe encoder engine for Epilod Live P2P Swarm Streaming.
 //!
 //! Uses only the bundled `ffmpeg.exe` (no `ffprobe.exe`), pipes fragmented MP4 directly
 //! over `stdout` (`pipe:1`) with zero temp disk writes, shifts dual-`traf` `tfdt` timestamps
@@ -44,13 +44,31 @@ pub fn compute_lookahead_limits(paused: bool, data_saver: bool) -> (f64, f64) {
     }
 }
 
+pub const DUAL_TIER_LOW_KBPS: u32 = 80;
+pub const DUAL_TIER_LOW_HEIGHT: u32 = 240;
+
 /// Progressive deep-buffer banking: starts tight (`6` segs / `18s`) during initial boot
 /// and right after ABR adaptation so `handoff_seg` stays close, then opens up to `40` segs
-/// (`2 min`) while playing and `60` segs (`3 min`) while paused so spare download bandwidth
-/// (e.g. `1 Mbps` watching `450k` video) fills RAM and absorbs prolonged blackouts seamlessly.
+/// (`2 min`) while playing, `60` segs (`3 min`) while paused or in Quality-First mode.
 pub(crate) fn compute_per_peer_lookahead_segs(
     paused: bool,
     data_saver: bool,
+    elapsed_since_start_ms: u64,
+    elapsed_since_abr_ms: u64,
+) -> u32 {
+    compute_per_peer_lookahead_segs_with_priority(
+        paused,
+        data_saver,
+        false,
+        elapsed_since_start_ms,
+        elapsed_since_abr_ms,
+    )
+}
+
+pub(crate) fn compute_per_peer_lookahead_segs_with_priority(
+    paused: bool,
+    data_saver: bool,
+    quality_priority: bool,
     elapsed_since_start_ms: u64,
     elapsed_since_abr_ms: u64,
 ) -> u32 {
@@ -60,10 +78,49 @@ pub(crate) fn compute_per_peer_lookahead_segs(
     if elapsed_since_start_ms < 10_000 || elapsed_since_abr_ms < 6_000 {
         return 6;
     }
-    if paused {
+    if paused || quality_priority {
         60
     } else {
         40
+    }
+}
+
+/// Returns the minimum allowed ABR floor when Quality-First (Cinema Pre-Buffer) mode is active.
+pub(crate) fn quality_priority_min_floor_kbps(data_saver: bool, quality_priority: bool) -> u32 {
+    if quality_priority && !data_saver {
+        420
+    } else {
+        80
+    }
+}
+
+/// Decides which slow viewers should be isolated onto the secondary `80k/240p` Dual-Tier
+/// Survival branch so fast viewers keep HD quality. Returns empty when Dual-Tier should be OFF.
+pub(crate) fn evaluate_dual_tier_split(
+    current_target_kbps: u32,
+    peers: &[(String, f64, u32, bool)],
+    prev_low_peers: &std::collections::HashSet<String>,
+    host_uplink_congested: bool,
+    data_saver: bool,
+) -> Vec<String> {
+    if data_saver || host_uplink_congested || peers.len() < 2 || current_target_kbps < 280 {
+        return Vec::new();
+    }
+    let mut low_peers = Vec::new();
+    let mut has_fast = false;
+    for (peer_key, rate_kbps, buffered_ahead_ms, buffering) in peers {
+        let is_low = (*rate_kbps <= 320.0 && (*buffered_ahead_ms < 4_500 || *buffering))
+            || (prev_low_peers.contains(peer_key) && *rate_kbps < 460.0);
+        if is_low {
+            low_peers.push(peer_key.clone());
+        } else if *rate_kbps >= 450.0 {
+            has_fast = true;
+        }
+    }
+    if has_fast && !low_peers.is_empty() {
+        low_peers
+    } else {
+        Vec::new()
     }
 }
 
@@ -136,12 +193,23 @@ impl StreamEncoderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NvencQualityTier {
+    HqMultipass,
+    Balanced,
+    #[default]
+    Compat,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncoderProbeResult {
     pub selected: StreamEncoderKind,
     pub available: Vec<StreamEncoderKind>,
     pub vulkan_libplacebo: bool,
+    #[serde(default)]
+    pub nvenc_tier: NvencQualityTier,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -182,6 +250,7 @@ pub struct FfmpegCommandSpec {
     pub encoder: StreamEncoderKind,
     pub use_d3d11va_decode: bool,
     pub vulkan_libplacebo: bool,
+    pub nvenc_tier: NvencQualityTier,
     pub target_kbps: u32,
     pub max_width: u32,
     pub max_height: u32,
@@ -323,11 +392,13 @@ pub fn extract_remux_keyframes(path: &Path) -> Result<Vec<f64>, String> {
 pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     let mut args = vec!["-hide_banner".to_string(), "-nostdin".to_string()];
     let input_str = normalize_ffmpeg_input_path(&spec.input_path);
-    let target_k = spec.target_kbps.clamp(100, 8_000);
-    let (maxrate_mult, bufsize_mult) = if target_k <= 500 {
-        (1.08, 1.00)
+    let target_k = spec.target_kbps.clamp(70, 8_000);
+    let (maxrate_mult, bufsize_mult) = if target_k <= 300 {
+        (1.04, 0.55)
+    } else if target_k <= 500 {
+        (1.06, 0.65)
     } else {
-        (1.12, 1.15)
+        (1.08, 0.70)
     };
     let maxrate_k = ((target_k as f64) * maxrate_mult).round() as u32;
     let bufsize_k = ((target_k as f64) * bufsize_mult).round() as u32;
@@ -452,8 +523,12 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     let max_w = spec.max_width.max(320) & !1;
     let max_h = spec.max_height.max(180) & !1;
     vf_parts.push(format!(
-        "scale='min({max_w},trunc(oh*dar/2)*2)':'min({max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+        "scale='min({max_w},trunc(oh*dar/2)*2)':'min({max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1"
     ));
+    if target_k <= 300 {
+        // Lightweight post-scale denoise removes grain that steals ~30% of ultra-low bitrates.
+        vf_parts.push("hqdn3d=1.2:1.2:3:3".to_string());
+    }
     if spec.media.is_hdr10 || spec.media.is_hlg || spec.media.is_dovi_p5 {
         if spec.vulkan_libplacebo {
             vf_parts.push(
@@ -506,27 +581,114 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     args.extend(["-c:v".to_string(), spec.encoder.ffmpeg_name().to_string()]);
     match spec.encoder {
         StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc => {
-            let cq = if target_k <= 300 {
-                "32"
-            } else if target_k <= 500 {
-                "30"
+            let eff_tier = if spec.media.width >= 3200
+                && spec.nvenc_tier == NvencQualityTier::HqMultipass
+            {
+                NvencQualityTier::Balanced
             } else {
-                "28"
+                spec.nvenc_tier
             };
-            args.extend([
-                "-preset".to_string(),
-                "p2".to_string(),
-                "-rc".to_string(),
-                "vbr".to_string(),
-                "-cq".to_string(),
-                cq.to_string(),
-                "-no-scenecut".to_string(),
-                "1".to_string(),
-                "-spatial-aq".to_string(),
-                "1".to_string(),
-                "-b:v".to_string(),
-                format!("{target_k}k"),
-            ]);
+            // Never pass -bf 2 to NVENC (incompatible with Pascal/GTX 1650 GPUs).
+            if target_k <= 650 {
+                // Strict CBR at <= 650 kbps so NVENC never overshoots into weak uplinks.
+                match eff_tier {
+                    NvencQualityTier::HqMultipass => args.extend([
+                        "-preset".to_string(),
+                        "p5".to_string(),
+                        "-tune".to_string(),
+                        "hq".to_string(),
+                        "-multipass".to_string(),
+                        "qres".to_string(),
+                        "-rc".to_string(),
+                        "cbr".to_string(),
+                        "-rc-lookahead".to_string(),
+                        "20".to_string(),
+                        "-spatial-aq".to_string(),
+                        "1".to_string(),
+                        "-aq-strength".to_string(),
+                        "8".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                    NvencQualityTier::Balanced => args.extend([
+                        "-preset".to_string(),
+                        "p4".to_string(),
+                        "-rc".to_string(),
+                        "cbr".to_string(),
+                        "-spatial-aq".to_string(),
+                        "1".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                    NvencQualityTier::Compat => args.extend([
+                        "-preset".to_string(),
+                        "p2".to_string(),
+                        "-rc".to_string(),
+                        "cbr".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                }
+            } else {
+                match eff_tier {
+                    NvencQualityTier::HqMultipass => args.extend([
+                        "-preset".to_string(),
+                        "p5".to_string(),
+                        "-tune".to_string(),
+                        "hq".to_string(),
+                        "-multipass".to_string(),
+                        "qres".to_string(),
+                        "-rc".to_string(),
+                        "vbr".to_string(),
+                        "-cq".to_string(),
+                        "0".to_string(),
+                        "-rc-lookahead".to_string(),
+                        "20".to_string(),
+                        "-spatial-aq".to_string(),
+                        "1".to_string(),
+                        "-aq-strength".to_string(),
+                        "8".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                    NvencQualityTier::Balanced => args.extend([
+                        "-preset".to_string(),
+                        "p4".to_string(),
+                        "-rc".to_string(),
+                        "vbr".to_string(),
+                        "-cq".to_string(),
+                        "0".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-spatial-aq".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                    NvencQualityTier::Compat => args.extend([
+                        "-preset".to_string(),
+                        "p2".to_string(),
+                        "-rc".to_string(),
+                        "vbr".to_string(),
+                        "-cq".to_string(),
+                        "0".to_string(),
+                        "-no-scenecut".to_string(),
+                        "1".to_string(),
+                        "-spatial-aq".to_string(),
+                        "1".to_string(),
+                        "-b:v".to_string(),
+                        format!("{target_k}k"),
+                    ]),
+                }
+            }
         }
         StreamEncoderKind::HevcQsv | StreamEncoderKind::H264Qsv => {
             args.extend([
@@ -556,8 +718,10 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
             args.extend(["-b:v".to_string(), format!("{target_k}k")]);
         }
         StreamEncoderKind::Libx264 => {
-            let crf = if target_k <= 280 {
-                "28"
+            let crf = if target_k <= 150 {
+                "32"
+            } else if target_k <= 280 {
+                "29"
             } else if target_k <= 500 {
                 "26"
             } else {
@@ -643,9 +807,9 @@ fn append_opus_audio_args(
     target_kbps: u32,
 ) {
     let audio_k = if target_kbps <= 150 {
-        "32k"
+        "24k"
     } else if target_kbps <= 220 {
-        "40k"
+        "36k"
     } else if target_kbps <= 450 {
         "48k"
     } else {
@@ -660,6 +824,12 @@ fn append_opus_audio_args(
         audio_k.to_string(),
         "-ac".to_string(),
         "2".to_string(),
+        "-application".to_string(),
+        "audio".to_string(),
+        "-vbr".to_string(),
+        "on".to_string(),
+        "-compression_level".to_string(),
+        "10".to_string(),
     ]);
     let selected_channels = audio_ff_index
         .and_then(|idx| {
@@ -1009,6 +1179,62 @@ async fn test_vulkan_libplacebo(ffmpeg_exe: &Path) -> bool {
     }
 }
 
+async fn probe_nvenc_quality_tier(
+    ffmpeg_exe: &Path,
+    encoder: StreamEncoderKind,
+) -> NvencQualityTier {
+    if !matches!(
+        encoder,
+        StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
+    ) {
+        return NvencQualityTier::Compat;
+    }
+    let test_args = |extra: &[&str]| {
+        let mut cmd = Command::new(ffmpeg_exe);
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x144:d=0.1",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "nv12",
+            "-c:v",
+            encoder.ffmpeg_name(),
+        ])
+        .args(extra)
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    };
+    let hq = [
+        "-preset", "p5", "-tune", "hq", "-multipass", "qres", "-rc", "cbr",
+        "-rc-lookahead", "20", "-spatial-aq", "1", "-aq-strength", "8",
+        "-no-scenecut", "1", "-b:v", "400k", "-maxrate", "420k", "-bufsize", "240k",
+    ];
+    let mut c1 = test_args(&hq);
+    if matches!(tokio::time::timeout(Duration::from_secs(2), c1.status()).await, Ok(Ok(s)) if s.success()) {
+        return NvencQualityTier::HqMultipass;
+    }
+    let bal = [
+        "-preset", "p4", "-rc", "cbr", "-spatial-aq", "1", "-no-scenecut", "1",
+        "-b:v", "400k", "-maxrate", "420k", "-bufsize", "240k",
+    ];
+    let mut c2 = test_args(&bal);
+    if matches!(tokio::time::timeout(Duration::from_secs(2), c2.status()).await, Ok(Ok(s)) if s.success()) {
+        return NvencQualityTier::Balanced;
+    }
+    NvencQualityTier::Compat
+}
+
 static CACHED_PROBE: OnceLock<EncoderProbeResult> = OnceLock::new();
 
 pub async fn probe_encoders_cached(ffmpeg_exe: &Path) -> EncoderProbeResult {
@@ -1049,10 +1275,12 @@ pub async fn probe_encoders_cached(ffmpeg_exe: &Path) -> EncoderProbeResult {
         .copied()
         .unwrap_or(StreamEncoderKind::Libx264);
     let vulkan_libplacebo = test_vulkan_libplacebo(ffmpeg_exe).await;
+    let nvenc_tier = probe_nvenc_quality_tier(ffmpeg_exe, selected).await;
     let res = EncoderProbeResult {
         selected,
         available,
         vulkan_libplacebo,
+        nvenc_tier,
     };
     let _ = CACHED_PROBE.set(res.clone());
     res
@@ -1115,6 +1343,7 @@ struct ActiveHostSession {
     hdr_fallback_stage: Arc<AtomicU8>,
     fallback_encoder: Arc<std::sync::Mutex<Option<StreamEncoderKind>>>,
     vulkan_libplacebo: bool,
+    nvenc_tier: NvencQualityTier,
     target_kbps: u32,
     max_width: u32,
     max_height: u32,
@@ -1129,6 +1358,11 @@ struct ActiveHostSession {
     last_abr_handoff_seg: u32,
     encoded_frontier_bits: Arc<AtomicU64>,
     audio_branch_active: bool,
+    low_tier_stop_flag: Arc<AtomicBool>,
+    low_tier_child: Arc<Mutex<Option<Child>>>,
+    low_tier_task: Option<JoinHandle<()>>,
+    low_tier_active: bool,
+    low_tier_failed: bool,
     stop_flag: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     pump_task: Option<JoinHandle<()>>,
@@ -1170,6 +1404,10 @@ pub struct StreamSwarmStatsDto {
     pub better_host_peer: Option<String>,
     #[serde(default)]
     pub better_host_upload_kbps: Option<u32>,
+    #[serde(default)]
+    pub dual_tier_active: bool,
+    #[serde(default)]
+    pub quality_priority: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1212,6 +1450,9 @@ pub struct StreamHostController {
     active_epoch: Arc<AtomicU32>,
     oldest_cached_seg: Arc<AtomicU32>,
     next_send_seg_atomic: Arc<AtomicU32>,
+    max_abr_ceiling_kbps: Arc<AtomicU32>,
+    quality_priority: Arc<AtomicBool>,
+    dual_tier_active: Arc<AtomicBool>,
     has_active_session: Arc<AtomicBool>,
     seek_req_gen: Arc<AtomicU64>,
     pub last_speed_milli: Arc<AtomicU64>,
@@ -1256,11 +1497,62 @@ const ABR_DOWNGRADE_STREAK_MS: u64 = 2_500;
 const ABR_DOWNGRADE_COOLDOWN_MS: u64 = 10_000;
 const EMERGENCY_ABR_STREAK_MS: u64 = 1_500;
 const EMERGENCY_ABR_COOLDOWN_MS: u64 = 4_000;
-const ABR_UPGRADE_STREAK_MS: u64 = 25_000;
-const ABR_UPGRADE_COOLDOWN_MS: u64 = 25_000;
 const URGENT_CACHE_SEEK_COOLDOWN_MS: u64 = 800;
 const URGENT_GLOBAL_SEEK_COOLDOWN_MS: u64 = 1_200;
 const URGENT_SEEK_SETTLE_MS: u64 = 400;
+
+/// Returns `true` only when `target_kbps` requests the explicit Audio-Only preset (`<= 64k`),
+/// keeping `80k/240p` and `110k/240p` survival video rungs in video transcode mode.
+pub(crate) fn is_audio_only_target_kbps(target_kbps: u32) -> bool {
+    target_kbps <= 64
+}
+
+/// Halves high-framerate sources (`> 35fps`, e.g. 60fps -> 30fps) ONLY at stream start
+/// when targeting `<= 500 kbps` so `gop_frames` and `init.mp4` remain invariant across ABR.
+pub(crate) fn effective_stream_fps(fps_num: u32, fps_den: u32, target_kbps: u32) -> (u32, u32) {
+    if fps_num > 0 && fps_den > 0 && (fps_num as f64 / fps_den as f64) > 35.0 && target_kbps <= 500
+    {
+        return ((fps_num / 2).max(1), fps_den);
+    }
+    (fps_num, fps_den)
+}
+
+/// Adaptive anti-ping-pong ABR upgrade policy: `(streak_ms, cooldown_ms, headroom_mult)`.
+/// Starts fast (`12s`, `1.35x`) and backs off progressively if a recent upgrade downgraded.
+pub(crate) fn compute_abr_upgrade_policy(failed_strikes: u32) -> (u64, u64, f64) {
+    match failed_strikes {
+        0 => (12_000, 12_000, 1.35),
+        1 => (25_000, 25_000, 1.50),
+        _ => (45_000, 45_000, 1.65),
+    }
+}
+
+pub(crate) fn resolve_upload_aware_start_rung(
+    target_kbps: u32,
+    max_height: u32,
+    known_upload_kbps: u32,
+    data_saver: bool,
+) -> (u32, u32) {
+    if known_upload_kbps < 120 {
+        return (target_kbps, max_height);
+    }
+    let audio_kbps = 32.0;
+    let safe_video_budget = (known_upload_kbps as f64 * 0.78) - audio_kbps;
+    if (target_kbps as f64) <= safe_video_budget {
+        return (target_kbps, max_height);
+    }
+    if let Some(rung) = epilod_core::p2p_stream::abr_target_for_throughput(
+        target_kbps,
+        known_upload_kbps as f64,
+        audio_kbps,
+        data_saver,
+    ) {
+        if rung.target_kbps < target_kbps {
+            return (rung.target_kbps, rung.max_height.min(max_height));
+        }
+    }
+    (target_kbps, max_height)
+}
 
 pub(crate) fn should_trigger_abr_downgrade(
     congestion_streak_ms: u64,
@@ -1350,6 +1642,10 @@ pub(crate) fn should_restart_host_for_seek(
 
 enum HostControlReq {
     SetAudioBranch(bool),
+    SetLowTierBranch {
+        enable: bool,
+        start_seg: u32,
+    },
     SeekToSecs(f64),
     AdaptBitrate {
         target_kbps: u32,
@@ -1427,9 +1723,22 @@ impl PerPeerSendQueues {
         }
     }
 
+    #[cfg(test)]
     fn retain_below_seg(&mut self, floor_seg: u32) {
+        let empty = std::collections::HashSet::new();
+        self.retain_below_seg_except_peers(floor_seg, &empty);
+    }
+
+    fn retain_below_seg_except_peers(
+        &mut self,
+        floor_seg: u32,
+        exempt: &std::collections::HashSet<String>,
+    ) {
         let mut empty_peers = Vec::new();
         for (peer, q) in self.queues.iter_mut() {
+            if exempt.contains(peer) {
+                continue;
+            }
             let before = q.len();
             q.retain(|item| match &item.pkt {
                 epilod_core::p2p_stream::StreamPacket::Block { seg_idx, .. }
@@ -1610,6 +1919,14 @@ enum HostP2pEvent {
         duration_ms: u32,
         bytes: Vec<u8>,
     },
+    LowTierSegment {
+        session_id: [u8; 16],
+        epoch: u32,
+        seg_idx: u32,
+        duration_ms: u32,
+        bytes: Vec<u8>,
+    },
+    LowTierDisabled,
     PrioritizeSeg {
         seg_idx: u32,
     },
@@ -1673,6 +1990,9 @@ fn spawn_host_p2p_pump(
     active_epoch: Arc<AtomicU32>,
     oldest_cached_seg: Arc<AtomicU32>,
     next_send_seg_atomic: Arc<AtomicU32>,
+    max_abr_ceiling_kbps: Arc<AtomicU32>,
+    quality_priority: Arc<AtomicBool>,
+    dual_tier_active_atomic: Arc<AtomicBool>,
     counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
     data_mode: Arc<std::sync::RwLock<epilod_core::p2p_stream::SwarmDataMode>>,
     room_paused: Arc<AtomicBool>,
@@ -1691,17 +2011,24 @@ fn spawn_host_p2p_pump(
 
     let handle = tokio::spawn(async move {
         use epilod_core::p2p_stream::{
-            abr_step_down, abr_step_up, abr_target_for_throughput, expected_block_count,
-            generate_interleaved_xor_fec, select_fec_group_size, sign_init_segment,
-            sign_init_segment_for_track, sign_segment_header, sign_segment_header_for_track,
-            HostUplinkCoordinator, StreamPacket, StreamSegmentHeader, SwarmDataMode,
-            SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES, STREAM_TRACK_AUDIO_ONLY,
-            SWARM_FLAG_FEC_V1, SWARM_STATUS_FLAG_BUFFERING, SWARM_STATUS_FLAG_URGENT_SEEK,
+            abr_step_down, abr_target_for_throughput, abr_target_up_for_throughput,
+            expected_block_count, generate_interleaved_xor_fec, select_fec_group_size,
+            sign_init_segment, sign_init_segment_for_track, sign_segment_header,
+            sign_segment_header_for_track, HostUplinkCoordinator, StreamPacket,
+            StreamSegmentHeader, SwarmDataMode, SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES,
+            STREAM_TRACK_AUDIO_ONLY, SWARM_FLAG_FEC_V1, SWARM_STATUS_FLAG_BUFFERING,
+            SWARM_STATUS_FLAG_URGENT_SEEK,
         };
         let t0 = std::time::Instant::now();
         let now_ms = || t0.elapsed().as_millis() as u64;
-        let mut current_target_kbps = target_kbps.max(110);
-        let initial_peer_kbps = (current_target_kbps as f64 * 1.85).clamp(520.0, 2_600.0);
+        let mut current_target_kbps = target_kbps.max(80);
+        let raw_init = (current_target_kbps as f64 * 1.15).clamp(280.0, 1_800.0);
+        let known_up = transport.measured_upload_kbps() as f64;
+        let initial_peer_kbps = if known_up >= 120.0 {
+            raw_init.min((known_up * 0.92).max(120.0))
+        } else {
+            raw_init
+        };
         let mut coord = HostUplinkCoordinator::new_with_peer_initial(
             (current_target_kbps as f64 * 3.0).max(2_500.0),
             initial_peer_kbps,
@@ -1713,6 +2040,14 @@ fn spawn_host_p2p_pump(
             std::collections::HashSet::new();
         let mut seg_cache: std::collections::BTreeMap<u32, CachedHostSegment> =
             std::collections::BTreeMap::new();
+        let mut low_tier_seg_cache: std::collections::BTreeMap<u32, CachedHostSegment> =
+            std::collections::BTreeMap::new();
+        let mut low_tier_peers: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut low_tier_switched_peers: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut low_tier_requested = false;
+        let mut low_tier_disabled_for_epoch = false;
         let mut audio_seg_cache: std::collections::BTreeMap<u32, CachedHostSegment> =
             std::collections::BTreeMap::new();
         let mut normal_queue = PerPeerSendQueues::new();
@@ -1755,6 +2090,9 @@ fn spawn_host_p2p_pump(
         let mut recovery_sent_window = 0u64;
         let mut congestion_streak_ms = 0u64;
         let mut healthy_streak_ms = 0u64;
+        let mut sustained_healthy_ms = 0u64;
+        let mut last_upgrade_ms: Option<u64> = None;
+        let mut failed_upgrade_strikes = 0u32;
         let mut last_abr_change_ms: Option<u64> = None;
         let mut last_abr_handoff_seg: Option<u32> = None;
         let mut fec_capable_peers: std::collections::HashSet<String> =
@@ -1794,7 +2132,14 @@ fn spawn_host_p2p_pump(
             ($peer:expr, $sidx:expr) => {{
                 let peer_ref: &String = $peer;
                 let sidx_val: u32 = $sidx;
-                if let Some(&(c_ep, duration_ms, sha, sig, ref data)) = seg_cache.get(&sidx_val) {
+                let seg_entry_opt = if low_tier_peers.contains(peer_ref) {
+                    low_tier_seg_cache
+                        .get(&sidx_val)
+                        .or_else(|| seg_cache.get(&sidx_val))
+                } else {
+                    seg_cache.get(&sidx_val)
+                };
+                if let Some(&(c_ep, duration_ms, sha, sig, ref data)) = seg_entry_opt {
                     let latest_ep = active_epoch.load(Ordering::Acquire);
                     if c_ep >= latest_ep {
                         if let Ok(total_blocks) = expected_block_count(data.len() as u32) {
@@ -1933,8 +2278,10 @@ fn spawn_host_p2p_pump(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(&peer_key_f);
-                if !is_audio_f && normal_queue.peer_is_empty(&peer_key_f) && !seg_cache.is_empty() {
-                    let oldest_k = seg_cache.keys().next().copied().unwrap_or(0);
+                if !is_audio_f && normal_queue.peer_is_empty(&peer_key_f) && (!seg_cache.is_empty() || !low_tier_seg_cache.is_empty()) {
+                    let use_low_cache = low_tier_peers.contains(&peer_key_f) && !low_tier_seg_cache.is_empty();
+                    let active_cache = if use_low_cache { &low_tier_seg_cache } else { &seg_cache };
+                    let oldest_k = active_cache.keys().next().copied().unwrap_or(0);
                     let mut cursor = peer_next_seg.get(&peer_key_f).copied().unwrap_or(oldest_k);
                     if cursor < oldest_k {
                         cursor = oldest_k;
@@ -1942,13 +2289,14 @@ fn spawn_host_p2p_pump(
                     // Skip segments this peer already advertised having.
                     let slot_f = transport.assign_or_get_slot(&peer_key_f);
                     if let Some(pstate) = sched.get_peer(slot_f) {
-                        while seg_cache.contains_key(&cursor) && pstate.has_segment(cursor) {
+                        while active_cache.contains_key(&cursor) && pstate.has_segment(cursor) {
                             cursor = cursor.saturating_add(1);
                         }
                     }
                     let now_la = now_ms();
                     let dm_la = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                     let is_saver_la = dm_la == SwarmDataMode::DataSaver;
+                    let qp_la = quality_priority.load(Ordering::Relaxed) && !is_saver_la;
                     let since_abr_la = last_abr_change_ms
                         .map_or(u64::MAX, |t| now_la.saturating_sub(t));
                     let is_paused_la = room_paused.load(Ordering::Relaxed);
@@ -1959,9 +2307,10 @@ fn spawn_host_p2p_pump(
                                 && vs.buffered_ahead_ms >= 4_500
                         });
                     let lookahead_segs = if peer_healthy_for_deep_bank || is_paused_la {
-                        compute_per_peer_lookahead_segs(
+                        compute_per_peer_lookahead_segs_with_priority(
                             is_paused_la,
                             is_saver_la,
+                            qp_la,
                             now_la,
                             since_abr_la,
                         )
@@ -1974,7 +2323,7 @@ fn spawn_host_p2p_pump(
                         }
                         _ => true,
                     };
-                    if within_lookahead && seg_cache.contains_key(&cursor) {
+                    if within_lookahead && active_cache.contains_key(&cursor) {
                         peer_next_seg.insert(peer_key_f.clone(), cursor.saturating_add(1));
                         sync_next_send_seg_atomic!();
                         enqueue_seg_for_peer!(&peer_key_f, cursor);
@@ -1988,7 +2337,7 @@ fn spawn_host_p2p_pump(
         macro_rules! feed_next_seg_if_idle {
             () => {{
                 let now_f = now_ms();
-                let peers: Vec<String> = transport
+                let all_video_peers: Vec<String> = transport
                     .list_direct_peers()
                     .into_iter()
                     .filter(|p| {
@@ -1997,6 +2346,15 @@ fn spawn_host_p2p_pump(
                             .unwrap_or_else(|e| e.into_inner())
                             .contains(p)
                     })
+                    .collect();
+                for lp in &all_video_peers {
+                    if low_tier_peers.contains(lp) {
+                        feed_peer_if_idle!(lp);
+                    }
+                }
+                let peers: Vec<String> = all_video_peers
+                    .into_iter()
+                    .filter(|p| !low_tier_peers.contains(p))
                     .collect();
                 let host_mask = transport.reachable_peers_mask();
                 let use_swarm = peers.len() >= 2 && sched.has_healthy_mesh(host_mask, now_f);
@@ -2337,6 +2695,13 @@ fn spawn_host_p2p_pump(
                                 .entry((item.peer.clone(), *seg_idx))
                                 .and_modify(|h| *h = (*h).max(*block_idx))
                                 .or_insert(*block_idx);
+                            // Record actual wire TX time for recovery blocks so queued/in-flight
+                            // retries cannot be re-NACKed into a duplicate storm before arrival,
+                            // without delaying the very first NACK for a dropped normal block.
+                            if from_recovery {
+                                last_block_recovery_ms
+                                    .insert((item.peer.clone(), *seg_idx, *block_idx), now_tick);
+                            }
                         }
                         sent_this_tick += 1;
                         blocks_sent_window = blocks_sent_window.saturating_add(1);
@@ -2462,6 +2827,13 @@ fn spawn_host_p2p_pump(
                         }
                         let rec_p = recovery_sent_peer_window.get(peer).copied().unwrap_or(0);
                         let nack_p = (rec_p as f64) / ((sent_p + 1) as f64);
+                        if sent_p >= 8 && nack_p > 0.08 {
+                            let slot = transport.assign_or_get_slot(peer);
+                            let cur_rtt = sched.get_peer(slot).map(|p| p.rtt_ms).unwrap_or(120.0);
+                            let prev_loss = sched.get_peer(slot).map(|p| p.loss_pct).unwrap_or(0.0);
+                            let obs_loss = ((nack_p * 100.0) as f32).max(prev_loss * 0.75).min(50.0);
+                            sched.update_peer_metrics(slot, cur_rtt, obs_loss, now);
+                        }
                         let peer_congested_ms = if unacked_pings.get(peer).copied().unwrap_or(0) >= 2
                             || coord.peer_recently_congested(peer, now, 2_000)
                         {
@@ -2637,37 +3009,151 @@ fn spawn_host_p2p_pump(
 
                         let seg_dur = f64::from_bits(active_seg_dur_bits.load(Ordering::Relaxed))
                             .clamp(0.5, 10.0);
-                        let min_buf_ms = active_video_viewers
+                        // Dual-Tier Simulcast evaluation: isolate slow viewers onto 80k/240p branch
+                        // so fast viewers keep HD whenever the host uplink has headroom.
+                        let host_uplink_congested =
+                            coord.global_cap_kbps() < (current_target_kbps as f64 + 260.0);
+                        let peer_snap: Vec<(String, f64, u32, bool)> = active_video_entries
+                            .iter()
+                            .map(|(k, v)| {
+                                (
+                                    k.clone(),
+                                    coord.peer_rate_kbps(k).unwrap_or(9_999.0),
+                                    v.buffered_ahead_ms,
+                                    v.buffering,
+                                )
+                            })
+                            .collect();
+                        let desired_low = if low_tier_disabled_for_epoch {
+                            Vec::new()
+                        } else {
+                            evaluate_dual_tier_split(
+                                current_target_kbps,
+                                &peer_snap,
+                                &low_tier_peers,
+                                host_uplink_congested,
+                                is_saver,
+                            )
+                        };
+                        let height_for_kbps = |kbps: u32| -> u16 {
+                            if kbps <= 280 {
+                                360
+                            } else if kbps <= 420 {
+                                480
+                            } else if kbps <= 950 {
+                                720
+                            } else {
+                                1_080
+                            }
+                        };
+                        if !desired_low.is_empty() {
+                            let new_low_set: std::collections::HashSet<String> =
+                                desired_low.into_iter().collect();
+                            for prev_lp in low_tier_peers.difference(&new_low_set) {
+                                low_tier_switched_peers.remove(prev_lp);
+                                let notice = StreamPacket::QualityNotice {
+                                    session_id: current_sid,
+                                    target_kbps: current_target_kbps.min(u16::MAX as u32) as u16,
+                                    max_height: height_for_kbps(current_target_kbps),
+                                };
+                                let _ = transport.send_packet(prev_lp, &notice).await;
+                            }
+                            low_tier_peers = new_low_set;
+                            if !low_tier_requested {
+                                let start_seg = low_tier_peers
+                                    .iter()
+                                    .filter_map(|p| viewer_status.get(p).map(|v| v.playhead_seg))
+                                    .min()
+                                    .unwrap_or(0);
+                                low_tier_requested = true;
+                                dual_tier_active_atomic.store(true, Ordering::Release);
+                                let _ = ctrl_req_tx.try_send(HostControlReq::SetLowTierBranch {
+                                    enable: true,
+                                    start_seg,
+                                });
+                            }
+                        } else if low_tier_requested {
+                            let notice = StreamPacket::QualityNotice {
+                                session_id: current_sid,
+                                target_kbps: current_target_kbps.min(u16::MAX as u32) as u16,
+                                max_height: height_for_kbps(current_target_kbps),
+                            };
+                            for prev_lp in &low_tier_peers {
+                                let _ = transport.send_packet(prev_lp, &notice).await;
+                            }
+                            low_tier_seg_cache.clear();
+                            low_tier_peers.clear();
+                            low_tier_switched_peers.clear();
+                            low_tier_requested = false;
+                            dual_tier_active_atomic.store(false, Ordering::Release);
+                            let _ = ctrl_req_tx.try_send(HostControlReq::SetLowTierBranch {
+                                enable: false,
+                                start_seg: 0,
+                            });
+                        }
+
+                        // Main-tier ABR evaluates only fast/main-tier peers when Dual-Tier is active
+                        // so isolated slow viewers never drag HD viewers down.
+                        let abr_entries: Vec<(String, ViewerStatusEntry)> =
+                            if low_tier_requested && !low_tier_peers.is_empty() {
+                                active_video_entries
+                                    .iter()
+                                    .filter(|(k, _)| !low_tier_peers.contains(k))
+                                    .cloned()
+                                    .collect()
+                            } else {
+                                active_video_entries.clone()
+                            };
+                        let abr_viewers: Vec<&ViewerStatusEntry> =
+                            abr_entries.iter().map(|(_, v)| v).collect();
+                        let min_buf_ms = abr_viewers
                             .iter()
                             .map(|v| v.buffered_ahead_ms)
                             .min()
                             .unwrap_or(0);
-                        let min_viewer_seg = active_video_viewers
+                        let min_viewer_seg = abr_viewers
                             .iter()
                             .map(|v| v.playhead_seg)
                             .min()
                             .unwrap_or(0);
-                        let min_peer_kbps = coord.min_peer_rate_kbps().unwrap_or(9_999.0);
+                        let min_peer_kbps = if low_tier_requested && !low_tier_peers.is_empty() {
+                            abr_entries
+                                .iter()
+                                .filter_map(|(k, _)| coord.peer_rate_kbps(k))
+                                .reduce(f64::min)
+                                .unwrap_or(9_999.0)
+                        } else {
+                            coord.min_peer_rate_kbps().unwrap_or(9_999.0)
+                        };
                         let nack_ratio =
                             (recovery_sent_window as f64) / ((blocks_sent_window + 1) as f64);
                         let audio_k = if current_target_kbps <= 150 {
-                            32.0
+                            24.0
                         } else if current_target_kbps <= 220 {
-                            40.0
+                            36.0
                         } else if current_target_kbps <= 450 {
                             48.0
                         } else {
                             64.0
                         };
                         let paused = room_paused.load(Ordering::Relaxed);
-                        let is_congested = (!paused && min_buf_ms < 2_000)
-                            || (min_buf_ms < 3_500
-                                && (min_peer_kbps
-                                    < (current_target_kbps as f64 + audio_k) * 1.12
-                                    || nack_ratio > 0.14));
+                        let qp = quality_priority.load(Ordering::Relaxed) && !is_saver;
+                        let buf_protect_ms = if qp { 6_000 } else { 10_000 };
+                        // Buffer-protected congestion: let banked RAM buffer absorb brief dips
+                        // without dropping HD quality.
+                        let is_congested = if !paused && min_buf_ms >= buf_protect_ms {
+                            false
+                        } else {
+                            (!paused && min_buf_ms < 2_000)
+                                || (min_buf_ms < 3_500
+                                    && (min_peer_kbps
+                                        < (current_target_kbps as f64 + audio_k) * 1.12
+                                        || nack_ratio > 0.14))
+                        };
                         if is_congested {
                             congestion_streak_ms = congestion_streak_ms.saturating_add(500);
                             healthy_streak_ms = 0;
+                            sustained_healthy_ms = 0;
                         } else if min_buf_ms >= 5_000 {
                             congestion_streak_ms = 0;
                         }
@@ -2676,21 +3162,39 @@ fn spawn_host_p2p_pump(
                             congestion_streak_ms,
                             is_saver,
                         );
-                        if min_buf_ms >= 12_000 && nack_ratio < 0.01 {
+                        if min_buf_ms >= 9_000 && nack_ratio < 0.02 {
                             healthy_streak_ms = healthy_streak_ms.saturating_add(500);
-                        } else if min_buf_ms < 8_000 || nack_ratio >= 0.03 {
+                            sustained_healthy_ms = sustained_healthy_ms.saturating_add(500);
+                            if sustained_healthy_ms >= 60_000 {
+                                failed_upgrade_strikes = 0;
+                            }
+                        } else if min_buf_ms < 6_000 || nack_ratio >= 0.04 {
                             healthy_streak_ms = 0;
+                            sustained_healthy_ms = 0;
                         }
 
                         let since_last_abr = last_abr_change_ms
                             .map_or(u64::MAX, |t| now.saturating_sub(t));
                         let cur_frontier_seg = next_send_seg_atomic.load(Ordering::Acquire);
+                        let min_peer_cursor_seg = abr_entries
+                            .iter()
+                            .filter_map(|(k, _)| peer_next_seg.get(k).copied())
+                            .min()
+                            .unwrap_or(cur_frontier_seg);
                         let abr_handoff_progressed = last_abr_handoff_seg.is_none_or(|prev_seg| {
-                            cur_frontier_seg > prev_seg.saturating_add(1)
-                                || since_last_abr >= 20_000
+                            min_peer_cursor_seg > prev_seg || since_last_abr >= 20_000
                         });
                         let allow_abr_down = if manual_quality_locked {
                             !paused && any_starving && min_buf_ms < 500 && congestion_streak_ms >= 4_000
+                        } else if qp {
+                            !paused && congestion_streak_ms >= 5_000 && since_last_abr >= EMERGENCY_ABR_COOLDOWN_MS
+                        } else if !paused
+                            && min_buf_ms == 0
+                            && min_peer_kbps < (current_target_kbps as f64) * 0.60
+                            && congestion_streak_ms >= 2_500
+                            && since_last_abr >= EMERGENCY_ABR_COOLDOWN_MS
+                        {
+                            true
                         } else {
                             should_trigger_abr_downgrade(
                                 congestion_streak_ms,
@@ -2704,19 +3208,37 @@ fn spawn_host_p2p_pump(
                             if let Some(raw_next) = abr_target_for_throughput(
                                 current_target_kbps,
                                 min_peer_kbps,
-                                audio_k,
+                                audio_k + 22.0,
                                 is_saver,
                             ) {
-                                let effective_next = if (raw_next.target_kbps as f64)
+                                let qp_floor = quality_priority_min_floor_kbps(is_saver, qp);
+                                let emergency_below_floor = qp
+                                    && any_starving
+                                    && min_buf_ms == 0
+                                    && congestion_streak_ms >= 6_000;
+                                let clamped_next = if qp
+                                    && !emergency_below_floor
+                                    && raw_next.target_kbps < qp_floor
+                                {
+                                    epilod_core::p2p_stream::AbrRung {
+                                        target_kbps: qp_floor,
+                                        max_height: 480,
+                                    }
+                                } else {
+                                    raw_next
+                                };
+                                let effective_next = if clamped_next.target_kbps >= current_target_kbps {
+                                    None
+                                } else if (clamped_next.target_kbps as f64)
                                     > (current_target_kbps as f64) * 0.85
                                 {
                                     if !paused && any_starving && min_buf_ms < 500 {
-                                        abr_step_down(raw_next.target_kbps, is_saver)
+                                        abr_step_down(clamped_next.target_kbps, is_saver)
                                     } else {
                                         None
                                     }
                                 } else {
-                                    Some(raw_next)
+                                    Some(clamped_next)
                                 };
                                 if let Some(next) = effective_next {
                                     let host_ph =
@@ -2727,10 +3249,17 @@ fn spawn_host_p2p_pump(
                                     } else {
                                         host_ph.max(0.0)
                                     };
+                                    if last_upgrade_ms
+                                        .is_some_and(|t| now.saturating_sub(t) <= 25_000)
+                                    {
+                                        failed_upgrade_strikes =
+                                            failed_upgrade_strikes.saturating_add(1).min(3);
+                                    }
                                     last_abr_change_ms = Some(now);
-                                    last_abr_handoff_seg = Some(cur_frontier_seg);
+                                    last_abr_handoff_seg = Some(cur_frontier_seg.max(1));
                                     congestion_streak_ms = 0;
                                     healthy_streak_ms = 0;
+                                    sustained_healthy_ms = 0;
                                     let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
                                         target_kbps: next.target_kbps,
                                         max_height: next.max_height,
@@ -2739,13 +3268,24 @@ fn spawn_host_p2p_pump(
                                     });
                                 }
                             }
-                        } else if !manual_quality_locked
-                            && !paused
-                            && healthy_streak_ms >= ABR_UPGRADE_STREAK_MS
-                            && since_last_abr >= ABR_UPGRADE_COOLDOWN_MS
-                        {
-                            if let Some(next) = abr_step_up(current_target_kbps, is_saver) {
-                                if min_peer_kbps >= (next.target_kbps as f64 + audio_k) * 1.75 {
+                        } else if !manual_quality_locked && !paused {
+                            let (up_streak_ms, up_cooldown_ms, headroom_mult) =
+                                if qp && failed_upgrade_strikes == 0 {
+                                    (8_000, 8_000, 1.25)
+                                } else {
+                                    compute_abr_upgrade_policy(failed_upgrade_strikes)
+                                };
+                            if healthy_streak_ms >= up_streak_ms && since_last_abr >= up_cooldown_ms
+                            {
+                                let ceiling = max_abr_ceiling_kbps.load(Ordering::Relaxed);
+                                if let Some(next) = abr_target_up_for_throughput(
+                                    current_target_kbps,
+                                    min_peer_kbps,
+                                    audio_k + 22.0,
+                                    headroom_mult,
+                                    is_saver,
+                                    ceiling,
+                                ) {
                                     let host_ph = f64::from_bits(
                                         host_playhead_bits.load(Ordering::Relaxed),
                                     );
@@ -2756,6 +3296,7 @@ fn spawn_host_p2p_pump(
                                         host_ph.max(0.0)
                                     };
                                     last_abr_change_ms = Some(now);
+                                    last_upgrade_ms = Some(now);
                                     healthy_streak_ms = 0;
                                     let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
                                         target_kbps: next.target_kbps,
@@ -2808,7 +3349,7 @@ fn spawn_host_p2p_pump(
                             last_abr_change_ms = Some(now_ms());
                         }
                         HostP2pEvent::UpdateTargetKbps(new_kbps) => {
-                            current_target_kbps = new_kbps.max(110);
+                            current_target_kbps = new_kbps.max(80);
                             coord.update_target_cap_kbps(
                                 (current_target_kbps as f64 * 3.0).max(2_500.0),
                             );
@@ -2826,8 +3367,10 @@ fn spawn_host_p2p_pump(
                                 max_height,
                             };
                             for peer in transport.list_direct_peers() {
-                                let _ = transport.send_packet(&peer, &notice).await;
-                                let _ = transport.send_packet(&peer, &notice).await;
+                                if !low_tier_peers.contains(&peer) {
+                                    let _ = transport.send_packet(&peer, &notice).await;
+                                    let _ = transport.send_packet(&peer, &notice).await;
+                                }
                             }
                             if !relay_routes.is_empty() {
                                 if let Ok(payload) = notice.encode() {
@@ -2852,6 +3395,12 @@ fn spawn_host_p2p_pump(
                             current_epoch = epoch;
                             if is_new_epoch {
                                 seg_cache.clear();
+                                low_tier_seg_cache.clear();
+                                low_tier_peers.clear();
+                                low_tier_switched_peers.clear();
+                                low_tier_requested = false;
+                                low_tier_disabled_for_epoch = false;
+                                dual_tier_active_atomic.store(false, Ordering::Release);
                                 normal_queue.clear();
                                 recovery_queue.clear();
                                 init_sent_to.clear();
@@ -2979,12 +3528,15 @@ fn spawn_host_p2p_pump(
                         }
                         HostP2pEvent::TruncateUnsentFrom { epoch, from_seg } => {
                             if epoch == current_epoch {
-                                normal_queue.retain_below_seg(from_seg);
-                                recovery_queue.retain_below_seg(from_seg);
+                                normal_queue.retain_below_seg_except_peers(from_seg, &low_tier_peers);
+                                recovery_queue.retain_below_seg_except_peers(from_seg, &low_tier_peers);
                                 seg_cache.retain(|&k, _| k < from_seg);
-                                highest_sent_block.retain(|(_, si), _| *si < from_seg);
-                                last_block_recovery_ms.retain(|(_, si, _), _| *si < from_seg);
+                                highest_sent_block.retain(|(p, si), _| low_tier_peers.contains(p) || *si < from_seg);
+                                last_block_recovery_ms.retain(|(p, si, _), _| low_tier_peers.contains(p) || *si < from_seg);
                                 for (peer, cur) in peer_next_seg.iter_mut() {
+                                    if low_tier_peers.contains(peer) {
+                                        continue;
+                                    }
                                     if *cur > from_seg {
                                         let slot = transport.assign_or_get_slot(peer);
                                         let already_has = sched
@@ -2999,6 +3551,68 @@ fn spawn_host_p2p_pump(
                                     oldest_cached_seg.store(oldest, Ordering::Release);
                                 }
                             }
+                        }
+                        HostP2pEvent::LowTierSegment { session_id, epoch, seg_idx, duration_ms, bytes } => {
+                            let latest_epoch = active_epoch.load(Ordering::Acquire);
+                            if epoch < latest_epoch || epoch < current_epoch {
+                                continue;
+                            }
+                            let sha = sha256_32(&bytes);
+                            let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
+                            let hdr = StreamSegmentHeader {
+                                wire_room,
+                                session_id,
+                                epoch,
+                                seg_idx,
+                                byte_len: bytes.len() as u32,
+                                duration_ms,
+                                sha256: sha,
+                            };
+                            let sig = seed
+                                .and_then(|s| sign_segment_header(&s, &hdr).ok())
+                                .unwrap_or([0u8; 64]);
+                            low_tier_seg_cache.insert(seg_idx, (epoch, duration_ms, sha, sig, bytes));
+                            while low_tier_seg_cache.len() > MAX_HOST_SEG_CACHE {
+                                if let Some(first_key) = low_tier_seg_cache.keys().next().copied() {
+                                    low_tier_seg_cache.remove(&first_key);
+                                } else {
+                                    break;
+                                }
+                            }
+                            let lp_list: Vec<String> = low_tier_peers.iter().cloned().collect();
+                            for lp in lp_list {
+                                if !low_tier_switched_peers.contains(&lp) {
+                                    let slot = transport.assign_or_get_slot(&lp);
+                                    let already_has = sched
+                                        .get_peer(slot)
+                                        .is_some_and(|p| p.has_segment(seg_idx));
+                                    if !already_has {
+                                        low_tier_switched_peers.insert(lp.clone());
+                                        normal_queue.clear_peer(&lp);
+                                        recovery_queue.clear_peer(&lp);
+                                        highest_sent_block.retain(|(p, si), _| p != &lp || *si < seg_idx);
+                                        last_block_recovery_ms.retain(|(p, si, _), _| p != &lp || *si < seg_idx);
+                                        peer_next_seg.insert(lp.clone(), seg_idx);
+                                        let notice = StreamPacket::QualityNotice {
+                                            session_id: current_sid,
+                                            target_kbps: DUAL_TIER_LOW_KBPS as u16,
+                                            max_height: DUAL_TIER_LOW_HEIGHT as u16,
+                                        };
+                                        let _ = transport.send_packet(&lp, &notice).await;
+                                        let _ = transport.send_packet(&lp, &notice).await;
+                                    }
+                                }
+                                feed_peer_if_idle!(&lp);
+                            }
+                        }
+                        HostP2pEvent::LowTierDisabled => {
+                            low_tier_seg_cache.clear();
+                            low_tier_peers.clear();
+                            low_tier_switched_peers.clear();
+                            low_tier_requested = false;
+                            low_tier_disabled_for_epoch = true;
+                            dual_tier_active_atomic.store(false, Ordering::Release);
                         }
                         HostP2pEvent::AudioSegment { session_id, epoch, seg_idx, duration_ms, bytes } => {
                             let latest_epoch = active_epoch.load(Ordering::Acquire);
@@ -3612,7 +4226,9 @@ fn spawn_host_p2p_pump(
                                 coord.on_peer_blackout_recovery(&peer_key, now, floor_kbps);
                             }
                             let slot = transport.assign_or_get_slot(&peer_key);
-                            sched.update_peer_metrics(slot, rtt, 0.0, now);
+                            let prev_loss = sched.get_peer(slot).map(|p| p.loss_pct).unwrap_or(0.0);
+                            let decayed_loss = if prev_loss < 0.25 { 0.0 } else { prev_loss * 0.75 };
+                            sched.update_peer_metrics(slot, rtt, decayed_loss, now);
                         }
                         StreamPacket::QualityRequest {
                             session_id: psid,
@@ -3628,8 +4244,8 @@ fn spawn_host_p2p_pump(
                                 viewer_quality_reqs.insert(
                                     peer_key.clone(),
                                     (
-                                        (target_kbps as u32).clamp(120, 2_500),
-                                        (max_height as u32).clamp(360, 1_080),
+                                        (target_kbps as u32).clamp(80, 3_800),
+                                        (max_height as u32).clamp(240, 1_080),
                                     ),
                                 );
                             }
@@ -3722,7 +4338,14 @@ fn spawn_host_p2p_pump(
                             {
                                 continue;
                             }
-                            if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
+                            let pull_entry = if low_tier_peers.contains(&peer_key) {
+                                low_tier_seg_cache
+                                    .get(&seg_idx)
+                                    .or_else(|| seg_cache.get(&seg_idx))
+                            } else {
+                                seg_cache.get(&seg_idx)
+                            };
+                            if let Some((c_ep, duration_ms, sha, sig, data)) = pull_entry {
                                 if *c_ep != epoch { continue; }
                                 last_recovery_served_ms.insert(rec_key, now);
                                 let first_req_block = blocks.iter().copied().min().unwrap_or(0);
@@ -3762,7 +4385,7 @@ fn spawn_host_p2p_pump(
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
                                 let block_cooldown_ms =
-                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
+                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(240.0, 900.0) as u64;
                                 let mut enqueued_in_req = 0usize;
                                 for b in blocks {
                                     if enqueued_in_req >= MAX_RECOVERY_BLOCKS_PER_REQ
@@ -3844,7 +4467,7 @@ fn spawn_host_p2p_pump(
                                         let _ = transport.send_packet(&peer_key, &meta).await;
                                     }
                                     let block_cooldown_ms =
-                                        (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
+                                        (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(240.0, 900.0) as u64;
                                     let mut enqueued_in_req = 0usize;
                                     for i in 0..64u16 {
                                         if (bitmap & (1u64 << i)) == 0 { continue; }
@@ -3886,7 +4509,13 @@ fn spawn_host_p2p_pump(
                                         enqueued_in_req += 1;
                                     }
                                 }
-                            } else if let Some((c_ep, duration_ms, sha, sig, data)) = seg_cache.get(&seg_idx) {
+                            } else if let Some((c_ep, duration_ms, sha, sig, data)) = if low_tier_peers.contains(&peer_key) {
+                                low_tier_seg_cache
+                                    .get(&seg_idx)
+                                    .or_else(|| seg_cache.get(&seg_idx))
+                            } else {
+                                seg_cache.get(&seg_idx)
+                            } {
                                 if *c_ep != epoch { continue; }
                                 last_recovery_served_ms.insert(rec_key, now);
                                 let is_single_probe = start_block == 0 && bitmap == 1;
@@ -3927,7 +4556,7 @@ fn spawn_host_p2p_pump(
                                     let _ = transport.send_packet(&peer_key, &meta).await;
                                 }
                                 let block_cooldown_ms =
-                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(280.0, 900.0) as u64;
+                                    (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(240.0, 900.0) as u64;
                                 let mut enqueued_in_req = 0usize;
                                 for i in 0..64u16 {
                                     if (bitmap & (1u64 << i)) == 0 { continue; }
@@ -4006,6 +4635,9 @@ impl StreamHostController {
             active_epoch: Arc::new(AtomicU32::new(1)),
             oldest_cached_seg: Arc::new(AtomicU32::new(0)),
             next_send_seg_atomic: Arc::new(AtomicU32::new(0)),
+            max_abr_ceiling_kbps: Arc::new(AtomicU32::new(3_800)),
+            quality_priority: Arc::new(AtomicBool::new(false)),
+            dual_tier_active: Arc::new(AtomicBool::new(false)),
             has_active_session: Arc::new(AtomicBool::new(false)),
             seek_req_gen: Arc::new(AtomicU64::new(0)),
             last_speed_milli: Arc::new(AtomicU64::new(0)),
@@ -4120,6 +4752,9 @@ impl StreamHostController {
             self.playhead_secs()
         };
         Self::kill_child_and_pump(session).await;
+        Self::kill_low_tier(session).await;
+        session.low_tier_failed = false;
+        self.dual_tier_active.store(false, Ordering::Release);
         let (seg_idx, aligned_secs) = if let Some(ref kfs) = session.remux_keyframes {
             snap_seek_to_keyframe(kfs, target_secs)
         } else {
@@ -4175,6 +4810,251 @@ impl StreamHostController {
 
     pub fn set_app_handle(&self, app: tauri::AppHandle) {
         *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = Some(app);
+    }
+
+    pub fn set_quality_priority(&self, enabled: bool) {
+        self.quality_priority.store(enabled, Ordering::Release);
+    }
+
+    pub async fn set_low_tier_branch(&self, enable: bool, start_seg: u32) {
+        let lg = self
+            .logger
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !enable {
+            let mut guard = self.inner.lock().await;
+            if let Some(session) = guard.as_mut() {
+                Self::kill_low_tier(session).await;
+            }
+            self.dual_tier_active.store(false, Ordering::Release);
+            return;
+        }
+        let p2p_tx = self.p2p_tx.lock().await.clone();
+        let mut guard = self.inner.lock().await;
+        let Some(session) = guard.as_mut() else {
+            return;
+        };
+        if session.low_tier_active {
+            return;
+        }
+        if !matches!(session.mode, HostEncodeMode::Transcode)
+            || session.low_tier_failed
+            || session.audio_branch_active
+        {
+            self.dual_tier_active.store(false, Ordering::Release);
+            if let Some(ref tx) = p2p_tx {
+                let _ = tx.try_send(HostP2pEvent::LowTierDisabled);
+            }
+            return;
+        }
+        let aligned_start_secs = (start_seg as f64) * session.grid.seg_duration_secs;
+        let past_eof = session
+            .media
+            .duration_secs
+            .is_some_and(|d| aligned_start_secs >= (d - 0.5).max(0.0));
+        if past_eof {
+            self.dual_tier_active.store(false, Ordering::Release);
+            if let Some(ref tx) = p2p_tx {
+                let _ = tx.try_send(HostP2pEvent::LowTierDisabled);
+            }
+            return;
+        }
+        let effective_encoder = session
+            .fallback_encoder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(session.encoder);
+        let effective_d3d11va = !session.d3d11va_disabled.load(Ordering::Acquire);
+        let hdr_stage = session.hdr_fallback_stage.load(Ordering::Acquire);
+        let mut effective_media = session.media.clone();
+        if hdr_stage >= 2 {
+            effective_media.is_hdr10 = false;
+            effective_media.is_hlg = false;
+            effective_media.is_dovi_p5 = false;
+        }
+        // Secondary Dual-Tier branch uses lightweight Compat tier so the GPU easily runs both.
+        let spec = FfmpegCommandSpec {
+            input_path: session.file_path.clone(),
+            mode: HostEncodeMode::Transcode,
+            encoder: effective_encoder,
+            use_d3d11va_decode: effective_d3d11va,
+            vulkan_libplacebo: session.vulkan_libplacebo && hdr_stage < 1,
+            nvenc_tier: NvencQualityTier::Compat,
+            target_kbps: DUAL_TIER_LOW_KBPS,
+            max_width: 426,
+            max_height: DUAL_TIER_LOW_HEIGHT,
+            aligned_start_secs,
+            grid: session.grid,
+            audio_ff_index: session.audio_ff_index,
+            audio_only_tee_port: None,
+            media: effective_media,
+        };
+        let args = build_ffmpeg_args(&spec);
+        let mut cmd = Command::new(&session.ffmpeg_exe);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        let Ok(mut child) = cmd.spawn() else {
+            session.low_tier_failed = true;
+            self.dual_tier_active.store(false, Ordering::Release);
+            if let Some(ref tx) = p2p_tx {
+                let _ = tx.try_send(HostP2pEvent::LowTierDisabled);
+            }
+            return;
+        };
+        #[cfg(windows)]
+        if let Some(pid) = child.id() {
+            crate::job_object::assign_pid_to_kill_job(pid);
+        }
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            session.low_tier_failed = true;
+            self.dual_tier_active.store(false, Ordering::Release);
+            if let Some(ref tx) = p2p_tx {
+                let _ = tx.try_send(HostP2pEvent::LowTierDisabled);
+            }
+            return;
+        };
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        session.low_tier_stop_flag = Arc::clone(&stop_flag);
+        session.low_tier_child = Arc::clone(&child_slot);
+        session.low_tier_active = true;
+        self.dual_tier_active.store(true, Ordering::Release);
+
+        let sid_b = decode_session_id_16(&session.session_id);
+        let epoch = session.epoch as u32;
+        let seg_dur = session.grid.seg_duration_secs;
+        let expected_dur = session.media.duration_secs;
+        let dual_flag = Arc::clone(&self.dual_tier_active);
+        let host_ph_bits = Arc::clone(&self.playhead_bits);
+        let viewer_ph_bits = Arc::clone(&self.viewer_playhead_bits);
+        let viewer_seen_ms = Arc::clone(&self.viewer_last_seen_ms);
+        let paused_flag = Arc::clone(&self.room_paused);
+        let dm_lock = Arc::clone(&self.data_mode);
+        let lg_task = lg.clone();
+
+        log_host(
+            &lg,
+            epilod_core::logging::LogLevel::Info,
+            &format!(
+                "Dual-Tier Simulcast started (epoch={epoch}, start_seg={start_seg}, low={}k/{}p)",
+                DUAL_TIER_LOW_KBPS, DUAL_TIER_LOW_HEIGHT
+            ),
+        );
+
+        let task = tokio::spawn(async move {
+            let mut splitter = Fmp4StreamSplitter::new();
+            let mut timescales: Vec<(u32, u32)> = Vec::new();
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut seg_idx = start_seg;
+            let mut encoded_secs = 0.0f64;
+            loop {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                let host_ph = f64::from_bits(host_ph_bits.load(Ordering::Relaxed));
+                let last_seen = viewer_seen_ms.load(Ordering::Relaxed);
+                let viewer_ph = f64::from_bits(viewer_ph_bits.load(Ordering::Relaxed));
+                let playhead = if last_seen > 0
+                    && wall_now_ms().saturating_sub(last_seen) <= 10_000
+                    && viewer_ph.is_finite()
+                    && viewer_ph >= aligned_start_secs - 5.0
+                {
+                    host_ph.min(viewer_ph)
+                } else {
+                    host_ph
+                };
+                let is_paused = paused_flag.load(Ordering::Relaxed);
+                let is_saver = *dm_lock.read().unwrap_or_else(|e| e.into_inner())
+                    == epilod_core::p2p_stream::SwarmDataMode::DataSaver;
+                let (soft_ahead_secs, max_ahead_secs) =
+                    compute_lookahead_limits(is_paused, is_saver);
+                let ahead_secs =
+                    compute_encoded_ahead_secs(aligned_start_secs, encoded_secs, playhead);
+                if ahead_secs >= max_ahead_secs {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+                if ahead_secs >= soft_ahead_secs {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                let n = match stdout.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let Ok(chunks) = splitter.push(&buf[..n]) else {
+                    break;
+                };
+                for chunk in chunks {
+                    match chunk {
+                        Fmp4Chunk::Init(init_bytes) => {
+                            if let Ok(ts) = parse_init_track_timescales(&init_bytes) {
+                                timescales = ts;
+                            }
+                        }
+                        Fmp4Chunk::Segment(mut seg_bytes) => {
+                            if !timescales.is_empty() && aligned_start_secs > 0.001 {
+                                let _ = shift_moof_tfdt_in_place(
+                                    &mut seg_bytes,
+                                    &timescales,
+                                    aligned_start_secs,
+                                );
+                            }
+                            if let Some(ref tx) = p2p_tx {
+                                send_p2p_evt(
+                                    tx,
+                                    &stop_flag,
+                                    HostP2pEvent::LowTierSegment {
+                                        session_id: sid_b,
+                                        epoch,
+                                        seg_idx,
+                                        duration_ms: (seg_dur * 1000.0).round() as u32,
+                                        bytes: seg_bytes,
+                                    },
+                                )
+                                .await;
+                            }
+                            seg_idx = seg_idx.saturating_add(1);
+                            encoded_secs += seg_dur;
+                        }
+                    }
+                }
+            }
+            let exit_ok = if let Some(mut c) = child_slot.lock().await.take() {
+                if stop_flag.load(Ordering::Acquire) {
+                    let _ = c.kill().await;
+                    let _ = c.wait().await;
+                    return;
+                }
+                c.wait().await.map(|s| s.success()).unwrap_or(false)
+            } else {
+                false
+            };
+            let near_end = expected_dur
+                .map(|d| aligned_start_secs + encoded_secs >= (d - 6.0).max(0.0))
+                .unwrap_or(exit_ok && encoded_secs > 0.0);
+            if !near_end && !stop_flag.load(Ordering::Acquire) {
+                log_host(
+                    &lg_task,
+                    epilod_core::logging::LogLevel::Warn,
+                    &format!(
+                        "Dual-Tier Simulcast exited early (encoded={encoded_secs:.1}s); falling back to single-tier ABR"
+                    ),
+                );
+                dual_flag.store(false, Ordering::Release);
+                if let Some(ref tx) = p2p_tx {
+                    let _ = tx.try_send(HostP2pEvent::LowTierDisabled);
+                }
+            }
+        });
+        session.low_tier_task = Some(task);
     }
 
     pub fn viewer_needs_buffer_hold(&self) -> bool {
@@ -4257,7 +5137,7 @@ impl StreamHostController {
         viewer: Option<Arc<StreamViewerController>>,
         requested_by: Option<String>,
     ) -> Result<(), String> {
-        let safe_kbps = new_kbps.clamp(100, 8_000);
+        let safe_kbps = new_kbps.clamp(70, 8_000);
         let safe_h = new_height.clamp(240, 1_080);
         let safe_w = (((safe_h as f64) * 16.0 / 9.0).round() as u32) & !1;
         let lg = self
@@ -4309,63 +5189,113 @@ impl StreamHostController {
         if was_transcode && !audio_branch_active {
             let mut guard = self.inner.lock().await;
             if let Some(session) = guard.as_mut() {
-                Self::kill_child_and_pump(session).await;
-                let encoded_next = session.next_seg_idx.load(Ordering::Acquire);
-                let unsent_next = self.next_send_seg_atomic.load(Ordering::Acquire);
-                let raw_handoff_seg = if unsent_next > 0 && unsent_next <= encoded_next {
-                    unsent_next
+                let pre_encoded = session.next_seg_idx.load(Ordering::Acquire);
+                let pre_unsent = self.next_send_seg_atomic.load(Ordering::Acquire);
+                let pre_raw = if pre_unsent > 0 && pre_unsent <= pre_encoded {
+                    if pre_unsent >= 2 && pre_unsent < pre_encoded {
+                        pre_unsent.saturating_add(1)
+                    } else {
+                        pre_unsent
+                    }
                 } else {
-                    encoded_next
+                    pre_encoded
                 };
-                let handoff_seg = if session.last_abr_handoff_seg > 0 {
-                    raw_handoff_seg.max(session.last_abr_handoff_seg.saturating_add(1))
+                let pre_handoff = if session.last_abr_handoff_seg > 0 {
+                    pre_raw.max(session.last_abr_handoff_seg.saturating_add(1))
                 } else {
-                    raw_handoff_seg
+                    pre_raw
                 };
-                let handoff_secs = (handoff_seg as f64) * session.grid.seg_duration_secs;
-                let past_eof = session
+                let pre_handoff_secs = (pre_handoff as f64) * session.grid.seg_duration_secs;
+                let pre_past_eof = session
                     .media
                     .duration_secs
-                    .is_some_and(|d| handoff_secs >= (d - 0.5).max(0.0));
-                if handoff_seg > 0 && !past_eof && handoff_secs <= resume_secs.max(0.0) + 135.0 {
-                    let p2p_tx_opt = self.p2p_tx.lock().await.clone();
-                    if let Some(ref tx) = p2p_tx_opt {
-                        let _ = tx
-                            .send(HostP2pEvent::TruncateUnsentFrom {
-                                epoch: session.epoch as u32,
-                                from_seg: handoff_seg,
-                            })
-                            .await;
-                    }
-                    session.next_seg_idx.store(handoff_seg, Ordering::Release);
-                    session.last_abr_handoff_seg = handoff_seg;
-                    session.stop_flag = Arc::new(AtomicBool::new(false));
-                    let ep = session.epoch;
-                    Self::spawn_epoch_locked(
-                        session,
-                        handoff_secs,
-                        handoff_seg,
-                        viewer.clone(),
-                        Arc::clone(&self.playhead_bits),
-                        Arc::clone(&self.viewer_playhead_bits),
-                        Arc::clone(&self.viewer_last_seen_ms),
-                        Arc::clone(&self.last_speed_milli),
-                        Arc::clone(&self.room_paused),
-                        Arc::clone(&self.data_mode),
-                        p2p_tx_opt,
-                        true,
-                        false,
-                        false,
-                        lg.clone(),
-                    )?;
+                    .is_some_and(|d| pre_handoff_secs >= (d - 0.5).max(0.0));
+                if pre_handoff > 0 && pre_past_eof {
+                    // All remaining segments up to EOF are already queued/encoded in this epoch;
+                    // never wipe active viewers with a full seek_internal epoch-2 reload.
                     log_host(
                         &lg,
                         epilod_core::logging::LogLevel::Info,
                         &format!(
-                            "ABR seamless continuation (same epoch={ep}, handoff_seg={handoff_seg}, handoff_secs={handoff_secs:.2}s)"
+                            "ABR skipped restart near EOF (handoff_seg={pre_handoff}, handoff_secs={pre_handoff_secs:.2}s)"
                         ),
                     );
                     seamless_done = true;
+                } else {
+                    Self::kill_child_and_pump(session).await;
+                    let encoded_next = session.next_seg_idx.load(Ordering::Acquire);
+                    let unsent_next = self.next_send_seg_atomic.load(Ordering::Acquire);
+                    let raw_handoff_seg = if unsent_next > 0 && unsent_next <= encoded_next {
+                        // Once playback is past startup (seg >= 2), preserve 1 already-encoded
+                        // cushion segment in seg_cache if available so active fast viewers keep
+                        // downloading without stalling while the restarted encoder warms up.
+                        if unsent_next >= 2 && unsent_next < encoded_next {
+                            unsent_next.saturating_add(1)
+                        } else {
+                            unsent_next
+                        }
+                    } else {
+                        encoded_next
+                    };
+                    let handoff_seg = if session.last_abr_handoff_seg > 0 {
+                        raw_handoff_seg.max(session.last_abr_handoff_seg.saturating_add(1))
+                    } else {
+                        raw_handoff_seg
+                    };
+                    let handoff_secs = (handoff_seg as f64) * session.grid.seg_duration_secs;
+                    let past_eof = session
+                        .media
+                        .duration_secs
+                        .is_some_and(|d| handoff_secs >= (d - 0.5).max(0.0));
+                    if handoff_seg > 0 && past_eof {
+                        log_host(
+                            &lg,
+                            epilod_core::logging::LogLevel::Info,
+                            &format!(
+                                "ABR skipped restart near EOF (handoff_seg={handoff_seg}, handoff_secs={handoff_secs:.2}s)"
+                            ),
+                        );
+                        seamless_done = true;
+                    } else if handoff_seg > 0 && handoff_secs <= resume_secs.max(0.0) + 135.0 {
+                        let p2p_tx_opt = self.p2p_tx.lock().await.clone();
+                        if let Some(ref tx) = p2p_tx_opt {
+                            let _ = tx
+                                .send(HostP2pEvent::TruncateUnsentFrom {
+                                    epoch: session.epoch as u32,
+                                    from_seg: handoff_seg,
+                                })
+                                .await;
+                        }
+                        session.next_seg_idx.store(handoff_seg, Ordering::Release);
+                        session.last_abr_handoff_seg = handoff_seg;
+                        session.stop_flag = Arc::new(AtomicBool::new(false));
+                        let ep = session.epoch;
+                        Self::spawn_epoch_locked(
+                            session,
+                            handoff_secs,
+                            handoff_seg,
+                            viewer.clone(),
+                            Arc::clone(&self.playhead_bits),
+                            Arc::clone(&self.viewer_playhead_bits),
+                            Arc::clone(&self.viewer_last_seen_ms),
+                            Arc::clone(&self.last_speed_milli),
+                            Arc::clone(&self.room_paused),
+                            Arc::clone(&self.data_mode),
+                            p2p_tx_opt,
+                            true,
+                            false,
+                            false,
+                            lg.clone(),
+                        )?;
+                        log_host(
+                            &lg,
+                            epilod_core::logging::LogLevel::Info,
+                            &format!(
+                                "ABR seamless continuation (same epoch={ep}, handoff_seg={handoff_seg}, handoff_secs={handoff_secs:.2}s)"
+                            ),
+                        );
+                        seamless_done = true;
+                    }
                 }
             }
         }
@@ -4444,6 +5374,8 @@ impl StreamHostController {
             epoch_start_secs,
             better_host_peer: c.better_host_peer.clone(),
             better_host_upload_kbps: c.better_host_upload_kbps,
+            dual_tier_active: self.dual_tier_active.load(Ordering::Relaxed),
+            quality_priority: self.quality_priority.load(Ordering::Relaxed),
         }
     }
 
@@ -4552,8 +5484,7 @@ impl StreamHostController {
             if acked_bytes > 0 {
                 let elapsed = (t0.elapsed().as_millis() as u32).max(50);
                 let rec = recommend_profile_from_probe(acked_bytes, elapsed, data_saver);
-                t.est_upload_kbps
-                    .store(rec.measured_kbps.clamp(120, 50_000), Ordering::Relaxed);
+                t.set_measured_upload_kbps(rec.measured_kbps);
                 return StreamUploadProbeDto {
                     measured_kbps: rec.measured_kbps,
                     recommended_kbps: rec.target_kbps,
@@ -4619,6 +5550,7 @@ impl StreamHostController {
         }
         self.audio_only_branch_enabled
             .store(false, Ordering::Release);
+        self.dual_tier_active.store(false, Ordering::Release);
         self.oldest_cached_seg.store(0, Ordering::Release);
         self.next_send_seg_atomic.store(0, Ordering::Release);
         self.viewer_playhead_bits
@@ -4632,6 +5564,18 @@ impl StreamHostController {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let known_upload_kbps = maybe_transport
+            .as_ref()
+            .map(|t| t.measured_upload_kbps())
+            .unwrap_or(0);
+        let is_saver_start = *self.data_mode.read().unwrap_or_else(|e| e.into_inner())
+            == epilod_core::p2p_stream::SwarmDataMode::DataSaver;
+        let (target_kbps, max_height) = resolve_upload_aware_start_rung(
+            target_kbps,
+            max_height,
+            known_upload_kbps,
+            is_saver_start,
+        );
         if let Some(t) = maybe_transport {
             if let Ok(mut c) = self.counters.lock() {
                 *c = HostSwarmCounters::default();
@@ -4649,6 +5593,9 @@ impl StreamHostController {
                 Arc::clone(&self.active_epoch),
                 Arc::clone(&self.oldest_cached_seg),
                 Arc::clone(&self.next_send_seg_atomic),
+                Arc::clone(&self.max_abr_ceiling_kbps),
+                Arc::clone(&self.quality_priority),
+                Arc::clone(&self.dual_tier_active),
                 Arc::clone(&self.counters),
                 Arc::clone(&self.data_mode),
                 Arc::clone(&self.room_paused),
@@ -4674,6 +5621,9 @@ impl StreamHostController {
                             let _ = host_watch
                                 .set_audio_only_branch(enable, viewer_watch.clone())
                                 .await;
+                        }
+                        HostControlReq::SetLowTierBranch { enable, start_seg } => {
+                            host_watch.set_low_tier_branch(enable, start_seg).await;
                         }
                         HostControlReq::SeekToSecs(target_secs) => {
                             let _ = host_watch
@@ -4927,7 +5877,7 @@ impl StreamHostController {
         let (media, mode, remux_keyframes, remux_durations) = if let Some(p) = cached {
             let p_grid = compute_transcode_grid(p.media.fps_num, p.media.fps_den);
             if (!p.media.has_video && p.media.has_audio)
-                || (target_kbps <= 112 && p.media.has_audio)
+                || (is_audio_only_target_kbps(target_kbps) && p.media.has_audio)
             {
                 (p.media, HostEncodeMode::AudioOnly, None, None)
             } else if p.remux_keyframes.is_some()
@@ -4949,7 +5899,7 @@ impl StreamHostController {
             let media = probe_media_file(&ffmpeg_exe, &file_path).await;
             let m_grid = compute_transcode_grid(media.fps_num, media.fps_den);
             let (mode, kfs, durs) = if (!media.has_video && media.has_audio)
-                || (target_kbps <= 112 && media.has_audio)
+                || (is_audio_only_target_kbps(target_kbps) && media.has_audio)
             {
                 (HostEncodeMode::AudioOnly, None, None)
             } else if can_smart_remux(&file_path, &media, target_kbps) {
@@ -4971,7 +5921,16 @@ impl StreamHostController {
             };
             (media, mode, kfs, durs)
         };
-        let grid = compute_transcode_grid(media.fps_num, media.fps_den);
+        let (eff_fps_num, eff_fps_den) =
+            effective_stream_fps(media.fps_num, media.fps_den, target_kbps);
+        let grid = compute_transcode_grid(eff_fps_num, eff_fps_den);
+        let ceiling_kbps = media
+            .total_bitrate_kbps
+            .filter(|&b| b > 0)
+            .map(|b| b.saturating_add(200).max(target_kbps).min(3_800))
+            .unwrap_or_else(|| target_kbps.max(1_450).min(3_800));
+        self.max_abr_ceiling_kbps
+            .store(ceiling_kbps, Ordering::Release);
         let max_h = max_height.clamp(240, 1080);
         let max_w = ((max_h as f64 * 16.0 / 9.0).round() as u32) & !1;
 
@@ -5033,6 +5992,7 @@ impl StreamHostController {
             hdr_fallback_stage: Arc::new(AtomicU8::new(0)),
             fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: probe.vulkan_libplacebo,
+            nvenc_tier: probe.nvenc_tier,
             target_kbps,
             max_width: max_w,
             max_height: max_h,
@@ -5047,6 +6007,11 @@ impl StreamHostController {
             last_abr_handoff_seg: 0,
             encoded_frontier_bits: frontier_bits,
             audio_branch_active: false,
+            low_tier_stop_flag: Arc::new(AtomicBool::new(false)),
+            low_tier_child: Arc::new(Mutex::new(None)),
+            low_tier_task: None,
+            low_tier_active: false,
+            low_tier_failed: false,
             stop_flag: Arc::new(AtomicBool::new(false)),
             child: Arc::new(Mutex::new(None)),
             pump_task: None,
@@ -5105,7 +6070,10 @@ impl StreamHostController {
         let Some(session) = guard.as_mut() else {
             return Err("No active stream host session".to_string());
         };
+        Self::kill_low_tier(session).await;
         Self::kill_child_and_pump(session).await;
+        session.low_tier_failed = false;
+        self.dual_tier_active.store(false, Ordering::Release);
         let (seg_idx, aligned_secs) = if let Some(ref kfs) = session.remux_keyframes {
             snap_seek_to_keyframe(kfs, target_secs)
         } else {
@@ -5173,6 +6141,8 @@ impl StreamHostController {
         }
         self.audio_only_branch_enabled
             .store(false, Ordering::Release);
+        self.dual_tier_active.store(false, Ordering::Release);
+        self.quality_priority.store(false, Ordering::Release);
         self.oldest_cached_seg.store(0, Ordering::Release);
         self.next_send_seg_atomic.store(0, Ordering::Release);
         self.viewer_playhead_bits
@@ -5192,8 +6162,22 @@ impl StreamHostController {
 
     async fn stop_locked(slot: &mut Option<ActiveHostSession>) {
         if let Some(mut session) = slot.take() {
+            Self::kill_low_tier(&mut session).await;
             Self::kill_child_and_pump(&mut session).await;
         }
+    }
+
+    async fn kill_low_tier(session: &mut ActiveHostSession) {
+        session.low_tier_stop_flag.store(true, Ordering::Release);
+        if let Some(mut child) = session.low_tier_child.lock().await.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        if let Some(task) = session.low_tier_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        session.low_tier_active = false;
     }
 
     async fn kill_child_and_pump(session: &mut ActiveHostSession) {
@@ -5254,6 +6238,7 @@ impl StreamHostController {
             encoder: effective_encoder,
             use_d3d11va_decode: effective_d3d11va,
             vulkan_libplacebo: session.vulkan_libplacebo && hdr_stage < 1,
+            nvenc_tier: session.nvenc_tier,
             target_kbps: session.target_kbps,
             max_width: session.max_width,
             max_height: session.max_height,
@@ -5679,6 +6664,23 @@ impl StreamHostController {
                     attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
                     continue;
                 }
+                if matches!(
+                    attempt_spec.encoder,
+                    StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
+                ) && attempt_spec.nvenc_tier != NvencQualityTier::Compat
+                {
+                    log_host(
+                        &logger,
+                        epilod_core::logging::LogLevel::Warn,
+                        &format!(
+                            "FFmpeg exited early (attempt={attempt}, encoder={:?}, nvenc_tier={:?}, encoded={encoded_secs:.1}s); stepping down to Compat. stderr=[{tail_summary}]",
+                            attempt_spec.encoder, attempt_spec.nvenc_tier
+                        ),
+                    );
+                    attempt_spec.nvenc_tier = NvencQualityTier::Compat;
+                    attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                    continue;
+                }
                 if let Some(fb) = attempt_spec.encoder.fallback() {
                     log_host(
                         &logger,
@@ -5753,6 +6755,7 @@ mod tests {
             encoder: StreamEncoderKind::HevcNvenc,
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 950,
             max_width: 1280,
             max_height: 720,
@@ -5778,7 +6781,7 @@ mod tests {
         assert!(!joined.contains("-hwaccel_output_format"));
         assert!(!joined.contains("-output_ts_offset"));
         assert!(!joined.contains("-crf "));
-        assert!(joined.contains("-rc vbr -cq 28 -no-scenecut 1"));
+        assert!(joined.contains("-rc vbr -cq 0 -no-scenecut 1"));
         assert!(joined.contains("-map 0:V:0 -map 0:2?"));
         assert!(joined.contains("-color_primaries bt709"));
         assert!(joined.contains("-r 24000/1001 -g 72 -keyint_min 72"));
@@ -5798,6 +6801,7 @@ mod tests {
             encoder: StreamEncoderKind::Libx264,
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 900,
             max_width: 1280,
             max_height: 720,
@@ -5962,6 +6966,7 @@ mod tests {
             encoder: StreamEncoderKind::Libx264,
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -5989,6 +6994,7 @@ mod tests {
             encoder: StreamEncoderKind::Libx264,
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 96,
             max_width: 640,
             max_height: 360,
@@ -6177,6 +7183,7 @@ mod tests {
                 encoder: StreamEncoderKind::HevcNvenc,
                 use_d3d11va_decode: false,
                 vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
                 target_kbps: 110,
                 max_width: 426,
                 max_height: 240,
@@ -6194,8 +7201,10 @@ mod tests {
             );
             if matches!(spec.mode, HostEncodeMode::Transcode) {
                 assert!(joined.contains("-b:v 110k"), "expected -b:v 110k: {joined}");
-                assert!(joined.contains("-b:a 32k"), "expected -b:a 32k: {joined}");
-                assert!(joined.contains("-cq 32"), "expected -cq 32: {joined}");
+                assert!(joined.contains("-b:a 24k"), "expected -b:a 24k: {joined}");
+                assert!(joined.contains("-rc cbr"), "expected -rc cbr: {joined}");
+                assert!(!joined.contains("-cq "), "unexpected -cq at <=300k: {joined}");
+                assert!(!joined.contains("-spatial-aq"), "unexpected -spatial-aq at <=300k: {joined}");
             }
         }
     }
@@ -6321,7 +7330,8 @@ mod tests {
             encoder: StreamEncoderKind::H264Nvenc,
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
-            target_kbps: 380,
+            nvenc_tier: NvencQualityTier::Compat,
+            target_kbps: 750,
             max_width: 854,
             max_height: 480,
             aligned_start_secs: 0.0,
@@ -6360,7 +7370,7 @@ mod tests {
             "got: {remux_args}"
         );
 
-        for (kbps, expected_crf) in [(250, "28"), (420, "26"), (750, "24")] {
+        for (kbps, expected_crf) in [(80, "32"), (250, "29"), (420, "26"), (750, "24")] {
             let x264_spec = FfmpegCommandSpec {
                 encoder: StreamEncoderKind::Libx264,
                 target_kbps: kbps,
@@ -6373,6 +7383,91 @@ mod tests {
             );
             assert!(x264_args.contains("-bf 2"), "expected -bf 2: {x264_args}");
         }
+
+        // Ultra-low 80k/240p NVENC uses strict CBR, no -cq, no -spatial-aq, no -bf 2, and 24k Opus.
+        let low_nvenc_spec = FfmpegCommandSpec {
+            encoder: StreamEncoderKind::HevcNvenc,
+            nvenc_tier: NvencQualityTier::Compat,
+            target_kbps: 80,
+            max_width: 426,
+            max_height: 240,
+            ..nvenc_spec.clone()
+        };
+        let low_nvenc_args = build_ffmpeg_args(&low_nvenc_spec).join(" ");
+        assert!(low_nvenc_args.contains("-b:v 80k"), "got: {low_nvenc_args}");
+        assert!(low_nvenc_args.contains("-rc cbr"), "got: {low_nvenc_args}");
+        assert!(!low_nvenc_args.contains("-cq "), "got: {low_nvenc_args}");
+        assert!(!low_nvenc_args.contains("-spatial-aq"), "got: {low_nvenc_args}");
+        assert!(!low_nvenc_args.contains("-bf 2"), "got: {low_nvenc_args}");
+        assert!(low_nvenc_args.contains("-b:a 24k"), "got: {low_nvenc_args}");
+        assert!(low_nvenc_args.contains("-application audio"), "got: {low_nvenc_args}");
+        assert!(low_nvenc_args.contains(":flags=lanczos"), "got: {low_nvenc_args}");
+        assert!(low_nvenc_args.contains("hqdn3d=1.2:1.2:3:3"), "got: {low_nvenc_args}");
+
+        // HqMultipass NVENC emits p5 + tune hq + multipass qres + rc-lookahead 20 + spatial-aq 1.
+        let hq_low_spec = FfmpegCommandSpec {
+            nvenc_tier: NvencQualityTier::HqMultipass,
+            target_kbps: 180,
+            ..low_nvenc_spec.clone()
+        };
+        let hq_low_args = build_ffmpeg_args(&hq_low_spec).join(" ");
+        assert!(hq_low_args.contains("-preset p5 -tune hq -multipass qres -rc cbr -rc-lookahead 20 -spatial-aq 1 -aq-strength 8"), "got: {hq_low_args}");
+        assert!(!hq_low_args.contains("-bf 2"), "got: {hq_low_args}");
+
+        // Above 300k, hqdn3d is omitted so HD detail stays crisp.
+        let hq_hd_spec = FfmpegCommandSpec {
+            nvenc_tier: NvencQualityTier::HqMultipass,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            ..nvenc_spec.clone()
+        };
+        let hq_hd_args = build_ffmpeg_args(&hq_hd_spec).join(" ");
+        assert!(!hq_hd_args.contains("hqdn3d"), "got: {hq_hd_args}");
+        assert!(hq_hd_args.contains("-rc vbr -cq 0 -rc-lookahead 20"), "got: {hq_hd_args}");
+
+        // 4K sources auto-step HqMultipass down to Balanced (p4) for real-time safety.
+        let hq_4k_spec = FfmpegCommandSpec {
+            media: ProbedMediaInfo {
+                width: 3840,
+                height: 2160,
+                ..base_media.clone()
+            },
+            ..hq_hd_spec.clone()
+        };
+        let hq_4k_args = build_ffmpeg_args(&hq_4k_spec).join(" ");
+        assert!(hq_4k_args.contains("-preset p4"), "got: {hq_4k_args}");
+        assert!(!hq_4k_args.contains("-multipass qres"), "got: {hq_4k_args}");
+    }
+
+    #[test]
+    fn effective_stream_fps_and_abr_upgrade_policy_guards() {
+        assert!(is_audio_only_target_kbps(64));
+        assert!(!is_audio_only_target_kbps(80));
+        assert!(!is_audio_only_target_kbps(110));
+
+        assert_eq!(effective_stream_fps(60, 1, 420), (30, 1));
+        assert_eq!(effective_stream_fps(60, 1, 950), (60, 1));
+        assert_eq!(effective_stream_fps(24000, 1001, 180), (24000, 1001));
+        assert_eq!(effective_stream_fps(30, 1, 180), (30, 1));
+
+        assert_eq!(compute_abr_upgrade_policy(0), (12_000, 12_000, 1.35));
+        assert_eq!(compute_abr_upgrade_policy(1), (25_000, 25_000, 1.50));
+        assert_eq!(compute_abr_upgrade_policy(2), (45_000, 45_000, 1.65));
+        assert_eq!(compute_abr_upgrade_policy(9), (45_000, 45_000, 1.65));
+    }
+
+    #[test]
+    fn resolve_upload_aware_start_rung_clamps_weak_known_upload() {
+        // Unknown upload (0 or < 120) preserves requested rung.
+        assert_eq!(resolve_upload_aware_start_rung(750, 720, 0, false), (750, 720));
+        assert_eq!(resolve_upload_aware_start_rung(750, 720, 80, false), (750, 720));
+        // Known 250 kbps upload clamps 750k/720p down to 110k/240p.
+        assert_eq!(resolve_upload_aware_start_rung(750, 720, 250, false), (110, 240));
+        // Known 180 kbps upload clamps 750k/720p down to 80k/240p.
+        assert_eq!(resolve_upload_aware_start_rung(750, 720, 180, false), (80, 240));
+        // Fast upload leaves requested rung alone.
+        assert_eq!(resolve_upload_aware_start_rung(750, 720, 4_000, false), (750, 720));
     }
 
     #[tokio::test]
@@ -6390,6 +7485,7 @@ mod tests {
             hdr_fallback_stage: Arc::new(AtomicU8::new(0)),
             fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -6404,6 +7500,11 @@ mod tests {
             last_abr_handoff_seg: 0,
             encoded_frontier_bits: Arc::new(AtomicU64::new(90.0f64.to_bits())),
             audio_branch_active: false,
+            low_tier_stop_flag: Arc::new(AtomicBool::new(false)),
+            low_tier_child: Arc::new(Mutex::new(None)),
+            low_tier_task: None,
+            low_tier_active: false,
+            low_tier_failed: false,
             stop_flag: Arc::new(AtomicBool::new(false)),
             child: Arc::new(Mutex::new(None)),
             pump_task: None,
@@ -6657,6 +7758,7 @@ mod tests {
             encoder: StreamEncoderKind::HevcNvenc,
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -6712,6 +7814,7 @@ mod tests {
             encoder: StreamEncoderKind::Libx264,
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -6758,6 +7861,7 @@ mod tests {
             encoder: StreamEncoderKind::Libx264,
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -6865,6 +7969,7 @@ mod tests {
                 encoder: StreamEncoderKind::Libx264,
                 use_d3d11va_decode: should_use_d3d11va_for_media(&media),
                 vulkan_libplacebo: false,
+            nvenc_tier: NvencQualityTier::Compat,
                 target_kbps: 500,
                 max_width: 854,
                 max_height: 480,
@@ -7046,5 +8151,75 @@ mod tests {
         let m_mp3 = verify_stream(&ffmpeg, "mp3_attached_pic", &f_mp3, HostEncodeMode::AudioOnly, None).await;
         assert!(!m_mp3.has_video);
         assert!(m_mp3.has_audio);
+    }
+
+    #[test]
+    fn evaluate_dual_tier_split_isolates_slow_peer_only_when_host_healthy() {
+        let mut prev_low = std::collections::HashSet::new();
+        let peers = vec![
+            ("viewer_fast".to_string(), 1_200.0, 6_000, false),
+            ("viewer_slow".to_string(), 220.0, 2_000, true),
+        ];
+
+        // Healthy host + mixed peers -> isolates slow peer.
+        assert_eq!(
+            evaluate_dual_tier_split(750, &peers, &prev_low, false, false),
+            vec!["viewer_slow".to_string()]
+        );
+
+        // Congested host uplink -> disabled.
+        assert!(evaluate_dual_tier_split(750, &peers, &prev_low, true, false).is_empty());
+
+        // Data Saver -> disabled.
+        assert!(evaluate_dual_tier_split(750, &peers, &prev_low, false, true).is_empty());
+
+        // Single viewer -> disabled.
+        let one = vec![("viewer_slow".to_string(), 220.0, 2_000, true)];
+        assert!(evaluate_dual_tier_split(750, &one, &prev_low, false, false).is_empty());
+
+        // Main rung already below 280k -> disabled.
+        assert!(evaluate_dual_tier_split(240, &peers, &prev_low, false, false).is_empty());
+
+        // Hysteresis keeps previously isolated slow peer on low tier until >= 460k.
+        prev_low.insert("viewer_slow".to_string());
+        let recovering = vec![
+            ("viewer_fast".to_string(), 1_200.0, 6_000, false),
+            ("viewer_slow".to_string(), 400.0, 6_000, false),
+        ];
+        assert_eq!(
+            evaluate_dual_tier_split(750, &recovering, &prev_low, false, false),
+            vec!["viewer_slow".to_string()]
+        );
+        let recovered = vec![
+            ("viewer_fast".to_string(), 1_200.0, 6_000, false),
+            ("viewer_slow".to_string(), 500.0, 6_000, false),
+        ];
+        assert!(evaluate_dual_tier_split(750, &recovered, &prev_low, false, false).is_empty());
+    }
+
+    #[test]
+    fn quality_priority_protects_480p_floor_until_emergency_and_respects_data_saver() {
+        // Quality-First banks 60 segs once warmed up, but stays at 6 in Data Saver or warmup.
+        assert_eq!(
+            compute_per_peer_lookahead_segs_with_priority(false, false, true, 12_000, 8_000),
+            60
+        );
+        assert_eq!(
+            compute_per_peer_lookahead_segs_with_priority(false, false, false, 12_000, 8_000),
+            40
+        );
+        assert_eq!(
+            compute_per_peer_lookahead_segs_with_priority(false, true, true, 12_000, 8_000),
+            6
+        );
+        assert_eq!(
+            compute_per_peer_lookahead_segs_with_priority(false, false, true, 4_000, 8_000),
+            6
+        );
+
+        // Floor is 420k (480p) only when Quality-First is ON and Data Saver is OFF.
+        assert_eq!(quality_priority_min_floor_kbps(false, true), 420);
+        assert_eq!(quality_priority_min_floor_kbps(true, true), 80);
+        assert_eq!(quality_priority_min_floor_kbps(false, false), 80);
     }
 }

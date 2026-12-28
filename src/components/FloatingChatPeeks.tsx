@@ -25,7 +25,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   localUsername,
   onOpenChat,
 }: FloatingChatPeeksProps) {
-  const { locale } = useI18n();
+  const { dir, locale } = useI18n();
   const isAr = locale === "ar";
   const peeks = useChatStore((s) => s.peeks);
   const chatOpen = useChatStore((s) => s.chatOpen);
@@ -33,6 +33,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   const pruneExpiredPeeks = useChatStore((s) => s.pruneExpiredPeeks);
 
   const roomCode = useAppStore((s) => s.roomCode);
+  const miniMode = useAppStore((s) => s.miniMode);
   const localAvatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const chatPeeksEnabled = useAppStore((s) => s.chatPeeksEnabled);
@@ -44,7 +45,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
   const [hoveredPeek, setHoveredPeek] = useState(false);
   const exitTimersRef = useRef<Map<string, number>>(new Map());
   const hidden =
-    !roomCode || chatOpen || popoverOpen || !shouldShowRoomNotification(notifPrefs);
+    !roomCode || miniMode || chatOpen || popoverOpen || !shouldShowRoomNotification(notifPrefs);
 
   useEffect(() => {
     return () => {
@@ -167,6 +168,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
         return (
           <div
             key={item.id}
+            dir={dir}
             data-glass-region="true"
             onMouseEnter={() => setHoveredPeek(true)}
             onMouseLeave={() => setHoveredPeek(false)}
@@ -219,7 +221,7 @@ export const FloatingChatPeeks = memo(function FloatingChatPeeks({
                 dismissPeek(item.id);
               }}
               aria-label={isAr ? "إغلاق معاينة الرسالة" : "Dismiss message peek"}
-              className="absolute top-1.5 right-1.5 h-5 w-5 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.12] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+              className="absolute top-1.5 end-1.5 h-5 w-5 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.12] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
             >
               <AppCloseIcon size={11} />
             </button>

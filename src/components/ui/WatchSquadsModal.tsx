@@ -265,10 +265,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
   };
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[130] flex items-center justify-center p-4"
-      data-glass-region="true"
-    >
+    <div className="fixed inset-0 z-[130] flex items-center justify-center p-4">
       <div
         className={`ep-modal-backdrop fixed inset-0 ${
           exiting ? "anim-backdrop-out" : "anim-backdrop-in"
@@ -388,7 +385,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                           : "bg-white/[0.04] text-white/75 hover:bg-white/[0.08]"
                       }`}
                     >
-                      <div dir="auto" className="font-medium truncate">
+                      <div dir="auto" className="font-medium truncate rtl:text-right">
                         {sq?.name || id}
                       </div>
                       <div className="text-[10px] text-white/45">
@@ -412,7 +409,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                   <div className="min-w-0">
-                    <h3 dir="auto" className="text-sm font-semibold text-white truncate">
+                    <h3 dir="auto" className="text-sm font-semibold text-white truncate rtl:text-right">
                       {activeSquad.name}
                     </h3>
                     <div className="mt-1 flex items-center gap-2 flex-wrap">

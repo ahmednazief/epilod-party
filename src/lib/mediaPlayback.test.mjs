@@ -18,7 +18,7 @@ import {
   setCachedCleanFreezeFrame,
 } from "./freezeFrameLifecycle.ts";
 import { localToRoomSecs, roomToLocalSecs } from "./sourceAlignment.ts";
-import { resolveRatingWindowStart } from "./ratingWindow.ts";
+import { resolveRatingWindow, resolveRatingWindowStart } from "./ratingWindow.ts";
 
 test("MEDIA-02: failed/rate-limited seek never desynchronizes accepted clientSeekSeq", () => {
   resetClientSeekSeqForTest();
@@ -404,29 +404,48 @@ test("RatingOverlay window aligns with outro start and episode fallback window",
   });
   assert.equal(withOutro, 1199);
 
-  // 2. Fallback on 22m episode (1320s): Math.min(45, Math.round(1320 * 0.035)) = 45s tail -> 1275s
+  // 2. Fallback on 22m episode (1320s): Math.min(40, Math.round(1320 * 0.03)) = 40s tail -> 1280s
   const ep22m = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 1320,
   });
-  assert.equal(ep22m, 1275);
+  assert.equal(ep22m, 1280);
 
-  // 3. Fallback on 45m episode (2700s): 45s tail -> 2655s
+  // 3. Fallback on 45m episode (2700s): 40s tail -> 2660s
   const ep45m = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 2700,
   });
-  assert.equal(ep45m, 2655);
+  assert.equal(ep45m, 2660);
 
-  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.045) = 324s tail -> 6876s
+  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.02) = 144s tail -> 7056s
   const movie2h = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 7200,
   });
-  assert.equal(movie2h, 6876);
+  assert.equal(movie2h, 7056);
+
+  // 4b. Confidence metadata + peer outro hint priority
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+    }),
+    { startSecs: 7056, source: "fallback", confirmed: false },
+  );
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 6850,
+    }),
+    { startSecs: 6849, source: "peer-outro", confirmed: true },
+  );
 
   // 5. Named movie credits chapter ("End Titles" / Arabic "النهاية")
   const namedMovie = resolveRatingWindowStart({

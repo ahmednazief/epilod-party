@@ -6,6 +6,7 @@ import {
   streamHostSetQuality,
   streamHostStop,
   streamSetDataMode,
+  streamSetQualityPriority,
   streamViewerLeave,
   streamViewerRequestQuality,
   streamViewerSetAudioOnly,
@@ -72,6 +73,7 @@ function StreamModeRail({
   onChange: (mode: StreamDataMode) => void;
   onHoverItem: (mode: StreamDataMode | null) => void;
 }) {
+  const { locale } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const prevValueRef = useRef<StreamDataMode>(value);
@@ -115,7 +117,7 @@ function StreamModeRail({
       window.cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [value, items.length]);
+  }, [value, items.length, locale]);
 
   useEffect(() => {
     if (prevValueRef.current !== value) {
@@ -212,6 +214,7 @@ export const StreamPanel = memo(function StreamPanel({
   const streamQuality = useStreamStore((s) => s.qualityPreset);
   const streamDataMode = useStreamStore((s) => s.dataMode);
   const streamDataSaver = useStreamStore((s) => s.dataSaver);
+  const qualityPriority = useStreamStore((s) => s.qualityPriority);
   const streamSwarmStats = useStreamStore((s) => s.swarmStats);
   const streamBitrateKbps = useStreamStore((s) => s.bitrateKbps);
   const shaderCasFsr = useStreamStore((s) => s.shaderCasFsr);
@@ -219,6 +222,7 @@ export const StreamPanel = memo(function StreamPanel({
   const audioOnlyEmergency = useStreamStore((s) => s.audioOnlyEmergency);
   const setStreamQuality = useStreamStore((s) => s.setQualityPreset);
   const setStreamDataMode = useStreamStore((s) => s.setDataMode);
+  const setQualityPriority = useStreamStore((s) => s.setQualityPriority);
   const setStreamBitrateKbps = useStreamStore((s) => s.setBitrateKbps);
   const setShaderCasFsr = useStreamStore((s) => s.setShaderCasFsr);
   const setShaderAnime4k = useStreamStore((s) => s.setShaderAnime4k);
@@ -521,6 +525,46 @@ export const StreamPanel = memo(function StreamPanel({
           {dataModeCaption}
         </p>
       </div>
+
+      {streamRole === "host" && (
+        <div className="space-y-1">
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={qualityPriority && streamDataMode !== "saver"}
+            disabled={streamDataMode === "saver"}
+            onClick={() => {
+              const next = !qualityPriority;
+              setQualityPriority(next);
+              void streamSetQualityPriority(next).catch(() => undefined);
+            }}
+            className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <AppStreamQualityIcon
+                size={14}
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  qualityPriority && streamDataMode !== "saver" ? "text-ok" : "text-secondary"
+                }`}
+              />
+              <span className="truncate">{t("stream.qualityPriority")}</span>
+            </span>
+            <GlassSwitchTrack
+              checked={qualityPriority && streamDataMode !== "saver"}
+              size="sm"
+            />
+          </button>
+          <p className="px-1.5 text-[11px] text-white/55 leading-snug">
+            {t("stream.qualityPriorityDesc")}
+          </p>
+          {streamSwarmStats?.dualTierActive && (
+            <div className="px-1.5 pt-0.5 flex items-center gap-1.5 text-[11px] text-white/70 leading-snug">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+              <span className="truncate">{t("stream.dualTierActive")}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {streamRole === "viewer" && (
         <div className="space-y-1">

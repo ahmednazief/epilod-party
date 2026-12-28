@@ -196,7 +196,12 @@ interface VoiceState {
   setBtConfirmPending: (pending: boolean) => void;
   setMuted: (muted: boolean) => void;
   setDeafened: (deafened: boolean) => void;
-  applyLocalState: (muted: boolean, deafened: boolean, pttActive?: boolean) => void;
+  applyLocalState: (
+    muted: boolean,
+    deafened: boolean,
+    pttActive?: boolean,
+    preDeafenMuted?: boolean,
+  ) => void;
   flashMicCue: (muted: boolean) => void;
   clearMicCue: () => void;
   setMicTestActive: (active: boolean) => void;
@@ -321,7 +326,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       return {
         muted,
         deafened: clearingDeafen ? false : s.deafened,
-        preDeafenMuted: clearingDeafen ? false : s.preDeafenMuted,
+        preDeafenMuted: clearingDeafen ? false : !s.deafened ? muted : s.preDeafenMuted,
       };
     });
     void voiceSetMute(muted).catch(() => {
@@ -351,12 +356,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       set({ muted: prevMuted, deafened: prevDeafened, preDeafenMuted: prevPreDeafenMuted });
     });
   },
-  applyLocalState: (muted, deafened, pttActive) =>
+  applyLocalState: (muted, deafened, pttActive, preDeafenMuted) =>
     set((s) => ({
       muted,
       deafened,
       pttActive: typeof pttActive === "boolean" ? pttActive : s.pttActive,
-      preDeafenMuted: !deafened ? muted : s.preDeafenMuted,
+      preDeafenMuted:
+        typeof preDeafenMuted === "boolean"
+          ? preDeafenMuted
+          : !deafened
+            ? muted
+            : s.preDeafenMuted,
     })),
   flashMicCue: (muted) => {
     micCueSeq += 1;

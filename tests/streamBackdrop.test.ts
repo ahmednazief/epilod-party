@@ -473,3 +473,70 @@ test("tauri.conf.json CSP permits Wikidata API in connect-src without changing i
   assert.match(csp, /connect-src[^;]*https:\/\/www\.wikidata\.org/);
   assert.doesNotMatch(csp, /img-src[^;]*wikidata\.org/);
 });
+
+test("generic and ultra-short local filenames return null with zero network calls", async () => {
+  clearStreamBackdropCacheForTests();
+  const originalFetch = globalThis.fetch;
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    return jsonResponse({});
+  };
+  try {
+    for (const name of ["video1.mp4", "movie.mkv", "clip_2.mp4", "sample.mkv", "a.mkv", "ab.mp4"]) {
+      const art = await fetchStreamBackdrop(name);
+      assert.equal(art, null, `expected null for generic name ${name}`);
+    }
+    assert.equal(fetchCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("unrelated false-positive titles are rejected by confidence gate", async () => {
+  clearStreamBackdropCacheForTests();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("api.tvmaze.com/search/shows")) {
+      return jsonResponse([
+        { score: 0.9, show: { id: 999, name: "Completely Different Show", weight: 100 } },
+      ]);
+    }
+    if (url.includes("api.tvmaze.com/shows/999/images")) {
+      return jsonResponse([
+        {
+          type: "background",
+          resolutions: {
+            original: {
+              url: "https://static.tvmaze.com/uploads/images/original_untouched/99/999.jpg",
+              width: 1920,
+              height: 1080,
+            },
+          },
+        },
+      ]);
+    }
+    if (url.includes("v3-cinemeta.strem.io/catalog/")) {
+      return jsonResponse({
+        metas: [
+          {
+            id: "tt7777777",
+            name: "Unrelated Documentary",
+            background: "https://images.metahub.space/background/medium/tt7777777/img",
+          },
+        ],
+      });
+    }
+    return jsonResponse({ search: [] });
+  };
+
+  try {
+    const seriesMiss = await fetchStreamBackdrop("Quantum.Mystery.S01E01.mkv");
+    assert.equal(seriesMiss, null);
+    const movieMiss = await fetchStreamBackdrop("Midnight.Expressway.2024.mkv");
+    assert.equal(movieMiss, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

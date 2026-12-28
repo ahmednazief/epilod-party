@@ -141,6 +141,29 @@ where
                     }
                 }
             }
+            SyncCommand::SendOutroHint {
+                key,
+                start_secs,
+                end_secs,
+            } => {
+                if let Some(encoded) = epilod_core::p2p::encode_epv_outro_hint(
+                    &epilod_core::p2p::RatingOutroHintPacket {
+                        key: key.clone(),
+                        start_secs: *start_secs,
+                        end_secs: *end_secs,
+                    },
+                ) {
+                    let msg_id = format!("epvo-{}-{}", key, (start_secs * 10.0).round() as u32);
+                    if let Some(frame) = encode_cloud_client_frame(&CloudClientMsg::Chat {
+                        id: msg_id,
+                        text: encoded,
+                        avatar_id: String::new(),
+                        reply_to_id: None,
+                    }) {
+                        send_ws_bounded(ws_tx, frame).await?;
+                    }
+                }
+            }
             SyncCommand::SendRoomName { room_name } => {
                 let encoded = epilod_core::p2p::encode_epn_room_name(room_name);
                 let msg_id = format!("rn-{}", now_ms);
@@ -310,6 +333,7 @@ impl CloudOutbox {
             | SyncCommand::SendChatSeen { .. }
             | SyncCommand::SendReaction { .. }
             | SyncCommand::SendRatingVote { .. }
+            | SyncCommand::SendOutroHint { .. }
             | SyncCommand::SendRoomName { .. }
             | SyncCommand::SendSubtitleShare { .. }) => {
                 if self.chats.len() >= 20 {
@@ -661,7 +685,7 @@ fn emit_cloud_participants(
                 buffering: p.buffering,
                 lag_secs: p.lag_secs,
                 rtt_ms: p.rtt_ms,
-                in_voice: p.in_voice,
+                in_voice: Some(p.in_voice),
                 voice_muted: p.voice_muted,
                 voice_deafened: p.voice_deafened,
             }
@@ -1264,6 +1288,7 @@ async fn run_single_cloud_session(
     let drift_ctrl = DriftController::cloud_resilient();
     let mut active_username = username.to_string();
     let mut was_connected = false;
+    let mut pending_local_beacon: Option<String> = None;
     let mut needs_initial_media_sync = false;
     let mut last_state: Option<CloudPlaybackState> = None;
     let mut party_speed: f64 = 1.0;
@@ -2161,8 +2186,12 @@ async fn run_single_cloud_session(
             }
 
             Some(beacon) = p2p_beacon_rx.recv() => {
-                if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload: beacon }) {
-                    let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                if was_connected {
+                    if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload: beacon }) {
+                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                    }
+                } else {
+                    pending_local_beacon = Some(beacon);
                 }
             }
 
@@ -2436,6 +2465,11 @@ async fn run_single_cloud_session(
                                 }
                                 p2p.voice.set_server_clock_offset_ms(clock.offset_ms());
                                 was_connected = true;
+                                if let Some(beacon) = pending_local_beacon.take() {
+                                    if let Some(frame) = send_msg(&CloudClientMsg::P2pSignal { payload: beacon }) {
+                                        let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                                    }
+                                }
                                 server_caps = caps_list.into_iter().collect();
                                 active_username = assigned.clone();
                                 if let Some(tok) = host_token {
@@ -3126,6 +3160,19 @@ async fn run_single_cloud_session(
                                         }),
                                     );
                                 } else if let Some(pkt) =
+                                    epilod_core::p2p::decode_epv_outro_hint(text.trim())
+                                {
+                                    let _ = app.emit(
+                                        "sync://outro-hint",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "key": pkt.key,
+                                            "startSecs": pkt.start_secs,
+                                            "endSecs": pkt.end_secs,
+                                            "via": "cloud",
+                                        }),
+                                    );
+                                } else if let Some(pkt) =
                                     epilod_core::p2p::decode_epp_poll_create(text.trim())
                                 {
                                     let _ = app.emit(
@@ -3467,6 +3514,7 @@ async fn run_single_cloud_session(
                         | SyncCommand::SendChatSeen { .. }
                         | SyncCommand::SendReaction { .. }
                         | SyncCommand::SendRatingVote { .. }
+                        | SyncCommand::SendOutroHint { .. }
                         | SyncCommand::SendRoomName { .. }
                         | SyncCommand::SendSubtitleShare { .. } => {
                             outbox.push(cmd);
@@ -4253,6 +4301,23 @@ async fn run_single_cloud_session(
                                 id: msg_id,
                                 text: encoded,
                                 avatar_id,
+                                reply_to_id: None,
+                            }) {
+                                let _ = send_ws_bounded(&mut ws_tx, frame).await;
+                            }
+                        }
+                    }
+                    SyncCommand::SendOutroHint { key, start_secs, end_secs } => {
+                        if let Some(encoded) = epilod_core::p2p::encode_epv_outro_hint(&epilod_core::p2p::RatingOutroHintPacket {
+                            key: key.clone(),
+                            start_secs,
+                            end_secs,
+                        }) {
+                            let msg_id = format!("epvo-{}-{}", key, (start_secs * 10.0).round() as u32);
+                            if let Some(frame) = send_msg(&CloudClientMsg::Chat {
+                                id: msg_id,
+                                text: encoded,
+                                avatar_id: String::new(),
                                 reply_to_id: None,
                             }) {
                                 let _ = send_ws_bounded(&mut ws_tx, frame).await;

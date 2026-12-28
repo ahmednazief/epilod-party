@@ -887,6 +887,61 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatingOutroHintPacket {
+    pub key: String,
+    pub start_secs: f32,
+    pub end_secs: f32,
+}
+
+pub fn encode_epv_outro_hint(packet: &RatingOutroHintPacket) -> Option<String> {
+    if !packet.start_secs.is_finite() || !(0.0..=86_400.0).contains(&packet.start_secs) {
+        return None;
+    }
+    if !packet.end_secs.is_finite() || !(0.0..=86_400.0).contains(&packet.end_secs) {
+        return None;
+    }
+    let key = sanitize_rating_key(&packet.key)?;
+    let key_bytes = key.as_bytes();
+    let start_tenths = (packet.start_secs * 10.0).round() as u32;
+    let end_tenths = (packet.end_secs * 10.0).round() as u32;
+    let mut raw = Vec::with_capacity(10 + key_bytes.len());
+    raw.push(5u8); // v5: outro timing hint (shares ~EPV: prefix for silent filtering)
+    raw.extend_from_slice(&start_tenths.to_be_bytes());
+    raw.extend_from_slice(&end_tenths.to_be_bytes());
+    raw.push(key_bytes.len() as u8);
+    raw.extend_from_slice(key_bytes);
+    let encoded = format!("{EP_RATING_CHAT_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_REACTION_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epv_outro_hint(message: &str) -> Option<RatingOutroHintPacket> {
+    let payload = message.trim().strip_prefix(EP_RATING_CHAT_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 11 || bytes[0] != 5 {
+        return None;
+    }
+    let start_tenths = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let end_tenths = u32::from_be_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]);
+    if start_tenths > 864_000 || end_tenths > 864_000 {
+        return None;
+    }
+    let key_len = bytes[9] as usize;
+    if key_len == 0 || key_len > 48 || 10 + key_len != bytes.len() {
+        return None;
+    }
+    let key_raw = std::str::from_utf8(&bytes[10..]).ok()?;
+    let key = sanitize_rating_key(key_raw)?;
+    Some(RatingOutroHintPacket {
+        key,
+        start_secs: (start_tenths as f32) / 10.0,
+        end_secs: (end_tenths as f32) / 10.0,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollCreatePacket {
     pub id: String,
@@ -3592,6 +3647,41 @@ mod tests {
             encode_base64_url(&[99, 8, 2, 107, 49, 0])
         );
         assert!(decode_epv_rating(&bad_ver).is_none());
+    }
+
+    #[test]
+    fn epv_outro_hint_roundtrip_and_validate() {
+        let hint = RatingOutroHintPacket {
+            key: "solo_leveling_s02e01_1a2b3c_48".to_string(),
+            start_secs: 1320.4,
+            end_secs: 1410.0,
+        };
+        let encoded = encode_epv_outro_hint(&hint).expect("encode outro hint");
+        assert!(encoded.starts_with(EP_RATING_CHAT_PREFIX));
+        assert!(decode_epv_rating(&encoded).is_none());
+        let decoded = decode_epv_outro_hint(&encoded).expect("decode outro hint");
+        assert_eq!(decoded.key, hint.key);
+        assert!((decoded.start_secs - hint.start_secs).abs() < 0.05);
+        assert!((decoded.end_secs - hint.end_secs).abs() < 0.05);
+
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "k1".to_string(),
+            start_secs: -1.0,
+            end_secs: 10.0,
+        })
+        .is_none());
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "k1".to_string(),
+            start_secs: 90_000.0,
+            end_secs: 10.0,
+        })
+        .is_none());
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "".to_string(),
+            start_secs: 100.0,
+            end_secs: 120.0,
+        })
+        .is_none());
     }
 
     #[test]

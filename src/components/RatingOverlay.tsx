@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { AppCloseIcon } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { PlayerRatingHeartIcon, PlayerRatingStarIcon } from "./ui/PlayerIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { formatCleanMediaLabel } from "../lib/playlist";
@@ -18,9 +19,10 @@ import {
   formatRatingScore,
   getRatingLabel,
   getRatingScorePalette,
+  syncSendOutroHint,
   syncSendRatingVote,
 } from "../lib/ratings";
-import { resolveRatingWindowStart } from "../lib/ratingWindow";
+import { RATING_LEAD_SECS, resolveRatingWindow } from "../lib/ratingWindow";
 import { saveCinemaTicket } from "../lib/cinemaTickets";
 import { resolveEffectiveUsername } from "../lib/syncController";
 import { playSoundCue } from "../lib/soundEffects";
@@ -36,7 +38,9 @@ import { useSyncStore } from "../store/useSyncStore";
 
 const SCORES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const BAR_LINGER_AFTER_VOTE_MS = 3600;
+const BAR_LINGER_AFTER_HEART_ONLY_MS = 9000;
 const VOTERS_LINGER_AFTER_BAR_MS = 7000;
+const SIDE_LABEL_MIN_WIDTH = 680;
 
 export const RatingOverlay = memo(function RatingOverlay({
   popoverOpen = false,
@@ -81,6 +85,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   const votesByKey = useRatingStore((s) => s.votesByKey);
   const myScoreByKey = useRatingStore((s) => s.myScoreByKey);
   const myHeartByKey = useRatingStore((s) => s.myHeartByKey);
+  const peerOutroByKey = useRatingStore((s) => s.peerOutroByKey);
   const openForKey = useRatingStore((s) => s.openForKey);
   const close = useRatingStore((s) => s.close);
   const castLocalVote = useRatingStore((s) => s.castLocalVote);
@@ -90,7 +95,15 @@ export const RatingOverlay = memo(function RatingOverlay({
   const [barHovered, setBarHovered] = useState(false);
   const [votersHovered, setVotersHovered] = useState(false);
   const [barCollapsed, setBarCollapsed] = useState(false);
+  const [fallbackExpanded, setFallbackExpanded] = useState(false);
+  const [showSideLabel, setShowSideLabel] = useState(true);
   const [lastKey, setLastKey] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastBroadcastOutroRef = useRef<{
+    key: string;
+    startSecs: number;
+    peerCount: number;
+  } | null>(null);
 
   const effectiveUsername = useMemo(
     () => resolveEffectiveUsername(syncStatus, localUsernameRaw),
@@ -111,16 +124,85 @@ export const RatingOverlay = memo(function RatingOverlay({
     [effectiveDurationSecs, effectiveFileName],
   );
 
+  const peerOutroStartSecs = currentKey
+    ? (peerOutroByKey[currentKey]?.startSecs ?? null)
+    : null;
+
+  const localWindow = useMemo(
+    () =>
+      loaded && currentKey && effectiveDurationSecs >= 60
+        ? resolveRatingWindow({
+            detectedOutro,
+            chapters,
+            durationSecs: effectiveDurationSecs,
+          })
+        : null,
+    [chapters, currentKey, detectedOutro, effectiveDurationSecs, loaded],
+  );
+
+  const ratingWindow = useMemo(
+    () =>
+      loaded && currentKey && effectiveDurationSecs >= 60
+        ? resolveRatingWindow({
+            detectedOutro,
+            chapters,
+            durationSecs: effectiveDurationSecs,
+            peerOutroStartSecs,
+          })
+        : null,
+    [chapters, currentKey, detectedOutro, effectiveDurationSecs, loaded, peerOutroStartSecs],
+  );
+
+  // Share confirmed local outro timing with peers (especially live-stream viewers without local files)
+  useEffect(() => {
+    if (syncStatus.state !== "connected") {
+      lastBroadcastOutroRef.current = null;
+      return;
+    }
+    if (
+      participantCount <= 1 ||
+      streamRole === "viewer" ||
+      !currentKey ||
+      !localWindow?.confirmed
+    ) {
+      return;
+    }
+    const outroStartSecs = Math.min(
+      effectiveDurationSecs,
+      localWindow.startSecs + RATING_LEAD_SECS,
+    );
+    const roundedStart = Math.round(outroStartSecs);
+    const prev = lastBroadcastOutroRef.current;
+    if (
+      prev &&
+      prev.key === currentKey &&
+      prev.startSecs === roundedStart &&
+      participantCount <= prev.peerCount
+    ) {
+      return;
+    }
+    lastBroadcastOutroRef.current = {
+      key: currentKey,
+      startSecs: roundedStart,
+      peerCount: participantCount,
+    };
+    const outroEndSecs = detectedOutro?.endSecs ?? 0;
+    void syncSendOutroHint(currentKey, outroStartSecs, outroEndSecs).catch(() => undefined);
+  }, [
+    currentKey,
+    detectedOutro?.endSecs,
+    effectiveDurationSecs,
+    localWindow,
+    participantCount,
+    streamRole,
+    syncStatus.state,
+  ]);
+
   const inOutroWindow = useMemo(() => {
     if (!enabled || !loaded || !currentKey || effectiveDurationSecs < 60) return false;
     if (endedAtEof) return true;
-    const windowStart = resolveRatingWindowStart({
-      detectedOutro,
-      chapters,
-      durationSecs: effectiveDurationSecs,
-    });
-    return windowStart !== null && positionSecs >= windowStart;
-  }, [chapters, currentKey, detectedOutro, effectiveDurationSecs, enabled, endedAtEof, loaded, positionSecs]);
+    return ratingWindow !== null && positionSecs >= ratingWindow.startSecs;
+  }, [currentKey, effectiveDurationSecs, enabled, endedAtEof, loaded, positionSecs, ratingWindow]);
 
   useEffect(() => {
     if (inOutroWindow && currentKey) {
@@ -143,12 +225,14 @@ export const RatingOverlay = memo(function RatingOverlay({
     if (activeKey !== lastKey) {
       setLastKey(activeKey);
       setBarCollapsed(false);
+      setFallbackExpanded(false);
     }
   }, [activeKey, lastKey]);
 
   useEffect(() => {
     if (open && manualOpen) {
       setBarCollapsed(false);
+      setFallbackExpanded(true);
     }
   }, [open, manualOpen]);
 
@@ -227,8 +311,21 @@ export const RatingOverlay = memo(function RatingOverlay({
   const modalOrMiniBlocked =
     popoverOpen || contextMenuOpen || settingsOpen || shortcutsOpen || myRatingsOpen || miniMode;
 
+  const containerVisible = open && Boolean(activeKey) && !modalOrMiniBlocked;
+  const barVisible = containerVisible && !barCollapsed;
+  const isFallbackWindow = ratingWindow?.source === "fallback";
+  const compactFallbackMode =
+    barVisible &&
+    isFallbackWindow &&
+    !fallbackExpanded &&
+    !endedAtEof &&
+    !manualOpen &&
+    myScore === null &&
+    !myHearted &&
+    summary.totalVotes === 0;
+
   useEffect(() => {
-    if (!open || !activeKey || modalOrMiniBlocked || barCollapsed) return;
+    if (!open || !activeKey || modalOrMiniBlocked || barCollapsed || compactFallbackMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
@@ -243,7 +340,13 @@ export const RatingOverlay = memo(function RatingOverlay({
         e.stopPropagation();
         triggerRatingSound();
         submitScoreRef.current(Number(e.key));
-      } else if (e.code === "KeyX" || e.key.toLowerCase() === "x") {
+      } else if (
+        e.key === "0" ||
+        e.code === "Digit0" ||
+        e.code === "Numpad0" ||
+        e.code === "KeyX" ||
+        e.key.toLowerCase() === "x"
+      ) {
         e.preventDefault();
         e.stopPropagation();
         triggerRatingSound();
@@ -263,15 +366,18 @@ export const RatingOverlay = memo(function RatingOverlay({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, activeKey, modalOrMiniBlocked, barCollapsed, close, triggerRatingSound]);
+  }, [open, activeKey, modalOrMiniBlocked, barCollapsed, compactFallbackMode, close, triggerRatingSound]);
 
-  // Auto-collapse the rating bar shortly after voting while letting voter bubbles linger
+  // Auto-collapse the rating bar shortly after voting while letting voter bubbles linger.
+  // Heart-only gets a longer linger so users can still pick a 1..10 score.
   useEffect(() => {
     if (!open || !activeKey || modalOrMiniBlocked || barCollapsed || barHovered) return;
     if (myScore === null && !myHearted) return;
+    const lingerMs =
+      myScore !== null ? BAR_LINGER_AFTER_VOTE_MS : BAR_LINGER_AFTER_HEART_ONLY_MS;
     const timer = window.setTimeout(() => {
       setBarCollapsed(true);
-    }, BAR_LINGER_AFTER_VOTE_MS);
+    }, lingerMs);
     return () => window.clearTimeout(timer);
   }, [open, activeKey, modalOrMiniBlocked, barCollapsed, barHovered, myScore, myHearted]);
 
@@ -305,6 +411,8 @@ export const RatingOverlay = memo(function RatingOverlay({
     width: 0,
   });
   const [hintCenterX, setHintCenterX] = useState<number | null>(null);
+  const lastHintCenterXRef = useRef<number>(0);
+  const lastHintContentRef = useRef<{ label: string; key: string }>({ label: "", key: "" });
   const [morphing, setMorphing] = useState(false);
 
   // Re-broadcast local vote once when new peers join/reconnect while the rating bar is open.
@@ -323,8 +431,6 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
   }, [activeKey, localAvatarId, myHearted, myScore, open, participantCount, syncStatus.state]);
 
-  const containerVisible = open && Boolean(activeKey) && !modalOrMiniBlocked;
-  const barVisible = containerVisible && !barCollapsed;
   const barPresence = useAnimatedPresence(barVisible, 240);
 
   useEffect(() => {
@@ -342,8 +448,26 @@ export const RatingOverlay = memo(function RatingOverlay({
   }, [containerVisible]);
   const containerPresence = useAnimatedPresence(containerVisible, 240);
 
+  // Observe actual overlay container width (not viewport width) so opening sidebars hides the side label cleanly
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (width: number) => {
+      if (width > 0) {
+        setShowSideLabel(width >= SIDE_LABEL_MIN_WIDTH);
+      }
+    };
+    update(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) update(entry.contentRect.width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [containerPresence.mounted]);
+
   useLayoutEffect(() => {
-    if (!barPresence.mounted || myScore === null) {
+    if (!barPresence.mounted || compactFallbackMode || myScore === null) {
       setIndicator({ left: 0, width: 0 });
       return;
     }
@@ -354,10 +478,10 @@ export const RatingOverlay = memo(function RatingOverlay({
       return;
     }
     setIndicator({ left: btn.offsetLeft, width: btn.offsetWidth });
-  }, [myScore, barPresence.mounted]);
+  }, [myScore, barPresence.mounted, compactFallbackMode]);
 
   useLayoutEffect(() => {
-    if (!barPresence.mounted || hoverScore === null) {
+    if (!barPresence.mounted || compactFallbackMode || hoverScore === null) {
       setHoverIndicator({ left: 0, width: 0 });
     } else {
       const slot = Math.floor(hoverScore);
@@ -370,7 +494,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
 
     const barEl = barRef.current;
-    if (!barPresence.mounted || !barEl) {
+    if (!barPresence.mounted || compactFallbackMode || !barEl) {
       setHintCenterX(null);
       return;
     }
@@ -387,9 +511,11 @@ export const RatingOverlay = memo(function RatingOverlay({
     const barRect = barEl.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
     if (barRect.width > 0 && targetRect.width > 0) {
-      setHintCenterX(targetRect.left - barRect.left + targetRect.width / 2);
+      const nextX = targetRect.left - barRect.left + targetRect.width / 2;
+      lastHintCenterXRef.current = nextX;
+      setHintCenterX(nextX);
     }
-  }, [hoverScore, hoverHeart, barPresence.mounted]);
+  }, [hoverScore, hoverHeart, barPresence.mounted, compactFallbackMode]);
 
   useEffect(() => {
     if (prevScoreRef.current !== null && myScore !== null && prevScoreRef.current !== myScore) {
@@ -409,6 +535,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     containerPresence.exiting,
     barPresence.mounted,
     barPresence.exiting,
+    compactFallbackMode,
     summary.totalVotes,
   ]);
 
@@ -475,16 +602,39 @@ export const RatingOverlay = memo(function RatingOverlay({
     ? "H"
     : hoverScore !== null
       ? Math.floor(hoverScore) === 10
-        ? "X"
+        ? "0"
         : String(Math.floor(hoverScore))
       : "";
+  if (showHintPill && hintLabel) {
+    lastHintContentRef.current = { label: hintLabel, key: hintKey };
+  }
+  const displayHintLabel = showHintPill ? hintLabel : lastHintContentRef.current.label;
+  const displayHintKey = showHintPill ? hintKey : lastHintContentRef.current.key;
 
   const isManualDifferentEpisode = Boolean(
     manualOpen && activeTitle && currentKey !== activeKey,
   );
 
+  const avgTipLabel =
+    summary.totalVotes > 0
+      ? isAr
+        ? `متوسط الغرفة: ${summary.average.toFixed(1)}/10 (${formatPlural(locale, summary.totalVotes, {
+            one: "تصويت واحد",
+            two: "تصويتان",
+            few: "{count} تصويتات",
+            many: "{count} تصويتاً",
+            other: "{count} تصويت",
+          })})`
+        : `Room average: ${summary.average.toFixed(1)}/10 (${summary.totalVotes} vote${
+            summary.totalVotes === 1 ? "" : "s"
+          })`
+      : isAr
+        ? "قيّم هذه المشاهدة"
+        : "Rate this watch";
+
   return (
     <div
+      ref={rootRef}
       className={
         inline
           ? "relative z-10 pointer-events-none flex flex-col items-center gap-1.5 w-full"
@@ -503,7 +653,42 @@ export const RatingOverlay = memo(function RatingOverlay({
           {activeTitle}
         </div>
       )}
-      {barPresence.mounted && (
+      {barPresence.mounted && compactFallbackMode && (
+        <div
+          dir={dir}
+          data-glass-region="true"
+          role="button"
+          tabIndex={0}
+          aria-label={isAr ? "افتح شريط التقييم" : "Open rating bar"}
+          onClick={() => setFallbackExpanded(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setFallbackExpanded(true);
+            }
+          }}
+          className={`pointer-events-auto ep-glass-rating-bar h-8 ps-3 pe-1.5 rounded-full inline-flex items-center gap-2 cursor-pointer select-none hover:brightness-110 transition-all duration-150 ${
+            barPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : "ep-fluid-overlay-in"
+          }`}
+        >
+          <PlayerRatingStarIcon size={13} tone="gold" className="shrink-0" />
+          <span className="text-[11.5px] font-medium text-white/85 whitespace-nowrap">
+            {isAr ? "قيّم الآن" : "Rate"}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              close(true);
+            }}
+            aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
+            className="w-5.5 h-5.5 rounded-full hover:bg-white/15 flex items-center justify-center text-white/55 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
+          >
+            <AppCloseIcon size={10} />
+          </button>
+        </div>
+      )}
+      {barPresence.mounted && !compactFallbackMode && (
         <div
           ref={barRef}
           data-glass-region="true"
@@ -514,85 +699,74 @@ export const RatingOverlay = memo(function RatingOverlay({
             setHoverScore(null);
             setHoverHeart(false);
           }}
-          className={`relative pointer-events-auto ep-glass-rating-bar rounded-2xl px-3 py-1.5 flex items-center gap-2 ${
+          className={`relative max-w-[calc(100%-1.5rem)] pointer-events-auto ep-glass-rating-bar rounded-2xl px-3 py-1.5 flex items-center gap-2 ${
             barPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : "ep-fluid-overlay-in"
           }`}
         >
-          {/* Floating emoji-style shortcut hint above hovered score or heart */}
-          {hintCenterX !== null && (
+          {/* Floating emoji-style shortcut hint below hovered score or heart */}
+          {barPresence.mounted && Boolean(displayHintLabel) && (
             <div
               aria-hidden="true"
-              style={{ transform: `translate3d(${hintCenterX}px, 0, 0)` }}
+              style={{
+                transform: `translate3d(${hintCenterX ?? lastHintCenterXRef.current}px, 0, 0)`,
+              }}
               className="pointer-events-none absolute top-full mt-1.5 left-0 z-30 transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)]"
             >
               <div className="-translate-x-1/2">
                 <div
-                  className={`ep-glass-reaction-hint h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap transition-transform duration-150 ease-[var(--spring-fluid)] ${
-                    showHintPill ? "opacity-100 scale-100 translate-y-0" : "opacity-0 scale-95 translate-y-1"
+                  dir={dir}
+                  data-glass-region={showHintPill && hintCenterX !== null ? "true" : undefined}
+                  className={`ep-glass-reaction-hint h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)] ${
+                    showHintPill && hintCenterX !== null
+                      ? "opacity-100 scale-100 translate-y-0"
+                      : "opacity-0 scale-95 -translate-y-1"
                   }`}
                 >
                   <span className="text-[11px] font-medium tracking-tight text-white/95">
-                    {hintLabel}
+                    {displayHintLabel}
                   </span>
                   <span className="text-[10px] text-white/30">·</span>
                   <span className="text-[10px] font-medium text-white/55">
                     {isAr ? "اضغط" : "Press"}
                   </span>
-                  <kbd className="ep-reaction-kbd">{hintKey}</kbd>
+                  <kbd className="ep-reaction-kbd">{displayHintKey}</kbd>
                 </div>
               </div>
             </div>
           )}
 
           {/* Fixed-width average readout so the pill never stretches on vote */}
-          <div
-            className="w-[54px] shrink-0 flex items-center justify-center gap-1.5"
-            title={
-              summary.totalVotes > 0
-                ? isAr
-                  ? `متوسط الغرفة: ${summary.average.toFixed(1)}/10 (${formatPlural(locale, summary.totalVotes, {
-                      one: "تصويت واحد",
-                      two: "تصويتان",
-                      few: "{count} تصويتات",
-                      many: "{count} تصويتاً",
-                      other: "{count} تصويت",
-                    })})`
-                  : `Room average: ${summary.average.toFixed(1)}/10 (${summary.totalVotes} vote${
-                      summary.totalVotes === 1 ? "" : "s"
-                    })`
-                : isAr
-                  ? "قيّم هذه المشاهدة"
-                  : "Rate this watch"
-            }
-          >
-            {myHearted ? (
-              <PlayerRatingHeartIcon
-                size={15}
-                active
-                className="drop-shadow-[0_0_8px_rgba(244,63,94,0.78)] shrink-0"
-              />
-            ) : (
-              <PlayerRatingStarIcon
-                size={15}
-                active={summary.totalVotes > 0}
-                tone={myScore !== null ? "personal" : "gold"}
-                className={
-                  myScore !== null
-                    ? "drop-shadow-[0_0_8px_rgba(167,139,250,0.78)] shrink-0"
-                    : summary.totalVotes > 0
-                      ? "drop-shadow-[0_0_8px_rgba(251,191,36,0.72)] shrink-0"
-                      : "shrink-0"
-                }
-              />
-            )}
-            <span
-              className={`text-[13px] font-bold num leading-none ${
-                summary.totalVotes > 0 ? "text-white" : "text-white/55"
-              }`}
-            >
-              {summary.totalVotes > 0 ? summary.average.toFixed(1) : "—"}
-            </span>
-          </div>
+          <GlassHoverTip label={avgTipLabel}>
+            <div className="w-[54px] shrink-0 flex items-center justify-center gap-1.5">
+              {myHearted ? (
+                <PlayerRatingHeartIcon
+                  size={15}
+                  active
+                  className="drop-shadow-[0_0_8px_rgba(244,63,94,0.78)] shrink-0"
+                />
+              ) : (
+                <PlayerRatingStarIcon
+                  size={15}
+                  active={summary.totalVotes > 0}
+                  tone={myScore !== null ? "personal" : "gold"}
+                  className={
+                    myScore !== null
+                      ? "drop-shadow-[0_0_8px_rgba(167,139,250,0.78)] shrink-0"
+                      : summary.totalVotes > 0
+                        ? "drop-shadow-[0_0_8px_rgba(251,191,36,0.72)] shrink-0"
+                        : "shrink-0"
+                  }
+                />
+              )}
+              <span
+                className={`text-[13px] font-bold num leading-none ${
+                  summary.totalVotes > 0 ? "text-white" : "text-white/55"
+                }`}
+              >
+                {summary.totalVotes > 0 ? summary.average.toFixed(1) : "—"}
+              </span>
+            </div>
+          </GlassHoverTip>
 
           {/* Seamless 1..10 square track with liquid drag/scrub + sliding hover lens + vote droplet */}
           <div
@@ -691,8 +865,8 @@ export const RatingOverlay = memo(function RatingOverlay({
                   type="button"
                   aria-label={
                     isAr
-                      ? `تقييم ${n} من 10 (${getRatingLabel(n)}، اختصار ${n === 10 ? "X" : n})`
-                      : `Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "X" : n})`
+                      ? `تقييم ${n} من 10 (${getRatingLabel(n)}، اختصار ${n === 10 ? "0" : n})`
+                      : `Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "0" : n})`
                   }
                   aria-pressed={active}
                   onMouseEnter={() => {
@@ -713,7 +887,7 @@ export const RatingOverlay = memo(function RatingOverlay({
                     triggerRatingSound();
                     submitScore(n);
                   }}
-                  className={`ep-press relative z-10 w-7.5 h-7 rounded-lg num text-[11.5px] flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                  className={`ep-press relative z-10 w-7.5 h-7 rounded-lg num text-[11.5px] flex items-center justify-center cursor-pointer ${
                     active
                       ? "text-white font-bold"
                       : isMajority
@@ -765,7 +939,7 @@ export const RatingOverlay = memo(function RatingOverlay({
               triggerRatingSound();
               submitScore(myScore ?? 0, !myHearted);
             }}
-            className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 cursor-pointer ${
+            className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
               myHearted ? "text-white" : "text-white/75 hover:text-white hover:bg-white/[0.14]"
             }`}
           >
@@ -773,22 +947,24 @@ export const RatingOverlay = memo(function RatingOverlay({
           </button>
 
           {/* Exact-width label slot sized to longest rating word: zero horizontal jitter */}
-          <div dir={dir} className="hidden sm:grid items-center shrink-0 ps-0.5">
-            <span
-              aria-hidden="true"
-              className="col-start-1 row-start-1 text-[11px] font-medium num invisible pointer-events-none select-none whitespace-nowrap"
-            >
-              {isAr ? "10 · تحفة فنية" : "10 · Masterpiece"}
-            </span>
-            <span
-              className="col-start-1 row-start-1 text-[11px] font-medium truncate num transition-colors duration-150 text-white/45"
-              style={displayPalette ? { color: displayPalette.text } : undefined}
-            >
-              {displayScore !== null
-                ? `${formatRatingScore(displayScore)} · ${getRatingLabel(displayScore)}`
-                : (isAr ? "قيّم 1–10" : "Rate 1–10")}
-            </span>
-          </div>
+          {showSideLabel && (
+            <div dir={dir} className="grid items-center shrink-0 ps-0.5">
+              <span
+                aria-hidden="true"
+                className="col-start-1 row-start-1 text-[11px] font-medium num invisible pointer-events-none select-none whitespace-nowrap"
+              >
+                {isAr ? "10 · تحفة فنية" : "10 · Masterpiece"}
+              </span>
+              <span
+                className="col-start-1 row-start-1 text-[11px] font-medium truncate num transition-colors duration-150 text-white/45"
+                style={displayPalette ? { color: displayPalette.text } : undefined}
+              >
+                {displayScore !== null
+                  ? `${formatRatingScore(displayScore)} · ${getRatingLabel(displayScore)}`
+                  : (isAr ? "قيّم 1–10" : "Rate 1–10")}
+              </span>
+            </div>
+          )}
 
           <button
             type="button"
@@ -803,23 +979,25 @@ export const RatingOverlay = memo(function RatingOverlay({
 
       {/* Bouncing named voter pills (linger smoothly after the score bar hides) */}
       {hasVoters && (
-        <div
-          onMouseEnter={() => setVotersHovered(true)}
-          onMouseLeave={() => setVotersHovered(false)}
-          onClick={() => {
-            if (barCollapsed) setBarCollapsed(false);
-          }}
-          title={
-            barCollapsed
-              ? isAr
-                ? "اضغط لتغيير تقييمك"
-                : "Click to change your rating"
-              : undefined
+        <GlassHoverTip
+          disabled={!barCollapsed}
+          label={isAr ? "اضغط لتغيير تقييمك" : "Click to change your rating"}
+          className={
+            containerPresence.exiting
+              ? "pointer-events-none inline-flex justify-center"
+              : "pointer-events-auto inline-flex justify-center"
           }
-          className={`pointer-events-auto flex flex-wrap items-center justify-center gap-1 transition-all duration-300 ${
-            containerPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : ""
-          } ${barCollapsed ? "cursor-pointer hover:brightness-115 hover:scale-[1.02]" : ""}`}
         >
+          <div
+            onMouseEnter={() => setVotersHovered(true)}
+            onMouseLeave={() => setVotersHovered(false)}
+            onClick={() => {
+              if (barCollapsed) setBarCollapsed(false);
+            }}
+            className={`flex flex-wrap items-center justify-center gap-1 transition-all duration-300 ${
+              containerPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : ""
+            } ${barCollapsed ? "cursor-pointer hover:brightness-115 hover:scale-[1.02]" : ""}`}
+          >
           {summary.voters.map((v) => {
             const resolvedAvatar = resolvePeerAvatarId(
               v.username,
@@ -832,7 +1010,9 @@ export const RatingOverlay = memo(function RatingOverlay({
             return (
               <span
                 key={v.username.toLowerCase()}
-                className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
+                dir={dir}
+                data-glass-region="true"
+                className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 ps-1 pe-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
               >
                 <ProfileAvatar avatarId={resolvedAvatar} size={13} />
                 <span className="max-w-[76px] truncate font-medium">{v.username}</span>
@@ -856,7 +1036,9 @@ export const RatingOverlay = memo(function RatingOverlay({
               return (
                 <span
                   key={`${v.username.toLowerCase()}-heart`}
-                  className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
+                  dir={dir}
+                  data-glass-region="true"
+                  className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 ps-1 pe-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
                 >
                   <ProfileAvatar avatarId={resolvedAvatar} size={13} />
                   <span className="max-w-[76px] truncate font-medium">{v.username}</span>
@@ -864,7 +1046,8 @@ export const RatingOverlay = memo(function RatingOverlay({
                 </span>
               );
             })}
-        </div>
+          </div>
+        </GlassHoverTip>
       )}
     </div>
   );

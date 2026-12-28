@@ -138,7 +138,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
     <div
       dir={dir}
       aria-live="polite"
-      className={`pointer-events-none absolute start-4 z-[38] flex flex-wrap items-center gap-1.5 transition-[top] duration-200 ${
+      className={`pointer-events-none absolute left-4 z-[38] flex flex-wrap items-center gap-1.5 transition-[top] duration-200 ${
         offsetBelowTitleCard ? "top-[104px]" : "top-4"
       }`}
     >
@@ -190,7 +190,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
           data-glass-region="true"
           className={`${
             speaker.exiting ? "anim-pop-out" : "anim-pop-in"
-          } ep-glass-liquid-pill h-8 pl-[5px] pr-3 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
+          } ep-glass-liquid-pill h-8 ps-[5px] pe-3 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
         >
           <ProfileAvatar
             avatarId={resolvePeerAvatarId(speaker.name, localUsername, localAvatarId, peerAvatars)}

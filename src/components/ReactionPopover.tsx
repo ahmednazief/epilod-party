@@ -28,6 +28,7 @@ import {
   AppResetIcon,
   AppSearchIcon,
 } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { PlayerReactionPickerIcon } from "./ui/PlayerIcons";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 
@@ -126,6 +127,20 @@ export const ReactionPopover = memo(function ReactionPopover() {
   const [draggingSlot, setDraggingSlot] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"all" | EmojiCategory>("all");
+
+  const localizedCategoryTabs = useMemo(() => {
+    const arLabels: Record<string, string> = {
+      all: "الكل",
+      faces: "وجوه",
+      hype: "حماس",
+      cinema: "سينما",
+      hands: "إشارات",
+    };
+    return EMOJI_CATEGORY_TABS.map((tab) => ({
+      ...tab,
+      label: isAr ? (arLabels[tab.value] ?? tab.label) : tab.label,
+    }));
+  }, [isAr]);
   const [pulsingEmoji, setPulsingEmoji] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [displayHintIdx, setDisplayHintIdx] = useState<number | null>(null);
@@ -386,6 +401,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
       {/* Upper Expandable Liquid-Glass Emoji Sheet */}
       {sheetPresence.mounted && (
         <div
+          dir={dir}
           data-glass-region="true"
           className={`ep-glass-reaction-sheet pointer-events-auto w-full min-h-0 flex flex-col rounded-[24px] p-3 space-y-2.5 ${
             sheetPresence.exiting
@@ -397,7 +413,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
             <div className="relative flex-1 flex items-center min-w-0">
               <AppSearchIcon
                 size={13}
-                className="pointer-events-none absolute left-3 text-white/60"
+                className="pointer-events-none absolute start-3 text-white/60"
               />
               <input
                 id="reaction-emoji-search"
@@ -426,24 +442,39 @@ export const ReactionPopover = memo(function ReactionPopover() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setCustomizing((v) => !v)}
-              aria-pressed={customizing}
-              title={
+            <GlassHoverTip
+              label={
                 customizing
-                  ? (isAr ? "إنهاء تعديل الشريط السريع" : "Done editing quick bar")
-                  : (isAr ? "تغيير وترتيب التفاعلات السريعة السبعة" : "Change & reorder the 7 quick emojis")
+                  ? isAr
+                    ? "إنهاء تعديل الشريط السريع"
+                    : "Done editing quick bar"
+                  : isAr
+                    ? "تعديل التفاعلات السريعة (1–7)"
+                    : "Edit quick emojis (1–7)"
               }
-              className={`ep-press h-8.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+              detail={
                 customizing
-                  ? "ep-glass-primary-pill text-white"
-                  : "bg-white/[0.08] hover:bg-white/[0.14] text-secondary hover:text-white"
-              }`}
+                  ? undefined
+                  : isAr
+                    ? "تغيير وترتيب التفاعلات السبعة"
+                    : "Change & reorder the 7 quick emojis"
+              }
+              className="inline-flex items-center shrink-0"
             >
-              {customizing ? <AppCheckIcon size={12} /> : <AppEditIcon size={12} />}
-              <span>{customizing ? (isAr ? "تم" : "Done") : (isAr ? "تعديل 1–7" : "Edit 1–7")}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setCustomizing((v) => !v)}
+                aria-pressed={customizing}
+                className={`ep-press h-8.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium shrink-0 cursor-pointer ${
+                  customizing
+                    ? "ep-glass-primary-pill text-white"
+                    : "bg-white/[0.08] hover:bg-white/[0.14] text-secondary hover:text-white"
+                }`}
+              >
+                {customizing ? <AppCheckIcon size={12} /> : <AppEditIcon size={12} />}
+                <span>{customizing ? (isAr ? "تم" : "Done") : (isAr ? "تعديل 1–7" : "Edit 1–7")}</span>
+              </button>
+            </GlassHoverTip>
           </div>
 
           <AnimatedCollapse open={customizing}>
@@ -452,42 +483,45 @@ export const ReactionPopover = memo(function ReactionPopover() {
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-white/65">
                   {isAr ? "اسحب لإعادة الترتيب · اضغط للاستبدال" : "Drag or ← → to reorder · Tap slot to replace"}
                 </span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={selectedSlot <= 0}
-                    onClick={() => moveSelectedSlot(-1)}
-                    aria-label={isAr ? "نقل الخانة لليسار" : "Move slot left"}
-                    title={isAr ? "نقل لليسار" : "Move left"}
-                    className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
-                  >
-                    <AppChevronIcon direction="left" size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={selectedSlot >= REACTION_PRESET_COUNT - 1}
-                    onClick={() => moveSelectedSlot(1)}
-                    aria-label={isAr ? "نقل الخانة لليمين" : "Move slot right"}
-                    title={isAr ? "نقل لليمين" : "Move right"}
-                    className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
-                  >
-                    <AppChevronIcon direction="right" size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isDefaultPresets}
-                    onClick={resetReactionPresets}
-                    aria-label={isAr ? "إعادة ضبط التفاعلات السريعة للافتراضي" : "Reset quick emojis to defaults"}
-                    title={isAr ? "إعادة التفاعلات السبعة للافتراضي" : "Reset to default 7 emojis"}
-                    className="ep-press h-6 px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 inline-flex items-center gap-1 text-[10px] font-medium text-secondary hover:text-white cursor-pointer disabled:cursor-default"
-                  >
-                    <AppResetIcon size={10} />
-                    <span>{isAr ? "إعادة ضبط" : "Reset"}</span>
-                  </button>
+                <div dir="ltr" className="flex items-center gap-1 shrink-0">
+                  <GlassHoverTip label={isAr ? "نقل لليسار" : "Move left"} disabled={selectedSlot <= 0}>
+                    <button
+                      type="button"
+                      disabled={selectedSlot <= 0}
+                      onClick={() => moveSelectedSlot(-1)}
+                      aria-label={isAr ? "نقل الخانة لليسار" : "Move slot left"}
+                      className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
+                    >
+                      <AppChevronIcon direction="left" size={11} />
+                    </button>
+                  </GlassHoverTip>
+                  <GlassHoverTip label={isAr ? "نقل لليمين" : "Move right"} disabled={selectedSlot >= REACTION_PRESET_COUNT - 1}>
+                    <button
+                      type="button"
+                      disabled={selectedSlot >= REACTION_PRESET_COUNT - 1}
+                      onClick={() => moveSelectedSlot(1)}
+                      aria-label={isAr ? "نقل الخانة لليمين" : "Move slot right"}
+                      className="ep-press h-6 w-6 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 flex items-center justify-center text-white cursor-pointer disabled:cursor-default"
+                    >
+                      <AppChevronIcon direction="right" size={11} />
+                    </button>
+                  </GlassHoverTip>
+                  <GlassHoverTip label={isAr ? "إعادة التفاعلات السبعة للافتراضي" : "Reset to default 7 emojis"} disabled={isDefaultPresets}>
+                    <button
+                      type="button"
+                      disabled={isDefaultPresets}
+                      onClick={resetReactionPresets}
+                      aria-label={isAr ? "إعادة ضبط التفاعلات السريعة للافتراضي" : "Reset quick emojis to defaults"}
+                      className="ep-press h-6 px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 inline-flex items-center gap-1 text-[10px] font-medium text-secondary hover:text-white cursor-pointer disabled:cursor-default"
+                    >
+                      <AppResetIcon size={10} />
+                      <span>{isAr ? "إعادة ضبط" : "Reset"}</span>
+                    </button>
+                  </GlassHoverTip>
                 </div>
               </div>
 
-              <div className="grid grid-cols-7 gap-1 touch-none">
+              <div dir="ltr" className="grid grid-cols-7 gap-1 touch-none">
                 {presetReactions.map((item, idx) => {
                   const isSelected = selectedSlot === idx;
                   const isDragging = draggingSlot === idx;
@@ -600,14 +634,14 @@ export const ReactionPopover = memo(function ReactionPopover() {
             size="sm"
             fullWidth
             value={category}
-            items={EMOJI_CATEGORY_TABS}
+            items={localizedCategoryTabs}
             onChange={setCategory}
           />
 
           <div
             className={`ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 ${
               customizing ? "max-h-36" : "max-h-52"
-            } overflow-y-auto overflow-x-hidden pr-1 py-0.5`}
+            } overflow-y-auto overflow-x-hidden pe-1 py-0.5`}
           >
             {filteredCatalog.length > 0 ? (
               <div className="grid grid-cols-7 gap-1 touch-none">
@@ -663,6 +697,8 @@ export const ReactionPopover = memo(function ReactionPopover() {
           >
             <div className="-translate-x-1/2">
               <div
+                dir={dir}
+                data-glass-region={hintVisible ? "true" : undefined}
                 className={`ep-glass-reaction-hint h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap transition-transform duration-150 ease-[var(--spring-fluid)] ${
                   hintVisible ? "scale-100 translate-y-0" : "scale-95 translate-y-1"
                 }`}
@@ -686,6 +722,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
         )}
 
         <div
+          dir="ltr"
           data-glass-region="true"
           className="ep-glass-reaction-dock w-fit rounded-full p-1 flex items-center"
         >
@@ -781,21 +818,8 @@ export const ReactionPopover = memo(function ReactionPopover() {
             })}
           </div>
 
-          <button
-            type="button"
-            data-open={pickerOpen ? "true" : "false"}
-            onClick={() => setPickerOpen((v) => !v)}
-            aria-expanded={pickerOpen}
-            aria-label={
-              pickerOpen
-                ? isAr
-                  ? "إغلاق منتقي الإيموجي"
-                  : "Close full emoji picker"
-                : isAr
-                  ? "تصفح كل الإيموجي"
-                  : "Browse all emojis"
-            }
-            title={
+          <GlassHoverTip
+            label={
               pickerOpen
                 ? isAr
                   ? "إغلاق منتقي الإيموجي"
@@ -804,15 +828,32 @@ export const ReactionPopover = memo(function ReactionPopover() {
                   ? "تصفح كل الإيموجي"
                   : "Browse all emojis"
             }
-            className="ep-glass-reaction-orb ep-press relative z-[1] ml-1 h-8.5 w-8.5 rounded-full flex items-center justify-center text-white/90 hover:text-white cursor-pointer shrink-0"
+            className="inline-flex items-center ml-1 shrink-0"
           >
-            <PlayerReactionPickerIcon
-              size={14}
-              className={`transition-transform duration-200 ${
-                pickerOpen ? "rotate-45" : "rotate-0"
-              }`}
-            />
-          </button>
+            <button
+              type="button"
+              data-open={pickerOpen ? "true" : "false"}
+              onClick={() => setPickerOpen((v) => !v)}
+              aria-expanded={pickerOpen}
+              aria-label={
+                pickerOpen
+                  ? isAr
+                    ? "إغلاق منتقي الإيموجي"
+                    : "Close full emoji picker"
+                  : isAr
+                    ? "تصفح كل الإيموجي"
+                    : "Browse all emojis"
+              }
+              className="ep-glass-reaction-orb ep-press relative z-[1] h-8.5 w-8.5 rounded-full flex items-center justify-center text-white/90 hover:text-white cursor-pointer shrink-0"
+            >
+              <PlayerReactionPickerIcon
+                size={14}
+                className={`transition-transform duration-200 ${
+                  pickerOpen ? "rotate-45" : "rotate-0"
+                }`}
+              />
+            </button>
+          </GlassHoverTip>
         </div>
       </div>
     </div>

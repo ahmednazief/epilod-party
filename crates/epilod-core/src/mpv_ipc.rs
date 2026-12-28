@@ -356,6 +356,23 @@ pub fn reset_p2p_stream_mpv_props_cmds(first_request_id: u64) -> Vec<String> {
     ]
 }
 
+/// Applies or resets lightweight client-side `mpv` Cinema Restore filtering
+/// (`deband` + `spline36`) for low-bitrate P2P streams (`<= 480p`).
+pub fn set_p2p_cinema_restore_cmds(first_request_id: u64, enabled: bool) -> Vec<String> {
+    if enabled {
+        vec![
+            set_property_cmd(first_request_id, "deband", json!(true)),
+            set_property_cmd(first_request_id + 1, "deband-iterations", json!(2)),
+            set_property_cmd(first_request_id + 2, "scale", json!("spline36")),
+        ]
+    } else {
+        vec![
+            set_property_cmd(first_request_id, "deband", json!(false)),
+            set_property_cmd(first_request_id + 1, "scale", json!("spline36")),
+        ]
+    }
+}
+
 /// Sets `glsl-shaders` using a JSON array so Windows paths with `;`, spaces, or non-ASCII
 /// usernames are never mis-parsed as separator lists.
 pub fn set_glsl_shaders_cmd(request_id: u64, paths: &[String]) -> String {
@@ -2651,6 +2668,17 @@ mod tests {
         assert!(reset[1].contains("[]"));
         assert!(reset[3].contains("\"150MiB\""));
         assert!(reset[5].contains("\"none\""));
+
+        let restore_on = set_p2p_cinema_restore_cmds(250, true);
+        assert_eq!(restore_on.len(), 3);
+        assert!(restore_on[0].contains("\"deband\",true"));
+        assert!(restore_on[1].contains("\"deband-iterations\",2"));
+        assert!(restore_on[2].contains("\"scale\",\"spline36\""));
+
+        let restore_off = set_p2p_cinema_restore_cmds(260, false);
+        assert_eq!(restore_off.len(), 2);
+        assert!(restore_off[0].contains("\"deband\",false"));
+        assert!(restore_off[1].contains("\"scale\",\"spline36\""));
 
         let shader = set_glsl_shaders_cmd(300, &[r"C:\Users\أحمد;test\cache\CAS.glsl".to_string()]);
         let val: Value = serde_json::from_str(&shader).unwrap();

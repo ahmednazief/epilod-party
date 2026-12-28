@@ -959,6 +959,7 @@ impl SharedVoiceRuntime {
                 serde_json::json!({
                     "muted": self.muted.load(Ordering::Acquire),
                     "deafened": self.deafened.load(Ordering::Acquire),
+                    "preDeafenMuted": self.pre_deafen_muted.load(Ordering::Acquire),
                     "pttActive": self.ptt_held.load(Ordering::Acquire),
                     "source": source,
                 }),
@@ -1014,6 +1015,7 @@ pub struct VoiceController {
 }
 
 struct WorkerHandles {
+    stop: Arc<AtomicBool>,
     dsp_thread: Option<std::thread::JoinHandle<()>>,
     mix_thread: Option<std::thread::JoinHandle<()>>,
     ptt_thread: Option<std::thread::JoinHandle<()>>,
@@ -1496,6 +1498,17 @@ impl VoiceController {
         self.sync_transport_flags();
     }
 
+    /// Reopens capture/output/loopback devices after OS sleep/resume if voice or mic monitor is active.
+    pub fn on_system_resume(&self) {
+        if self.shared.in_voice.load(Ordering::Acquire)
+            || self.shared.mic_monitor.load(Ordering::Acquire)
+            || self.shared.mic_test_loopback.load(Ordering::Acquire)
+        {
+            self.shared.mark_config_device_changes(true, true);
+            self.shared.record_log("voice.system_resume device refresh");
+        }
+    }
+
     pub fn set_peer_volume(&self, username: &str, volume: f32, muted: bool) {
         let key = username.trim().to_ascii_lowercase();
         if key.is_empty() {
@@ -1897,6 +1910,7 @@ impl VoiceController {
         if guard.is_some() {
             return;
         }
+        let gen_stop = Arc::new(AtomicBool::new(false));
         self.shared.stop_flag.store(false, Ordering::Release);
         self.ensure_hotplug_watcher();
 
@@ -1908,24 +1922,28 @@ impl VoiceController {
             .unwrap_or_else(|e| e.into_inner()) = Some(lb_tx);
 
         let s_dsp = Arc::clone(&self.shared);
+        let stop_dsp = Arc::clone(&gen_stop);
         let dsp_thread = std::thread::Builder::new()
             .name("epilod-voice-dsp".to_string())
-            .spawn(move || run_dsp_tx_thread(s_dsp))
+            .spawn(move || run_dsp_tx_thread(s_dsp, stop_dsp))
             .ok();
 
         let s_mix = Arc::clone(&self.shared);
+        let stop_mix = Arc::clone(&gen_stop);
         let mix_thread = std::thread::Builder::new()
             .name("epilod-voice-mix".to_string())
-            .spawn(move || run_mix_rx_thread(s_mix, lb_rx))
+            .spawn(move || run_mix_rx_thread(s_mix, lb_rx, stop_mix))
             .ok();
 
         let s_ptt = Arc::clone(&self.shared);
+        let stop_ptt = Arc::clone(&gen_stop);
         let ptt_thread = std::thread::Builder::new()
             .name("epilod-voice-ptt".to_string())
-            .spawn(move || run_hotkey_poller(s_ptt))
+            .spawn(move || run_hotkey_poller(s_ptt, stop_ptt))
             .ok();
 
         *guard = Some(WorkerHandles {
+            stop: gen_stop,
             dsp_thread,
             mix_thread,
             ptt_thread,
@@ -1945,6 +1963,10 @@ impl VoiceController {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(h) = handles {
+            // Signal ONLY this worker generation's stop flag so a concurrent
+            // `ensure_workers_running()` spawning a new generation can never
+            // flip our dying threads back to running and deadlock `.join()`.
+            h.stop.store(true, Ordering::Release);
             if let Some(t) = h.dsp_thread {
                 let _ = t.join();
             }
@@ -2941,7 +2963,7 @@ fn is_local_speech_active(
     }
 }
 
-fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
+fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
@@ -3113,7 +3135,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut diag_prev_active = false;
     let mut diag_raw_10ms = [0.0f32; VOICE_FRAME_10MS];
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         let cfg = shared
             .config
             .read()
@@ -4051,6 +4073,7 @@ fn round_robin_peer_keys(
 fn run_mix_rx_thread(
     shared: Arc<SharedVoiceRuntime>,
     test_lb_rx: std::sync::mpsc::Receiver<Vec<f32>>,
+    stop: Arc<AtomicBool>,
 ) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -4086,7 +4109,7 @@ fn run_mix_rx_thread(
 
     let mut next_tick = Instant::now() + Duration::from_millis(20);
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         let cfg = shared
             .config
             .read()
@@ -4736,12 +4759,12 @@ fn is_key_combo_down(vk: i32, mods: u8) -> bool {
     true
 }
 
-fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
+fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
     let mut prev_mute_down = false;
     let mut prev_deaf_down = false;
     let mut prev_ptt_held = false;
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         if shared.in_voice.load(Ordering::Acquire) {
             let cfg = shared
                 .config
@@ -5300,6 +5323,7 @@ mod tests {
 
         // Simulate pre-join Mic Monitor already running and "live"
         *vc.worker_lock.lock().unwrap() = Some(WorkerHandles {
+            stop: Arc::new(AtomicBool::new(false)),
             dsp_thread: None,
             mix_thread: None,
             ptt_thread: None,
@@ -5856,5 +5880,20 @@ mod tests {
             ctrl.shutdown();
             assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 0);
         }
+    }
+
+    #[test]
+    fn on_system_resume_marks_devices_dirty_only_when_active() {
+        let mpv = Arc::new(MpvController::new());
+        let vc = VoiceController::new(mpv);
+        vc.on_system_resume();
+        assert!(!vc.shared.input_device_dirty.load(Ordering::Acquire));
+        assert!(!vc.shared.output_device_dirty.load(Ordering::Acquire));
+
+        vc.shared.in_voice.store(true, Ordering::Release);
+        vc.on_system_resume();
+        assert!(vc.shared.input_device_dirty.swap(false, Ordering::AcqRel));
+        assert!(vc.shared.output_device_dirty.swap(false, Ordering::AcqRel));
+        assert!(vc.shared.loopback_device_dirty.swap(false, Ordering::AcqRel));
     }
 }

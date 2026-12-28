@@ -207,10 +207,15 @@ export function NotificationStrip({
     <div
       ref={containerRef}
       dir={dir}
+      style={
+        inline
+          ? undefined
+          : { left: "calc((100vw - var(--ep-right-dock-offset, 0px)) / 2)" }
+      }
       className={
         inline
           ? "pointer-events-none relative flex flex-row flex-wrap items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full"
-          : `pointer-events-none fixed left-1/2 -translate-x-1/2 z-[120] flex flex-row flex-wrap items-center justify-center gap-2 max-w-[min(92vw,960px)] w-full px-4 transition-[top] duration-300 ${
+          : `pointer-events-none fixed -translate-x-1/2 z-[120] flex flex-row flex-wrap items-center justify-center gap-2 max-w-[min(92vw,calc(100vw-var(--ep-right-dock-offset,0px)-24px))] w-full px-4 transition-[top,left] duration-300 ${
               belowTitleBar ? "top-14" : "top-4"
             }`
       }

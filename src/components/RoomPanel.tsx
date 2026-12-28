@@ -467,10 +467,13 @@ export const RoomPanel = memo(function RoomPanel({
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 720;
       const menuWidth = 216;
-      const left = Math.max(12, Math.min(r.right - menuWidth, vw - menuWidth - 12));
+      const left = Math.max(
+        12,
+        Math.min(dir === "rtl" ? r.left : r.right - menuWidth, vw - menuWidth - 12),
+      );
       const spaceBelow = vh - r.bottom - 14;
       const spaceAbove = r.top - 14;
-      if (spaceBelow < 175 && spaceAbove > spaceBelow) {
+      if (spaceBelow < 280 && spaceAbove > spaceBelow) {
         setMemberMenuCoords({
           peerKey: openMemberUser,
           left,
@@ -503,7 +506,7 @@ export const RoomPanel = memo(function RoomPanel({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [openMemberUser]);
+  }, [openMemberUser, dir]);
 
   useEffect(() => {
     if (!openMemberUser) return;
@@ -1244,6 +1247,7 @@ export const RoomPanel = memo(function RoomPanel({
 
   return (
     <div
+      dir={dir}
       className="flex flex-col flex-1 min-h-0 gap-2.5"
       onContextMenu={(e) => {
         if (isTextEntryElement(e.target)) return;
@@ -1325,7 +1329,7 @@ export const RoomPanel = memo(function RoomPanel({
                   pulse={!syncConnected}
                 />
                 {(!syncConnected || healthCopied) && (
-                  <span>
+                  <span className="min-w-0 truncate whitespace-nowrap">
                     {status.state === "error"
                       ? isAr
                         ? "متوقف"
@@ -1547,7 +1551,7 @@ export const RoomPanel = memo(function RoomPanel({
           </div>
         </div>
       ) : (
-        <div className="ep-menu-scroll anim-tab-in flex flex-col flex-1 min-h-0 overflow-y-auto overflow-x-hidden gap-2 -mr-2 pr-2 -ml-1 pl-1">
+        <div className="ep-menu-scroll anim-tab-in flex flex-col flex-1 min-h-0 overflow-y-auto overflow-x-hidden gap-2 -me-2 pe-2 -ms-1 ps-1">
           {hasConnectionIssue && (
             <div className="px-2 py-1 flex items-center justify-between gap-2 text-[11px] text-bad">
               <span className="truncate">
@@ -1577,7 +1581,6 @@ export const RoomPanel = memo(function RoomPanel({
                 void handleCopyRoom();
               }
             }}
-            title={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
             className="group/share ep-menu-row ep-press has-[button:active]:!scale-100 w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-start cursor-pointer"
           >
             <div className="min-w-0 flex-1">
@@ -1679,7 +1682,7 @@ export const RoomPanel = memo(function RoomPanel({
                 onKeyDown={(e) => e.stopPropagation()}
                 title={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
                 aria-label={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
-                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer whitespace-nowrap ${
                   copied
                     ? "text-ok"
                     : "text-secondary group-hover/share:text-white hover:text-white"
@@ -1698,7 +1701,7 @@ export const RoomPanel = memo(function RoomPanel({
                 onKeyDown={(e) => e.stopPropagation()}
                 title={isAr ? "نسخ رابط الدعوة" : "Copy invite link"}
                 aria-label={isAr ? "نسخ رابط الدعوة" : "Copy invite link"}
-                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer whitespace-nowrap ${
                   copiedLink ? "text-ok" : "text-secondary hover:text-white"
                 }`}
               >
@@ -2528,7 +2531,7 @@ export const RoomPanel = memo(function RoomPanel({
                                 aria-expanded={isMenuOpen}
                                 aria-haspopup="menu"
                                 onClick={() => toggleMemberMenu(peerKey)}
-                                className={`ep-press h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                                className={`ep-press h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer ${
                                   isMenuOpen
                                     ? "text-white bg-white/15"
                                     : "text-secondary hover:text-white hover:bg-white/[0.08]"
@@ -2598,10 +2601,10 @@ export const RoomPanel = memo(function RoomPanel({
                       {timingSummaryText}
                     </span>
                     <AppChevronIcon
-                      direction="right"
+                      direction={isAr ? "left" : "right"}
                       size={12}
                       className={`text-muted transition-transform duration-200 ${
-                        timingOpen || alignMode ? "rotate-90" : ""
+                        timingOpen || alignMode ? (isAr ? "-rotate-90" : "rotate-90") : ""
                       }`}
                     />
                   </span>
@@ -2720,11 +2723,11 @@ export const RoomPanel = memo(function RoomPanel({
                     <div className="space-y-1">
                       <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
                         <span>{isAr ? "تقديم/تأخير سريع" : "Quick Nudge"}</span>
-                        <span className="normal-case font-medium num text-secondary">
+                        <span dir="ltr" className="normal-case font-medium num text-secondary">
                           {formatSignedOffset(timelineOffsetSecs)}
                         </span>
                       </div>
-                      <div className="ep-glass-tray p-0.5 rounded-xl grid grid-cols-6 gap-0.5 text-[10.5px]">
+                      <div dir="ltr" className="ep-glass-tray p-0.5 rounded-xl grid grid-cols-6 gap-0.5 text-[10.5px]">
                         {[-5, -0.5, -0.1, 0.1, 0.5, 5].map((delta) => (
                           <button
                             key={delta}
@@ -3171,6 +3174,7 @@ export const RoomPanel = memo(function RoomPanel({
             <div
               ref={memberMenuBoxRef}
               dir={dir}
+              data-glass-region="true"
               role="menu"
               aria-label={isAr ? `إجراءات ${menuPeer.username}` : `Actions for ${menuPeer.username}`}
               style={{
@@ -3182,7 +3186,7 @@ export const RoomPanel = memo(function RoomPanel({
                 activeMenuPayload.exiting
                   ? "anim-pop-out pointer-events-none"
                   : "anim-pop-in"
-              } ep-glass-submenu fixed z-[80] w-[216px] rounded-2xl p-1.5 flex flex-col gap-1`}
+              } ep-glass-submenu ep-menu-scroll fixed z-[80] w-[216px] max-h-[min(320px,calc(100vh-24px))] overflow-y-auto rounded-2xl p-1.5 flex flex-col gap-1`}
             >
               <div className="px-2 py-1 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -3414,6 +3418,7 @@ export const RoomPanel = memo(function RoomPanel({
                 ? "ep-popover-bloom-out pointer-events-none"
                 : "ep-popover-bloom"
             }`}
+            data-glass-region="true"
           >
             <VoiceQuickSettingsTray
               open={voiceSetupOpen}

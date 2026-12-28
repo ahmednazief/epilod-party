@@ -236,7 +236,7 @@ mod windows_app {
     use epilod_core::mpv_ipc::{
         loadfile_cmd, reset_p2p_stream_mpv_props_cmds, set_aid_cmd, set_aspect_mode_cmds,
         set_audio_delay_cmd, set_dialogue_boost_cmd, set_loop_cmd, set_mute_cmd,
-        set_p2p_stream_mpv_props_cmds, set_pause_cmd, set_secondary_sub_delay_cmd,
+        set_p2p_cinema_restore_cmds, set_p2p_stream_mpv_props_cmds, set_pause_cmd, set_secondary_sub_delay_cmd,
         set_secondary_sub_pos_cmd, set_secondary_sub_track_cmd, set_sid_cmd, set_speed_cmd,
         set_sub_delay_cmd, set_sub_style_cmds_with_bold, set_video_margin_left_cmd,
         set_video_margin_right_cmd, set_volume_cmd, show_osd_text_cmd, sub_add_cmd_with_title,
@@ -315,6 +315,11 @@ mod windows_app {
             let _ = mpv.next_request_id();
         }
         for cmd in reset_p2p_stream_mpv_props_cmds(first_req) {
+            let _ = mpv.send_command(cmd);
+        }
+        let restore_req = mpv.next_request_id();
+        let _ = mpv.next_request_id();
+        for cmd in set_p2p_cinema_restore_cmds(restore_req, false) {
             let _ = mpv.send_command(cmd);
         }
     }
@@ -785,7 +790,7 @@ mod windows_app {
             .to_string();
         let ffmpeg_exe = crate::mpv::process::resolve_ffmpeg_exe(&app)
             .ok_or_else(|| "ffmpeg.exe not found in application resources".to_string())?;
-        let bitrate = target_kbps.unwrap_or(750).clamp(96, 8_000);
+        let bitrate = target_kbps.unwrap_or(750).clamp(64, 8_000);
         let max_h = max_height.unwrap_or(720).clamp(240, 1080);
         let resolved_start = start_secs
             .filter(|v| v.is_finite() && *v >= 0.0)
@@ -933,6 +938,21 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn stream_set_quality_priority(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_quality_priority",
+            24,
+            Duration::from_secs(10),
+        )?;
+        state.stream_host.set_quality_priority(enabled);
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn stream_get_swarm_stats(
         state: State<'_, AppState>,
     ) -> Result<crate::stream_host::StreamSwarmStatsDto, String> {
@@ -958,6 +978,21 @@ mod windows_app {
             .stream_host
             .probe_upload(data_saver.unwrap_or(false))
             .await)
+    }
+
+    #[tauri::command]
+    fn mpv_set_stream_cinema_restore(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let first_req = state.mpv.next_request_id();
+        for _ in 0..(if enabled { 2 } else { 1 }) {
+            let _ = state.mpv.next_request_id();
+        }
+        for cmd in set_p2p_cinema_restore_cmds(first_req, enabled) {
+            state.mpv.send_command(cmd)?;
+        }
+        Ok(())
     }
 
     #[tauri::command]
@@ -2107,6 +2142,26 @@ mod windows_app {
             clean_avatar,
             hearted.unwrap_or(false),
         );
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_outro_hint(
+        state: State<'_, AppState>,
+        key: String,
+        start_secs: f32,
+        end_secs: Option<f32>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_outro_hint", 12, Duration::from_secs(10))?;
+        if !start_secs.is_finite() || !(0.0..=86_400.0).contains(&start_secs) {
+            return Err("Invalid outro start time.".to_string());
+        }
+        let clean_end = end_secs
+            .filter(|v| v.is_finite() && (0.0..=86_400.0).contains(v))
+            .unwrap_or(0.0);
+        let clean_key = epilod_core::p2p::sanitize_rating_key(&key)
+            .ok_or_else(|| "Invalid rating key.".to_string())?;
+        state.sync.send_outro_hint(clean_key, start_secs, clean_end);
         Ok(())
     }
 
@@ -4663,6 +4718,7 @@ mod windows_app {
                 crate::power::spawn_power_resume_listener(app.handle().clone(), |app_handle| {
                     if let Some(state) = app_handle.try_state::<AppState>() {
                         state.presence.wake_reconnect();
+                        state.voice.on_system_resume();
                         let sync = Arc::clone(&state.sync);
                         let mpv = Arc::clone(&state.mpv);
                         let handle = app_handle.clone();
@@ -4793,9 +4849,11 @@ mod windows_app {
                 stream_viewer_leave,
                 stream_request_from_host,
                 stream_set_data_mode,
+                stream_set_quality_priority,
                 stream_get_swarm_stats,
                 stream_probe_upload,
                 mpv_set_stream_shaders,
+                mpv_set_stream_cinema_restore,
                 mpv_set_hwdec,
                 stream_viewer_set_audio_only,
                 stream_viewer_request_quality,
@@ -4861,6 +4919,7 @@ mod windows_app {
                 sync_run_p2p_auto_align,
                 sync_send_reaction,
                 sync_send_rating_vote,
+                sync_send_outro_hint,
                 sync_send_poll_create,
                 sync_send_poll_vote,
                 sync_send_poll_add_option,

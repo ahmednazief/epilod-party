@@ -11,9 +11,10 @@ use epilod_core::mpv_ipc::set_speed_cmd;
 use epilod_core::p2p::{
     decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epo_poll_add_option,
     decode_epp_poll_create, decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk,
-    decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react, encode_epn_room_name,
-    encode_epr_reaction, encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket,
-    ChatReactFallbackPacket, EptChatReassembler, RatingVotePacket, ReactionFallbackPacket,
+    decode_epv_outro_hint, decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react,
+    encode_epn_room_name, encode_epr_reaction, encode_ept_chat_chunks, encode_epv_outro_hint,
+    encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket, EptChatReassembler,
+    RatingOutroHintPacket, RatingVotePacket, ReactionFallbackPacket,
     EP2_AVATAR_PREFIX, EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX,
     EP_POLL_ADD_OPTION_PREFIX, EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX,
     EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX, MAX_REACTION_BURST_COUNT,
@@ -72,8 +73,8 @@ pub struct ParticipantDto {
     pub lag_secs: Option<f64>,
     #[serde(default)]
     pub rtt_ms: Option<u32>,
-    #[serde(default)]
-    pub in_voice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_voice: Option<bool>,
     #[serde(default)]
     pub voice_muted: bool,
     #[serde(default)]
@@ -148,6 +149,11 @@ pub enum SyncCommand {
         score: f32,
         avatar_id: String,
         hearted: bool,
+    },
+    SendOutroHint {
+        key: String,
+        start_secs: f32,
+        end_secs: f32,
     },
     SendRoomName {
         room_name: String,
@@ -1040,6 +1046,14 @@ impl SyncController {
             score,
             avatar_id,
             hearted,
+        });
+    }
+
+    pub fn send_outro_hint(&self, key: String, start_secs: f32, end_secs: f32) {
+        self.try_send(SyncCommand::SendOutroHint {
+            key,
+            start_secs,
+            end_secs,
         });
     }
 
@@ -2816,6 +2830,17 @@ where
                                         "via": "syncplay",
                                     }),
                                 );
+                            } else if let Some(pkt) = decode_epv_outro_hint(trimmed) {
+                                let _ = app.emit(
+                                    "sync://outro-hint",
+                                    serde_json::json!({
+                                        "username": sender,
+                                        "key": pkt.key,
+                                        "startSecs": pkt.start_secs,
+                                        "endSecs": pkt.end_secs,
+                                        "via": "syncplay",
+                                    }),
+                                );
                             }
                         } else if trimmed.starts_with(EP_POLL_CREATE_PREFIX)
                             && !sender.eq_ignore_ascii_case(&active_username)
@@ -3752,6 +3777,26 @@ where
                             }
                         }
                     }
+                    SyncCommand::SendOutroHint {
+                        key,
+                        start_secs,
+                        end_secs,
+                    } => {
+                        let has_other_peer = participants
+                            .values()
+                            .any(|p| !p.username.eq_ignore_ascii_case(&active_username));
+                        if connected_emitted && has_other_peer {
+                            if let Some(line) = encode_epv_outro_hint(&RatingOutroHintPacket {
+                                key,
+                                start_secs,
+                                end_secs,
+                            }) {
+                                if pending_ept_lines.len() < 48 {
+                                    pending_ept_lines.push_back(line);
+                                }
+                            }
+                        }
+                    }
                     SyncCommand::SendRoomName { room_name } => {
                         let has_other_peer = participants
                             .values()
@@ -4088,7 +4133,7 @@ fn emit_participants(
                 buffering: false,
                 lag_secs: None,
                 rtt_ms: None,
-                in_voice: false,
+                in_voice: None,
                 voice_muted: false,
                 voice_deafened: false,
             }

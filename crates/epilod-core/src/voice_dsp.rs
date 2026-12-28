@@ -2851,19 +2851,29 @@ pub fn mix_mono_peers_to_stereo(
     stereo_out.fill(0.0);
     let frames = stereo_out.len() / 2;
     for &(mono, gain, pan) in sources {
-        let g = gain.clamp(0.0, 2.0);
+        let g = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            continue;
+        };
         if g <= 0.0001 {
             continue;
         }
-        let p = pan.clamp(-1.0, 1.0);
+        let p = if pan.is_finite() {
+            pan.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         // Constant-power-ish gentle pan
         let left_g = g * ((1.0 - p) * 0.5).sqrt() * std::f32::consts::SQRT_2;
         let right_g = g * ((1.0 + p) * 0.5).sqrt() * std::f32::consts::SQRT_2;
         let n = frames.min(mono.len());
         for i in 0..n {
             let s = mono[i];
-            stereo_out[i * 2] += s * left_g;
-            stereo_out[i * 2 + 1] += s * right_g;
+            if s.is_finite() {
+                stereo_out[i * 2] += s * left_g;
+                stereo_out[i * 2 + 1] += s * right_g;
+            }
         }
     }
     for s in stereo_out.iter_mut() {
@@ -4692,5 +4702,21 @@ mod tests {
             opus: vec![7, 8, 9],
         };
         assert!(jb.push_returning_epoch_changed(pkt_new_epoch, 60));
+    }
+
+    #[test]
+    fn mix_mono_peers_to_stereo_ignores_nan_and_inf_samples() {
+        let poison = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25];
+        let clean = [0.2f32, 0.2, 0.2, 0.2];
+        let mut stereo = [0.0f32; 8];
+        mix_mono_peers_to_stereo(&[(&poison, 1.0, 0.0), (&clean, 1.0, 0.0)], &mut stereo);
+        assert!(stereo.iter().all(|s| s.is_finite()));
+        assert!(stereo[0] > 0.05 && stereo[1] > 0.05);
+        assert!(stereo[2] > 0.05 && stereo[3] > 0.05);
+        assert!(stereo[6] > stereo[0]);
+
+        // NaN gain or pan must not poison output either.
+        mix_mono_peers_to_stereo(&[(&clean, f32::NAN, f32::NAN), (&clean, 1.0, 0.0)], &mut stereo);
+        assert!(stereo.iter().all(|s| s.is_finite()));
     }
 }

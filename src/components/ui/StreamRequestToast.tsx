@@ -2,7 +2,7 @@ import { memo, useEffect, useState, type CSSProperties } from "react";
 import { useI18n } from "../../i18n";
 import { playSoundCue } from "../../lib/soundEffects";
 import { startOrUpdateHostStream } from "../../lib/streamActions";
-import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
 import { useChatStore } from "../../store/useChatStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
@@ -62,11 +62,13 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
     return () => window.clearTimeout(timer);
   }, [show, streamRequestReceivedAtMs, expireStreamRequest]);
 
-  const { mounted, exiting } = useAnimatedPresence(show, 200);
-  if (!mounted || !primaryRequester) return null;
+  const presence = usePresencePayload(show ? requesters : null, 200);
+  if (!presence.mounted || !presence.value || presence.value.length === 0) return null;
 
-  const extraCount = Math.max(0, requesters.length - 1);
-  const isPlural = requesters.length > 1;
+  const activeRequesters = presence.value;
+  const activePrimary = activeRequesters[0];
+  const extraCount = Math.max(0, activeRequesters.length - 1);
+  const isPlural = activeRequesters.length > 1;
   const dismissLabel = isAr
     ? "تجاهل وإسكات الطلبات ٣ دقائق"
     : "Dismiss & snooze requests for 3m";
@@ -77,7 +79,9 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
       style={{ "--peek-accent-rgb": "16, 185, 129" } as CSSProperties}
       data-glass-region="true"
       className={`ep-social-toast-glass relative overflow-hidden w-full rounded-[18px] p-3 ${
-        exiting ? "ep-invite-card-out pointer-events-none" : "ep-invite-card-in pointer-events-auto"
+        presence.exiting
+          ? "ep-invite-card-out pointer-events-none"
+          : "ep-invite-card-in pointer-events-auto"
       }`}
     >
       <div className="relative z-[1] flex items-center justify-between gap-2.5">
@@ -85,33 +89,33 @@ export const StreamRequestToast = memo(function StreamRequestToast() {
           <AppStreamBroadcastIcon size={16} className="shrink-0 text-emerald-300 ep-stream-toast-icon" />
           <div className="min-w-0">
             <p className="text-[12px] font-semibold text-white leading-tight truncate">
-              {requesters.length >= 3 ? (
+              {activeRequesters.length >= 3 ? (
                 isAr ? (
                   <>
-                    طلب <LtrToken>{primaryRequester}</LtrToken> و{extraCount} آخرون البث
+                    طلب <LtrToken>{activePrimary}</LtrToken> و{extraCount} آخرون البث
                   </>
                 ) : (
                   <>
-                    <LtrToken>{primaryRequester}</LtrToken> &amp; {extraCount} others requested stream
+                    <LtrToken>{activePrimary}</LtrToken> &amp; {extraCount} others requested stream
                   </>
                 )
-              ) : requesters.length === 2 ? (
+              ) : activeRequesters.length === 2 ? (
                 isAr ? (
                   <>
-                    طلب <LtrToken>{requesters[0]}</LtrToken> و<LtrToken>{requesters[1]}</LtrToken> البث
+                    طلب <LtrToken>{activeRequesters[0]}</LtrToken> و<LtrToken>{activeRequesters[1]}</LtrToken> البث
                   </>
                 ) : (
                   <>
-                    <LtrToken>{requesters[0]}</LtrToken> &amp; <LtrToken>{requesters[1]}</LtrToken> requested stream
+                    <LtrToken>{activeRequesters[0]}</LtrToken> &amp; <LtrToken>{activeRequesters[1]}</LtrToken> requested stream
                   </>
                 )
               ) : isAr ? (
                 <>
-                  طلب <LtrToken>{primaryRequester}</LtrToken> البث
+                  طلب <LtrToken>{activePrimary}</LtrToken> البث
                 </>
               ) : (
                 <>
-                  <LtrToken>{primaryRequester}</LtrToken> requested stream
+                  <LtrToken>{activePrimary}</LtrToken> requested stream
                 </>
               )}
             </p>

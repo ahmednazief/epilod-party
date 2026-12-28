@@ -481,7 +481,7 @@ export function BugReportOverlay() {
   return (
     <div
       data-bug-report-overlay="true"
-      className={`fixed inset-0 z-[120] flex items-center justify-center p-4 ${
+      className={`fixed inset-0 z-[138] flex items-center justify-center p-4 ${
         exiting ? "pointer-events-none" : ""
       }`}
       role="dialog"
@@ -687,11 +687,11 @@ export function BugReportOverlay() {
                         ? (isAr ? "جزء محدد" : "Cropped area")
                         : (isAr ? "النافذة كاملة" : "Full window")}
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 shrink-0">
                     <button
                       type="button"
                       onClick={() => setCropMode(true)}
-                      className="text-white/70 hover:text-white font-medium cursor-pointer transition-colors"
+                      className="text-white/70 hover:text-white font-medium cursor-pointer transition-colors whitespace-nowrap"
                     >
                       {normCrop ? (isAr ? "إعادة القص" : "Re-crop") : (isAr ? "قص" : "Crop")}
                     </button>
@@ -699,7 +699,7 @@ export function BugReportOverlay() {
                       <button
                         type="button"
                         onClick={handleResetCrop}
-                        className="text-white/50 hover:text-white font-medium cursor-pointer transition-colors"
+                        className="text-white/50 hover:text-white font-medium cursor-pointer transition-colors whitespace-nowrap"
                       >
                         {isAr ? "إعادة ضبط" : "Reset"}
                       </button>
@@ -707,7 +707,7 @@ export function BugReportOverlay() {
                     <button
                       type="button"
                       onClick={() => setIncludeScreenshot(false)}
-                      className="text-white/45 hover:text-rose-300 font-medium cursor-pointer transition-colors"
+                      className="text-white/45 hover:text-rose-300 font-medium cursor-pointer transition-colors whitespace-nowrap"
                     >
                       {isAr ? "إزالة" : "Remove"}
                     </button>

@@ -405,6 +405,9 @@ export const en = {
   "stream.hwdecFallbackToast": "Switched to software decoding for smoother stream playback.",
   "stream.subtitlesExtractedToast": "Shared embedded subtitles with the room.",
   "stream.autoNextSeamlessToast": "Transitioned stream seamlessly to the next episode.",
+  "stream.qualityPriority": "Quality-First Buffer",
+  "stream.qualityPriorityDesc": "Banks extra buffer to hold 480p+ through brief dips.",
+  "stream.dualTierActive": "Dual-tier active · isolating slow viewer",
 } as const;
 
 export type TranslationKey = keyof typeof en;

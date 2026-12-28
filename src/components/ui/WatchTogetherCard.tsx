@@ -45,6 +45,7 @@ function DuoGreetingStage({
   return (
     <div
       key={replayKey}
+      dir="ltr"
       className={`relative flex items-center justify-center select-none ${
         compact ? "gap-3.5 pt-1.5 pb-0.5" : "gap-8 pt-2 pb-1"
       }`}
@@ -227,7 +228,7 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-1.5 flex-wrap">
-              <span className="font-display text-[19px] font-bold tracking-[-0.025em] leading-none text-white num">
+              <span dir="ltr" className="font-display text-[19px] font-bold tracking-[-0.025em] leading-none text-white num">
                 {durationLabel}
               </span>
               <span className="text-[10px] font-medium text-accent-soft/90 truncate">
@@ -235,14 +236,14 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
               </span>
             </div>
 
-            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-white/85 min-w-0" dir="auto">
+            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-white/85 min-w-0">
               <span className="inline-flex items-center gap-[2px] min-w-0">
-                <span className="truncate">{myName}</span>
+                <span dir="auto" className="truncate">{myName}</span>
                 <VerifiedBadge watcherId={resolvedMyWatcherId} username={myName} size="xs" />
               </span>
               <span className="text-white/35 shrink-0">{isAr ? "و" : "&"}</span>
               <span className="inline-flex items-center gap-[2px] min-w-0">
-                <span className="truncate">{peerName}</span>
+                <span dir="auto" className="truncate">{peerName}</span>
                 <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
               </span>
             </div>
@@ -265,6 +266,7 @@ function DurationDisplay({ totalSeconds }: { totalSeconds: number }) {
 
   return (
     <div
+      dir="ltr"
       className="inline-flex items-baseline justify-center gap-2 font-display num select-none"
       aria-label={formatted}
     >
@@ -340,12 +342,17 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
       {/* Top: Time + Milestone */}
       <div className="text-center w-full">
         <DurationDisplay totalSeconds={record.totalSeconds} />
-        <div
-          className="mt-1 flex items-center justify-center gap-1 text-[12px] font-medium text-white/80 min-w-0"
-          dir="auto"
-        >
+        <div className="mt-1 flex items-center justify-center gap-1 text-[12px] font-medium text-white/80 min-w-0">
           <span className="truncate">
-            {isAr ? `أنت و ${peerName}` : `You & ${peerName}`}
+            {isAr ? (
+              <>
+                أنت و <bdi dir="auto">{peerName}</bdi>
+              </>
+            ) : (
+              <>
+                You &amp; <bdi dir="auto">{peerName}</bdi>
+              </>
+            )}
           </span>
           <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
           <span className="text-white/30">·</span>
@@ -452,7 +459,10 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
               </span>
             </div>
             <div className="flex flex-col items-center">
-              <span className="font-display text-[15px] font-semibold text-white/95 leading-tight num">
+              <span
+                dir={record.longestSessionSeconds >= 60 ? "ltr" : dir}
+                className="font-display text-[15px] font-semibold text-white/95 leading-tight num"
+              >
                 {record.longestSessionSeconds >= 60
                   ? formatWatchTogetherDuration(record.longestSessionSeconds)
                   : isAr

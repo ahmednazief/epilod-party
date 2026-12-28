@@ -168,15 +168,15 @@ export function DesktopToastWindow() {
           )}
           <span
             aria-hidden="true"
-            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#10101a] ${statusDotClass}`}
+            className={`absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#10101a] ${statusDotClass}`}
           />
         </div>
 
         <div className="min-w-0 flex-1">
-          <div dir="auto" className="text-[13px] font-semibold text-white truncate leading-snug">
+          <div dir="auto" className="text-[13px] font-semibold text-white truncate leading-snug rtl:text-right">
             {localized.title}
           </div>
-          <p dir="auto" className="text-[12px] text-white/68 leading-snug line-clamp-2 mt-0.5">
+          <p dir="auto" className="text-[12px] text-white/68 leading-snug line-clamp-2 mt-0.5 rtl:text-right">
             {localized.body}
           </p>
         </div>

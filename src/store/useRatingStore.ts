@@ -23,6 +23,13 @@ export interface PersonalEpisodeRating {
   mediaKind?: "movie" | "episode";
 }
 
+export interface PeerOutroHint {
+  startSecs: number;
+  endSecs: number;
+  from: string;
+  updatedAt: number;
+}
+
 export function extractRatingMetadata(
   title?: string | null,
   fileName?: string | null,
@@ -177,6 +184,7 @@ interface RatingState {
   myScoreByKey: Record<string, number>;
   myHeartByKey: Record<string, boolean>;
   mediaIdByKey: Record<string, string>;
+  peerOutroByKey: Record<string, PeerOutroHint>;
   personalByMediaId: Record<string, PersonalEpisodeRating>;
   partyByMediaId: Record<string, PartyEpisodeRatingSummary>;
 
@@ -211,6 +219,12 @@ interface RatingState {
     fileName?: string | null,
     hearted?: boolean,
   ) => void;
+  receivePeerOutroHint: (
+    key: string,
+    startSecs: number,
+    endSecs: number,
+    from: string,
+  ) => void;
   replacePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
   mergePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
   replacePartyRatings: (map: Record<string, PartyEpisodeRatingSummary>) => void;
@@ -233,6 +247,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   myScoreByKey: {},
   myHeartByKey: {},
   mediaIdByKey: {},
+  peerOutroByKey: {},
   personalByMediaId: loadPersonalRatings(),
   partyByMediaId: loadPartyRatings(),
 
@@ -481,6 +496,24 @@ export const useRatingStore = create<RatingState>((set, get) => ({
     });
   },
 
+  receivePeerOutroHint: (key, startSecs, endSecs, from) => {
+    if (!key || !Number.isFinite(startSecs) || startSecs < 0 || startSecs > 86_400) return;
+    const cleanEnd =
+      Number.isFinite(endSecs) && endSecs >= 0 && endSecs <= 86_400 ? endSecs : 0;
+    const cleanFrom = (from || "").trim() || (getLocale() === "ar" ? "عضو" : "Peer");
+    set((s) => ({
+      peerOutroByKey: {
+        ...s.peerOutroByKey,
+        [key]: {
+          startSecs,
+          endSecs: cleanEnd,
+          from: cleanFrom,
+          updatedAt: Date.now(),
+        },
+      },
+    }));
+  },
+
   replacePersonalRatings: (map) => {
     saveJson(PERSONAL_RATINGS_STORAGE_KEY, map);
     set({ personalByMediaId: map });
@@ -533,5 +566,6 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       myScoreByKey: {},
       myHeartByKey: {},
       mediaIdByKey: {},
+      peerOutroByKey: {},
     }),
 }));

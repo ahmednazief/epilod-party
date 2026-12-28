@@ -191,14 +191,17 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     6599,
   );
 
-  // Adaptive tail for episodes (15s..45s @ 3.5%) and movies (120s..330s @ 4.5%) without chapters
+  // Tightened adaptive tail fallback:
+  // - standard episodes: 15s..40s @ 3%
+  // - long episodes (>48m): 40s..75s @ 2%
+  // - movies (>75m): 60s..150s @ 2%
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
       chapters: [],
       durationSecs: 1320,
     }),
-    1320 - 45,
+    1320 - 40,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -206,7 +209,7 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 2700,
     }),
-    2700 - 45,
+    2700 - 40,
   );
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -214,8 +217,35 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       chapters: [],
       durationSecs: 7200,
     }),
-    7200 - 324,
+    7200 - 144,
   );
+  // Fallback resolution reports confirmed: false
+  const fallbackRes = m.ratingWindow.resolveRatingWindow({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 7200,
+  });
+  assert.deepEqual(fallbackRes, {
+    startSecs: 7200 - 144,
+    source: "fallback",
+    confirmed: false,
+  });
+  // Peer/host outro hint overrides fallback with confirmed: true
+  const peerRes = m.ratingWindow.resolveRatingWindow({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 7200,
+    peerOutroStartSecs: 6800,
+  });
+  assert.deepEqual(peerRes, {
+    startSecs: 6799,
+    source: "peer-outro",
+    confirmed: true,
+  });
+  // Store receives peer outro hint cleanly
+  m.useRatingStore.getState().receivePeerOutroHint("movie_key_1", 6800, 7180, "HostUser");
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.startSecs, 6800);
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.from, "HostUser");
   // Unnamed final scene chapter at 85% does NOT trigger early; falls back to adaptive tail
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -226,16 +256,16 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
       ],
       durationSecs: 7200,
     }),
-    7200 - 324,
+    7200 - 144,
   );
-  // 60-minute prestige episode (e.g. Harry Potter 2026 Ep 1): 4% tail = 144s before EOF
+  // 60-minute prestige episode (e.g. Harry Potter 2026 Ep 1): 2% tail = 72s before EOF
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
       detectedOutro: null,
       chapters: [],
       durationSecs: 3600,
     }),
-    3456,
+    3528,
   );
   // 60-minute prestige episode with unnamed final chapter at 3360s (93.3%, 240s tail) opens 1s before
   assert.equal(
