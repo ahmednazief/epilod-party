@@ -525,6 +525,26 @@ test("resolveFolderSeriesTitle and resolveRoomBackdropContext enrich folder-scop
   );
   assert.equal(resolveFolderSeriesTitle("The X-Files - Season 3", null), "The X-Files");
   assert.equal(resolveFolderSeriesTitle("Movies", "D:\\Movies\\Fjord 2026.mkv"), null);
+  // Never climb past generic bucket folders into Windows/Linux user profile dirs (e.g. 20183105 / engy1)
+  assert.equal(resolveFolderSeriesTitle("Downloads", "C:\\Users\\20183105\\Downloads\\02.mkv"), null);
+  assert.equal(
+    resolveFolderSeriesTitle("Desktop", "C:\\Users\\20183105\\Desktop\\Harry.Potter.S01E02.mkv"),
+    null,
+  );
+  assert.equal(resolveFolderSeriesTitle("20183105", "C:\\Users\\20183105\\02.mkv"), null);
+  assert.equal(resolveFolderSeriesTitle("engy1", "C:\\Users\\engy1\\02.mkv"), null);
+  assert.equal(resolveFolderSeriesTitle("Season 1", "C:\\Users\\20183105\\Season 1\\02.mkv"), null);
+
+  const downloadsCtx = resolveRoomBackdropContext({
+    localReadyFileName: "Harry.Potter.S01E02.mkv",
+    localReadyEpisodeBadge: "S01E02",
+    localReadyFolderName: "Downloads",
+    localReadyFilePath: "C:\\Users\\20183105\\Downloads\\Harry.Potter.S01E02.mkv",
+    participants: [],
+    localUsername: "Mkawy",
+  });
+  assert.equal(downloadsCtx?.displayTitle, "Harry Potter");
+  assert.equal(downloadsCtx?.mediaName, "Harry.Potter.S01E02.mkv");
 
   const folderCtx = resolveRoomBackdropContext({
     localReadyFileName: "04 - Cancer Man.mkv",
@@ -557,6 +577,65 @@ test("resolveFolderSeriesTitle and resolveRoomBackdropContext enrich folder-scop
     localUsername: "Me",
   });
   assert.equal(fullCtx?.mediaName, "The.X-Files.S03E04.Cancer.Man.mkv");
+
+  // Explicit filename with show name is not overwritten even inside a random personal folder (e.g. "engy1")
+  const personalFolderCtx = resolveRoomBackdropContext({
+    localReadyFileName: "Harry.Potter.S01E01.The.Boy.Who.Lived.1080p.mkv",
+    localReadyEpisodeBadge: "S01E01",
+    localReadyFolderName: "engy1",
+    localReadyFilePath: "D:\\engy1\\Harry.Potter.S01E01.The.Boy.Who.Lived.1080p.mkv",
+    participants: [],
+    localUsername: "Engy",
+  });
+  assert.equal(personalFolderCtx?.displayTitle, "Harry Potter — The Boy Who Lived");
+  assert.equal(personalFolderCtx?.mediaName, "Harry.Potter.S01E01.The.Boy.Who.Lived.1080p.mkv");
+  assert.equal(personalFolderCtx?.episodeBadge, "S01E01");
+
+  const bareShowSxxExxCtx = resolveRoomBackdropContext({
+    localReadyFileName: "Breaking.Bad.S01E01.mkv",
+    localReadyEpisodeBadge: "S01E01",
+    localReadyFolderName: "engy1",
+    localReadyFilePath: "D:\\engy1\\Breaking.Bad.S01E01.mkv",
+    participants: [],
+    localUsername: "Engy",
+  });
+  assert.equal(bareShowSxxExxCtx?.displayTitle, "Breaking Bad");
+  assert.equal(bareShowSxxExxCtx?.mediaName, "Breaking.Bad.S01E01.mkv");
+
+  // Episode-only filename starting with S01E01 MUST still enrich from series folder
+  const epFirstCtx = resolveRoomBackdropContext({
+    localReadyFileName: "S01E01 - The Boy Who Lived.mkv",
+    localReadyEpisodeBadge: "S01E01",
+    localReadyFolderName: "Season 1",
+    localReadyFilePath: "D:\\Series\\Harry Potter\\Season 1\\S01E01 - The Boy Who Lived.mkv",
+    participants: [],
+    localUsername: "Engy",
+  });
+  assert.equal(epFirstCtx?.displayTitle, "Harry Potter");
+  assert.equal(epFirstCtx?.mediaName, "Harry Potter S01E01");
+
+  // "Ep 02" and Arabic "الحلقة 1" with explicit show name MUST NOT be overwritten by "engy1"
+  const epWordCtx = resolveRoomBackdropContext({
+    localReadyFileName: "The X-Files - Ep 02.mkv",
+    localReadyEpisodeBadge: "S03E02",
+    localReadyFolderName: "engy1",
+    localReadyFilePath: "D:\\engy1\\The X-Files - Ep 02.mkv",
+    participants: [],
+    localUsername: "Engy",
+  });
+  assert.equal(epWordCtx?.displayTitle, "The X-Files");
+  assert.equal(epWordCtx?.mediaName, "The X-Files - Ep 02.mkv");
+
+  const arabicEpCtx = resolveRoomBackdropContext({
+    localReadyFileName: "هاري بوتر الحلقة 1.mkv",
+    localReadyEpisodeBadge: "S01E01",
+    localReadyFolderName: "engy1",
+    localReadyFilePath: "D:\\engy1\\هاري بوتر الحلقة 1.mkv",
+    participants: [],
+    localUsername: "Engy",
+  });
+  assert.equal(arabicEpCtx?.displayTitle, "هاري بوتر الحلقة 1");
+  assert.equal(arabicEpCtx?.mediaName, "هاري بوتر الحلقة 1.mkv");
 
   // Generic movie folder without episode badge is left untouched
   const movieCtx = resolveRoomBackdropContext({

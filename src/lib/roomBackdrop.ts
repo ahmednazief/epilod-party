@@ -15,6 +15,26 @@ export interface RoomBackdropContext {
 }
 
 const PURE_SEASON_LABEL_RE = /^(?:season|s|series|الموسم|الجزء)\s*\d+$/iu;
+const EPISODE_TOKEN_RE =
+  /(?:^|[\s._\-\[\(])(s\d{1,2}[\s._-]*e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)\s*\d{1,3}|(?:الحلقة|حلقة)\s*\d{1,3})(?=$|[\s._\-\]\)])/iu;
+const BARE_EPISODE_TITLE_RE = /^(?:e|ep|episode|part|pt|الحلقة|حلقة)?\s*\d+$/iu;
+
+function filenameContainsSeriesTitle(rawMediaName: string): boolean {
+  const baseName = getFileDisplayName(rawMediaName)
+    .replace(/\.[^.]+$/, "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[._]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const match = EPISODE_TOKEN_RE.exec(baseName);
+  if (!match || match.index === undefined) return false;
+  const before = baseName
+    .slice(0, match.index)
+    .replace(/[\s\-–—:]+$/u, "")
+    .trim();
+  return Boolean(before && !BARE_EPISODE_TITLE_RE.test(before));
+}
 
 function normalizeTitleForContains(raw: string): string {
   return raw
@@ -28,6 +48,7 @@ function cleanSeriesSegment(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
   if (/^[a-z]:$/i.test(trimmed)) return null;
+  if (/^\d{5,}$/.test(trimmed)) return null;
   if (PURE_SEASON_LABEL_RE.test(trimmed)) return null;
   if (isGenericMediaBucketFolder(trimmed)) return null;
 
@@ -37,25 +58,39 @@ function cleanSeriesSegment(raw: string | null | undefined): string | null {
     .trim();
 
   if (!formatted || formatted === "Season Queue") return null;
+  if (/^\d{5,}$/.test(formatted)) return null;
   if (PURE_SEASON_LABEL_RE.test(formatted)) return null;
   if (isGenericMediaBucketFolder(formatted)) return null;
   return formatted;
+}
+
+function isUserProfileDir(dirs: readonly string[], idx: number): boolean {
+  return idx >= 1 && /^(?:users|home)$/i.test(dirs[idx - 1]);
 }
 
 export function resolveFolderSeriesTitle(
   folderName?: string | null,
   filePath?: string | null,
 ): string | null {
-  const fromFolder = cleanSeriesSegment(folderName);
-  if (fromFolder) return fromFolder;
-  if (!filePath) return null;
-  const parts = filePath.split(/[/\\]+/).filter(Boolean);
-  const dirParts = parts.length > 1 ? parts.slice(0, -1) : [];
-  for (let i = dirParts.length - 1; i >= Math.max(0, dirParts.length - 2); i -= 1) {
-    const candidate = cleanSeriesSegment(dirParts[i]);
-    if (candidate) return candidate;
+  if (filePath) {
+    const parts = filePath.split(/[/\\]+/).filter(Boolean);
+    const dirParts = parts.length > 1 ? parts.slice(0, -1) : [];
+    if (dirParts.length > 0) {
+      const lastIdx = dirParts.length - 1;
+      const immediate = dirParts[lastIdx];
+      if (isUserProfileDir(dirParts, lastIdx)) return null;
+      if (isGenericMediaBucketFolder(immediate)) return null;
+      if (PURE_SEASON_LABEL_RE.test(immediate.trim())) {
+        const grandIdx = lastIdx - 1;
+        if (grandIdx >= 0 && !isUserProfileDir(dirParts, grandIdx)) {
+          return cleanSeriesSegment(dirParts[grandIdx]);
+        }
+        return null;
+      }
+      return cleanSeriesSegment(immediate);
+    }
   }
-  return null;
+  return cleanSeriesSegment(folderName);
 }
 
 export function resolveBackdropPrewarmTarget(
@@ -98,7 +133,8 @@ function buildContext(
   if (episodeBadge && cleanSeries) {
     const normTitle = normalizeTitleForContains(displayTitle);
     const normSeries = normalizeTitleForContains(cleanSeries);
-    if (normSeries && (!normTitle || !normTitle.includes(normSeries))) {
+    const fileHasOwnSeriesName = filenameContainsSeriesTitle(rawMediaName);
+    if (normSeries && !fileHasOwnSeriesName && (!normTitle || !normTitle.includes(normSeries))) {
       displayTitle = cleanSeries;
       mediaName = `${cleanSeries} ${episodeBadge}`;
     }
