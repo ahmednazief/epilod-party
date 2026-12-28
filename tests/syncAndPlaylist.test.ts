@@ -436,7 +436,10 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  assert.match(transportSrc, /const hasFolderEpisodes = Boolean\(folderName\) \|\| playlistItems\.length > 1;/);
+  assert.match(
+    transportSrc,
+    /const hasFolderEpisodes = hasEpisodesDrawerAccess\(\s*playlistItems,\s*folderName,\s*playlistQueueCount,\s*\);/,
+  );
   assert.match(transportSrc, /\{hasFolderEpisodes && \(\s*(?:<GlassHoverTip[\s\S]*?>\s*)?<button[\s\S]*?onClick=\{\(\) => onToggleTab\("episodes"\)\}/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("subtitles"\)\}[\s\S]*?>[\s\S]*?CC/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("playback"\)\}[\s\S]*?>[\s\S]*?Audio/);

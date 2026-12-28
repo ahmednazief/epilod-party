@@ -15,6 +15,7 @@ import {
   togglePlayback,
   toggleReadyStatus,
 } from "../lib/playerActions";
+import { hasEpisodesDrawerAccess } from "../lib/playlist";
 import { nextClientSeekSeq, resetSharedRelativeSeek } from "../lib/seekCoalesce";
 import { isIdentityTransform } from "../lib/sourceAlignment";
 import { playSoundCue } from "../lib/soundEffects";
@@ -1054,7 +1055,12 @@ export const TransportBar = memo(function TransportBar({
   const playlistItems = usePlaylistStore((s) => s.items);
   const playlistIndex = usePlaylistStore((s) => s.currentIndex);
   const folderName = usePlaylistStore((s) => s.folderName);
-  const hasFolderEpisodes = Boolean(folderName) || playlistItems.length > 1;
+  const playlistQueueCount = usePlaylistStore((s) => s.queue.length);
+  const hasFolderEpisodes = hasEpisodesDrawerAccess(
+    playlistItems,
+    folderName,
+    playlistQueueCount,
+  );
   const activePlaylistItem =
     playlistIndex >= 0 && playlistIndex < playlistItems.length ? playlistItems[playlistIndex] : null;
   const hasPrevEpisode = playlistItems.length > 1 && playlistIndex > 0;

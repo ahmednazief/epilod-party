@@ -10,6 +10,8 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 type RoomBackdropModule = typeof import("../src/lib/roomBackdrop");
 type ResumeModule = typeof import("../src/lib/resume");
+type PlaylistModule = typeof import("../src/lib/playlist");
+type OfficialRatingsModule = typeof import("../src/lib/officialRatings");
 
 async function loadBundledModule<T>(relEntry: string): Promise<T> {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-test-mod-"));
@@ -38,6 +40,10 @@ const {
 } = await loadBundledModule<RoomBackdropModule>("src/lib/roomBackdrop.ts");
 const { resolveSavedResumeSecsForFile } =
   await loadBundledModule<ResumeModule>("src/lib/resume.ts");
+const { hasEpisodesDrawerAccess } =
+  await loadBundledModule<PlaylistModule>("src/lib/playlist.ts");
+const { getSeasonCatalogEpisodes, isOngoingShowRatings } =
+  await loadBundledModule<OfficialRatingsModule>("src/lib/officialRatings.ts");
 
 function makeParticipant(username: string, fileName: string | null) {
   return {
@@ -680,4 +686,82 @@ test("WatchRoom and PartyVoiceStage preserve cinema exit backdrop, avoid fetch a
     stageSrc.includes("effectiveBackdropVisible\n            ? \"ep-room-cinema-out pointer-events-none\""),
     "PartyVoiceStage must latch effectiveBackdropVisible during exit so it uses ep-room-cinema-out",
   );
+});
+
+test("hasEpisodesDrawerAccess supports ongoing weekly series with a single episode while hiding for movies", () => {
+  assert.equal(
+    hasEpisodesDrawerAccess([{ episodeBadge: null, episode: null }], null, 0),
+    false,
+    "standalone movie without folder or queue",
+  );
+  assert.equal(
+    hasEpisodesDrawerAccess([{ episodeBadge: "S01E01", episode: 1 }], null, 0),
+    true,
+    "single weekly episode with S01E01 badge",
+  );
+  assert.equal(
+    hasEpisodesDrawerAccess([{ episodeBadge: null, episode: 2 }], null, 0),
+    true,
+    "single remaining episode after deleting earlier ones",
+  );
+  assert.equal(
+    hasEpisodesDrawerAccess([{ episodeBadge: null, episode: null }], null, 1),
+    true,
+    "queued item keeps episodes drawer accessible",
+  );
+  assert.equal(
+    hasEpisodesDrawerAccess([], "Season 1", 0),
+    true,
+    "explicit season folder keeps episodes drawer accessible",
+  );
+});
+
+test("isOngoingShowRatings and getSeasonCatalogEpisodes handle weekly airing shows and upcoming episodes", () => {
+  const nowMs = Date.parse("2026-12-28T12:00:00Z");
+  const weeklyShow = {
+    showKey: "harry potter",
+    showTitle: "Harry Potter",
+    source: "tvmaze" as const,
+    showRating: 8.4,
+    episodes: { S01E01: 8.6 },
+    episodeTitles: {
+      S01E01: "The Boy Who Lived",
+      S01E02: "The Vanishing Glass",
+      S01E03: "The Letters from No One",
+      S02E01: "Later Season",
+    },
+    episodeStills: {
+      S01E01: "https://static.tvmaze.com/uploads/images/medium_landscape/1/1.jpg",
+    },
+    episodeRuntimes: { S01E01: 58, S01E02: 55 },
+    episodeAirdates: {
+      S01E01: "2026-12-21",
+      S01E02: "2026-12-29",
+      S01E03: "2027-01-05",
+      S02E01: "2028-01-01",
+    },
+    updatedAt: nowMs,
+  };
+
+  assert.equal(isOngoingShowRatings(weeklyShow, nowMs), true, "recent + upcoming show is ongoing");
+  assert.equal(
+    isOngoingShowRatings(
+      { ...weeklyShow, episodeAirdates: { S01E01: "2010-01-01" } },
+      nowMs,
+    ),
+    false,
+    "old finished show uses normal 7-day cache",
+  );
+
+  const s1 = getSeasonCatalogEpisodes(weeklyShow, 1, nowMs);
+  assert.equal(s1.length, 3, "filters to season 1 only");
+  assert.equal(s1[0].badgeKey, "S01E01");
+  assert.equal(s1[0].status, "aired");
+  assert.equal(s1[0].rating, 8.6);
+  assert.equal(s1[1].badgeKey, "S01E02");
+  assert.equal(s1[1].status, "upcoming");
+  assert.equal(s1[1].title, "The Vanishing Glass");
+  assert.equal(s1[1].rating, null);
+  assert.equal(s1[2].badgeKey, "S01E03");
+  assert.equal(s1[2].status, "upcoming");
 });

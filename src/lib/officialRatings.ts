@@ -15,8 +15,22 @@ export interface ShowOfficialRatings {
   episodeStills?: Record<string, string>;
   /** Keyed by canonical badge like "S02E04" (runtime in minutes) */
   episodeRuntimes?: Record<string, number>;
+  /** Keyed by canonical badge like "S02E04" (ISO YYYY-MM-DD airdate) */
+  episodeAirdates?: Record<string, string>;
   updatedAt: number;
   isMiss?: boolean;
+}
+
+export interface SeasonCatalogEpisode {
+  badgeKey: string;
+  season: number;
+  episode: number;
+  title: string | null;
+  stillUrl: string | null;
+  rating: number | null;
+  runtimeMins: number | null;
+  airdate: string | null;
+  status: "upcoming" | "aired";
 }
 
 const CACHE_KEY = "officialRatingsV5";
@@ -39,8 +53,92 @@ function normalizeAllowedStillUrl(raw: string | null | undefined): string | null
     : null;
 }
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ONGOING_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_SHOWS = 80;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BADGE_PARSE_RE = /^S(\d{2})E(\d{2})$/;
+
+function normalizeIsoDate(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+export function isOngoingShowRatings(
+  entry: Pick<ShowOfficialRatings, "episodeAirdates">,
+  nowMs = Date.now(),
+): boolean {
+  const airdates = entry.episodeAirdates;
+  if (!airdates) return false;
+  const windowStart = nowMs - 14 * DAY_MS;
+  const windowEnd = nowMs + 30 * DAY_MS;
+  for (const iso of Object.values(airdates)) {
+    const clean = normalizeIsoDate(iso);
+    if (!clean) continue;
+    const ms = Date.parse(`${clean}T00:00:00Z`);
+    if (Number.isFinite(ms) && ms >= windowStart && ms <= windowEnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getSeasonCatalogEpisodes(
+  ratings: ShowOfficialRatings | null,
+  season: number,
+  nowMs = Date.now(),
+): SeasonCatalogEpisode[] {
+  if (!ratings || !Number.isFinite(season) || season <= 0) return [];
+  const targetSeason = Math.floor(season);
+  const badgeSet = new Set<string>();
+  const addKeys = (map: Record<string, unknown> | undefined) => {
+    if (!map) return;
+    for (const k of Object.keys(map)) {
+      const m = BADGE_PARSE_RE.exec(k);
+      if (m && Number(m[1]) === targetSeason) {
+        badgeSet.add(k);
+      }
+    }
+  };
+  addKeys(ratings.episodeTitles);
+  addKeys(ratings.episodeAirdates);
+  addKeys(ratings.episodes);
+  addKeys(ratings.episodeStills);
+  addKeys(ratings.episodeRuntimes);
+
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const out: SeasonCatalogEpisode[] = [];
+  for (const badgeKey of badgeSet) {
+    const m = BADGE_PARSE_RE.exec(badgeKey);
+    if (!m) continue;
+    const epSeason = Number(m[1]);
+    const epNum = Number(m[2]);
+    if (epSeason <= 0 || epNum <= 0) continue;
+    const airdate = normalizeIsoDate(ratings.episodeAirdates?.[badgeKey]);
+    const status: "upcoming" | "aired" = airdate && airdate > todayIso ? "upcoming" : "aired";
+    out.push({
+      badgeKey,
+      season: epSeason,
+      episode: epNum,
+      title: ratings.episodeTitles?.[badgeKey]?.trim() || null,
+      stillUrl: ratings.episodeStills?.[badgeKey] ?? null,
+      rating:
+        typeof ratings.episodes?.[badgeKey] === "number" && ratings.episodes[badgeKey] > 0
+          ? ratings.episodes[badgeKey]
+          : null,
+      runtimeMins:
+        typeof ratings.episodeRuntimes?.[badgeKey] === "number" &&
+        ratings.episodeRuntimes[badgeKey] > 0
+          ? ratings.episodeRuntimes[badgeKey]
+          : null,
+      airdate,
+      status,
+    });
+  }
+  out.sort((a, b) => a.episode - b.episode);
+  return out.slice(0, 60);
+}
 
 const inFlightRequests = new Map<string, Promise<ShowOfficialRatings | null>>();
 let memoryRatingsCache: Record<string, ShowOfficialRatings> | null = null;
@@ -106,7 +204,11 @@ export function getCachedShowRatings(showTitle: string): ShowOfficialRatings | n
   const cache = loadCache();
   const entry = cache[key];
   if (!entry) return undefined;
-  const ttl = entry.isMiss ? MISS_TTL_MS : CACHE_TTL_MS;
+  const ttl = entry.isMiss
+    ? MISS_TTL_MS
+    : isOngoingShowRatings(entry)
+      ? ONGOING_CACHE_TTL_MS
+      : CACHE_TTL_MS;
   if (Date.now() - entry.updatedAt > ttl) return undefined;
   return entry.isMiss ? null : entry;
 }
@@ -123,6 +225,7 @@ interface TvMazeEpisodeDto {
   season?: number;
   number?: number;
   name?: string;
+  airdate?: string | null;
   runtime?: number | null;
   image?: { medium?: string | null; original?: string | null } | null;
   rating?: { average?: number | null };
@@ -192,6 +295,7 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
     const episodeTitles: Record<string, string> = {};
     const episodeStills: Record<string, string> = {};
     const episodeRuntimes: Record<string, number> = {};
+    const episodeAirdates: Record<string, string> = {};
     for (const ep of epList) {
       const badge = buildEpisodeBadgeKey(ep.season, ep.number);
       const avg = ep.rating?.average;
@@ -208,6 +312,10 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
         }
         if (typeof ep.runtime === "number" && Number.isFinite(ep.runtime) && ep.runtime > 0) {
           episodeRuntimes[badge] = Math.round(ep.runtime);
+        }
+        const airdate = normalizeIsoDate(ep.airdate);
+        if (airdate) {
+          episodeAirdates[badge] = airdate;
         }
       }
     }
@@ -231,6 +339,7 @@ async function fetchFromTvMaze(showTitle: string, signal?: AbortSignal): Promise
         episodeTitles,
         episodeStills,
         episodeRuntimes,
+        episodeAirdates,
         updatedAt: Date.now(),
       };
     }
@@ -253,6 +362,7 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
 
   const episodeTitles: Record<string, string> = {};
   const episodeStills: Record<string, string> = {};
+  const episodeAirdates: Record<string, string> = {};
   const metaId = first.imdb_id || first.id;
   if (metaId) {
     try {
@@ -267,6 +377,7 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
               name?: string;
               title?: string;
               thumbnail?: string;
+              released?: string | null;
             }>;
           };
         };
@@ -282,6 +393,10 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
               const still = normalizeAllowedStillUrl(v.thumbnail);
               if (still) {
                 episodeStills[badge] = still;
+              }
+              const airdate = normalizeIsoDate(v.released);
+              if (airdate) {
+                episodeAirdates[badge] = airdate;
               }
             }
           }
@@ -307,6 +422,7 @@ async function fetchFromCinemeta(showTitle: string, signal?: AbortSignal): Promi
     episodes: {},
     episodeTitles,
     episodeStills,
+    episodeAirdates,
     updatedAt: Date.now(),
   };
 }
@@ -327,7 +443,9 @@ export async function fetchShowOfficialRatings(
   if (!key) return null;
 
   const cached = getCachedShowRatings(cleanTitle);
-  const needsBackfill = Boolean(options?.requireStills && cached && !cached.episodeStills);
+  const needsBackfill = Boolean(
+    options?.requireStills && cached && (!cached.episodeStills || !cached.episodeAirdates),
+  );
   if (cached !== undefined && !needsBackfill) return cached;
 
   const existingPromise = inFlightRequests.get(key);
@@ -338,11 +456,12 @@ export async function fetchShowOfficialRatings(
     return {
       ...cached,
       ...fetched,
-      showRating: cached.showRating ?? fetched.showRating,
-      episodes: { ...fetched.episodes, ...cached.episodes },
-      episodeTitles: { ...fetched.episodeTitles, ...cached.episodeTitles },
-      episodeStills: fetched.episodeStills ?? cached.episodeStills,
-      episodeRuntimes: fetched.episodeRuntimes ?? cached.episodeRuntimes,
+      showRating: fetched.showRating ?? cached.showRating,
+      episodes: { ...cached.episodes, ...fetched.episodes },
+      episodeTitles: { ...cached.episodeTitles, ...fetched.episodeTitles },
+      episodeStills: { ...cached.episodeStills, ...fetched.episodeStills },
+      episodeRuntimes: { ...cached.episodeRuntimes, ...fetched.episodeRuntimes },
+      episodeAirdates: { ...cached.episodeAirdates, ...fetched.episodeAirdates },
       updatedAt: Date.now(),
     };
   };
@@ -378,6 +497,10 @@ export async function fetchShowOfficialRatings(
                 Object.keys(finalEntry.episodeStills ?? {}).length > 0
                   ? finalEntry.episodeStills
                   : cinemeta.episodeStills,
+              episodeAirdates:
+                Object.keys(finalEntry.episodeAirdates ?? {}).length > 0
+                  ? finalEntry.episodeAirdates
+                  : cinemeta.episodeAirdates,
             };
           }
         }

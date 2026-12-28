@@ -1003,8 +1003,8 @@ describe("Batch 6 Watch Squads", () => {
   });
 
   it("Phase 4 (4.16-4.19): enforces 180k b64 voice-note cap and 30-minute VOICE_MEDIA_TTL_MS expiry on offline delivery", async () => {
-    const aliceId = `w_${"e1".repeat(12)}`;
-    const bobId = `w_${"e2".repeat(12)}`;
+    const aliceId = `w_${"71".repeat(12)}`;
+    const bobId = `w_${"72".repeat(12)}`;
     const edA = await generateEd25519Identity();
     const edB = await generateEd25519Identity();
 
@@ -1734,5 +1734,79 @@ describe("Quota & Caching Hardening", () => {
     bob.ws.close();
     charlie.ws.close();
     legacy.ws.close();
+  });
+
+  it("PresenceDO reaps half-open ghost sockets via liveness alarm, notifies friends offline, and queues DMs", async () => {
+    const aliceId = `w_${"6a".repeat(12)}`;
+    const bobId = `w_${"6b".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+
+    const { client: alice } = await authPresenceClient(aliceId, aliceEd, "dev_gh_a", "GhostAlice");
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev_gh_b", "GhostBob");
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+
+    await runInDurableObject(aliceStub, async (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'GhostBob', '', ?, 'friend', ?, ?)",
+        bobId,
+        bobEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.onlineSubscribers.add(bobId);
+      inst.flushSubscribersToAttachment();
+    });
+    await runInDurableObject(bobStub, async (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'GhostAlice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        aliceEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.onlineSubscribers.add(aliceId);
+      inst.flushSubscribersToAttachment();
+    });
+
+    // Simulate Alice's internet dropping silently without a close frame (>40s idle).
+    const bobSeesOffline = bob.nextMsg("friendPresence");
+    await runInDurableObject(aliceStub, async (inst) => {
+      const authed = inst.getAuthedSockets();
+      expect(authed.length).toBe(1);
+      const { ws, att } = authed[0];
+      att.connectedAt = Date.now() - 45_000;
+      inst.saveAttachment(ws, att);
+      inst.socketLastMsgAt.delete(ws);
+      await inst.alarm();
+    });
+
+    const offlineEvt = await bobSeesOffline;
+    expect(offlineEvt.watcherId).toBe(aliceId);
+    expect(offlineEvt.online).toBe(false);
+
+    await runInDurableObject(aliceStub, async (inst) => {
+      expect(inst.getAuthedSockets().length).toBe(0);
+      expect(await inst.ctx.storage.getAlarm()).toBeNull();
+    });
+
+    // Sending a DM after Alice dropped should queue in offline_inbox rather than dropping into a ghost socket.
+    const dmRes = await aliceStub.deliverDirectMessage({
+      fromId: bobId,
+      msgId: "dm-ghost-1",
+      text: "are you still there?",
+      sentAt: Date.now(),
+    });
+    expect(dmRes.delivered).toBe(true);
+    expect(dmRes.online).toBe(false);
+    expect(dmRes.queued).toBe(true);
+
+    alice.close();
+    bob.close();
   });
 });

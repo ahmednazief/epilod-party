@@ -71,7 +71,7 @@ export function FloatingPollPill({
       }}
       className={`pointer-events-auto absolute ${
         edgeTabClearance ? "end-14" : "end-6"
-      } z-30 origin-bottom-right rtl:origin-bottom-left transition-[bottom,inset-inline-end] duration-300 ${
+      } z-[38] origin-bottom-right rtl:origin-bottom-left transition-[bottom,inset-inline-end] duration-300 ${
         exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
       }`}
     >

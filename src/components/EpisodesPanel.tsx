@@ -6,6 +6,7 @@ import {
   AppPlusIcon,
   AppQueueAddIcon,
   AppRatingsStarIcon,
+  AppResetIcon,
 } from "./ui/AppIcons";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
@@ -25,6 +26,8 @@ import {
   deriveShowTitleForRatings,
   fetchShowOfficialRatings,
   getCachedShowRatings,
+  getSeasonCatalogEpisodes,
+  type SeasonCatalogEpisode,
   type ShowOfficialRatings,
 } from "../lib/officialRatings";
 import {
@@ -49,6 +52,7 @@ import {
   buildEpisodeKey,
   buildSeriesKey,
   extractParentFolderPath,
+  isGenericMediaBucketFolder,
   isLikelySeriesPlaylist,
 } from "../lib/seriesProgress";
 import { resolveEffectiveUsername } from "../lib/syncController";
@@ -66,6 +70,7 @@ interface EpisodesPanelProps {
   onSelectEpisode: (index: number) => void;
   onOpenSeasonFolder: () => void;
   onAddEpisodes: () => void;
+  onRescanFolder?: () => void;
   onPlayQueueItem?: (id: string) => void;
   onAddToQueue?: () => void;
   onClose?: () => void;
@@ -106,10 +111,34 @@ function resolveEpisodeTitle(
   return candidate || (isAr ? `الحلقة ${idx + 1}` : `Episode ${idx + 1}`);
 }
 
+function formatShortAirdate(isoDate: string | null, isAr: boolean): string {
+  if (!isoDate) return "";
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const diffDays = Math.round((ms - todayUtc) / 86_400_000);
+  if (diffDays === 0) return isAr ? "اليوم" : "Today";
+  if (diffDays === 1) return isAr ? "غداً" : "Tomorrow";
+  if (diffDays > 1 && diffDays <= 10) {
+    return isAr ? `بعد ${diffDays} أيام` : `In ${diffDays} days`;
+  }
+  try {
+    return new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(ms));
+  } catch {
+    return isoDate;
+  }
+}
+
 export const EpisodesPanel = memo(function EpisodesPanel({
   onSelectEpisode,
   onOpenSeasonFolder,
   onAddEpisodes,
+  onRescanFolder,
   onPlayQueueItem,
   onAddToQueue,
   onClose,
@@ -215,7 +244,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
     if (cached) {
       setOfficialRatings(cached);
     }
-    if (cached && cached.episodeStills) {
+    if (cached && cached.episodeStills && cached.episodeAirdates) {
       return;
     }
     const ac = new AbortController();
@@ -262,12 +291,67 @@ export const EpisodesPanel = memo(function EpisodesPanel({
 
   const cleanFolderTitle = formatSeasonFolderTitle(folderName);
   const seasonSplit = /^(.+?)\s*·\s*Season\s*(\d+)$/i.exec(cleanFolderTitle);
-  const headerTitle = seasonSplit ? seasonSplit[1].trim() : cleanFolderTitle;
-  const seasonMeta = seasonSplit
+  const preferShowTitle =
+    Boolean(ratingShowTitle) &&
+    (!folderName ||
+      isGenericMediaBucketFolder(folderName) ||
+      cleanFolderTitle === "Season Queue" ||
+      items.length === 1);
+  const headerTitle = preferShowTitle
+    ? ratingShowTitle
+    : seasonSplit
+      ? seasonSplit[1].trim()
+      : cleanFolderTitle;
+  const derivedSeason =
+    seasonSplit?.[2] ?? (typeof items[0]?.season === "number" ? String(items[0].season) : null);
+  const seasonMeta = derivedSeason
     ? isAr
-      ? `الموسم ${seasonSplit[2]}`
-      : `Season ${seasonSplit[2]}`
+      ? `الموسم ${derivedSeason}`
+      : `Season ${derivedSeason}`
     : null;
+
+  const activeSeasonNum =
+    items[currentIndex]?.season ??
+    items[0]?.season ??
+    (derivedSeason ? Number(derivedSeason) : null);
+  const catalogMissingEpisodes = useMemo<SeasonCatalogEpisode[]>(() => {
+    if (!activeSeasonNum || activeSeasonNum <= 0) return [];
+    const catalog = getSeasonCatalogEpisodes(officialRatings, activeSeasonNum);
+    if (catalog.length === 0) return [];
+    const localBadges = new Set<string>();
+    for (const it of items) {
+      const bk = it.episodeBadge || buildEpisodeBadgeKey(it.season, it.episode);
+      if (bk) localBadges.add(bk);
+    }
+    return catalog.filter((ep) => !localBadges.has(ep.badgeKey));
+  }, [activeSeasonNum, officialRatings, items]);
+
+  const mergedRows = useMemo(() => {
+    type Row =
+      | { kind: "local"; item: PlaylistItem; idx: number; season: number; episode: number }
+      | { kind: "catalog"; ep: SeasonCatalogEpisode; season: number; episode: number };
+    const rows: Row[] = items.map((item, idx) => ({
+      kind: "local",
+      item,
+      idx,
+      season: item.season ?? activeSeasonNum ?? 999,
+      episode: item.episode ?? idx + 1,
+    }));
+    const allMatchSeason =
+      Boolean(activeSeasonNum) &&
+      items.every((it) => it.season === null || it.season === activeSeasonNum);
+    for (const ep of catalogMissingEpisodes) {
+      rows.push({ kind: "catalog", ep, season: ep.season, episode: ep.episode });
+    }
+    if (allMatchSeason) {
+      rows.sort((a, b) => {
+        if (a.season !== b.season) return a.season - b.season;
+        if (a.episode !== b.episode) return a.episode - b.episode;
+        return a.kind === "local" ? -1 : 1;
+      });
+    }
+    return rows;
+  }, [items, catalogMissingEpisodes, activeSeasonNum]);
 
   useLayoutEffect(() => {
     if (activeView !== "episodes") return;
@@ -364,6 +448,24 @@ export const EpisodesPanel = memo(function EpisodesPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onRescanFolder && items.length > 0 && (
+            <GlassHoverTip
+              label={
+                isAr ? "تحديث حلقات المجلد" : "Rescan folder for new episodes"
+              }
+            >
+              <button
+                type="button"
+                onClick={onRescanFolder}
+                aria-label={
+                  isAr ? "تحديث حلقات المجلد" : "Rescan folder for new episodes"
+                }
+                className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
+              >
+                <AppResetIcon size={13.5} />
+              </button>
+            </GlassHoverTip>
+          )}
           <GlassHoverTip label={isAr ? "تغيير مجلد الموسم" : "Change season folder"}>
             <button
               type="button"
@@ -444,7 +546,138 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 }}
               />
             )}
-            {items.map((item, idx) => {
+            {mergedRows.map((row) => {
+              if (row.kind === "catalog") {
+                const ep = row.ep;
+                const epNum = String(ep.episode).padStart(2, "0");
+                const epTitle =
+                  ep.title || (isAr ? `الحلقة ${ep.episode}` : `Episode ${ep.episode}`);
+                const isUpcoming = ep.status === "upcoming";
+                const airLabel = formatShortAirdate(ep.airdate, isAr);
+                const hasCatalogStill = Boolean(ep.stillUrl && !failedStills[ep.stillUrl]);
+                const isWatchedMissing =
+                  !isUpcoming && trackWatchedEpisodes && watchedSet.has(ep.badgeKey);
+
+                if (isUpcoming) {
+                  return (
+                    <div
+                      key={`cat:${ep.badgeKey}`}
+                      className="relative z-10 w-full rounded-[14px] p-1.5 text-start flex items-center gap-3 opacity-75 select-none"
+                    >
+                      <div className="ep-episode-still ep-episode-still--upcoming relative w-[96px] h-[54px] rounded-[10px] overflow-hidden shrink-0 flex flex-col items-center justify-center gap-0.5">
+                        <span className="text-[16px] font-semibold leading-none tracking-tight text-white/40 num">
+                          {epNum}
+                        </span>
+                        {airLabel && (
+                          <span className="max-w-full px-1.5 truncate text-[9.5px] font-medium leading-none text-violet-200/75">
+                            {airLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col justify-center gap-1 overflow-hidden">
+                        <div className="text-[13px] leading-snug truncate text-white/70 font-medium">
+                          {epTitle}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] leading-none text-white/45 num truncate">
+                          <span className="shrink-0">{ep.badgeKey}</span>
+                          {airLabel && (
+                            <>
+                              <span aria-hidden="true" className="text-white/20">·</span>
+                              <span className="truncate">
+                                {isAr ? `تُعرض ${airLabel}` : `Airs ${airLabel}`}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <GlassHoverTip
+                    key={`cat:${ep.badgeKey}`}
+                    placement="top"
+                    label={isAr ? "غير محمّلة على جهازك" : "Not downloaded on your PC"}
+                    detail={
+                      isAr
+                        ? "اضغط لاختيار الملف أو ضعه في نفس المجلد"
+                        : "Click to choose the file or drop it in the same folder"
+                    }
+                    className="block w-full"
+                  >
+                    <button
+                      type="button"
+                      onClick={onAddEpisodes}
+                      className="group ep-press relative z-10 w-full rounded-[14px] p-1.5 text-start flex items-center gap-3 ep-menu-row hover:bg-white/[0.05] cursor-pointer overflow-hidden"
+                    >
+                      <div className="ep-episode-still ep-episode-still--missing relative w-[96px] h-[54px] rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center">
+                        {hasCatalogStill && ep.stillUrl ? (
+                          <img
+                            src={ep.stillUrl}
+                            alt=""
+                            width={96}
+                            height={54}
+                            loading="lazy"
+                            onError={() =>
+                              setFailedStills((prev) =>
+                                prev[ep.stillUrl!] ? prev : { ...prev, [ep.stillUrl!]: true },
+                              )
+                            }
+                            className="w-full h-full object-cover grayscale opacity-35 group-hover:opacity-55 transition-opacity duration-200"
+                          />
+                        ) : (
+                          <span className="text-[16px] font-semibold leading-none tracking-tight text-white/30 num">
+                            {epNum}
+                          </span>
+                        )}
+                        {hasCatalogStill && (
+                          <span className="absolute top-1.5 start-1.5 px-1.5 py-0.5 rounded-[5px] bg-black/55 text-[10px] font-semibold leading-none num text-white/75">
+                            {epNum}
+                          </span>
+                        )}
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-1.5 end-1.5 h-4.5 w-4.5 rounded-full bg-black/65 flex items-center justify-center text-white/75 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+                        >
+                          <AppPlusIcon size={10} />
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1 flex flex-col justify-center gap-1 overflow-hidden">
+                        <div className="text-[13px] leading-snug truncate text-white/62 group-hover:text-white/90 font-medium">
+                          {epTitle}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] leading-none text-white/40 num truncate">
+                          <span className="shrink-0">{ep.badgeKey}</span>
+                          <span aria-hidden="true" className="text-white/20">·</span>
+                          <span className="truncate">
+                            {isAr ? "غير محمّلة" : "Not on PC"}
+                          </span>
+                          {ep.rating !== null && (
+                            <>
+                              <span aria-hidden="true" className="text-white/20">·</span>
+                              <span
+                                dir="ltr"
+                                className="inline-flex items-center gap-0.5 text-amber-200/70 shrink-0"
+                              >
+                                <AppRatingsStarIcon size={10} className="text-amber-300/70" />
+                                <span>{ep.rating.toFixed(1)}</span>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {isWatchedMissing && (
+                        <span className="text-violet-200/70 shrink-0 pe-1">
+                          <PlayerWatchedCheckIcon watched size={14} />
+                        </span>
+                      )}
+                    </button>
+                  </GlassHoverTip>
+                );
+              }
+
+              const { item, idx } = row;
               const active = idx === currentIndex;
               const badgeKey =
                 item.episodeBadge || buildEpisodeBadgeKey(item.season, item.episode);
@@ -1051,6 +1284,22 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 </div>
               );
             })}
+            {items.length === 1 &&
+              catalogMissingEpisodes.length === 0 &&
+              (Boolean(items[0]?.episodeBadge) || items[0]?.episode !== null) && (
+                <button
+                  type="button"
+                  onClick={onAddEpisodes}
+                  className="ep-menu-row ep-press w-full px-2.5 py-2 mt-1 rounded-xl flex items-center gap-2 text-[11.5px] text-white/60 hover:text-white cursor-pointer text-start"
+                >
+                  <AppPlusIcon size={13} className="shrink-0 text-white/55" />
+                  <span className="truncate">
+                    {isAr
+                      ? "إضافة الحلقة التالية عند نزولها…"
+                      : "Add next episode when it airs…"}
+                  </span>
+                </button>
+              )}
           </div>
         ) : (
           <div className="space-y-1.5 pb-1">

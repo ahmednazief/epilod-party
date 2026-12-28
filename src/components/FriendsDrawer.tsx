@@ -3203,6 +3203,64 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   }
 
   // ── FRIENDS HUB VIEW ───────────────────────────────────────────────────
+  const addFriendButton = (
+    <GlassHoverTip
+      label={
+        addExpanded
+          ? isAr
+            ? "إغلاق إضافة صديق"
+            : "Close add friend"
+          : isAr
+            ? "إضافة صديق"
+            : "Add friend"
+      }
+    >
+      <button
+        type="button"
+        onClick={() => {
+          const next = !addExpanded;
+          setAddExpanded(next);
+          setAddFeedback(null);
+          setConfirmRotate(false);
+          setClipboardSuggestion(null);
+          if (next) {
+            requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
+            void readClipboardText()
+              .then((clip) => {
+                const trimmedClip = (clip || "").trim();
+                if (!trimmedClip) return;
+                const norm = normalizeFriendHandle(trimmedClip);
+                if (norm) {
+                  const myNorm = normalizeFriendHandle(myHandle);
+                  if (!myNorm || myNorm !== norm) {
+                    setClipboardSuggestion({ raw: trimmedClip, label: norm });
+                  }
+                  return;
+                }
+                const dec = decodeFriendCode(trimmedClip);
+                if (dec) {
+                  setClipboardSuggestion({
+                    raw: trimmedClip,
+                    label: isAr ? "معرّف صديق Epilod" : "Epilod Friend Code",
+                  });
+                }
+              })
+              .catch(() => undefined);
+          }
+        }}
+        aria-label={isAr ? "إضافة صديق" : "Add friend"}
+        className={`ep-press h-7 ${standalone ? "px-2" : "px-2.5"} rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+          addExpanded
+            ? "ep-glass-primary-pill text-white"
+            : "ep-bar-pill text-secondary hover:text-white"
+        }`}
+      >
+        <AppUserAddIcon size={12} />
+        <span>{isAr ? "إضافة" : "Add"}</span>
+      </button>
+    </GlassHoverTip>
+  );
+
   return (
     <div key="friends-hub" className="@container flex-1 min-h-0 flex flex-col relative ep-pane-pop-in">
       {/* Header (shown in standalone HomeScreen dock; in WatchRoom, ChatSidebar hosts the top switcher) */}
@@ -3212,28 +3270,32 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         }`}
       >
         <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-          {standalone && (
-            <h2 className="text-[14px] font-semibold text-white tracking-tight whitespace-nowrap shrink-0">
-              {isAr ? "الأصدقاء" : "Friends"}
-            </h2>
-          )}
-          {onlineCount > 0 && (
-            <GlassHoverTip
-              label={isAr ? `${onlineCount} متصل الآن` : `${onlineCount} friends online`}
-              accent="ok"
-              className="inline-flex items-center shrink-0"
-            >
-              <span
-                aria-label={isAr ? `${onlineCount} متصل` : `${onlineCount} online`}
-                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-secondary num whitespace-nowrap shrink-0"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-                <span>{onlineCount > 999 ? "999+" : onlineCount}</span>
-                <span className={standalone ? "hidden @[365px]:inline" : "inline"}>
-                  {isAr ? "متصل" : "online"}
-                </span>
-              </span>
-            </GlassHoverTip>
+          {standalone ? (
+            <>
+              <h2 className="text-[14px] font-semibold text-white tracking-tight whitespace-nowrap shrink-0">
+                {isAr ? "الأصدقاء" : "Friends"}
+              </h2>
+              {onlineCount > 0 && (
+                <GlassHoverTip
+                  label={isAr ? `${onlineCount} متصل الآن` : `${onlineCount} friends online`}
+                  accent="ok"
+                  className="inline-flex items-center shrink-0"
+                >
+                  <span
+                    aria-label={isAr ? `${onlineCount} متصل` : `${onlineCount} online`}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-secondary num whitespace-nowrap shrink-0"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
+                    <span>{onlineCount > 999 ? "999+" : onlineCount}</span>
+                    <span className="hidden @[365px]:inline">
+                      {isAr ? "متصل" : "online"}
+                    </span>
+                  </span>
+                </GlassHoverTip>
+              )}
+            </>
+          ) : (
+            addFriendButton
           )}
         </div>
 
@@ -3260,61 +3322,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </button>
             </GlassHoverTip>
           )}
-          <GlassHoverTip
-            label={
-              addExpanded
-                ? isAr
-                  ? "إغلاق إضافة صديق"
-                  : "Close add friend"
-                : isAr
-                  ? "إضافة صديق"
-                  : "Add friend"
-            }
-          >
-            <button
-              type="button"
-              onClick={() => {
-                const next = !addExpanded;
-                setAddExpanded(next);
-                setAddFeedback(null);
-                setConfirmRotate(false);
-                setClipboardSuggestion(null);
-                if (next) {
-                  requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
-                  void readClipboardText()
-                    .then((clip) => {
-                      const trimmedClip = (clip || "").trim();
-                      if (!trimmedClip) return;
-                      const norm = normalizeFriendHandle(trimmedClip);
-                      if (norm) {
-                        const myNorm = normalizeFriendHandle(myHandle);
-                        if (!myNorm || myNorm !== norm) {
-                          setClipboardSuggestion({ raw: trimmedClip, label: norm });
-                        }
-                        return;
-                      }
-                      const dec = decodeFriendCode(trimmedClip);
-                      if (dec) {
-                        setClipboardSuggestion({
-                          raw: trimmedClip,
-                          label: isAr ? "معرّف صديق Epilod" : "Epilod Friend Code",
-                        });
-                      }
-                    })
-                    .catch(() => undefined);
-                }
-              }}
-              aria-label={isAr ? "إضافة صديق" : "Add friend"}
-              className={`ep-press h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
-                addExpanded
-                  ? "ep-glass-primary-pill text-white"
-                  : "ep-bar-pill text-secondary hover:text-white"
-              }`}
-            >
-              <AppUserAddIcon size={12} />
-              <span>{isAr ? "إضافة" : "Add"}</span>
-            </button>
-          </GlassHoverTip>
+          {standalone && addFriendButton}
 
           <GlassHoverTip
             label={
@@ -3929,7 +3937,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       </div>
                       <div
                         dir="auto"
-                        className={`[unicode-bidi:isolate] text-[11.5px] truncate rtl:text-right ${
+                        className={`[unicode-bidi:isolate] text-[11.5px] truncate ${isAr ? "text-right" : "text-left"} ${
                           f.typingAt
                             ? "text-accent-bright font-medium"
                             : draftText
@@ -3944,7 +3952,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         {subLine}
                       </div>
                       {isWatchingLive && f.lastMessagePreview && !f.typingAt && !draftText && (
-                        <div dir="auto" className="[unicode-bidi:isolate] text-[10.5px] text-muted truncate rtl:text-right">
+                        <div dir="auto" className={`[unicode-bidi:isolate] text-[10.5px] text-muted truncate ${isAr ? "text-right" : "text-left"}`}>
                           {f.lastMessagePreview}
                         </div>
                       )}

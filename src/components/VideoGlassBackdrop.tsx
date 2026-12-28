@@ -323,8 +323,8 @@ void main() {
   vec2 chromaShiftPx = normal * (rimPower * clamp(bezelThickness * 0.22, 1.2, 3.2) * chromaScale);
 
   // Smooth C2 dual-zone blur: menus use a slightly deeper 18px frosted interior (90% glass intensity)
-  float interiorBlur = u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 11.0);
-  float rimBlur = u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.2);
+  float interiorBlur = u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 15.5);
+  float rimBlur = u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.6);
   float blurRadiusPx = mix(interiorBlur, rimBlur, lensCurve);
 
   vec3 glassRgb = sampleBlurredVideo(sampleCenterPx, blurRadiusPx, chromaShiftPx);
@@ -345,7 +345,7 @@ void main() {
     ? playbarScrim
     : (u_isSheet > 0.5
         ? mix(0.60, 0.70, u_sceneLuma)
-        : mix(0.32, 0.44, u_sceneLuma));
+        : mix(0.38, 0.50, u_sceneLuma));
   float rimTranslucency = exp(-distInside * 0.95) * (u_isPlaybar > 0.5 ? (0.85 * (1.0 - solidDampen * 0.6)) : (u_isSheet > 0.5 ? 0.90 : 1.0));
   float effectiveScrim = baseScrim * (1.0 - rimTranslucency * 0.42);
   vec3 bodyColor = mix(toneMapped, obsidianTint, effectiveScrim);

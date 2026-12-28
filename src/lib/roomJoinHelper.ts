@@ -10,6 +10,7 @@ import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
 import { roomTransitionGuard } from "./roomSessionLogic";
 import {
+  extractParentFolderPath,
   isValidSeriesProgressEntry,
   pickInitialSeriesIndex,
   type SeriesProgressEntry,
@@ -31,7 +32,7 @@ import {
 } from "../store/useRecentRoomsStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { useStreamStore } from "../store/useStreamStore";
-import { resolveBackdropPrewarmTarget } from "./roomBackdrop";
+import { resolveBackdropPrewarmTarget, resolveFolderSeriesTitle } from "./roomBackdrop";
 import { fetchStreamBackdrop, preloadStreamBackdropImage } from "./streamBackdrop";
 
 function prewarmRoomBackdrop(fileName: string): void {
@@ -81,9 +82,11 @@ export async function loadMediaForRecentRoom(
     }
   }
   if (room.lastFilePath) {
+    let fileScanFound = false;
     try {
       const scan = await scanMediaPaths([room.lastFilePath]);
       if (scan.items.length > 0) {
+        fileScanFound = true;
         const idx = Math.max(0, Math.min(scan.items.length - 1, scan.activeIndex));
         usePlaylistStore.getState().setPlaylist(scan.items, idx, scan.folderName);
         const target = scan.items[idx];
@@ -100,7 +103,38 @@ export async function loadMediaForRecentRoom(
         return true;
       }
     } catch {
-      // File may have been moved or removed; still enter the room cleanly
+      // File may have been moved or deleted after watching; try its series folder below
+    }
+    if (!fileScanFound) {
+      const parentDir = extractParentFolderPath(room.lastFilePath);
+      const safeSeriesFolder = resolveFolderSeriesTitle(null, room.lastFilePath);
+      if (parentDir && safeSeriesFolder) {
+        try {
+          const folderScan = await scanMediaPaths([parentDir]);
+          if (folderScan.items.length > 0) {
+            const idx = linkedSeries
+              ? pickInitialSeriesIndex(folderScan.items, linkedSeries)
+              : folderScan.items.length - 1;
+            usePlaylistStore
+              .getState()
+              .setPlaylist(folderScan.items, idx, folderScan.folderName || safeSeriesFolder);
+            const target = folderScan.items[idx];
+            setSelectedFile(target.path, target.fileName);
+            useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+            prewarmRoomBackdrop(
+              resolveBackdropPrewarmTarget(
+                target.fileName,
+                target.episodeBadge,
+                folderScan.folderName || safeSeriesFolder,
+                target.path,
+              ),
+            );
+            return true;
+          }
+        } catch {
+          // Folder may have been moved or removed; still enter the room cleanly
+        }
+      }
     }
   }
   useAppStore.getState().setRoomEntryPrePlayEligible?.(false);

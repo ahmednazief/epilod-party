@@ -496,3 +496,12 @@ export function formatSeasonFolderTitle(folderName: string | null | undefined): 
 
   return base;
 }
+
+export function hasEpisodesDrawerAccess(
+  items: readonly Pick<PlaylistItem, "episodeBadge" | "episode">[],
+  folderName: string | null | undefined,
+  queueLength = 0,
+): boolean {
+  if (Boolean(folderName) || items.length > 1 || queueLength > 0) return true;
+  return items.some((it) => Boolean(it.episodeBadge) || it.episode !== null);
+}

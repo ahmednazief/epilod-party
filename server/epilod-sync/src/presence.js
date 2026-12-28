@@ -41,6 +41,8 @@ const ROOM_TOKEN_TTL_MS = 6 * 3_600_000;
 const HANDLE_CLAIM_TTL_MS = 180 * 86_400_000;
 const HANDLE_REFRESH_INTERVAL_MS = 7 * 86_400_000;
 const AUTH_CHALLENGE_TTL_MS = 30_000;
+const PRESENCE_LIVENESS_ALARM_MS = 45_000;
+const PRESENCE_GHOST_IDLE_TIMEOUT_MS = 40_000;
 const STATE_PUSH_DEBOUNCE_MS = 1_500;
 
 const INVITE_RATE_LIMIT = { max: 12, windowMs: 60_000 };
@@ -310,6 +312,7 @@ export class PresenceDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.attCache = new WeakMap();
+    this.socketLastMsgAt = new WeakMap();
     this.inviteRateState = new WeakMap();
     this.dmRateState = new WeakMap();
     this.friendReqRateState = new WeakMap();
@@ -660,9 +663,11 @@ export class PresenceDO extends DurableObject {
     const wasAuthed = Boolean(att.authed);
     const wasInRoom = Boolean(att.inRoom);
     const hadSubPack = Boolean(att.subPack);
-    if (!wasAuthed && !wasInRoom && !hadSubPack) return false;
+    if (!wasAuthed && !wasInRoom && !hadSubPack && att.closed) return false;
     att.authed = false;
     att.inRoom = false;
+    att.closed = true;
+    delete att.challengeIssuedAt;
     delete att.subPack;
     this.saveAttachment(ws, att);
     return wasAuthed;
@@ -836,6 +841,24 @@ export class PresenceDO extends DurableObject {
       }
     }
     return out;
+  }
+
+  async reapStaleAuthedSockets(nowMs = Date.now()) {
+    let reaped = 0;
+    for (const { ws, att } of this.getAuthedSockets()) {
+      const autoTs = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      const autoMs = autoTs instanceof Date ? autoTs.getTime() : 0;
+      const lastMsgMs = this.socketLastMsgAt.get(ws) || 0;
+      const lastSeen = Math.max(Number(att.connectedAt || 0), lastMsgMs, autoMs);
+      if (lastSeen > 0 && nowMs - lastSeen > PRESENCE_GHOST_IDLE_TIMEOUT_MS) {
+        reaped += 1;
+        try {
+          ws.close(1001, "Idle");
+        } catch {}
+        await this.webSocketClose(ws);
+      }
+    }
+    return reaped;
   }
 
   getPrimarySelfId() {
@@ -1116,9 +1139,14 @@ export class PresenceDO extends DurableObject {
       candidates.push(Math.max(nextRetry, nowMs + 100));
     }
     let oldestUnauthed = 0;
+    let hasAuthed = false;
     for (const sock of this.ctx.getWebSockets()) {
       const att = this.getAttachment(sock);
-      if (!att || att.authed) continue;
+      if (!att || att.closed) continue;
+      if (att.authed) {
+        hasAuthed = true;
+        continue;
+      }
       const issuedAt = Number(att.challengeIssuedAt || att.connectedAt || 0);
       if (issuedAt > 0 && (oldestUnauthed === 0 || issuedAt < oldestUnauthed)) {
         oldestUnauthed = issuedAt;
@@ -1126,6 +1154,9 @@ export class PresenceDO extends DurableObject {
     }
     if (oldestUnauthed > 0) {
       candidates.push(Math.max(oldestUnauthed + AUTH_CHALLENGE_TTL_MS, nowMs + 100));
+    }
+    if (hasAuthed) {
+      candidates.push(nowMs + PRESENCE_LIVENESS_ALARM_MS);
     }
     if (candidates.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...candidates));
@@ -1289,15 +1320,19 @@ export class PresenceDO extends DurableObject {
     const nowMs = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.getAttachment(ws);
-      if (!att || att.authed) continue;
+      if (!att || att.authed || att.closed) continue;
       const issuedAt = Number(att.challengeIssuedAt || att.connectedAt || 0);
       if (issuedAt > 0 && nowMs - issuedAt >= AUTH_CHALLENGE_TTL_MS) {
+        att.closed = true;
+        delete att.challengeIssuedAt;
+        this.saveAttachment(ws, att);
         this.attCache.delete(ws);
         try {
           ws.close(4008, "Authentication timeout");
         } catch {}
       }
     }
+    await this.reapStaleAuthedSockets(nowMs);
     await this.reconcileAcceptingRequests(nowMs, null, true);
     this.ctx.storage.sql.exec(
       "DELETE FROM offline_inbox WHERE seq IN (SELECT seq FROM offline_inbox WHERE sent_at < ? LIMIT 100)",
@@ -1340,6 +1375,7 @@ export class PresenceDO extends DurableObject {
     if (typeof raw !== "string" || raw.length > MAX_PRESENCE_MEDIA_MSG_BYTES) {
       return;
     }
+    this.socketLastMsgAt.set(ws, Date.now());
 
     let msg = null;
     try {
@@ -1958,6 +1994,7 @@ export class PresenceDO extends DurableObject {
           }
         }
       } catch {}
+      await this.scheduleNextAlarm(nowMs);
       return;
     }
 
@@ -2425,6 +2462,7 @@ export class PresenceDO extends DurableObject {
       try {
         const stub = this.env.PRESENCE.getByName(targetId);
         await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
         const res = await withTimeout(
           stub.deliverFriendRequest({
@@ -2728,6 +2766,7 @@ export class PresenceDO extends DurableObject {
       let finalizeRes = null;
       try {
         await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
         const stub = this.env.PRESENCE.getByName(fromId);
         finalizeRes = await withTimeout(stub.finalizeFriendAccept(snap), 4500);
@@ -3068,6 +3107,7 @@ export class PresenceDO extends DurableObject {
 
       try {
         await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
         const stub = this.env.PRESENCE.getByName(targetId);
         const res = await withTimeout(
@@ -3203,6 +3243,7 @@ export class PresenceDO extends DurableObject {
           : undefined,
       };
       await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
       try {
         const stub = this.env.PRESENCE.getByName(targetId);
@@ -3548,6 +3589,7 @@ export class PresenceDO extends DurableObject {
       try {
         const stub = this.env.PRESENCE.getByName(targetId);
         await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
         const res = await withTimeout(
           stub.deliverInvite({
@@ -3663,6 +3705,9 @@ export class PresenceDO extends DurableObject {
     try {
       ws.close();
     } catch {}
+    if (wasAuthed) {
+      await this.scheduleNextAlarm(Date.now());
+    }
     this.flushUsageIfDue(Date.now(), true);
   }
 
@@ -3707,6 +3752,7 @@ export class PresenceDO extends DurableObject {
     }
     const capHash = await sha256Hex(cap);
     const isPrivateCap = constantTimeEqualHex(capHash, meta.capHash);
+    await this.reapStaleAuthedSockets(Date.now());
     const authed = this.getAuthedSockets().filter((s) => !s.att.invisible);
     const inRoom = authed.some((s) => Boolean(s.att.inRoom));
     if (!isPrivateCap) {
@@ -3753,6 +3799,7 @@ export class PresenceDO extends DurableObject {
     }
 
     await this.readAdminControls();
+    await this.reapStaleAuthedSockets(Date.now());
     const snap = this.buildLiveSnapshot();
     if (this.getAuthedSockets().length > 0) {
       this.ensureSubscribersHydrated();
@@ -4313,6 +4360,7 @@ export class PresenceDO extends DurableObject {
     const fromAvatarId = clampString(dm.fromAvatarId ?? friendRow.avatar_id ?? "", 48);
     const sentAt = Number(dm.sentAt || Date.now());
 
+    await this.reapStaleAuthedSockets(Date.now());
     const authed = this.getAuthedSockets();
     if (authed.length > 0) {
       // Zero SQLite writes when recipient is actively connected.
@@ -4411,6 +4459,7 @@ export class PresenceDO extends DurableObject {
 
     const fromUsername = clampString(media.fromUsername || friendRow.username || "Friend", 48);
     const fromAvatarId = clampString(media.fromAvatarId || friendRow.avatar_id || "", 32);
+    await this.reapStaleAuthedSockets(Date.now());
     const authed = this.getAuthedSockets();
 
     // Online peer -> pure WS relay, ZERO SQLite writes!
@@ -4777,6 +4826,7 @@ export class PresenceDO extends DurableObject {
   async adminGetProfile() {
     this.ensureUserSchema();
     const m = this.readMeta();
+    await this.reapStaleAuthedSockets(Date.now());
     const authed = this.getAuthedSockets();
     const friendRows = this.ctx.storage.sql
       .exec("SELECT peer_id, username, avatar_id, updated_at FROM friends WHERE status = 'friend' LIMIT 60")

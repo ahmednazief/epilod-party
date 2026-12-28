@@ -206,6 +206,7 @@ import {
   matchPeerEpisodeInPlaylist,
   naturalCompare,
   parseEpisodeCode,
+  hasEpisodesDrawerAccess,
   scanMediaPaths,
   type PlaylistItem,
 } from "../lib/playlist";
@@ -271,6 +272,7 @@ import {
 import { playSoundCue, RoomSoundTracker } from "../lib/soundEffects";
 import { startOrUpdateHostStream } from "../lib/streamActions";
 import {
+  resolveFolderSeriesTitle,
   resolveRoomBackdropContext,
   shouldShowPrePlayLounge,
 } from "../lib/roomBackdrop";
@@ -389,6 +391,7 @@ import {
   buildEpisodeKey,
   buildSeriesKey,
   extractParentFolderPath,
+  isGenericMediaBucketFolder,
   isLikelySeriesPlaylist,
   pickInitialSeriesIndex,
 } from "../lib/seriesProgress";
@@ -732,7 +735,12 @@ export function WatchRoom() {
   const playlistItems = usePlaylistStore((s) => s.items);
   const playlistIndex = usePlaylistStore((s) => s.currentIndex);
   const folderName = usePlaylistStore((s) => s.folderName);
-  const hasFolderEpisodes = Boolean(folderName) || playlistItems.length > 1;
+  const playlistQueueCount = usePlaylistStore((s) => s.queue.length);
+  const hasFolderEpisodes = hasEpisodesDrawerAccess(
+    playlistItems,
+    folderName,
+    playlistQueueCount,
+  );
   const autoPlayNext = usePlaylistStore((s) => s.autoPlayNext);
   const followPartyEpisode = usePlaylistStore((s) => s.followPartyEpisode);
   const setAutoPlayNext = usePlaylistStore((s) => s.setAutoPlayNext);
@@ -3409,6 +3417,100 @@ export function WatchRoom() {
       await loadMediaInputs([chosenFolder]);
     }
   }, [loadMediaInputs, pushNote]);
+
+  const lastSilentRescanAtRef = useRef(0);
+  const handleRescanEpisodesFolder = useCallback(async (options?: { silent?: boolean }) => {
+    if (!isDesktop()) return;
+    const silent = Boolean(options?.silent);
+    if (silent) {
+      const now = Date.now();
+      if (now - lastSilentRescanAtRef.current < 5_000) return;
+      lastSilentRescanAtRef.current = now;
+    }
+    const pStore = usePlaylistStore.getState();
+    const curPath = useAppStore.getState().selectedFilePath?.trim() || "";
+    const anchorFile = curPath || pStore.items[0]?.path || "";
+    if (!anchorFile) return;
+    const parentDir = extractParentFolderPath(anchorFile);
+    if (!parentDir) return;
+    const safeSeriesFolder =
+      !pStore.folderName && pStore.items.length === 1
+        ? resolveFolderSeriesTitle(null, anchorFile)
+        : null;
+    const scanSeriesDir =
+      (Boolean(pStore.folderName) && !isGenericMediaBucketFolder(pStore.folderName)) ||
+      (Boolean(safeSeriesFolder) && !isGenericMediaBucketFolder(safeSeriesFolder));
+    const targets = scanSeriesDir ? [parentDir] : [anchorFile];
+    try {
+      const scan = await scanMediaPaths(targets);
+      const loc = getLocale();
+      if (scan.items.length === 0) {
+        if (!silent) {
+          pushNote(
+            "info",
+            loc === "ar"
+              ? "لم يتم العثور على حلقات جديدة في المجلد."
+              : "No new episodes found in folder.",
+          );
+        }
+        return;
+      }
+      const prevPaths = new Set(pStore.items.map((it) => it.path.toLowerCase()));
+      let nextItems = scan.items;
+      let nextIdx = curPath
+        ? nextItems.findIndex((it) => it.path.toLowerCase() === curPath.toLowerCase())
+        : 0;
+      if (nextIdx === -1 && curPath) {
+        const existingCur = pStore.items.find(
+          (it) => it.path.toLowerCase() === curPath.toLowerCase(),
+        );
+        if (existingCur) {
+          nextItems = [existingCur, ...scan.items];
+        }
+        nextIdx = 0;
+      }
+      if (nextIdx < 0) nextIdx = 0;
+      const addedCount = nextItems.filter((it) => !prevPaths.has(it.path.toLowerCase())).length;
+      if (!silent || addedCount > 0 || nextItems.length !== pStore.items.length) {
+        pStore.setPlaylist(
+          nextItems,
+          nextIdx,
+          scan.folderName ?? pStore.folderName ?? safeSeriesFolder,
+        );
+      }
+      if (addedCount > 0) {
+        pushNote(
+          "success",
+          loc === "ar"
+            ? `تمت إضافة ${addedCount} حلقة جديدة من المجلد.`
+            : `Found ${addedCount} new episode${addedCount === 1 ? "" : "s"} in folder.`,
+        );
+      } else if (!silent) {
+        pushNote(
+          "info",
+          loc === "ar"
+            ? "قائمة الحلقات محدّثة بالفعل."
+            : "Episodes list is already up to date.",
+        );
+      }
+    } catch {
+      if (!silent) {
+        const loc = getLocale();
+        pushNote(
+          "warn",
+          loc === "ar"
+            ? "تعذّر تحديث مجلد الحلقات."
+            : "Could not rescan episodes folder.",
+        );
+      }
+    }
+  }, [pushNote]);
+
+  useEffect(() => {
+    if (panelOpen && sideTab === "episodes" && hasFolderEpisodes) {
+      void handleRescanEpisodesFolder({ silent: true });
+    }
+  }, [panelOpen, sideTab, hasFolderEpisodes, handleRescanEpisodesFolder]);
 
   // Sync network share policy on mount
   useEffect(() => {
@@ -6985,7 +7087,10 @@ export function WatchRoom() {
       useRecentRoomsStore.getState().setLastFilePath(roomId, selectedFilePath);
     }
     const plNow = usePlaylistStore.getState();
-    if (!plNow.folderName || !isLikelySeriesPlaylist(plNow.items, plNow.folderName)) {
+    const effectiveFolderName =
+      plNow.folderName ||
+      (plNow.items[0]?.path ? resolveFolderSeriesTitle(null, plNow.items[0].path) : null);
+    if (!effectiveFolderName || !isLikelySeriesPlaylist(plNow.items, effectiveFolderName)) {
       useRecentRoomsStore.getState().setSeriesKey(roomId, "");
       return;
     }
@@ -6995,7 +7100,7 @@ export function WatchRoom() {
     const epItem = plNow.items[plNow.currentIndex] ?? selectedFileName;
     const seriesKey = useSeriesProgressStore.getState().upsertSeries({
       folderPath,
-      folderName: plNow.folderName,
+      folderName: effectiveFolderName,
       lastEpisodeKey: buildEpisodeKey(epItem),
       totalEpisodes: plNow.items.length,
     });
@@ -7011,13 +7116,16 @@ export function WatchRoom() {
     // Upsert local series progress even when watching solo
     if (appNow.trackWatchedEpisodes) {
       const plNow = usePlaylistStore.getState();
-      if (plNow.folderName && isLikelySeriesPlaylist(plNow.items, plNow.folderName)) {
+      const effectiveFolderName =
+        plNow.folderName ||
+        (plNow.items[0]?.path ? resolveFolderSeriesTitle(null, plNow.items[0].path) : null);
+      if (effectiveFolderName && isLikelySeriesPlaylist(plNow.items, effectiveFolderName)) {
         const folderPath = extractParentFolderPath(plNow.items[0].path);
         if (folderPath) {
           const epItem = plNow.items[plNow.currentIndex] ?? selectedFileName;
           useSeriesProgressStore.getState().upsertSeries({
             folderPath,
-            folderName: plNow.folderName,
+            folderName: effectiveFolderName,
             lastEpisodeKey: buildEpisodeKey(epItem),
             totalEpisodes: plNow.items.length,
           });
@@ -7255,8 +7363,13 @@ export function WatchRoom() {
   const ratingBarActive = useRatingStore(
     (s) => (outroRatingEnabled || s.manualOpen) && s.open && Boolean(s.activeKey),
   );
+  const hasNextEpisodeOrQueue =
+    (playlistItems.length > 1 &&
+      playlistIndex >= 0 &&
+      playlistIndex + 1 < playlistItems.length) ||
+    playlistQueueCount > 0;
   const activeOutroWindow = usePlayerStore((s) => {
-    if (!loaded || !outroNextEnabled || !hasFolderEpisodes || introLockedNow || popover.mounted) {
+    if (!loaded || !outroNextEnabled || !hasNextEpisodeOrQueue || introLockedNow || popover.mounted) {
       return false;
     }
     if (s.endedAtEof) return true;
@@ -8754,9 +8867,7 @@ export function WatchRoom() {
         popoverOpen={panelOpen}
         miniMode={miniMode}
         chromeVisible={showFloatingCapsule}
-        edgeTabClearance={
-          edgeRailVisible && effectiveEdgeTabMode === "pinned" && chatEdgeTabShape === "circle"
-        }
+        edgeTabClearance={edgeRailVisible && effectiveEdgeTabMode === "pinned"}
         onOpenChat={() => setChatSidebarOpenSmooth(true)}
       />
       {brbCountdownPresence.mounted && brbCountdownPresence.value !== null && (
@@ -8881,6 +8992,7 @@ export function WatchRoom() {
                   onSelectEpisode={(idx) => void selectEpisodeAtIndex(idx)}
                   onOpenSeasonFolder={() => void handleChooseSeasonFolder()}
                   onAddEpisodes={() => void handleChooseFile(true)}
+                  onRescanFolder={() => void handleRescanEpisodesFolder()}
                   onPlayQueueItem={(id) => void playQueuedEntry(id)}
                   onAddToQueue={() => void handleAddToQueue()}
                   onClose={() => setPanelOpen(false)}
@@ -9009,7 +9121,7 @@ export function WatchRoom() {
                 ? { right: `${effectiveChatWidth}px` }
                 : undefined
             }
-            className={`absolute top-[14%] bottom-[14%] flex items-center justify-end ${
+            className={`absolute top-1/2 -translate-y-1/2 h-44 flex items-center justify-end ${
               chatSidebarOpen && !chatDocked ? "z-[41]" : "right-0 z-[36]"
             } ${
               effectiveEdgeTabMode === "hover" && !chatResizing ? "w-14" : "pointer-events-none"
