@@ -26,6 +26,24 @@ pub const INIT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(45);
 const STALE_EPOCH_GRACE: Duration = Duration::from_millis(300);
 const BACK_BUFFER_SEGMENTS: u32 = 40; // ~2 minutes at 3s segments
 const MAX_BLOCK_NACK_TRACKER_ENTRIES: usize = 2_048;
+/// Matches Host `keyframes_to_seg_durations` `.max(0.1)` floor (`stream_host.rs`).
+const MIN_DYNAMIC_SEG_DURATION_MS: u32 = 100;
+/// Matches `StreamViewerBuffer::set_default_seg_duration` `<= 10.0` ceiling.
+const MAX_DYNAMIC_SEG_DURATION_MS: u32 = 10_000;
+const MAX_DYNAMIC_SEG_DURATIONS_ENTRIES: usize = 4_096;
+
+#[inline]
+fn validate_dynamic_duration_ms(duration_ms: u32) -> Option<f64> {
+    if !(MIN_DYNAMIC_SEG_DURATION_MS..=MAX_DYNAMIC_SEG_DURATION_MS).contains(&duration_ms) {
+        return None;
+    }
+    let secs = (duration_ms as f64) / 1000.0;
+    if secs.is_finite() && secs > 0.0 {
+        Some(secs)
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockNackPhase {
@@ -195,6 +213,12 @@ pub struct StreamViewerBuffer {
     pub epoch_start_seg: u32,
     pub seg_duration_secs: f64,
     pub seg_durations_override: Option<Vec<f64>>,
+    pub dynamic_seg_durations: BTreeMap<u32, f64>,
+    /// Strictly monotonic lower bound for detailed `dynamic_seg_durations` entries.
+    /// Any trimmed key `< dynamic_dur_floor_seg` has already been folded into `evicted_dur_delta_secs`.
+    pub dynamic_dur_floor_seg: u32,
+    /// Cumulative `(d - seg_duration_secs)` sum for entries trimmed below `dynamic_dur_floor_seg`.
+    pub evicted_dur_delta_secs: f64,
     pub total_segments: u32,
     pub is_vod: bool,
     pub eof_reached: bool,
@@ -219,6 +243,9 @@ impl StreamViewerBuffer {
                 3.0
             },
             seg_durations_override: meta.seg_durations_override,
+            dynamic_seg_durations: BTreeMap::new(),
+            dynamic_dur_floor_seg: meta.epoch_start_seg,
+            evicted_dur_delta_secs: 0.0,
             total_segments: meta.total_segments,
             is_vod: meta.is_vod,
             eof_reached: false,
@@ -240,12 +267,27 @@ impl StreamViewerBuffer {
                 }
             }
         }
+        if let Some(&d) = self.dynamic_seg_durations.get(&idx) {
+            if d.is_finite() && d > 0.0 {
+                return d;
+            }
+        }
         self.seg_duration_secs
     }
 
     pub fn max_seg_duration(&self) -> f64 {
         if let Some(ref list) = self.seg_durations_override {
             let max_d = list.iter().copied().fold(self.seg_duration_secs, f64::max);
+            if max_d.is_finite() && max_d > 0.0 {
+                return max_d;
+            }
+        }
+        if !self.dynamic_seg_durations.is_empty() {
+            let max_d = self
+                .dynamic_seg_durations
+                .values()
+                .copied()
+                .fold(self.seg_duration_secs, f64::max);
             if max_d.is_finite() && max_d > 0.0 {
                 return max_d;
             }
@@ -266,6 +308,30 @@ impl StreamViewerBuffer {
                 acc += d;
             }
             return list.len().saturating_sub(1) as u32;
+        }
+        if !self.dynamic_seg_durations.is_empty() || self.evicted_dur_delta_secs != 0.0 {
+            let start_seg = self.dynamic_dur_floor_seg.max(self.epoch_start_seg);
+            let base_secs = start_seg as f64 * self.seg_duration_secs
+                + self.epoch_tfdt_offset_secs
+                + self.evicted_dur_delta_secs;
+            if secs >= base_secs {
+                let mut acc = base_secs;
+                let max_idx = self.total_segments.max(
+                    self.dynamic_seg_durations
+                        .keys()
+                        .next_back()
+                        .map(|k| k.saturating_add(1))
+                        .unwrap_or(start_seg.saturating_add(1)),
+                );
+                for idx in start_seg..max_idx {
+                    let d = self.seg_duration_at(idx);
+                    if secs < acc + d {
+                        return idx;
+                    }
+                    acc += d;
+                }
+                return max_idx.saturating_sub(1);
+            }
         }
         let adj = (secs - self.epoch_tfdt_offset_secs).max(0.0);
         (adj / self.seg_duration_secs).floor().max(0.0) as u32
@@ -305,8 +371,40 @@ impl StreamViewerBuffer {
     }
 
     pub fn insert_segment(&mut self, seg_idx: u32, data: Vec<u8>) {
-        if seg_idx < self.epoch_start_seg {
+        self.insert_segment_with_duration(seg_idx, data, None);
+    }
+
+    pub fn insert_segment_with_duration(
+        &mut self,
+        seg_idx: u32,
+        data: Vec<u8>,
+        duration_ms: Option<u32>,
+    ) {
+        if seg_idx < self.epoch_start_seg
+            || (self.seg_durations_override.is_none()
+                && duration_ms.is_some()
+                && seg_idx < self.dynamic_dur_floor_seg)
+        {
             return;
+        }
+        if let Some(ms) = duration_ms {
+            if let Some(secs) = validate_dynamic_duration_ms(ms) {
+                self.dynamic_seg_durations.insert(seg_idx, secs);
+            } else {
+                // Invalid duration falls back to the session default duration.
+                self.dynamic_seg_durations.remove(&seg_idx);
+            }
+            while self.dynamic_seg_durations.len() > MAX_DYNAMIC_SEG_DURATIONS_ENTRIES {
+                if let Some((oldest_idx, oldest_d)) =
+                    self.dynamic_seg_durations.pop_first()
+                {
+                    self.evicted_dur_delta_secs += oldest_d - self.seg_duration_secs;
+                    self.dynamic_dur_floor_seg =
+                        self.dynamic_dur_floor_seg.max(oldest_idx.saturating_add(1));
+                } else {
+                    break;
+                }
+            }
         }
         if seg_idx == self.epoch_start_seg
             && self.seg_durations_override.is_none()
@@ -366,6 +464,8 @@ impl StreamViewerBuffer {
             if let Some(removed) = self.segments.remove(&evict_idx) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.len());
             }
+            // Do NOT remove `evict_idx` from `dynamic_seg_durations`: evicting media bytes must
+            // never alter historical segment timestamps or `#EXTINF` entries within the active epoch.
         }
     }
 
@@ -373,7 +473,19 @@ impl StreamViewerBuffer {
         if let Some(ref list) = self.seg_durations_override {
             return list.iter().take(idx as usize).copied().sum();
         }
-        idx as f64 * self.seg_duration_secs + self.epoch_tfdt_offset_secs
+        let mut secs = idx as f64 * self.seg_duration_secs + self.epoch_tfdt_offset_secs;
+        if idx >= self.dynamic_dur_floor_seg {
+            secs += self.evicted_dur_delta_secs;
+            if !self.dynamic_seg_durations.is_empty() && idx > self.dynamic_dur_floor_seg {
+                for (_, &d) in self
+                    .dynamic_seg_durations
+                    .range(self.dynamic_dur_floor_seg..idx)
+                {
+                    secs += d - self.seg_duration_secs;
+                }
+            }
+        }
+        secs
     }
 
     pub fn buffered_ahead_ms(&self, playhead_secs: f64) -> u64 {
@@ -425,6 +537,9 @@ impl StreamViewerBuffer {
         self.epoch_tfdt_offset_secs = 0.0;
         self.eof_reached = false;
         self.segments.clear();
+        self.dynamic_seg_durations.clear();
+        self.dynamic_dur_floor_seg = epoch_start_seg;
+        self.evicted_dur_delta_secs = 0.0;
         self.init_mp4 = None;
         self.total_bytes = 0;
         self.in_flight_bytes = 0;
@@ -2111,7 +2226,7 @@ impl StreamViewerController {
                                             }
                                             in_flight_segs.entry(seg_idx).or_insert((now, now));
                                             if let Some(parked) = orphan_blocks.remove(&seg_idx) {
-                                                let mut replayed_complete: Option<(u32, u32, Vec<u8>)> = None;
+                                                let mut replayed_complete: Option<(u32, u32, u32, Vec<u8>)> = None;
                                                 for (bidx, tblocks, bdata) in parked {
                                                     orphan_total_bytes = orphan_total_bytes.saturating_sub(bdata.len());
                                                     if tblocks != total_blocks {
@@ -2134,17 +2249,17 @@ impl StreamViewerController {
                                                         Ok(AssembleResult::Complete {
                                                             seg_idx: done_idx,
                                                             epoch: done_ep,
+                                                            duration_ms: done_dur_ms,
                                                             bytes,
-                                                            ..
                                                         }) => {
                                                             last_any_block_rx_ms = now;
-                                                            replayed_complete = Some((done_idx, done_ep, bytes));
+                                                            replayed_complete = Some((done_idx, done_ep, done_dur_ms, bytes));
                                                             break;
                                                         }
                                                         _ => {}
                                                     }
                                                 }
-                                                if let Some((done_idx, done_ep, bytes)) = replayed_complete {
+                                                if let Some((done_idx, done_ep, done_dur_ms, bytes)) = replayed_complete {
                                                     in_flight_segs.remove(&done_idx);
                                                     last_seg_nack_ms.remove(&done_idx);
                                             block_nack_tracker.clear_segment(done_ep, done_idx);
@@ -2160,7 +2275,7 @@ impl StreamViewerController {
                                                             ),
                                                         );
                                                     }
-                                                    me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                                    me.push_segment_with_duration(&sid_str, done_ep as u16, done_idx, bytes, Some(done_dur_ms)).await;
                                                     maybe_send_quick_advert!(now);
                                                     if me.has_init().await {
                                                         if let Some(tx) = boot_tx.take() {
@@ -2328,7 +2443,7 @@ impl StreamViewerController {
                                                 entry.1 = now;
                                             }
                                         }
-                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) => {
+                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, duration_ms: done_dur_ms, bytes }) => {
                                             last_any_block_rx_ms = now;
                                             in_flight_segs.remove(&done_idx);
                                             last_seg_nack_ms.remove(&done_idx);
@@ -2355,7 +2470,7 @@ impl StreamViewerController {
                                                     ),
                                                 );
                                             }
-                                            me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                            me.push_segment_with_duration(&sid_str, done_ep as u16, done_idx, bytes, Some(done_dur_ms)).await;
                                             maybe_send_quick_advert!(now);
                                             if me.has_init().await {
                                                 if let Some(tx) = boot_tx.take() {
@@ -2504,7 +2619,7 @@ impl StreamViewerController {
                                                 entry.1 = now;
                                             }
                                         }
-                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) => {
+                                        Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, duration_ms: done_dur_ms, bytes }) => {
                                             last_any_block_rx_ms = now;
                                             in_flight_segs.remove(&done_idx);
                                             last_seg_nack_ms.remove(&done_idx);
@@ -2531,7 +2646,7 @@ impl StreamViewerController {
                                                     ),
                                                 );
                                             }
-                                            me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                            me.push_segment_with_duration(&sid_str, done_ep as u16, done_idx, bytes, Some(done_dur_ms)).await;
                                             maybe_send_quick_advert!(now);
                                             if me.has_init().await {
                                                 if let Some(tx) = boot_tx.take() {
@@ -2684,12 +2799,12 @@ impl StreamViewerController {
                                     if let Some(entry) = in_flight_segs.get_mut(&seg_idx) {
                                         entry.1 = now;
                                     }
-                                    if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, bytes, .. }) =
+                                    if let Ok(AssembleResult::Complete { seg_idx: done_idx, epoch: done_ep, duration_ms: done_dur_ms, bytes }) =
                                         audio_seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data)
                                     {
                                         in_flight_segs.remove(&done_idx);
                                         last_seg_nack_ms.remove(&done_idx);
-                                        me.push_segment(&sid_str, done_ep as u16, done_idx, bytes).await;
+                                        me.push_segment_with_duration(&sid_str, done_ep as u16, done_idx, bytes, Some(done_dur_ms)).await;
                                         if me.has_init().await {
                                             if let Some(tx) = boot_tx.take() {
                                                 let _ = tx.send(());
@@ -2848,6 +2963,18 @@ impl StreamViewerController {
     }
 
     pub async fn push_segment(&self, session_id: &str, epoch: u16, seg_idx: u32, data: Vec<u8>) {
+        self.push_segment_with_duration(session_id, epoch, seg_idx, data, None)
+            .await;
+    }
+
+    pub async fn push_segment_with_duration(
+        &self,
+        session_id: &str,
+        epoch: u16,
+        seg_idx: u32,
+        data: Vec<u8>,
+        duration_ms: Option<u32>,
+    ) {
         let (buf, notify) = {
             let guard = self.inner.lock().await;
             let Some(srv) = guard.as_ref() else {
@@ -2864,7 +2991,7 @@ impl StreamViewerController {
             if live_ph > w.playhead_secs {
                 w.playhead_secs = live_ph;
             }
-            w.insert_segment(seg_idx, data);
+            w.insert_segment_with_duration(seg_idx, data, duration_ms);
             let ready_payload = self
                 .pending_big_seek()
                 .filter(|&target| w.is_buffered(target))
@@ -2968,7 +3095,13 @@ impl StreamViewerController {
         if let Some(b) = buf {
             let mut w = b.write().await;
             if w.session_id == session_id && w.epoch == epoch && seg_idx < w.epoch_start_seg {
+                let prev_start = w.epoch_start_seg;
                 w.epoch_start_seg = seg_idx;
+                // Keep the duration watermark aligned when lowering `epoch_start_seg`
+                // before any cap-trimming has advanced `dynamic_dur_floor_seg` past it.
+                if w.dynamic_dur_floor_seg == prev_start && w.evicted_dur_delta_secs == 0.0 {
+                    w.dynamic_dur_floor_seg = seg_idx;
+                }
                 let ep_start = w.epoch_start_secs();
                 w.playhead_secs = ep_start;
                 self.live_playhead_bits
@@ -2994,7 +3127,14 @@ impl StreamViewerController {
         };
         let mut w = buf.write().await;
         if w.session_id == session_id && w.epoch == epoch && new_start_seg > w.epoch_start_seg {
+            let prev_start = w.epoch_start_seg;
             w.epoch_start_seg = new_start_seg;
+            if w.dynamic_dur_floor_seg == prev_start
+                && w.evicted_dur_delta_secs == 0.0
+                && w.dynamic_seg_durations.is_empty()
+            {
+                w.dynamic_dur_floor_seg = new_start_seg;
+            }
             let ep_start = w.epoch_start_secs();
             w.playhead_secs = ep_start;
             self.live_playhead_bits
@@ -4490,5 +4630,193 @@ mod tests {
         assert_eq!(t.len(), 1);
         t.clear();
         assert_eq!(t.len(), 0);
+    }
+
+    #[test]
+    fn dynamic_seg_durations_handle_variable_gop_ooo_mid_join_invalid_epoch_and_eviction() {
+        let mut buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "o7a-test".into(),
+            epoch: 1,
+            epoch_start_seg: 0,
+            seg_duration_secs: 3.0,
+            seg_durations_override: None,
+            total_segments: 0,
+            is_vod: false,
+        });
+
+        // 1. Out-of-order mixed durations: seg=2 (2.5s), seg=0 (1.8s), seg=1 (4.2s).
+        buf.insert_segment_with_duration(2, vec![2; 16], Some(2_500));
+        buf.insert_segment_with_duration(0, vec![0; 16], Some(1_800));
+        buf.insert_segment_with_duration(1, vec![1; 16], Some(4_200));
+
+        assert!((buf.seg_duration_at(0) - 1.8).abs() < 1e-6);
+        assert!((buf.seg_duration_at(1) - 4.2).abs() < 1e-6);
+        assert!((buf.seg_duration_at(2) - 2.5).abs() < 1e-6);
+        assert!((buf.max_seg_duration() - 4.2).abs() < 1e-6);
+        assert!((buf.seg_start_secs(0) - 0.0).abs() < 1e-6);
+        assert!((buf.seg_start_secs(1) - 1.8).abs() < 1e-6);
+        assert!((buf.seg_start_secs(2) - 6.0).abs() < 1e-6);
+        assert_eq!(buf.seg_idx_for_time(0.5), 0);
+        assert_eq!(buf.seg_idx_for_time(2.0), 1);
+        assert_eq!(buf.seg_idx_for_time(6.1), 2);
+        // Total buffered ahead from 0.0 = 1.8 + 4.2 + 2.5 = 8.5s.
+        assert_eq!(buf.buffered_ahead_ms(0.0), 8_500);
+        assert_eq!(buf.buffered_ahead_ms(1.8), 6_700);
+
+        let pl = buf.build_hls_playlist();
+        assert!(pl.contains("#EXT-X-TARGETDURATION:5\n"));
+        assert!(pl.contains("#EXTINF:1.800000,\n"));
+        assert!(pl.contains("#EXTINF:4.200000,\n"));
+        assert!(pl.contains("#EXTINF:2.500000,\n"));
+
+        // 2. Invalid durations (0, <100ms, >10_000ms) fall back cleanly to session default (3.0s).
+        buf.insert_segment_with_duration(3, vec![3; 16], Some(0));
+        buf.insert_segment_with_duration(4, vec![4; 16], Some(50));
+        buf.insert_segment_with_duration(5, vec![5; 16], Some(25_000));
+        assert!((buf.seg_duration_at(3) - 3.0).abs() < 1e-6);
+        assert!((buf.seg_duration_at(4) - 3.0).abs() < 1e-6);
+        assert!((buf.seg_duration_at(5) - 3.0).abs() < 1e-6);
+        assert!(!buf.dynamic_seg_durations.contains_key(&3));
+        assert!(!buf.dynamic_seg_durations.contains_key(&4));
+        assert!(!buf.dynamic_seg_durations.contains_key(&5));
+
+        // 3. Eviction removes media bytes ONLY — historical durations & later timestamps stay exact!
+        let start1_before = buf.seg_start_secs(1);
+        let start2_before = buf.seg_start_secs(2);
+        let pl_before = buf.build_hls_playlist();
+        buf.playhead_secs = 20.0;
+        buf.set_in_flight_bytes(MAX_VIEWER_RAM_BYTES + 1);
+        assert!(!buf.segments.contains_key(&0));
+        assert!(buf.dynamic_seg_durations.contains_key(&0));
+        assert!((buf.seg_start_secs(1) - start1_before).abs() < 1e-9);
+        assert!((buf.seg_start_secs(2) - start2_before).abs() < 1e-9);
+        assert!((buf.seg_start_secs(1) - 1.8).abs() < 1e-6);
+        assert_eq!(buf.seg_idx_for_time(buf.seg_start_secs(1) + 0.1), 1);
+        assert_eq!(buf.seg_idx_for_time(buf.seg_start_secs(2) + 0.1), 2);
+        assert_eq!(buf.build_hls_playlist(), pl_before);
+
+        // 4. Cap trimming (> 4,096 entries) folds oldest deltas into `evicted_dur_delta_secs`
+        // without shifting later timestamps, and rejects late arrivals below `dynamic_dur_floor_seg`.
+        let mut cap_buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "o7a-cap".into(),
+            epoch: 1,
+            epoch_start_seg: 0,
+            seg_duration_secs: 3.0,
+            seg_durations_override: None,
+            total_segments: 0,
+            is_vod: false,
+        });
+        for i in 0..=MAX_DYNAMIC_SEG_DURATIONS_ENTRIES as u32 {
+            // seg=0 is 1.8s (-1.2s delta); all others are 3.0s.
+            let ms = if i == 0 { 1_800 } else { 3_000 };
+            cap_buf.insert_segment_with_duration(i, vec![1; 4], Some(ms));
+        }
+        assert_eq!(cap_buf.dynamic_seg_durations.len(), MAX_DYNAMIC_SEG_DURATIONS_ENTRIES);
+        assert_eq!(cap_buf.dynamic_dur_floor_seg, 1);
+        assert!((cap_buf.evicted_dur_delta_secs - (-1.2)).abs() < 1e-6);
+        // Timestamp of seg=1 and seg=4096 remain exact (1.8s and 4096*3 - 1.2).
+        assert!((cap_buf.seg_start_secs(1) - 1.8).abs() < 1e-6);
+        assert!((cap_buf.seg_start_secs(4_096) - (4_096.0 * 3.0 - 1.2)).abs() < 1e-6);
+        assert_eq!(cap_buf.seg_idx_for_time(1.9), 1);
+        // Late arrival below watermark is rejected entirely (neither media bytes nor duration
+        // accepted), preventing silent `#EXTINF` mismatch or double-counting.
+        cap_buf.insert_segment_with_duration(0, vec![0; 4], Some(4_500));
+        assert!(!cap_buf.segments.contains_key(&0) || cap_buf.seg_duration_at(0) == 3.0);
+        assert!(!cap_buf.dynamic_seg_durations.contains_key(&0));
+        assert!((cap_buf.evicted_dur_delta_secs - (-1.2)).abs() < 1e-6);
+        assert!((cap_buf.seg_start_secs(1) - 1.8).abs() < 1e-6);
+
+        // Gap-watermark case: missing seg=0 when seg=1..=4097 arrive advances watermark to 2.
+        // Late seg=0 with non-default duration (1.8s) MUST be rejected completely.
+        let mut gap_buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "o7a-gap".into(),
+            epoch: 1,
+            epoch_start_seg: 0,
+            seg_duration_secs: 3.0,
+            seg_durations_override: None,
+            total_segments: 0,
+            is_vod: false,
+        });
+        for i in 1..=(MAX_DYNAMIC_SEG_DURATIONS_ENTRIES as u32 + 1) {
+            gap_buf.insert_segment_with_duration(i, vec![1; 4], Some(3_000));
+        }
+        assert_eq!(gap_buf.dynamic_dur_floor_seg, 2);
+        let seg2_before = gap_buf.seg_start_secs(2);
+        gap_buf.insert_segment_with_duration(0, vec![9; 8], Some(1_800));
+        assert!(!gap_buf.segments.contains_key(&0));
+        assert!(!gap_buf.dynamic_seg_durations.contains_key(&0));
+        assert!((gap_buf.seg_start_secs(2) - seg2_before).abs() < 1e-9);
+
+        // 5. Epoch reset clears all stale dynamic durations & folded delta & handles mid-movie joins.
+        buf.begin_new_epoch(2, 500);
+        assert!(buf.dynamic_seg_durations.is_empty());
+        assert_eq!(buf.dynamic_dur_floor_seg, 500);
+        assert_eq!(buf.evicted_dur_delta_secs, 0.0);
+        // Pre-epoch segment is ignored.
+        buf.insert_segment_with_duration(499, vec![9; 16], Some(2_000));
+        assert!(!buf.dynamic_seg_durations.contains_key(&499));
+        buf.insert_segment_with_duration(500, vec![5; 16], Some(2_200));
+        buf.insert_segment_with_duration(501, vec![6; 16], Some(3_800));
+        assert!((buf.seg_start_secs(500) - 1500.0).abs() < 1e-6);
+        assert!((buf.seg_start_secs(501) - 1502.2).abs() < 1e-6);
+        assert_eq!(buf.seg_idx_for_time(1502.5), 501);
+        assert_eq!(buf.buffered_ahead_ms(1500.0), 6_000);
+    }
+
+    #[tokio::test]
+    async fn push_segment_with_duration_rejects_mismatched_session_and_epoch() {
+        let ctrl = StreamViewerController::new();
+        let (_port, _token) = ctrl
+            .start_session(ViewerSessionMeta {
+                session_id: "o7a-ctrl".into(),
+                epoch: 2,
+                epoch_start_seg: 0,
+                seg_duration_secs: 3.0,
+                seg_durations_override: None,
+                total_segments: 0,
+                is_vod: false,
+            })
+            .await
+            .unwrap();
+        // Wrong session_id rejected.
+        ctrl.push_segment_with_duration("wrong", 2, 0, vec![1; 8], Some(1_800))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 0);
+        // Stale epoch rejected.
+        ctrl.push_segment_with_duration("o7a-ctrl", 1, 0, vec![1; 8], Some(1_800))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 0);
+        // Matching session & epoch accepted.
+        ctrl.push_segment_with_duration("o7a-ctrl", 2, 0, vec![1; 8], Some(1_800))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 1);
+        assert_eq!(ctrl.buffered_ahead_ms(0.0).await, 1_800);
+        ctrl.stop().await;
+    }
+
+    #[tokio::test]
+    async fn lower_epoch_start_seg_syncs_untrimmed_duration_watermark() {
+        let ctrl = StreamViewerController::new();
+        let (_port, _token) = ctrl
+            .start_session(ViewerSessionMeta {
+                session_id: "o7a-lower".into(),
+                epoch: 2,
+                epoch_start_seg: 4,
+                seg_duration_secs: 3.0,
+                seg_durations_override: None,
+                total_segments: 0,
+                is_vod: false,
+            })
+            .await
+            .unwrap();
+        // Lowering epoch_start_seg from 4 -> 2 before any cap-trimming must allow seg=2 & seg=3.
+        assert!(ctrl.lower_epoch_start_seg("o7a-lower", 2, 2).await);
+        ctrl.push_segment_with_duration("o7a-lower", 2, 2, vec![2; 8], Some(3_000))
+            .await;
+        ctrl.push_segment_with_duration("o7a-lower", 2, 3, vec![3; 8], Some(3_020))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 2);
+        assert_eq!(ctrl.buffered_ahead_ms(6.0).await, 6_020);
+        ctrl.stop().await;
     }
 }

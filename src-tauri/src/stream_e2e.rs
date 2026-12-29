@@ -2373,3 +2373,390 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
     rb_t.abort();
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
+        return;
+    };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let tmp_dir = std::env::temp_dir().join(format!("epilod-vargop-e2e-{stamp}"));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let mp4_path = tmp_dir.join("vargop15.mp4");
+
+    // Generate a 15s 24fps H.264/AAC MP4 with explicit variable keyframe intervals:
+    //   seg=0 ~2.70s (short) -> seg=1 ~3.25s (long) -> seg=2 ~2.85s (short)
+    //   -> seg=3 ~3.10s (medium) -> seg=4 ~3.10s (tail)
+    // Spread (~0.55s) fits within Host `are_remux_durations_p2p_safe` (<= 0.60s)
+    // so this exercises the REAL SmartRemux + Ed25519 SegmentMeta + UDP path.
+    let gen = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=24:duration=15",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=15",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-b:v",
+            "1200k",
+            "-maxrate",
+            "1200k",
+            "-bufsize",
+            "2400k",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "999",
+            "-keyint_min",
+            "999",
+            "-sc_threshold",
+            "0",
+            "-force_key_frames",
+            "0,2.70,5.95,8.80,11.90",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            mp4_path.to_str().unwrap(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .expect("ffmpeg vargop mp4 gen failed");
+    assert!(
+        gen.status.success(),
+        "ffmpeg vargop mp4 gen failed: {:?}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    // Independently probe real keyframes from the produced MP4 (never assume requested == actual).
+    let keyframes = crate::stream_host::extract_remux_keyframes(&mp4_path)
+        .expect("extract_remux_keyframes failed");
+    let probed_dur = crate::stream_host::probe_media_file(&ffmpeg, &mp4_path)
+        .await
+        .duration_secs;
+    let probed_durs = crate::stream_host::keyframes_to_seg_durations(&keyframes, probed_dur);
+    eprintln!("[E2E VARGOP] keyframes={keyframes:?} probed_durs={probed_durs:?}");
+    assert!(
+        probed_durs.len() >= 4,
+        "expected >= 4 variable-GOP segments from fixture, got {probed_durs:?}"
+    );
+    assert!(
+        probed_durs[0] + 0.25 < probed_durs[1] && probed_durs[2] + 0.25 < probed_durs[1],
+        "expected short/long/short pattern in first 3 segments, got {:?}",
+        &probed_durs[..3]
+    );
+
+    let sock_h = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_v = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_h = sock_h.local_addr().unwrap();
+    let addr_v = sock_v.local_addr().unwrap();
+
+    let id_h = P2pIdentity::generate();
+    let id_v = P2pIdentity::generate();
+    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
+    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let host_seed = [0x71u8; 32];
+    let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-vargop");
+
+    let th_h = Arc::new(StreamTransportHandle::new(0));
+    let th_v = Arc::new(StreamTransportHandle::new(0));
+    *th_h.wire_room.write().unwrap() = "e2e-vargop-room".to_string();
+    *th_v.wire_room.write().unwrap() = "e2e-vargop-room".to_string();
+    *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
+    th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
+    th_v.set_sock_v4(Some(Arc::clone(&sock_v)));
+    th_h.register_peer("viewer_a", c_h, None);
+    th_h.set_peer_addr("viewer_a", addr_v);
+    th_v.register_peer("host", c_v, Some(host_pub));
+    th_v.set_peer_addr("host", addr_h);
+
+    let th_h_rx = Arc::clone(&th_h);
+    let sock_h_rx = Arc::clone(&sock_h);
+    let rx_h = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h_rx.recv_from(&mut buf).await {
+            th_h_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+    let th_v_rx = Arc::clone(&th_v);
+    let sock_v_rx = Arc::clone(&sock_v);
+    let rx_v = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_v_rx.recv_from(&mut buf).await {
+            th_v_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host_ctrl = Arc::new(StreamHostController::new());
+    let viewer_ctrl = Arc::new(StreamViewerController::new());
+    host_ctrl.attach_transport(Arc::clone(&th_h));
+    viewer_ctrl.attach_transport(Arc::clone(&th_v));
+
+    let (sid, mode, dur_secs, seg_ms, _has_hdr, _ep, _port, _url) = host_ctrl
+        .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 0.0, None)
+        .await
+        .expect("start_p2p_stream vargop failed");
+    assert_eq!(mode, "remux", "expected real Host SmartRemux for variable-GOP fixture");
+
+    let (v_port, v_token, v_url, _vep, _vstart) = viewer_ctrl
+        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .await
+        .expect("start_p2p_viewer vargop failed");
+
+    let expected_seg_count = probed_durs.len();
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < wait_deadline {
+        if viewer_ctrl.has_init().await
+            && viewer_ctrl.buffered_segment_count().await >= expected_seg_count
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let seg_count = viewer_ctrl.buffered_segment_count().await;
+    assert!(viewer_ctrl.has_init().await, "vargop viewer never received init.mp4");
+    assert_eq!(
+        seg_count, expected_seg_count,
+        "expected all {expected_seg_count} authenticated segments buffered before playlist fetch/mpv open, got {seg_count}"
+    );
+
+    // Fetch actual served HLS playlist from loopback HTTP server with X-Epilod-Token.
+    let path_idx = v_url.find("/1/").expect("expected /1/ playlist path in v_url");
+    let req_path = &v_url[path_idx..];
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", v_port))
+        .await
+        .expect("connect viewer loopback http");
+    use tokio::io::AsyncWriteExt;
+    let raw_req = format!(
+        "GET {req_path} HTTP/1.1\r\nHost: 127.0.0.1:{v_port}\r\nX-Epilod-Token: {v_token}\r\nConnection: close\r\n\r\n"
+    );
+    tcp.write_all(raw_req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp).await.unwrap();
+    let resp_str = String::from_utf8_lossy(&resp);
+    let body = resp_str.split("\r\n\r\n").nth(1).unwrap_or("");
+    eprintln!("[E2E VARGOP] playlist:\n{body}");
+
+    let target_dur: u32 = body
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-TARGETDURATION:"))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("missing #EXT-X-TARGETDURATION");
+    let extinfs: Vec<f64> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .filter_map(|v| v.trim_end_matches(',').trim().parse().ok())
+        .collect();
+    assert_eq!(
+        extinfs.len(),
+        expected_seg_count,
+        "expected exactly {expected_seg_count} #EXTINF entries, got {extinfs:?}"
+    );
+
+    let expected_target = extinfs
+        .iter()
+        .copied()
+        .fold(seg_ms as f64 / 1000.0, f64::max)
+        .ceil()
+        .max(1.0) as u32;
+    assert_eq!(target_dur, expected_target, "TARGETDURATION mismatch");
+
+    for (i, (&ext, &probed)) in extinfs.iter().zip(probed_durs.iter()).enumerate() {
+        let diff = (ext - probed).abs();
+        assert!(
+            diff <= 0.06,
+            "seg={i} #EXTINF={ext} differs from probed={probed} by {diff:.4}s (> 0.06s)"
+        );
+    }
+    assert!(
+        extinfs[0] + 0.25 < extinfs[1] && extinfs[2] + 0.25 < extinfs[1],
+        "HLS #EXTINF must preserve short/long/short pattern: {:?}",
+        &extinfs[..3]
+    );
+
+    // Cumulative timeline & buffered_ahead_ms check against actual variable durations.
+    let expected_sum_ms: u64 = extinfs
+        .iter()
+        .take(seg_count)
+        .map(|d| (d * 1000.0).round() as u64)
+        .sum();
+    let ahead_ms = viewer_ctrl.buffered_ahead_ms(0.0).await;
+    eprintln!("[E2E VARGOP] extinfs={extinfs:?} seg_count={seg_count} ahead_ms={ahead_ms} expected_sum_ms={expected_sum_ms}");
+    assert!(
+        (ahead_ms as i64 - expected_sum_ms as i64).abs() <= 100,
+        "buffered_ahead_ms(0.0)={ahead_ms} != expected variable sum {expected_sum_ms}"
+    );
+
+    // Real bundled mpv.exe playback + seeks into seg=1 (long) and seg=2 (short).
+    let pipe_name = format!("epilod-e2e-vargop-{}", std::process::id());
+    let mut mpv_child = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            "--msg-level=vd=v,ffmpeg=warn,cplayer=info",
+            &format!(r"--input-ipc-server=\\.\pipe\{pipe_name}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn mpv failed");
+
+    let stderr = mpv_child.stderr.take().expect("stderr piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errs = 0usize;
+        while let Ok(Some(l)) = lines.next_line().await {
+            let lower = l.to_ascii_lowercase();
+            if lower.contains("error while decoding") || lower.contains("cabac decode") {
+                errs += 1;
+            }
+        }
+        errs
+    });
+
+    let client = connect_mpv_pipe(&pipe_name).await;
+    let (r_half, mut w_half) = tokio::io::split(client);
+    let mut reader = BufReader::new(r_half);
+    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
+    send_mpv_line(&mut w_half, r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#).await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
+        send_mpv_line(&mut w_half, &cmd).await;
+    }
+    send_mpv_line(&mut w_half, &loadfile_cmd(20, &v_url)).await;
+    send_mpv_line(&mut w_half, &set_pause_cmd(21, false)).await;
+
+    let seg1_start = extinfs[0];
+    let seg2_start = extinfs[0] + extinfs[1];
+    let seg4_start: f64 = extinfs.iter().take(expected_seg_count - 1).sum();
+    let tail_play_target = (seg4_start + 1.80).min(seg4_start + extinfs[expected_seg_count - 1] - 0.50);
+    let seek1_target = seg1_start + 0.70;
+    let seek2_target = seg2_start + 0.60;
+    let seek3_target = seg4_start + 0.80;
+    let mut file_loaded = 0usize;
+    let mut max_time = -1.0f64;
+    let mut rebuffers = 0usize;
+    let mut phase = 0u8; // 0=play into tail seg, 1=seek seg=1, 2=seek seg=2, 3=seek final tail seg, 4=wait EOF, 5=done
+    let mut seek1_landed: Option<f64> = None;
+    let mut seek2_landed: Option<f64> = None;
+    let mut seek3_landed: Option<f64> = None;
+    let mut eof_seen = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let mut line = String::new();
+    while tokio::time::Instant::now() < deadline && phase < 5 {
+        let remain = deadline - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    file_loaded += 1;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file") {
+                    match v.get("reason").and_then(|x| x.as_str()) {
+                        Some("error") => panic!("mpv emitted end-file error: {v}"),
+                        Some("eof") => {
+                            eof_seen = true;
+                            if phase == 4 {
+                                phase = 5;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("property-change") {
+                    match v.get("name").and_then(|x| x.as_str()) {
+                        Some("paused-for-cache") => {
+                            if v.get("data").and_then(|x| x.as_bool()) == Some(true)
+                                && phase == 0
+                                && max_time >= 0.5
+                            {
+                                rebuffers += 1;
+                            }
+                        }
+                        Some("time-pos") => {
+                            if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                                if phase == 0 {
+                                    if t > max_time {
+                                        max_time = t;
+                                    }
+                                    if max_time >= tail_play_target {
+                                        phase = 1;
+                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(30, seek1_target)).await;
+                                    }
+                                } else if phase == 1 {
+                                    if (t - seek1_target).abs() <= 0.60 {
+                                        seek1_landed = Some(t);
+                                        phase = 2;
+                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(31, seek2_target)).await;
+                                    }
+                                } else if phase == 2 {
+                                    if (t - seek2_target).abs() <= 0.60 {
+                                        seek2_landed = Some(t);
+                                        phase = 3;
+                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(32, seek3_target)).await;
+                                    }
+                                } else if phase == 3 && (t - seek3_target).abs() <= 0.60 {
+                                    seek3_landed = Some(t);
+                                    phase = 4;
+                                    if eof_seen {
+                                        phase = 5;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let _ = mpv_child.kill().await;
+    let decode_errs = stderr_task.await.unwrap_or(0);
+    eprintln!(
+        "[E2E VARGOP MPV] file_loaded={file_loaded} max_time={max_time:.2}s target={tail_play_target:.2}s rebuffers={rebuffers} decode_errs={decode_errs} eof_seen={eof_seen} seek1={seek1_target:.2}s->{seek1_landed:?} seek2={seek2_target:.2}s->{seek2_landed:?} seek3={seek3_target:.2}s->{seek3_landed:?}"
+    );
+    assert_eq!(file_loaded, 1, "mpv must load playlist once");
+    assert_eq!(decode_errs, 0, "mpv must report 0 decode errors");
+    assert!(
+        max_time >= tail_play_target,
+        "mpv did not play into final tail segment ({tail_play_target:.2}s; max_time={max_time:.2}s)"
+    );
+    assert_eq!(rebuffers, 0, "expected 0 mid-playback cache stalls over lossless loopback");
+    assert!(seek1_landed.is_some(), "seek into seg=1 ({seek1_target:.2}s) did not land within ±0.60s");
+    assert!(seek2_landed.is_some(), "seek into seg=2 ({seek2_target:.2}s) did not land within ±0.60s");
+    assert!(seek3_landed.is_some(), "seek into final tail seg ({seek3_target:.2}s) did not land within ±0.60s");
+    assert!(
+        eof_seen,
+        "mpv did not emit end-file reason=eof before the 40s deadline"
+    );
+
+    host_ctrl.stop().await;
+    viewer_ctrl.stop().await;
+    rx_h.abort();
+    rx_v.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
