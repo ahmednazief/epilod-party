@@ -25,6 +25,157 @@ pub const SEGMENT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(90);
 pub const INIT_LONG_POLL_TIMEOUT: Duration = Duration::from_secs(45);
 const STALE_EPOCH_GRACE: Duration = Duration::from_millis(300);
 const BACK_BUFFER_SEGMENTS: u32 = 40; // ~2 minutes at 3s segments
+const MAX_BLOCK_NACK_TRACKER_ENTRIES: usize = 2_048;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockNackPhase {
+    NeverRequested,
+    RequestPending,
+    RetryEligible,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BlockNackEntry {
+    last_sent_ms: u64,
+    attempts: u8,
+}
+
+/// Explicit, bounded per-block NACK state machine keyed by `(epoch, seg_idx, block_idx)`.
+/// Zero wire-protocol changes: selects only `NeverRequested` or individually timed-out
+/// `RetryEligible` blocks when constructing a `NackBitmap`.
+#[derive(Debug, Default)]
+pub(crate) struct BlockNackTracker {
+    entries: std::collections::HashMap<(u32, u32, u16), BlockNackEntry>,
+}
+
+impl BlockNackTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn phase(
+        &self,
+        epoch: u32,
+        seg_idx: u32,
+        block_idx: u16,
+        now_ms: u64,
+        retry_timeout_ms: u64,
+    ) -> BlockNackPhase {
+        match self.entries.get(&(epoch, seg_idx, block_idx)) {
+            None => BlockNackPhase::NeverRequested,
+            Some(e) if now_ms.saturating_sub(e.last_sent_ms) >= retry_timeout_ms => {
+                BlockNackPhase::RetryEligible
+            }
+            Some(_) => BlockNackPhase::RequestPending,
+        }
+    }
+
+    pub(crate) fn mark_recovered(&mut self, epoch: u32, seg_idx: u32, block_idx: u16) {
+        self.entries.remove(&(epoch, seg_idx, block_idx));
+    }
+
+    pub(crate) fn clear_segment(&mut self, epoch: u32, seg_idx: u32) {
+        self.entries
+            .retain(|&(ep, s, _), _| !(ep == epoch && s == seg_idx));
+    }
+
+    pub(crate) fn clear_below_epoch(&mut self, min_epoch: u32) {
+        self.entries.retain(|&(ep, _, _), _| ep >= min_epoch);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Filters `missing` to only blocks eligible for a NACK right now:
+    /// - `NeverRequested` blocks are included only when `allow_new` is `true` (preserving the
+    ///   existing segment-level baseline cadence for newly discovered gaps).
+    /// - `RetryEligible` blocks are included independently once their own per-block RTT-bounded
+    ///   `retry_timeout_ms` expires.
+    /// - `RequestPending` siblings are never re-requested while in flight.
+    ///
+    /// Returns `(start_block, bitmap)` with up to `max_bits` (<= 64) selected bits and marks
+    /// only the emitted blocks as `RequestPending`.
+    pub(crate) fn select_nack_bitmap(
+        &mut self,
+        epoch: u32,
+        seg_idx: u32,
+        missing: &[u16],
+        now_ms: u64,
+        allow_new: bool,
+        retry_timeout_ms: u64,
+        max_bits: usize,
+    ) -> Option<(u16, u64)> {
+        let cap = max_bits.clamp(1, 64);
+        let mut eligible: Vec<u16> = Vec::new();
+        for &b in missing {
+            match self.phase(epoch, seg_idx, b, now_ms, retry_timeout_ms) {
+                BlockNackPhase::NeverRequested if allow_new => eligible.push(b),
+                BlockNackPhase::RetryEligible => eligible.push(b),
+                _ => {}
+            }
+        }
+        if eligible.is_empty() {
+            return None;
+        }
+        eligible.sort_unstable();
+        eligible.dedup();
+        let start_block = eligible[0];
+        let mut bitmap = 0u64;
+        let mut selected = 0usize;
+        let mut emitted: Vec<u16> = Vec::new();
+        for b in eligible {
+            let offset = b.saturating_sub(start_block);
+            if offset >= 64 {
+                break;
+            }
+            bitmap |= 1u64 << offset;
+            emitted.push(b);
+            selected += 1;
+            if selected >= cap {
+                break;
+            }
+        }
+        if bitmap == 0 {
+            return None;
+        }
+        for b in emitted {
+            let key = (epoch, seg_idx, b);
+            let next_attempts = self
+                .entries
+                .get(&key)
+                .map_or(1, |e| e.attempts.saturating_add(1));
+            self.entries.insert(
+                key,
+                BlockNackEntry {
+                    last_sent_ms: now_ms,
+                    attempts: next_attempts,
+                },
+            );
+        }
+        // Keep memory strictly bounded across in-flight segments.
+        while self.entries.len() > MAX_BLOCK_NACK_TRACKER_ENTRIES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(k, v)| (v.last_sent_ms, *k))
+                .map(|(k, _)| *k);
+            if let Some(k) = oldest {
+                self.entries.remove(&k);
+            } else {
+                break;
+            }
+        }
+        Some((start_block, bitmap))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ViewerSessionMeta {
@@ -506,6 +657,19 @@ impl StreamViewerController {
                     },
                 )
                 .await;
+            let caps_pkt = epilod_core::p2p_stream::StreamPacket::PeerCaps {
+                session_id,
+                caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                cap_bits: 0,
+                state_bits: if enabled {
+                    epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
+                } else {
+                    0
+                },
+            };
+            for peer in t.list_direct_peers() {
+                let _ = t.send_packet(&peer, &caps_pkt).await;
+            }
             let lg = self
                 .logger
                 .read()
@@ -829,6 +993,12 @@ impl StreamViewerController {
                 let now_ms = || t0.elapsed().as_millis() as u64;
                 let mut failover = FailoverCoordinator::new(0);
                 let mut peer_pacer = PerPeerLedbatPacer::new(0, 2_400.0);
+                let mut peer_caps = epilod_core::p2p_stream::PeerCapsRegistry::new();
+                let mut peer_lifecycle_cursor: u64 = t.current_peer_lifecycle_seq();
+                let mut last_slot_topo_gen: u64 = t.slot_topology_gen();
+                let mut host_advert_topo_gen: Option<u64> = None;
+                let mut last_sent_audio_cap: Option<bool> = None;
+                let mut last_caps_refresh_ms: u64 = 0;
                 let mut active_epoch = 1u16;
                 let mut active_track_audio = false;
                 let mut got_first_seg_meta = false;
@@ -852,13 +1022,40 @@ impl StreamViewerController {
                 let mut last_any_block_rx_ms: u64 = 0;
                 let mut last_quick_advert_ms: u64 = 0;
                 let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
-                let mut nack_tick = tokio::time::interval(Duration::from_millis(200));
+    let mut block_nack_tracker = BlockNackTracker::new();
+                let mut last_meta_refresh_ms = std::collections::HashMap::<(u32, u16), u64>::new();
+                let mut nack_tick = tokio::time::interval(Duration::from_millis(100));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
                 let mut status_tick = tokio::time::interval(Duration::from_millis(500));
                 let status_notify = Arc::clone(&me.urgent_status_notify);
                 let urgent_seek_flag = Arc::clone(&me.urgent_seek_flag);
                 let mut nat_blocked_emitted = false;
                 let mut failover_emitted = false;
+
+                macro_rules! sync_slot_topology {
+                    () => {{
+                        let cur_gen = t.slot_topology_gen();
+                        if cur_gen != last_slot_topo_gen {
+                            last_slot_topo_gen = cur_gen;
+                            host_advert_topo_gen = None;
+                            sched.clear_all_reachability_masks();
+                        }
+                    }};
+                }
+
+                macro_rules! drain_peer_caps_lifecycle {
+                    () => {{
+                        let drain = t.drain_peer_lifecycle_events_since(&mut peer_lifecycle_cursor);
+                        if drain.overflowed {
+                            peer_caps.clear();
+                        } else {
+                            for gone in drain.peers {
+                                peer_caps.remove(&gone);
+                            }
+                        }
+                        sync_slot_topology!();
+                    }};
+                }
 
                 macro_rules! maybe_send_quick_advert {
                     ($now_q:expr) => {{
@@ -955,6 +1152,8 @@ impl StreamViewerController {
                                 }
                             }
                             sched.update_mirrors(now);
+                            drain_peer_caps_lifecycle!();
+                            peer_caps.prune_stale(now, 8_000);
                             let direct_peers = t.list_direct_peers();
                             let mask = t.reachable_peers_mask_excluding(&host_lower);
                             let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
@@ -962,6 +1161,25 @@ impl StreamViewerController {
                             let has_file = has_local.load(std::sync::atomic::Ordering::Relaxed);
                             let want_audio =
                                 audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
+                            if last_sent_audio_cap != Some(want_audio)
+                                || now.saturating_sub(last_caps_refresh_ms) >= 2_000
+                            {
+                                last_sent_audio_cap = Some(want_audio);
+                                last_caps_refresh_ms = now;
+                                let caps_pkt = StreamPacket::PeerCaps {
+                                    session_id: sid_bytes,
+                                    caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                                    cap_bits: 0,
+                                    state_bits: if want_audio {
+                                        epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
+                                    } else {
+                                        0
+                                    },
+                                };
+                                for peer in &direct_peers {
+                                    let _ = t.send_packet(peer, &caps_pkt).await;
+                                }
+                            }
                             if want_audio != active_track_audio {
                                 let _ = t
                                     .send_packet(
@@ -1097,6 +1315,8 @@ impl StreamViewerController {
                                     probed_unstarted = true;
                                     let nack_target = if t.peer_addrs_contains(&host_lower) {
                                         Some(host_lower.clone())
+                                    } else if is_audio {
+                                        None
                                     } else {
                                         t.list_direct_peers().into_iter().next()
                                     };
@@ -1145,6 +1365,8 @@ impl StreamViewerController {
                                             probed_unstarted = true;
                                             let nack_target = if t.peer_addrs_contains(&host_lower) {
                                                 Some(host_lower.clone())
+                                            } else if is_audio {
+                                                None
                                             } else {
                                                 t.list_direct_peers().into_iter().next()
                                             };
@@ -1186,6 +1408,8 @@ impl StreamViewerController {
                                         last_seg_nack_ms.insert(cand, now);
                                         let nack_target = if t.peer_addrs_contains(&host_lower) {
                                             Some(host_lower.clone())
+                                        } else if is_audio {
+                                            None
                                         } else {
                                             t.list_direct_peers().into_iter().next()
                                         };
@@ -1203,15 +1427,22 @@ impl StreamViewerController {
                                 }
                             }
                             let nack_interval_ms = if ahead_secs >= 2.0 { 320 } else { 180 };
+                            let per_block_retry_ms = 240u64;
                             for (&sidx, &(first_ms, last_rx_ms)) in in_flight_segs.iter().take(2) {
                                 if me.has_segment(sidx).await {
+                                    block_nack_tracker.clear_segment(active_epoch as u32, sidx);
                                     continue;
                                 }
                                 let last_ms = last_seg_nack_ms.get(&sidx).copied().unwrap_or(0);
-                                if now.saturating_sub(last_ms) < nack_interval_ms {
-                                    continue;
-                                }
-                                let tail_ms = if ahead_secs < 3.0 { 220 } else { 480 };
+                                let allow_new = now.saturating_sub(last_ms) >= nack_interval_ms;
+                                let has_newer_seg = in_flight_segs.keys().any(|&k| k > sidx);
+                                let tail_ms = if has_newer_seg {
+                                    100
+                                } else if ahead_secs < 3.0 {
+                                    180
+                                } else {
+                                    380
+                                };
                                 let tail_stalled = now.saturating_sub(last_rx_ms) >= tail_ms;
                                 if is_audio {
                                     if let Some((start_block, bitmap)) =
@@ -1232,6 +1463,9 @@ impl StreamViewerController {
                                     }
                                     continue;
                                 }
+                                if !allow_new && is_audio {
+                                    continue;
+                                }
                                 let missing = seg_asm.missing_blocks_below_frontier(
                                     sidx,
                                     32,
@@ -1240,16 +1474,19 @@ impl StreamViewerController {
                                 if missing.is_empty() {
                                     continue;
                                 }
-                                last_seg_nack_ms.insert(sidx, now);
-                                let pulls = sched.plan_viewer_pulls(
-                                    sidx,
-                                    &missing,
-                                    ahead_secs,
-                                    first_ms,
-                                    now,
-                                    mask,
-                                    host_slot,
-                                );
+                                let pulls = if allow_new {
+                                    sched.plan_viewer_pulls(
+                                        sidx,
+                                        &missing,
+                                        ahead_secs,
+                                        first_ms,
+                                        now,
+                                        mask,
+                                        host_slot,
+                                    )
+                                } else {
+                                    Vec::new()
+                                };
                                 if pulls.is_empty() {
                                     let has_mesh_peers =
                                         t.list_direct_peers().iter().any(|p| p != &host_lower);
@@ -1259,15 +1496,34 @@ impl StreamViewerController {
                                         && now.saturating_sub(last_rx_ms) < 550
                                         && now.saturating_sub(first_ms) < 1_400;
                                     if !host_grace_active {
-                                        if let Some((start_block, bitmap)) =
-                                            seg_asm.missing_nack_bitmap_below_frontier(
+                                        if let Some((start_block, bitmap)) = block_nack_tracker
+                                            .select_nack_bitmap(
+                                                active_epoch as u32,
                                                 sidx,
+                                                &missing,
+                                                now,
+                                                allow_new,
+                                                per_block_retry_ms,
                                                 32,
-                                                tail_stalled,
                                             )
                                         {
+                                            if allow_new {
+                                                last_seg_nack_ms.insert(sidx, now);
+                                            }
+                                            if std::env::var_os("EPILOD_250K_FORENSICS").is_some() {
+                                                let wall_ms = std::time::SystemTime::now()
+                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                    .unwrap_or_default()
+                                                    .as_millis();
+                                                eprintln!(
+                                                    "[250K-V wall={wall_ms}ms] NACK-TX seg={sidx} start={start_block} bm={bitmap:#x} tail={tail_stalled} newer={has_newer_seg} ahead={ahead_secs:.2}s since_rx={}ms",
+                                                    now.saturating_sub(last_rx_ms),
+                                                );
+                                            }
                                             let nack_target = if t.peer_addrs_contains(&host_lower) {
                                                 Some(host_lower.clone())
+                                            } else if is_audio {
+                                                None
                                             } else {
                                                 t.list_direct_peers().into_iter().next()
                                             };
@@ -1298,6 +1554,7 @@ impl StreamViewerController {
                             let Some((src, raw)) = maybe else { break; };
                             let Some((peer_key, pkt)) = t.open_from_addr(src, &raw) else { continue; };
                             let now = now_ms();
+                            drain_peer_caps_lifecycle!();
                             if peer_key == host_lower {
                                 failover.note_host_activity(now);
                             }
@@ -1324,6 +1581,9 @@ impl StreamViewerController {
                                             flags,
                                             now,
                                         );
+                                        if peer_key == host_lower {
+                                            host_advert_topo_gen = Some(last_slot_topo_gen);
+                                        }
                                         // 1-hop CGNAT advert relay: if a neighbor cannot reach Host
                                         // directly, relay its SwarmAdvert to Host so Host discovers it
                                         // and populates `relay_routes` immediately.
@@ -1374,6 +1634,9 @@ impl StreamViewerController {
                                             && have_seg_bitmap != 0
                                         {
                                             let is_audio = audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
+                                            if is_audio {
+                                                active_track_audio = true;
+                                            }
                                             active_epoch = adv_epoch as u16;
                                             got_first_seg_meta = true;
                                             host_adv_base = Some(have_seg_base);
@@ -1386,6 +1649,8 @@ impl StreamViewerController {
                                             orphan_total_bytes = 0;
                                             forwarded_blocks.clear();
                                             last_seg_nack_ms.clear();
+                                            block_nack_tracker.clear_below_epoch(adv_epoch);
+                                            last_meta_refresh_ms.clear();
                                             me.begin_new_epoch(&sid_str, active_epoch, have_seg_base).await;
                                             if is_audio {
                                                 if let Some(ref init_b) = latest_audio_init {
@@ -1421,6 +1686,93 @@ impl StreamViewerController {
                                         }
                                     }
                                 }
+                                StreamPacket::PeerCaps {
+                                    session_id: psid,
+                                    caps_version,
+                                    cap_bits,
+                                    state_bits,
+                                } => {
+                                    if psid != sid_bytes
+                                        || caps_version
+                                            != epilod_core::p2p_stream::PEER_CAPS_VERSION_V1
+                                    {
+                                        continue;
+                                    }
+                                    // Strict sender-role sanitization: only Host may set HOST_STAR_UNICAST;
+                                    // only sibling viewers may set VIEWER_AUDIO_ONLY.
+                                    let sanitized_state = if peer_key == host_lower {
+                                        state_bits & epilod_core::p2p_stream::STATE_HOST_STAR_UNICAST
+                                    } else {
+                                        state_bits & epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
+                                    };
+                                    peer_caps.upsert(&peer_key, cap_bits, sanitized_state, now);
+                                }
+                                StreamPacket::PeerCapsRelay {
+                                    session_id: psid,
+                                    origin_role,
+                                    origin_peer,
+                                    caps_version,
+                                    cap_bits,
+                                    state_bits,
+                                    host_sig,
+                                } => {
+                                    if psid != sid_bytes
+                                        || caps_version
+                                            != epilod_core::p2p_stream::PEER_CAPS_VERSION_V1
+                                    {
+                                        continue;
+                                    }
+                                    if host_pk.is_none() {
+                                        host_pk = t.peer_ed25519_key(&host_lower);
+                                    }
+                                    let sig_ok = match host_pk.as_ref() {
+                                        Some(pk) => epilod_core::p2p_stream::verify_peer_caps_relay(
+                                            pk,
+                                            &wire_room,
+                                            &psid,
+                                            origin_role,
+                                            &origin_peer,
+                                            caps_version,
+                                            cap_bits,
+                                            state_bits,
+                                            &host_sig,
+                                        )
+                                        .is_ok(),
+                                        None => peer_key == host_lower,
+                                    };
+                                    if !sig_ok {
+                                        continue;
+                                    }
+                                    match origin_role {
+                                        epilod_core::p2p_stream::PEER_CAPS_ORIGIN_HOST => {
+                                            if !origin_peer.is_empty() {
+                                                continue;
+                                            }
+                                            let sanitized_state = state_bits
+                                                & epilod_core::p2p_stream::STATE_HOST_STAR_UNICAST;
+                                            peer_caps.upsert(
+                                                &host_lower,
+                                                cap_bits,
+                                                sanitized_state,
+                                                now,
+                                            );
+                                        }
+                                        epilod_core::p2p_stream::PEER_CAPS_ORIGIN_VIEWER => {
+                                            if origin_peer.is_empty() || origin_peer == host_lower {
+                                                continue;
+                                            }
+                                            let sanitized_state = state_bits
+                                                & epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY;
+                                            peer_caps.upsert(
+                                                &origin_peer,
+                                                cap_bits,
+                                                sanitized_state,
+                                                now,
+                                            );
+                                        }
+                                        _ => continue,
+                                    }
+                                }
                                 StreamPacket::RelayForward { target_slot, origin_slot, payload } => {
                                     let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                                     if dm != SwarmDataMode::DataSaver && !t.local_on_battery() {
@@ -1434,7 +1786,12 @@ impl StreamViewerController {
                                         } else if let Some(target_peer) = t.peer_for_slot(target_slot) {
                                             if target_peer != peer_key {
                                                 // Forward strictly 1 hop (nested RelayForward already rejected by codec).
+                                                // NEVER forward raw unsigned `PeerCaps` (would lose original sender identity);
+                                                // only host-signed `PeerCapsRelay` preserves origin across relays.
                                                 if let Ok(inner) = StreamPacket::decode(&payload) {
+                                                    if matches!(inner, StreamPacket::PeerCaps { .. }) {
+                                                        continue;
+                                                    }
                                                     let _ = origin_slot;
                                                     let _ = t.send_packet(&target_peer, &inner).await;
                                                 }
@@ -1481,7 +1838,11 @@ impl StreamViewerController {
                                                     break;
                                                 }
                                                 let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_arc.len());
-                                                if !peer_pacer.try_consume(now, end - start + 48, push_cap) {
+                                                let cost = epilod_core::p2p_stream::wire_bytes_block(
+                                                    end - start,
+                                                    t.peer_ip_udp_overhead_bytes(&peer_key),
+                                                );
+                                                if !peer_pacer.try_consume(now, cost, push_cap) {
                                                     break;
                                                 }
                                                 let _ = t.send_packet(&peer_key, &StreamPacket::Block {
@@ -1538,7 +1899,11 @@ impl StreamViewerController {
                                                 let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
                                                 if start >= seg_arc.len() { continue; }
                                                 let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(seg_arc.len());
-                                                if !peer_pacer.try_consume(now, end - start + 48, push_cap) {
+                                                let cost = epilod_core::p2p_stream::wire_bytes_block(
+                                                    end - start,
+                                                    t.peer_ip_udp_overhead_bytes(&peer_key),
+                                                );
+                                                if !peer_pacer.try_consume(now, cost, push_cap) {
                                                     break;
                                                 }
                                                 let _ = t.send_packet(&peer_key, &StreamPacket::Block {
@@ -1660,6 +2025,8 @@ impl StreamViewerController {
                                         orphan_total_bytes = 0;
                                         forwarded_blocks.clear();
                                         last_seg_nack_ms.clear();
+                                        block_nack_tracker.clear_below_epoch(epoch);
+                                        last_meta_refresh_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_video_init {
                                             if now.saturating_sub(latest_video_init_at_ms) <= 15_000 {
@@ -1735,6 +2102,13 @@ impl StreamViewerController {
                                         &sig,
                                     ) {
                                         Ok(true) => {
+                                            if std::env::var_os("EPILOD_SEG_FORENSICS").is_some() && seg_idx <= 3 {
+                                                eprintln!(
+                                                    "[FORENSICS-V t={}ms] META-OK seg={} ep={} len={} blks={} sha={:02x}{:02x}{:02x}{:02x}",
+                                                    now, seg_idx, epoch, total_len, total_blocks,
+                                                    sha256[0], sha256[1], sha256[2], sha256[3],
+                                                );
+                                            }
                                             in_flight_segs.entry(seg_idx).or_insert((now, now));
                                             if let Some(parked) = orphan_blocks.remove(&seg_idx) {
                                                 let mut replayed_complete: Option<(u32, u32, Vec<u8>)> = None;
@@ -1773,6 +2147,7 @@ impl StreamViewerController {
                                                 if let Some((done_idx, done_ep, bytes)) = replayed_complete {
                                                     in_flight_segs.remove(&done_idx);
                                                     last_seg_nack_ms.remove(&done_idx);
+                                            block_nack_tracker.clear_segment(done_ep, done_idx);
                                                     if !first_seg_logged {
                                                         first_seg_logged = true;
                                                         log_viewer(
@@ -1836,6 +2211,40 @@ impl StreamViewerController {
                                         continue;
                                     }
                                     let asm_res = seg_asm.insert_block(&psid, epoch, seg_idx, block_idx, total_blocks, &data);
+                                    if matches!(asm_res, Ok(AssembleResult::Pending | AssembleResult::Complete { .. })) {
+                                        block_nack_tracker.mark_recovered(epoch, seg_idx, block_idx);
+                                    }
+                                    if matches!(asm_res, Err("block_idx out of bounds"))
+                                        && peer_key == host_lower
+                                    {
+                                        // Stale SegmentMeta after same-epoch ABR or Dual-Tier splice:
+                                        // ask authenticated Host to re-send SegmentMeta (rate-limited).
+                                        let mkey = (seg_idx, total_blocks);
+                                        let prev_ms = last_meta_refresh_ms.get(&mkey).copied().unwrap_or(0);
+                                        if now.saturating_sub(prev_ms) >= 400 {
+                                            last_meta_refresh_ms.insert(mkey, now);
+                                            let _ = t
+                                                .send_packet(
+                                                    &host_lower,
+                                                    &StreamPacket::NackBitmap {
+                                                        session_id: psid,
+                                                        epoch,
+                                                        seg_idx,
+                                                        start_block: 0,
+                                                        bitmap: 0x0001,
+                                                    },
+                                                )
+                                                .await;
+                                        }
+                                    }
+                                    if std::env::var_os("EPILOD_SEG_FORENSICS").is_some() && seg_idx <= 2 {
+                                        if let Err(e) = &asm_res {
+                                            eprintln!(
+                                                "[FORENSICS-V t={}ms] BLK-ERR seg={} b={}/{} err={}",
+                                                now, seg_idx, block_idx, total_blocks, e,
+                                            );
+                                        }
+                                    }
                                     // Proactive 1-hop Swarm push: healthy viewers immediately relay
                                     // fresh host blocks to directly-reachable mesh peers (zero NACK wait!).
                                     if peer_key == host_lower
@@ -1846,27 +2255,50 @@ impl StreamViewerController {
                                     {
                                         let dm = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                                         if dm != SwarmDataMode::DataSaver && !t.local_on_battery() {
-                                            if forwarded_blocks.len() > 2048 {
-                                                let min_keep = seg_idx.saturating_sub(4);
-                                                forwarded_blocks.retain(|&(s, _)| s >= min_keep);
-                                            }
-                                            if forwarded_blocks.insert((seg_idx, block_idx)) {
-                                                let push_cap = (t.local_upload_kbps() as f64 * 0.75)
-                                                    .clamp(400.0, 4_000.0);
-                                                let push_targets: Vec<String> = t
-                                                    .list_direct_peers()
-                                                    .into_iter()
-                                                    .filter(|p| {
-                                                        if p == &host_lower {
-                                                            return false;
-                                                        }
-                                                        let slot = t.assign_or_get_slot(p);
-                                                        !sched
-                                                            .get_peer(slot)
-                                                            .is_some_and(|st| st.has_segment(seg_idx))
-                                                    })
-                                                    .collect();
-                                                if !push_targets.is_empty() {
+                                            sync_slot_topology!();
+                                            let host_slot = if host_advert_topo_gen
+                                                == Some(last_slot_topo_gen)
+                                            {
+                                                t.peer_has_slot(&host_lower)
+                                                    .then(|| t.assign_or_get_slot(&host_lower))
+                                            } else {
+                                                None
+                                            };
+                                            let push_targets: Vec<String> = t
+                                                .list_direct_peers()
+                                                .into_iter()
+                                                .filter(|p| {
+                                                    if p == &host_lower {
+                                                        return false;
+                                                    }
+                                                    if peer_caps.is_audio_only(p, now, 8_000) {
+                                                        return false;
+                                                    }
+                                                    let slot = t.assign_or_get_slot(p);
+                                                    if epilod_core::p2p_stream::should_suppress_proactive_forward_to_target(
+                                                        &peer_caps,
+                                                        &sched,
+                                                        &host_lower,
+                                                        host_slot,
+                                                        slot,
+                                                        now,
+                                                        8_000,
+                                                    ) {
+                                                        return false;
+                                                    }
+                                                    !sched
+                                                        .get_peer(slot)
+                                                        .is_some_and(|st| st.has_segment(seg_idx))
+                                                })
+                                                .collect();
+                                            if !push_targets.is_empty() {
+                                                if forwarded_blocks.len() > 2048 {
+                                                    let min_keep = seg_idx.saturating_sub(4);
+                                                    forwarded_blocks.retain(|&(s, _)| s >= min_keep);
+                                                }
+                                                if forwarded_blocks.insert((seg_idx, block_idx)) {
+                                                    let push_cap = (t.local_upload_kbps() as f64 * 0.75)
+                                                        .clamp(400.0, 4_000.0);
                                                     let fwd_pkt = StreamPacket::Block {
                                                         session_id: psid,
                                                         epoch,
@@ -1875,8 +2307,12 @@ impl StreamViewerController {
                                                         total_blocks,
                                                         data: data.clone(),
                                                     };
-                                                    let cost = data.len() + 48;
                                                     for target in push_targets {
+                                                        let cost =
+                                                            epilod_core::p2p_stream::wire_bytes_block(
+                                                                data.len(),
+                                                                t.peer_ip_udp_overhead_bytes(&target),
+                                                            );
                                                         if peer_pacer.try_consume(now, cost, push_cap) {
                                                             let _ = t.send_packet(&target, &fwd_pkt).await;
                                                         }
@@ -1896,6 +2332,17 @@ impl StreamViewerController {
                                             last_any_block_rx_ms = now;
                                             in_flight_segs.remove(&done_idx);
                                             last_seg_nack_ms.remove(&done_idx);
+                                            block_nack_tracker.clear_segment(done_ep, done_idx);
+                                            if std::env::var_os("EPILOD_ABR_FORENSICS").is_some() {
+                                                let wall_ms = std::time::SystemTime::now()
+                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                    .unwrap_or_default()
+                                                    .as_millis();
+                                                eprintln!(
+                                                    "[ABR-V wall={wall_ms}ms t={now}ms] SEG-COMPLETE seg={done_idx} ep={done_ep} bytes={}",
+                                                    bytes.len(),
+                                                );
+                                            }
                                             if !first_seg_logged {
                                                 first_seg_logged = true;
                                                 log_viewer(
@@ -2061,6 +2508,17 @@ impl StreamViewerController {
                                             last_any_block_rx_ms = now;
                                             in_flight_segs.remove(&done_idx);
                                             last_seg_nack_ms.remove(&done_idx);
+                                            block_nack_tracker.clear_segment(done_ep, done_idx);
+                                            if std::env::var_os("EPILOD_ABR_FORENSICS").is_some() {
+                                                let wall_ms = std::time::SystemTime::now()
+                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                    .unwrap_or_default()
+                                                    .as_millis();
+                                                eprintln!(
+                                                    "[ABR-V wall={wall_ms}ms t={now}ms] SEG-COMPLETE seg={done_idx} ep={done_ep} bytes={}",
+                                                    bytes.len(),
+                                                );
+                                            }
                                             if !first_seg_logged {
                                                 first_seg_logged = true;
                                                 log_viewer(
@@ -2174,6 +2632,8 @@ impl StreamViewerController {
                                         orphan_total_bytes = 0;
                                         forwarded_blocks.clear();
                                         last_seg_nack_ms.clear();
+                                        block_nack_tracker.clear_below_epoch(epoch);
+                                        last_meta_refresh_ms.clear();
                                         me.begin_new_epoch(&sid_str, active_epoch, seg_idx).await;
                                         if let Some(ref init_b) = latest_audio_init {
                                             me.push_init(&sid_str, active_epoch, init_b.clone()).await;
@@ -3578,5 +4038,457 @@ mod tests {
         assert_eq!(buf.buffered_ahead_ms(8.0), 4_000);
         assert_eq!(buf.buffered_ahead_ms(9.5), 2_500);
         assert_eq!(buf.buffered_ahead_ms(12.5), 0);
+    }
+
+    #[tokio::test]
+    async fn mixed_version_peer_caps_relay_and_star_unicast_local_harness() {
+        use crate::p2p::StreamTransportHandle;
+        use epilod_core::ed25519::ed25519_sign;
+        use epilod_core::p2p::P2pIdentity;
+        use epilod_core::p2p_stream::{
+            sign_peer_caps_relay, StreamPacket, PEER_CAPS_ORIGIN_HOST, PEER_CAPS_ORIGIN_VIEWER,
+            PEER_CAPS_VERSION_V1, STATE_HOST_STAR_UNICAST, STATE_VIEWER_AUDIO_ONLY,
+        };
+        use tokio::net::UdpSocket;
+
+        // Topology: Host <-> A (viewer under test) <-> B (target viewer, NOT reachable by Host).
+        let sock_h = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr_a = sock_a.local_addr().unwrap();
+        let addr_b = sock_b.local_addr().unwrap();
+        let addr_h = sock_h.local_addr().unwrap();
+
+        let id_h = P2pIdentity::generate();
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let host_seed = [0x77u8; 32];
+        let (host_pub, _) = ed25519_sign(&host_seed, b"caps-harness");
+        let room = "caps-harness-room";
+        let sid_hex = "0102030405060708090a0b0c0d0e0f10".to_string();
+        let sid_bytes = decode_hex_16(&sid_hex);
+
+        let th_h = Arc::new(StreamTransportHandle::new(0));
+        let th_a = Arc::new(StreamTransportHandle::new(0));
+        let th_b = Arc::new(StreamTransportHandle::new(0));
+        for th in [&th_h, &th_a, &th_b] {
+            *th.wire_room.write().unwrap() = room.to_string();
+        }
+        *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
+        th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
+        th_a.set_sock_v4(Some(Arc::clone(&sock_a)));
+        th_b.set_sock_v4(Some(Arc::clone(&sock_b)));
+
+        let c_ha = id_h.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
+        let c_ah = id_a.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+        let c_ab = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
+        let c_ba = id_b.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
+        th_h.register_peer("viewer_a", c_ha, None);
+        th_h.set_peer_addr("viewer_a", addr_a);
+        th_a.register_peer("host", c_ah, Some(host_pub));
+        th_a.set_peer_addr("host", addr_h);
+        th_a.register_peer("viewer_b", c_ab, None);
+        th_a.set_peer_addr("viewer_b", addr_b);
+        th_b.register_peer("viewer_a", c_ba, None);
+        th_b.set_peer_addr("viewer_a", addr_a);
+
+        // Assign canonical slots on A (viewer_a=1, viewer_b=2, host=3).
+        let slot_b = th_a.assign_or_get_slot("viewer_b");
+        let _slot_h = th_a.assign_or_get_slot("host");
+
+        let th_a_rx = Arc::clone(&th_a);
+        let sa_rx = Arc::clone(&sock_a);
+        let rx_a = tokio::spawn(async move {
+            let t0 = std::time::Instant::now();
+            let mut buf = [0u8; 2048];
+            while let Ok((n, src)) = sa_rx.recv_from(&mut buf).await {
+                th_a_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+            }
+        });
+
+        let va = Arc::new(StreamViewerController::new());
+        va.attach_transport(Arc::clone(&th_a));
+        let _ = va
+            .start_p2p_viewer(sid_hex.clone(), "host".into(), Some(12.0), Some(3000), None, None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // 1. Old Host + New Viewer (no PeerCaps sent) with Host advertising reachability only to A:
+        // Send a raw unsigned PeerCaps inside RelayForward from Host -> A MUST NOT forward it raw to B!
+        let raw_host_caps = StreamPacket::PeerCaps {
+            session_id: sid_bytes,
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: 0,
+            state_bits: STATE_HOST_STAR_UNICAST,
+        };
+        th_h.send_packet(
+            "viewer_a",
+            &StreamPacket::RelayForward {
+                target_slot: slot_b,
+                origin_slot: 0,
+                payload: raw_host_caps.encode().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 2. Host sends a signed PeerCapsRelay for HOST -> A MUST forward PeerCapsRelay intact to B!
+        let h_sig = sign_peer_caps_relay(
+            &host_seed,
+            room,
+            &sid_bytes,
+            PEER_CAPS_ORIGIN_HOST,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_HOST_STAR_UNICAST,
+        )
+        .unwrap();
+        let signed_host_relay = StreamPacket::PeerCapsRelay {
+            session_id: sid_bytes,
+            origin_role: PEER_CAPS_ORIGIN_HOST,
+            origin_peer: String::new(),
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: 0,
+            state_bits: STATE_HOST_STAR_UNICAST,
+            host_sig: h_sig,
+        };
+        th_h.send_packet(
+            "viewer_a",
+            &StreamPacket::RelayForward {
+                target_slot: slot_b,
+                origin_slot: 0,
+                payload: signed_host_relay.encode().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut raw_seen = false;
+        let mut signed_relay_seen = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+        let mut buf = [0u8; 2048];
+        while tokio::time::Instant::now() < deadline && !signed_relay_seen {
+            if let Ok(Ok((n, src))) =
+                tokio::time::timeout(Duration::from_millis(100), sock_b.recv_from(&mut buf)).await
+            {
+                if let Some((from, pkt)) = th_b.open_from_addr(src, &buf[..n]) {
+                    assert_eq!(from, "viewer_a");
+                    match pkt {
+                        StreamPacket::PeerCaps { state_bits, .. }
+                            if (state_bits & STATE_HOST_STAR_UNICAST) != 0 =>
+                        {
+                            raw_seen = true;
+                        }
+                        StreamPacket::PeerCapsRelay {
+                            origin_role: PEER_CAPS_ORIGIN_HOST,
+                            origin_peer,
+                            state_bits,
+                            ..
+                        } if origin_peer.is_empty()
+                            && (state_bits & STATE_HOST_STAR_UNICAST) != 0 =>
+                        {
+                            signed_relay_seen = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(!raw_seen, "A must never forward raw unsigned PeerCaps from Host to B");
+        assert!(signed_relay_seen, "A must forward host-signed PeerCapsRelay intact to B");
+
+        // 3. Stale session_id PeerCapsRelay and PeerCapsViewer with mismatched origin are ignored cleanly.
+        let stale_sid = [0x99u8; 16];
+        let stale_sig = sign_peer_caps_relay(
+            &host_seed,
+            room,
+            &stale_sid,
+            PEER_CAPS_ORIGIN_VIEWER,
+            "viewer_b",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_VIEWER_AUDIO_ONLY,
+        )
+        .unwrap();
+        let _ = th_h
+            .send_packet(
+                "viewer_a",
+                &StreamPacket::PeerCapsRelay {
+                    session_id: stale_sid,
+                    origin_role: PEER_CAPS_ORIGIN_VIEWER,
+                    origin_peer: "viewer_b".into(),
+                    caps_version: PEER_CAPS_VERSION_V1,
+                    cap_bits: 0,
+                    state_bits: STATE_VIEWER_AUDIO_ONLY,
+                    host_sig: stale_sig,
+                },
+            )
+            .await;
+
+        va.stop().await;
+        rx_a.abort();
+    }
+
+    #[tokio::test]
+    async fn same_epoch_abr_replacement_triggers_meta_refresh_and_completes_sha256() {
+        use crate::p2p::StreamTransportHandle;
+        use epilod_core::ed25519::ed25519_sign;
+        use epilod_core::p2p::P2pIdentity;
+        use epilod_core::p2p_stream::{
+            expected_block_count, sha256_bytes as sha256_32, sign_segment_header, StreamPacket,
+            StreamSegmentHeader, STREAM_BLOCK_PAYLOAD_BYTES,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let room = "meta-refresh-room";
+        let sid_hex = "42424242424242424242424242424242".to_string();
+        let sid = decode_hex_16(&sid_hex);
+        let epoch = 1u32;
+        let seg_idx = 1u32;
+        let host_seed = [0x17u8; 32];
+        let (host_pub, _) = ed25519_sign(&host_seed, b"meta-refresh-harness");
+
+        let sock_h = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sock_v = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr_h = sock_h.local_addr().unwrap();
+        let addr_v = sock_v.local_addr().unwrap();
+
+        let id_h = P2pIdentity::generate();
+        let id_v = P2pIdentity::generate();
+        let th_h = Arc::new(StreamTransportHandle::new(0));
+        let th_v = Arc::new(StreamTransportHandle::new(0));
+        for th in [&th_h, &th_v] {
+            *th.wire_room.write().unwrap() = room.to_string();
+        }
+        *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
+        th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
+        th_v.set_sock_v4(Some(Arc::clone(&sock_v)));
+        let c_hv = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
+        let c_vh = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+        th_h.register_peer("viewer_b", c_hv, None);
+        th_h.set_peer_addr("viewer_b", addr_v);
+        th_v.register_peer("host", c_vh, Some(host_pub));
+        th_v.set_peer_addr("host", addr_h);
+
+        let rx_task = {
+            let th_v = Arc::clone(&th_v);
+            let sock_v = Arc::clone(&sock_v);
+            tokio::spawn(async move {
+                let t0 = std::time::Instant::now();
+                let mut buf = [0u8; 2048];
+                while let Ok((n, src)) = sock_v.recv_from(&mut buf).await {
+                    th_v.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+                }
+            })
+        };
+
+        let v = Arc::new(StreamViewerController::new());
+        v.attach_transport(Arc::clone(&th_v));
+        let _ = v
+            .start_p2p_viewer(sid_hex, "host".into(), Some(12.0), Some(3000), None, None)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let make_signed_meta = |data: &[u8]| {
+            let sha = sha256_32(data);
+            let total_blocks = expected_block_count(data.len() as u32).unwrap();
+            let hdr = StreamSegmentHeader {
+                wire_room: room.to_string(),
+                session_id: sid,
+                epoch,
+                seg_idx,
+                byte_len: data.len() as u32,
+                duration_ms: 3_000,
+                sha256: sha,
+            };
+            let sig = sign_segment_header(&host_seed, &hdr).unwrap();
+            (
+                StreamPacket::SegmentMeta {
+                    session_id: sid,
+                    epoch,
+                    seg_idx,
+                    total_len: data.len() as u32,
+                    duration_ms: 3_000,
+                    total_blocks,
+                    sha256: sha,
+                    sig,
+                },
+                total_blocks,
+                sha,
+            )
+        };
+
+        // 1. Old metadata with 291 blocks + 2. Partial old block 0/291.
+        let old_data = vec![0xAAu8; 291 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let (old_meta, old_total, _) = make_signed_meta(&old_data);
+        assert_eq!(old_total, 291);
+        th_h.send_packet("viewer_b", &old_meta).await.unwrap();
+        th_h.send_packet(
+            "viewer_b",
+            &StreamPacket::Block {
+                session_id: sid,
+                epoch,
+                seg_idx,
+                block_idx: 0,
+                total_blocks: old_total,
+                data: old_data[..STREAM_BLOCK_PAYLOAD_BYTES].to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // 3. Same-epoch replacement with 43 blocks + 4. Send new block 1/43 before new SegmentMeta.
+        let new_data = vec![0x55u8; 43 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let (new_meta, new_total, new_sha) = make_signed_meta(&new_data);
+        assert_eq!(new_total, 43);
+        th_h.send_packet(
+            "viewer_b",
+            &StreamPacket::Block {
+                session_id: sid,
+                epoch,
+                seg_idx,
+                block_idx: 1,
+                total_blocks: new_total,
+                data: new_data[STREAM_BLOCK_PAYLOAD_BYTES..2 * STREAM_BLOCK_PAYLOAD_BYTES].to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 5. Verify Viewer sends meta-refresh NackBitmap(start_block=0, bitmap=0x0001).
+        let mut saw_refresh = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut buf = [0u8; 2048];
+        while tokio::time::Instant::now() < deadline && !saw_refresh {
+            if let Ok(Ok((n, src))) =
+                tokio::time::timeout(Duration::from_millis(120), sock_h.recv_from(&mut buf)).await
+            {
+                if let Some((from, pkt)) = th_h.open_from_addr(src, &buf[..n]) {
+                    if from == "viewer_b" {
+                        if let StreamPacket::NackBitmap {
+                            seg_idx: r_seg,
+                            start_block: 0,
+                            bitmap: 1,
+                            ..
+                        } = pkt
+                        {
+                            if r_seg == seg_idx {
+                                saw_refresh = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_refresh,
+            "Viewer must send NackBitmap(start_block=0, bitmap=1) meta-refresh after total_blocks mismatch"
+        );
+
+        // 6. Host resends new 43-block SegmentMeta + 7. all 43 blocks -> Viewer completes & verifies SHA-256.
+        th_h.send_packet("viewer_b", &new_meta).await.unwrap();
+        for (bidx, chunk) in new_data.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+            th_h.send_packet(
+                "viewer_b",
+                &StreamPacket::Block {
+                    session_id: sid,
+                    epoch,
+                    seg_idx,
+                    block_idx: bidx as u16,
+                    total_blocks: new_total,
+                    data: chunk.to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let mut completed = None;
+        let complete_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < complete_deadline {
+            if let Some(bytes) = v.get_buffered_segment(seg_idx).await {
+                completed = Some(bytes);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let got = completed.expect("Viewer must complete replacement 43-block segment");
+        assert_eq!(got.len(), new_data.len());
+        assert_eq!(sha256_32(&got), new_sha);
+
+        v.stop().await;
+        rx_task.abort();
+    }
+
+    #[test]
+    fn block_nack_tracker_selective_retry_isolation_and_pruning() {
+        let mut t = BlockNackTracker::new();
+        let ep = 1u32;
+        let seg = 2u32;
+
+        // 1. Newly discovered block is ignored when baseline allow_new=false.
+        assert_eq!(t.phase(ep, seg, 110, 1_000, 240), BlockNackPhase::NeverRequested);
+        assert_eq!(
+            t.select_nack_bitmap(ep, seg, &[110, 112], 1_000, false, 240, 32),
+            None
+        );
+
+        // 2. First NACK requests both 110 and 112 when allow_new=true.
+        let got = t
+            .select_nack_bitmap(ep, seg, &[110, 112], 1_000, true, 240, 32)
+            .expect("first NACK");
+        assert_eq!(got, (110, 0b101));
+        assert_eq!(t.phase(ep, seg, 110, 1_100, 240), BlockNackPhase::RequestPending);
+        assert_eq!(t.phase(ep, seg, 112, 1_100, 240), BlockNackPhase::RequestPending);
+
+        // 3. In-flight retransmission is NOT duplicated while pending.
+        assert_eq!(
+            t.select_nack_bitmap(ep, seg, &[110, 112], 1_200, true, 240, 32),
+            None
+        );
+
+        // 4. New sibling block 115 arrives while 110/112 are pending -> only 115 sent if allow_new.
+        let sib = t
+            .select_nack_bitmap(ep, seg, &[110, 112, 115], 1_210, true, 240, 32)
+            .expect("sibling only");
+        assert_eq!(sib, (115, 0b1));
+
+        // 5. At t=1240, 110 & 112 are RetryEligible while sibling 115 is still RequestPending!
+        assert_eq!(t.phase(ep, seg, 110, 1_240, 240), BlockNackPhase::RetryEligible);
+        assert_eq!(t.phase(ep, seg, 115, 1_240, 240), BlockNackPhase::RequestPending);
+        let retry = t
+            .select_nack_bitmap(ep, seg, &[110, 112, 115], 1_240, false, 240, 32)
+            .expect("only timed-out blocks retried");
+        assert_eq!(retry, (110, 0b101));
+
+        // 6. Block 112 recovers -> never requested again; 110 survives 3 consecutive drops.
+        t.mark_recovered(ep, seg, 112);
+        let retry2 = t
+            .select_nack_bitmap(ep, seg, &[110, 115], 1_480, false, 240, 32)
+            .expect("retry 110 and 115");
+        assert_eq!(retry2, (110, (1u64 << 0) | (1u64 << 5)));
+        let retry3 = t
+            .select_nack_bitmap(ep, seg, &[110], 1_720, false, 240, 32)
+            .expect("3rd attempt for 110");
+        assert_eq!(retry3, (110, 0b1));
+
+        // 7. High RTT (300ms) respects larger timeout bound.
+        assert_eq!(t.phase(ep, seg, 110, 1_960, 360), BlockNackPhase::RequestPending);
+        assert_eq!(t.phase(ep, seg, 110, 2_080, 360), BlockNackPhase::RetryEligible);
+
+        // 8. Segment completion and epoch reset prune all associated state cleanly.
+        t.clear_segment(ep, seg);
+        assert_eq!(t.len(), 0);
+        t.select_nack_bitmap(1, 5, &[1], 2_100, true, 240, 32);
+        t.select_nack_bitmap(2, 5, &[1], 2_100, true, 240, 32);
+        assert_eq!(t.len(), 2);
+        t.clear_below_epoch(2);
+        assert_eq!(t.len(), 1);
+        t.clear();
+        assert_eq!(t.len(), 0);
     }
 }

@@ -108,8 +108,16 @@ pub(crate) fn evaluate_dual_tier_split(
     }
     let mut low_peers = Vec::new();
     let mut has_fast = false;
+    // Scale the slow-peer isolation threshold slightly when Main-Tier is >= 600 kbps so a
+    // slow viewer in the 321–380 kbps transition window is isolated onto the low tier before
+    // it can force a room-wide Main-Tier downgrade (`dual_tier_active=false`).
+    let slow_thresh_kbps = if current_target_kbps >= 600 {
+        380.0
+    } else {
+        320.0
+    };
     for (peer_key, rate_kbps, buffered_ahead_ms, buffering) in peers {
-        let is_low = (*rate_kbps <= 320.0 && (*buffered_ahead_ms < 4_500 || *buffering))
+        let is_low = (*rate_kbps <= slow_thresh_kbps && (*buffered_ahead_ms < 4_500 || *buffering))
             || (prev_low_peers.contains(peer_key) && *rate_kbps < 460.0);
         if is_low {
             low_peers.push(peer_key.clone());
@@ -121,6 +129,63 @@ pub(crate) fn evaluate_dual_tier_split(
         low_peers
     } else {
         Vec::new()
+    }
+}
+
+/// Computes the seamless ABR continuation `handoff_seg` given encoder/cursor state.
+///
+/// Invariant (`sync_next_send_seg_atomic!`): `unsent_next` is the MAX `peer_next_seg`
+/// cursor across all active peers — so any segment `>= unsent_next` has NOT been
+/// enqueued or transmitted to any peer yet.
+///
+/// On the very first ABR downgrade (`last_abr_handoff_seg == 0 && is_downgrade`) while
+/// `unsent_next == 2`, `seg=1` is already queued/in-flight as the playback cushion, so
+/// we replace `seg=2` immediately at the new lower bitrate instead of bumping to `3`
+/// and locking an oversized `750 kbps` segment into the pipeline.
+/// Once past `seg=2` (or on upgrades / repeated ABR changes), preserve the existing
+/// `+1` cushion rule so fast viewers never stall during encoder warm-up.
+pub(crate) fn compute_abr_handoff_seg(
+    encoded_next: u32,
+    unsent_next: u32,
+    last_abr_handoff_seg: u32,
+    is_downgrade: bool,
+) -> u32 {
+    let raw = if unsent_next > 0 && unsent_next <= encoded_next {
+        let replace_unsent_seg2 =
+            last_abr_handoff_seg == 0 && is_downgrade && unsent_next == 2;
+        if unsent_next >= 2 && unsent_next < encoded_next && !replace_unsent_seg2 {
+            unsent_next.saturating_add(1)
+        } else {
+            unsent_next
+        }
+    } else {
+        encoded_next
+    };
+    if last_abr_handoff_seg > 0 {
+        raw.max(last_abr_handoff_seg.saturating_add(1))
+    } else {
+        raw
+    }
+}
+
+pub(crate) fn compute_abr_nack_ratio(
+    use_main_tier_only: bool,
+    abr_peers: &[String],
+    blocks_by_peer: &std::collections::HashMap<String, u64>,
+    rec_by_peer: &std::collections::HashMap<String, u64>,
+    global_blocks: u64,
+    global_rec: u64,
+) -> f64 {
+    if use_main_tier_only {
+        let mut main_sent = 0u64;
+        let mut main_rec = 0u64;
+        for p in abr_peers {
+            main_sent = main_sent.saturating_add(blocks_by_peer.get(p).copied().unwrap_or(0));
+            main_rec = main_rec.saturating_add(rec_by_peer.get(p).copied().unwrap_or(0));
+        }
+        (main_rec as f64) / ((main_sent + 1) as f64)
+    } else {
+        (global_rec as f64) / ((global_blocks + 1) as f64)
     }
 }
 
@@ -1685,6 +1750,10 @@ impl PerPeerSendQueues {
         self.total_len == 0
     }
 
+    fn len(&self) -> usize {
+        self.total_len
+    }
+
     fn peer_is_empty(&self, peer: &str) -> bool {
         self.queues.get(peer).is_none_or(|q| q.is_empty())
     }
@@ -1983,6 +2052,26 @@ async fn send_p2p_evt(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline]
+fn seg_forensics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("EPILOD_SEG_FORENSICS").is_some())
+}
+
+#[inline]
+fn abr_forensics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("EPILOD_ABR_FORENSICS").is_some())
+}
+
+#[inline]
+fn abr_wall_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
 fn spawn_host_p2p_pump(
     transport: Arc<crate::p2p::StreamTransportHandle>,
     target_kbps: u32,
@@ -2034,6 +2123,10 @@ fn spawn_host_p2p_pump(
             initial_peer_kbps,
         );
         let mut sched = SwarmScheduler::new();
+        let mut peer_caps = epilod_core::p2p_stream::PeerCapsRegistry::new();
+        let mut peer_lifecycle_cursor: u64 = transport.current_peer_lifecycle_seq();
+        let mut last_use_swarm: Option<bool> = None;
+        let mut last_caps_refresh_ms: u64 = 0;
         let mut cached_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut cached_audio_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut audio_init_sent_to: std::collections::HashSet<String> =
@@ -2064,6 +2157,8 @@ fn spawn_host_p2p_pump(
         let mut relay_routes: Vec<(String, u8)> = Vec::new();
         let mut meta_seeded_to: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut last_meta_sha_sent: std::collections::HashMap<(String, u32, u32), [u8; 32]> =
+            std::collections::HashMap::new();
         let mut last_recovery_served_ms: std::collections::HashMap<(String, u32, u32), u64> =
             std::collections::HashMap::new();
         let mut last_block_recovery_ms: std::collections::HashMap<(String, u32, u16), u64> =
@@ -2143,6 +2238,24 @@ fn spawn_host_p2p_pump(
                     let latest_ep = active_epoch.load(Ordering::Acquire);
                     if c_ep >= latest_ep {
                         if let Ok(total_blocks) = expected_block_count(data.len() as u32) {
+                            if abr_forensics_enabled() || (seg_forensics_enabled() && sidx_val <= 3) {
+                                let tier = if low_tier_peers.contains(peer_ref) && low_tier_seg_cache.contains_key(&sidx_val) { "low" } else { "main" };
+                                eprintln!(
+                                    "[ABR-H wall={}ms t={}ms] ENQ peer={} seg={} ep={} tier={} bytes={} blks={} rate={:.0}k gcap={:.0}k nq={} rq={}",
+                                    abr_wall_ms(),
+                                    now_ms(),
+                                    peer_ref,
+                                    sidx_val,
+                                    c_ep,
+                                    tier,
+                                    data.len(),
+                                    total_blocks,
+                                    coord.peer_rate_kbps(peer_ref).unwrap_or(-1.0),
+                                    coord.global_cap_kbps(),
+                                    normal_queue.len(),
+                                    recovery_queue.len(),
+                                );
+                            }
                             let meta = StreamPacket::SegmentMeta {
                                 session_id: current_sid,
                                 epoch: c_ep,
@@ -2182,6 +2295,7 @@ fn spawn_host_p2p_pump(
                             if dup_meta_now {
                                 let _ = transport.send_packet(peer_ref, &meta).await;
                             }
+                            last_meta_sha_sent.insert((peer_ref.clone(), c_ep, sidx_val), sha);
                             let mut fec_by_last_block: std::collections::HashMap<
                                 usize,
                                 Vec<epilod_core::p2p_stream::FecParityGroup>,
@@ -2219,11 +2333,15 @@ fn spawn_host_p2p_pump(
                                     total_blocks,
                                     data: chunk.to_vec(),
                                 };
+                                let peer_ip_oh = transport.peer_ip_udp_overhead_bytes(peer_ref);
                                 normal_queue.push_back(
                                     QueuedHostBlock {
                                         peer: peer_ref.clone(),
                                         epoch: c_ep,
-                                        approx_bytes: chunk.len() + 48,
+                                        approx_bytes: epilod_core::p2p_stream::wire_bytes_block(
+                                            chunk.len(),
+                                            peer_ip_oh,
+                                        ),
                                         pkt,
                                     },
                                     None,
@@ -2233,7 +2351,10 @@ fn spawn_host_p2p_pump(
                                         QueuedHostBlock {
                                             peer: peer_ref.clone(),
                                             epoch: c_ep,
-                                            approx_bytes: 180,
+                                            approx_bytes:
+                                                epilod_core::p2p_stream::wire_bytes_segment_meta(
+                                                    peer_ip_oh,
+                                                ),
                                             pkt: meta.clone(),
                                         },
                                         None,
@@ -2241,7 +2362,10 @@ fn spawn_host_p2p_pump(
                                 }
                                 if let Some(groups) = fec_by_last_block.remove(&bidx) {
                                     for g in groups {
-                                        let approx_bytes = g.data.len() + 56;
+                                        let approx_bytes = epilod_core::p2p_stream::wire_bytes_fec(
+                                            g.data.len(),
+                                            peer_ip_oh,
+                                        );
                                         normal_queue.push_back(
                                             QueuedHostBlock {
                                                 peer: peer_ref.clone(),
@@ -2332,6 +2456,41 @@ fn spawn_host_p2p_pump(
             }};
         }
 
+        // Compute the bitmask of direct video-eligible peers (excluding AudioOnly and low-tier peers).
+        macro_rules! compute_video_host_mask {
+            ($direct_peers:expr) => {{
+                let a_set = audio_only_requesters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut m = 0u16;
+                for p in $direct_peers {
+                    if !a_set.contains(p) && !low_tier_peers.contains(p) {
+                        let s = transport.assign_or_get_slot(p);
+                        if (s as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                            m |= 1u16 << s;
+                        }
+                    }
+                }
+                m
+            }};
+        }
+
+        // Helper: drain peer remove/re-register events so stale PeerCaps never survive reconnect.
+        macro_rules! drain_peer_caps_lifecycle {
+            () => {{
+                let drain = transport.drain_peer_lifecycle_events_since(&mut peer_lifecycle_cursor);
+                if drain.overflowed {
+                    peer_caps.clear();
+                    last_meta_sha_sent.clear();
+                } else {
+                    for gone in drain.peers {
+                        peer_caps.remove(&gone);
+                        last_meta_sha_sent.retain(|(p, _, _), _| p != &gone);
+                    }
+                }
+            }};
+        }
+
         // Helper macro: feed idle peers independently when no verified healthy mesh exists,
         // or stripe across the healthy mesh when >= 2 peers can reliably forward to each other.
         macro_rules! feed_next_seg_if_idle {
@@ -2356,8 +2515,14 @@ fn spawn_host_p2p_pump(
                     .into_iter()
                     .filter(|p| !low_tier_peers.contains(p))
                     .collect();
-                let host_mask = transport.reachable_peers_mask();
-                let use_swarm = peers.len() >= 2 && sched.has_healthy_mesh(host_mask, now_f);
+                let mut video_host_mask: u16 = 0;
+                for p in &peers {
+                    let s = transport.assign_or_get_slot(p);
+                    if (s as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                        video_host_mask |= 1u16 << s;
+                    }
+                }
+                let use_swarm = peers.len() >= 2 && sched.has_healthy_mesh(video_host_mask, now_f);
                 if !use_swarm {
                     for peer in &peers {
                         feed_peer_if_idle!(peer);
@@ -2423,8 +2588,14 @@ fn spawn_host_p2p_pump(
                                                 data: chunk.to_vec(),
                                             };
                                             if let Ok(payload) = pkt.encode() {
-                                                let rf_bytes = payload.len() + 56;
                                                 for (helper_name, target_slot) in &relay_routes {
+                                                    let h_oh = transport
+                                                        .peer_ip_udp_overhead_bytes(helper_name);
+                                                    let rf_bytes =
+                                                        epilod_core::p2p_stream::wire_bytes_relay_forward(
+                                                            payload.len(),
+                                                            h_oh,
+                                                        );
                                                     normal_queue.push_back(
                                                         QueuedHostBlock {
                                                             peer: helper_name.clone(),
@@ -2563,7 +2734,7 @@ fn spawn_host_p2p_pump(
                                         }
                                     }
                                     let stripe_targets =
-                                        sched.assign_host_stripe_targets(sidx, total_blocks, host_mask);
+                                        sched.assign_host_stripe_targets(sidx, total_blocks, video_host_mask);
                                     let spaced_dup_after =
                                         4usize.min(total_blocks.saturating_sub(1) as usize);
                                     for (bidx, chunk) in
@@ -2582,10 +2753,16 @@ fn spawn_host_p2p_pump(
                                             total_blocks,
                                             data: chunk.to_vec(),
                                         };
-                                        let approx_bytes = chunk.len() + 48;
                                         if let Some(slots) = stripe_targets.get(bidx) {
                                             for &slot in slots {
                                                 if let Some(peer) = transport.peer_for_slot(slot) {
+                                                    let p_oh = transport
+                                                        .peer_ip_udp_overhead_bytes(&peer);
+                                                    let approx_bytes =
+                                                        epilod_core::p2p_stream::wire_bytes_block(
+                                                            chunk.len(),
+                                                            p_oh,
+                                                        );
                                                     normal_queue.push_back(
                                                         QueuedHostBlock {
                                                             peer,
@@ -2600,11 +2777,16 @@ fn spawn_host_p2p_pump(
                                         }
                                         if bidx == spaced_dup_after && total_blocks >= 2 {
                                             for peer in &peers {
+                                                let p_oh =
+                                                    transport.peer_ip_udp_overhead_bytes(peer);
                                                 normal_queue.push_back(
                                                     QueuedHostBlock {
                                                         peer: peer.clone(),
                                                         epoch: c_ep,
-                                                        approx_bytes: 180,
+                                                        approx_bytes:
+                                                            epilod_core::p2p_stream::wire_bytes_segment_meta(
+                                                                p_oh,
+                                                            ),
                                                         pkt: meta.clone(),
                                                     },
                                                     None,
@@ -2613,11 +2795,17 @@ fn spawn_host_p2p_pump(
                                             if !relay_routes.is_empty() {
                                                 if let Ok(meta_bytes) = meta.encode() {
                                                     for (helper_name, target_slot) in &relay_routes {
+                                                        let h_oh = transport
+                                                            .peer_ip_udp_overhead_bytes(helper_name);
                                                         normal_queue.push_back(
                                                             QueuedHostBlock {
                                                                 peer: helper_name.clone(),
                                                                 epoch: c_ep,
-                                                                approx_bytes: meta_bytes.len() + 56,
+                                                                approx_bytes:
+                                                                    epilod_core::p2p_stream::wire_bytes_relay_forward(
+                                                                        meta_bytes.len(),
+                                                                        h_oh,
+                                                                    ),
                                                                 pkt: StreamPacket::RelayForward {
                                                                     target_slot: *target_slot,
                                                                     origin_slot: 0,
@@ -2657,7 +2845,12 @@ fn spawn_host_p2p_pump(
                         let prefer_normal = rec_burst >= 4 && !normal_queue.is_empty();
                         let (from_recovery, next_item) = if prefer_normal {
                             if let Some(item) = normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                coord.try_consume_send(peer, now_tick, bytes)
+                                coord.try_consume_send_with_overhead(
+                                    peer,
+                                    now_tick,
+                                    bytes,
+                                    transport.peer_ip_udp_overhead_bytes(peer),
+                                )
                             }) {
                                 rec_burst = 0;
                                 (false, Some(item))
@@ -2665,12 +2858,22 @@ fn spawn_host_p2p_pump(
                                 (
                                     true,
                                     recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                        coord.try_consume_send(peer, now_tick, bytes)
+                                        coord.try_consume_send_with_overhead(
+                                            peer,
+                                            now_tick,
+                                            bytes,
+                                            transport.peer_ip_udp_overhead_bytes(peer),
+                                        )
                                     }),
                                 )
                             }
                         } else if let Some(item) = recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                            coord.try_consume_send(peer, now_tick, bytes)
+                            coord.try_consume_send_with_overhead(
+                                peer,
+                                now_tick,
+                                bytes,
+                                transport.peer_ip_udp_overhead_bytes(peer),
+                            )
                         }) {
                             rec_burst = rec_burst.saturating_add(1);
                             (true, Some(item))
@@ -2679,7 +2882,12 @@ fn spawn_host_p2p_pump(
                             (
                                 false,
                                 normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                    coord.try_consume_send(peer, now_tick, bytes)
+                                    coord.try_consume_send_with_overhead(
+                                        peer,
+                                        now_tick,
+                                        bytes,
+                                        transport.peer_ip_udp_overhead_bytes(peer),
+                                    )
                                 }),
                             )
                         };
@@ -2688,9 +2896,27 @@ fn spawn_host_p2p_pump(
                         };
                         let _ = transport.send_packet(&item.peer, &item.pkt).await;
                         if let StreamPacket::Block {
-                            seg_idx, block_idx, ..
+                            seg_idx, block_idx, total_blocks, ..
                         } = &item.pkt
                         {
+                            if (abr_forensics_enabled() && (*block_idx == 0 || *block_idx + 1 == *total_blocks))
+                                || (from_recovery && std::env::var_os("EPILOD_250K_FORENSICS").is_some())
+                            {
+                                eprintln!(
+                                    "[ABR-H wall={}ms t={}ms] TX peer={} seg={} b={}/{} rec={} rate={:.0}k rtt={:.0}ms nq={} rq={}",
+                                    abr_wall_ms(),
+                                    now_tick,
+                                    item.peer,
+                                    seg_idx,
+                                    block_idx,
+                                    total_blocks,
+                                    from_recovery,
+                                    coord.peer_rate_kbps(&item.peer).unwrap_or(-1.0),
+                                    coord.peer_rtt_ms(&item.peer),
+                                    normal_queue.len(),
+                                    recovery_queue.len(),
+                                );
+                            }
                             highest_sent_block
                                 .entry((item.peer.clone(), *seg_idx))
                                 .and_modify(|h| *h = (*h).max(*block_idx))
@@ -2729,11 +2955,14 @@ fn spawn_host_p2p_pump(
                 _ = ping_tick.tick() => {
                     let now = now_ms();
                     let local_up = transport.local_upload_kbps();
+                    drain_peer_caps_lifecycle!();
                     sched.prune_stale_peers(now, 8_000);
+                    peer_caps.prune_stale(now, 8_000);
                     sched.update_mirrors_for_host_upload(now, local_up);
                     let peers = transport.list_direct_peers();
                     let host_mask = transport.reachable_peers_mask();
                     let tx_ms = now as u32;
+                    // Rebuild relay_routes BEFORE emitting PeerCapsRelay so we never use 1-tick stale routes.
                     relay_routes.clear();
                     let mut assigned_relays: std::collections::HashMap<u8, usize> = std::collections::HashMap::new();
                     for p in sched.all_peers() {
@@ -2742,6 +2971,73 @@ fn spawn_host_p2p_pump(
                                 *assigned_relays.entry(helper_slot).or_insert(0) += 1;
                                 if let Some(helper_name) = transport.peer_for_slot(helper_slot) {
                                     relay_routes.push((helper_name, p.peer_slot));
+                                }
+                            }
+                        }
+                    }
+                    let video_mask_tick = compute_video_host_mask!(&peers);
+                    let video_peer_count = video_mask_tick.count_ones() as usize;
+                    let use_swarm_now =
+                        video_peer_count >= 2 && sched.has_healthy_mesh(video_mask_tick, now);
+                    let should_emit_caps = last_use_swarm != Some(use_swarm_now)
+                        || now.saturating_sub(last_caps_refresh_ms) >= 2_000;
+                    if should_emit_caps {
+                        last_use_swarm = Some(use_swarm_now);
+                        last_caps_refresh_ms = now;
+                        let host_state_bits = if !use_swarm_now {
+                            epilod_core::p2p_stream::STATE_HOST_STAR_UNICAST
+                        } else {
+                            0
+                        };
+                        let host_caps_pkt = StreamPacket::PeerCaps {
+                            session_id: current_sid,
+                            caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                            cap_bits: 0,
+                            state_bits: host_state_bits,
+                        };
+                        for p in &peers {
+                            let _ = transport.send_packet(p, &host_caps_pkt).await;
+                        }
+                        if !relay_routes.is_empty() {
+                            let seed_opt = *transport
+                                .local_ed25519_seed
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if let Some(seed) = seed_opt {
+                                let wire_room_now = transport
+                                    .wire_room
+                                    .read()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clone();
+                                if let Ok(host_sig) = epilod_core::p2p_stream::sign_peer_caps_relay(
+                                    &seed,
+                                    &wire_room_now,
+                                    &current_sid,
+                                    epilod_core::p2p_stream::PEER_CAPS_ORIGIN_HOST,
+                                    "",
+                                    epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                                    0,
+                                    host_state_bits,
+                                ) {
+                                    let relay_caps_pkt = StreamPacket::PeerCapsRelay {
+                                        session_id: current_sid,
+                                        origin_role: epilod_core::p2p_stream::PEER_CAPS_ORIGIN_HOST,
+                                        origin_peer: String::new(),
+                                        caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                                        cap_bits: 0,
+                                        state_bits: host_state_bits,
+                                        host_sig,
+                                    };
+                                    if let Ok(payload) = relay_caps_pkt.encode() {
+                                        for (helper_name, target_slot) in &relay_routes {
+                                            let rf = StreamPacket::RelayForward {
+                                                target_slot: *target_slot,
+                                                origin_slot: 0,
+                                                payload: payload.clone(),
+                                            };
+                                            let _ = transport.send_packet(helper_name, &rf).await;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3049,8 +3345,24 @@ fn spawn_host_p2p_pump(
                         if !desired_low.is_empty() {
                             let new_low_set: std::collections::HashSet<String> =
                                 desired_low.into_iter().collect();
-                            for prev_lp in low_tier_peers.difference(&new_low_set) {
-                                low_tier_switched_peers.remove(prev_lp);
+                            let exiting_peers: Vec<String> =
+                                low_tier_peers.difference(&new_low_set).cloned().collect();
+                            for prev_lp in &exiting_peers {
+                                if low_tier_switched_peers.remove(prev_lp) {
+                                    normal_queue.clear_peer(prev_lp);
+                                    recovery_queue.clear_peer(prev_lp);
+                                    highest_sent_block.retain(|(p, _), _| p != prev_lp);
+                                    last_block_recovery_ms.retain(|(p, _, _), _| p != prev_lp);
+                                    if let Some(&oldest_s) = seg_cache.keys().next() {
+                                        let newest_s = seg_cache.keys().next_back().copied().unwrap_or(oldest_s);
+                                        let ph_s = viewer_status
+                                            .get(prev_lp)
+                                            .map(|v| v.playhead_seg)
+                                            .unwrap_or(oldest_s)
+                                            .clamp(oldest_s, newest_s);
+                                        peer_next_seg.insert(prev_lp.clone(), ph_s);
+                                    }
+                                }
                                 let notice = StreamPacket::QualityNotice {
                                     session_id: current_sid,
                                     target_kbps: current_target_kbps.min(u16::MAX as u32) as u16,
@@ -3059,6 +3371,9 @@ fn spawn_host_p2p_pump(
                                 let _ = transport.send_packet(prev_lp, &notice).await;
                             }
                             low_tier_peers = new_low_set;
+                            for prev_lp in &exiting_peers {
+                                feed_peer_if_idle!(prev_lp);
+                            }
                             if !low_tier_requested {
                                 let start_seg = low_tier_peers
                                     .iter()
@@ -3078,7 +3393,35 @@ fn spawn_host_p2p_pump(
                                 target_kbps: current_target_kbps.min(u16::MAX as u32) as u16,
                                 max_height: height_for_kbps(current_target_kbps),
                             };
-                            for prev_lp in &low_tier_peers {
+                            let exiting_all: Vec<String> = low_tier_peers.iter().cloned().collect();
+                            for prev_lp in &exiting_all {
+                                if seg_forensics_enabled() {
+                                    eprintln!(
+                                        "[FORENSICS-H t={}ms] DUAL-EXIT-ALL peer={} switched={} cur_kbps={} low_cache={}",
+                                        now,
+                                        prev_lp,
+                                        low_tier_switched_peers.contains(prev_lp),
+                                        current_target_kbps,
+                                        low_tier_seg_cache.len(),
+                                    );
+                                }
+                                // Only discard/rewind queues if the peer had ACTUALLY switched onto low-tier
+                                // segments; peers still receiving main-tier seg=0 keep their in-flight progress!
+                                if low_tier_switched_peers.contains(prev_lp) {
+                                    normal_queue.clear_peer(prev_lp);
+                                    recovery_queue.clear_peer(prev_lp);
+                                    highest_sent_block.retain(|(p, _), _| p != prev_lp);
+                                    last_block_recovery_ms.retain(|(p, _, _), _| p != prev_lp);
+                                    if let Some(&oldest_s) = seg_cache.keys().next() {
+                                        let newest_s = seg_cache.keys().next_back().copied().unwrap_or(oldest_s);
+                                        let ph_s = viewer_status
+                                            .get(prev_lp)
+                                            .map(|v| v.playhead_seg)
+                                            .unwrap_or(oldest_s)
+                                            .clamp(oldest_s, newest_s);
+                                        peer_next_seg.insert(prev_lp.clone(), ph_s);
+                                    }
+                                }
                                 let _ = transport.send_packet(prev_lp, &notice).await;
                             }
                             low_tier_seg_cache.clear();
@@ -3086,6 +3429,9 @@ fn spawn_host_p2p_pump(
                             low_tier_switched_peers.clear();
                             low_tier_requested = false;
                             dual_tier_active_atomic.store(false, Ordering::Release);
+                            for prev_lp in &exiting_all {
+                                feed_peer_if_idle!(prev_lp);
+                            }
                             let _ = ctrl_req_tx.try_send(HostControlReq::SetLowTierBranch {
                                 enable: false,
                                 start_seg: 0,
@@ -3094,8 +3440,9 @@ fn spawn_host_p2p_pump(
 
                         // Main-tier ABR evaluates only fast/main-tier peers when Dual-Tier is active
                         // so isolated slow viewers never drag HD viewers down.
+                        let use_main_tier_only = low_tier_requested && !low_tier_peers.is_empty();
                         let abr_entries: Vec<(String, ViewerStatusEntry)> =
-                            if low_tier_requested && !low_tier_peers.is_empty() {
+                            if use_main_tier_only {
                                 active_video_entries
                                     .iter()
                                     .filter(|(k, _)| !low_tier_peers.contains(k))
@@ -3104,8 +3451,24 @@ fn spawn_host_p2p_pump(
                             } else {
                                 active_video_entries.clone()
                             };
+                        let abr_peer_keys: Vec<String> =
+                            abr_entries.iter().map(|(k, _)| k.clone()).collect();
                         let abr_viewers: Vec<&ViewerStatusEntry> =
                             abr_entries.iter().map(|(_, v)| v).collect();
+                        let abr_any_starving = if use_main_tier_only {
+                            let abr_pairs: Vec<(bool, u8)> = abr_entries
+                                .iter()
+                                .map(|(k, v)| {
+                                    let is_st = v
+                                        .starving_since_ms
+                                        .is_some_and(|s| now.saturating_sub(s) >= VIEWER_HOLD_STARVE_MS);
+                                    (is_st, hold_strikes.get(k).copied().unwrap_or(0))
+                                })
+                                .collect();
+                            evaluate_room_buffer_hold(abr_entries.len(), &abr_pairs)
+                        } else {
+                            any_starving
+                        };
                         let min_buf_ms = abr_viewers
                             .iter()
                             .map(|v| v.buffered_ahead_ms)
@@ -3116,7 +3479,7 @@ fn spawn_host_p2p_pump(
                             .map(|v| v.playhead_seg)
                             .min()
                             .unwrap_or(0);
-                        let min_peer_kbps = if low_tier_requested && !low_tier_peers.is_empty() {
+                        let min_peer_kbps = if use_main_tier_only {
                             abr_entries
                                 .iter()
                                 .filter_map(|(k, _)| coord.peer_rate_kbps(k))
@@ -3125,8 +3488,14 @@ fn spawn_host_p2p_pump(
                         } else {
                             coord.min_peer_rate_kbps().unwrap_or(9_999.0)
                         };
-                        let nack_ratio =
-                            (recovery_sent_window as f64) / ((blocks_sent_window + 1) as f64);
+                        let nack_ratio = compute_abr_nack_ratio(
+                            use_main_tier_only,
+                            &abr_peer_keys,
+                            &blocks_sent_peer_window,
+                            &recovery_sent_peer_window,
+                            blocks_sent_window,
+                            recovery_sent_window,
+                        );
                         let audio_k = if current_target_kbps <= 150 {
                             24.0
                         } else if current_target_kbps <= 220 {
@@ -3185,7 +3554,7 @@ fn spawn_host_p2p_pump(
                             min_peer_cursor_seg > prev_seg || since_last_abr >= 20_000
                         });
                         let allow_abr_down = if manual_quality_locked {
-                            !paused && any_starving && min_buf_ms < 500 && congestion_streak_ms >= 4_000
+                            !paused && abr_any_starving && min_buf_ms < 500 && congestion_streak_ms >= 4_000
                         } else if qp {
                             !paused && congestion_streak_ms >= 5_000 && since_last_abr >= EMERGENCY_ABR_COOLDOWN_MS
                         } else if !paused
@@ -3200,7 +3569,7 @@ fn spawn_host_p2p_pump(
                                 congestion_streak_ms,
                                 since_last_abr,
                                 min_buf_ms,
-                                any_starving,
+                                abr_any_starving,
                                 paused,
                             )
                         };
@@ -3213,7 +3582,7 @@ fn spawn_host_p2p_pump(
                             ) {
                                 let qp_floor = quality_priority_min_floor_kbps(is_saver, qp);
                                 let emergency_below_floor = qp
-                                    && any_starving
+                                    && abr_any_starving
                                     && min_buf_ms == 0
                                     && congestion_streak_ms >= 6_000;
                                 let clamped_next = if qp
@@ -3232,7 +3601,7 @@ fn spawn_host_p2p_pump(
                                 } else if (clamped_next.target_kbps as f64)
                                     > (current_target_kbps as f64) * 0.85
                                 {
-                                    if !paused && any_starving && min_buf_ms < 500 {
+                                    if !paused && abr_any_starving && min_buf_ms < 500 {
                                         abr_step_down(clamped_next.target_kbps, is_saver)
                                     } else {
                                         None
@@ -3317,6 +3686,10 @@ fn spawn_host_p2p_pump(
                     let Some(evt) = maybe_evt else { break; };
                     match evt {
                         HostP2pEvent::Init { session_id, bytes } => {
+                            if current_sid != [0u8; 16] && session_id != current_sid {
+                                peer_caps.clear();
+                                last_use_swarm = None;
+                            }
                             current_sid = session_id;
                             init_sent_to.clear();
                             relay_init_sent_to.clear();
@@ -3391,6 +3764,10 @@ fn spawn_host_p2p_pump(
                                 continue;
                             }
                             let is_new_epoch = epoch > current_epoch;
+                            if current_sid != [0u8; 16] && session_id != current_sid {
+                                peer_caps.clear();
+                                last_use_swarm = None;
+                            }
                             current_sid = session_id;
                             current_epoch = epoch;
                             if is_new_epoch {
@@ -3406,6 +3783,7 @@ fn spawn_host_p2p_pump(
                                 init_sent_to.clear();
                                 relay_init_sent_to.clear();
                                 meta_seeded_to.clear();
+                                last_meta_sha_sent.clear();
                                 last_recovery_served_ms.clear();
                                 last_block_recovery_ms.clear();
                                 highest_sent_block.clear();
@@ -3587,6 +3965,16 @@ fn spawn_host_p2p_pump(
                                     let already_has = sched
                                         .get_peer(slot)
                                         .is_some_and(|p| p.has_segment(seg_idx));
+                                    if seg_forensics_enabled() {
+                                        eprintln!(
+                                            "[FORENSICS-H t={}ms] LOW-SEG-SWITCH peer={} seg={} already_has={} prev_cursor={:?}",
+                                            now_ms(),
+                                            lp,
+                                            seg_idx,
+                                            already_has,
+                                            peer_next_seg.get(&lp),
+                                        );
+                                    }
                                     if !already_has {
                                         low_tier_switched_peers.insert(lp.clone());
                                         normal_queue.clear_peer(&lp);
@@ -3607,12 +3995,33 @@ fn spawn_host_p2p_pump(
                             }
                         }
                         HostP2pEvent::LowTierDisabled => {
+                            let exiting_all: Vec<String> = low_tier_peers.iter().cloned().collect();
+                            for prev_lp in &exiting_all {
+                                if low_tier_switched_peers.contains(prev_lp) {
+                                    normal_queue.clear_peer(prev_lp);
+                                    recovery_queue.clear_peer(prev_lp);
+                                    highest_sent_block.retain(|(p, _), _| p != prev_lp);
+                                    last_block_recovery_ms.retain(|(p, _, _), _| p != prev_lp);
+                                    if let Some(&oldest_s) = seg_cache.keys().next() {
+                                        let newest_s = seg_cache.keys().next_back().copied().unwrap_or(oldest_s);
+                                        let ph_s = viewer_status
+                                            .get(prev_lp)
+                                            .map(|v| v.playhead_seg)
+                                            .unwrap_or(oldest_s)
+                                            .clamp(oldest_s, newest_s);
+                                        peer_next_seg.insert(prev_lp.clone(), ph_s);
+                                    }
+                                }
+                            }
                             low_tier_seg_cache.clear();
                             low_tier_peers.clear();
                             low_tier_switched_peers.clear();
                             low_tier_requested = false;
                             low_tier_disabled_for_epoch = true;
                             dual_tier_active_atomic.store(false, Ordering::Release);
+                            for prev_lp in &exiting_all {
+                                feed_peer_if_idle!(prev_lp);
+                            }
                         }
                         HostP2pEvent::AudioSegment { session_id, epoch, seg_idx, duration_ms, bytes } => {
                             let latest_epoch = active_epoch.load(Ordering::Acquire);
@@ -3740,6 +4149,7 @@ fn spawn_host_p2p_pump(
                         );
                     }
                     let now = now_ms();
+                    drain_peer_caps_lifecycle!();
                     match pkt {
                         StreamPacket::RelayForward {
                             target_slot: 0,
@@ -3988,12 +4398,14 @@ fn spawn_host_p2p_pump(
                                                     sig,
                                                 };
                                                 let _ = transport.send_packet(&peer_key, &meta).await;
+                                                last_meta_sha_sent.insert((peer_key.clone(), c_ep, seed_idx), sha);
                                                 meta_seeded_to.insert(peer_key.clone());
                                             }
+                                            let video_mask_adv = compute_video_host_mask!(&transport.list_direct_peers());
                                             let in_healthy_swarm =
-                                                transport.list_direct_peers().len() >= 2
+                                                video_mask_adv.count_ones() >= 2
                                                     && sched.has_healthy_mesh(
-                                                        transport.reachable_peers_mask(),
+                                                        video_mask_adv,
                                                         now,
                                                     );
                                             if !in_healthy_swarm {
@@ -4064,6 +4476,13 @@ fn spawn_host_p2p_pump(
 
                             // Epoch mismatch fast-heal: immediately resend current Init + opening SegmentMeta.
                             if st_epoch < current_epoch {
+                                let is_audio_ep = audio_only_requesters
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .contains(&peer_key);
+                                if is_audio_ep {
+                                    continue;
+                                }
                                 if let Some((sid, ref init_bytes, isig)) = cached_init {
                                     if sid == current_sid {
                                         let total_chunks = init_bytes
@@ -4109,6 +4528,7 @@ fn spawn_host_p2p_pump(
                                             sig,
                                         };
                                         let _ = transport.send_packet(&peer_key, &meta).await;
+                                        last_meta_sha_sent.insert((peer_key.clone(), c_ep, sidx), sha);
                                     }
                                 }
                                 continue;
@@ -4116,8 +4536,9 @@ fn spawn_host_p2p_pump(
 
                             // Per-peer isolated resync: a buffering slow viewer only rewinds its OWN
                             // cursor and queue; fast viewers are NEVER cleared or starved.
-                            let in_healthy_swarm = transport.list_direct_peers().len() >= 2
-                                && sched.has_healthy_mesh(transport.reachable_peers_mask(), now);
+                            let video_mask_st = compute_video_host_mask!(&transport.list_direct_peers());
+                            let in_healthy_swarm = video_mask_st.count_ones() >= 2
+                                && sched.has_healthy_mesh(video_mask_st, now);
                             let peer_cur = peer_next_seg.get(&peer_key).copied();
                             let far_from_next = peer_cur.is_some_and(|ns| {
                                 ns > playhead_seg.saturating_add(2)
@@ -4220,6 +4641,11 @@ fn spawn_host_p2p_pump(
                         StreamPacket::DelayPong { sender_tx_ms, .. } => {
                             let prev_unacked = unacked_pings.insert(peer_key.clone(), 0).unwrap_or(0);
                             let rtt = (now as u32).saturating_sub(sender_tx_ms) as f64;
+                            coord.set_peer_ip_udp_overhead(
+                                &peer_key,
+                                now,
+                                transport.peer_ip_udp_overhead_bytes(&peer_key),
+                            );
                             let congested = coord.on_peer_rtt(&peer_key, now, rtt);
                             if prev_unacked >= 4 && !congested {
                                 let floor_kbps = (current_target_kbps as f64 * 0.85).clamp(220.0, 500.0);
@@ -4328,8 +4754,87 @@ fn spawn_host_p2p_pump(
                                 max_rtt_ms: 40,
                             }).await;
                         }
+                        StreamPacket::PeerCaps {
+                            session_id: psid,
+                            caps_version,
+                            cap_bits,
+                            state_bits,
+                        } => {
+                            if psid != current_sid
+                                || caps_version != epilod_core::p2p_stream::PEER_CAPS_VERSION_V1
+                                || peer_key.is_empty()
+                            {
+                                continue;
+                            }
+                            // Only viewer-allowed state bits are accepted from viewers (never HOST_STAR_UNICAST).
+                            let sanitized_state =
+                                state_bits & epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY;
+                            peer_caps.upsert(&peer_key, cap_bits, sanitized_state, now);
+                            let seed_opt = *transport
+                                .local_ed25519_seed
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner());
+                            let wire_room_now = transport
+                                .wire_room
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            let signed_sig = seed_opt.and_then(|seed| {
+                                epilod_core::p2p_stream::sign_peer_caps_relay(
+                                    &seed,
+                                    &wire_room_now,
+                                    &current_sid,
+                                    epilod_core::p2p_stream::PEER_CAPS_ORIGIN_VIEWER,
+                                    &peer_key,
+                                    caps_version,
+                                    cap_bits,
+                                    sanitized_state,
+                                )
+                                .ok()
+                            });
+                            let relay_pkt = StreamPacket::PeerCapsRelay {
+                                session_id: current_sid,
+                                origin_role: epilod_core::p2p_stream::PEER_CAPS_ORIGIN_VIEWER,
+                                origin_peer: peer_key.clone(),
+                                caps_version,
+                                cap_bits,
+                                state_bits: sanitized_state,
+                                host_sig: signed_sig.unwrap_or([0u8; 64]),
+                            };
+                            for other in transport.list_direct_peers() {
+                                if other != peer_key {
+                                    let _ = transport.send_packet(&other, &relay_pkt).await;
+                                }
+                            }
+                            if signed_sig.is_some() && !relay_routes.is_empty() {
+                                if let Ok(payload) = relay_pkt.encode() {
+                                    for (helper_name, target_slot) in &relay_routes {
+                                        if transport
+                                            .peer_for_slot(*target_slot)
+                                            .as_deref()
+                                            == Some(peer_key.as_str())
+                                        {
+                                            continue;
+                                        }
+                                        let rf = StreamPacket::RelayForward {
+                                            target_slot: *target_slot,
+                                            origin_slot: 0,
+                                            payload: payload.clone(),
+                                        };
+                                        let _ = transport.send_packet(helper_name, &rf).await;
+                                    }
+                                }
+                            }
+                        }
                         StreamPacket::PullRequest { session_id, epoch, seg_idx, blocks } => {
                             if session_id != current_sid { continue; }
+                            let is_audio_pull = audio_only_requesters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&peer_key);
+                            if is_audio_pull {
+                                continue;
+                            }
                             let rec_key = (peer_key.clone(), epoch, seg_idx);
                             if last_recovery_served_ms
                                 .get(&rec_key)
@@ -4370,8 +4875,14 @@ fn spawn_host_p2p_pump(
                                     coord.on_peer_loss(&peer_key, now);
                                 }
                                 let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
-                                // Always re-send SegmentMeta if block 0 is requested so a lost meta packet recovers cleanly.
-                                if blocks.contains(&0) {
+                                // Always re-send SegmentMeta if block 0 is requested OR if the cached
+                                // segment's SHA changed since we last sent SegmentMeta to this peer
+                                // (prevents permanent total_blocks mismatch after ABR / Dual-Tier splice).
+                                let meta_sha_changed = last_meta_sha_sent
+                                    .get(&(peer_key.clone(), *c_ep, seg_idx))
+                                    .copied()
+                                    != Some(*sha);
+                                if blocks.contains(&0) || meta_sha_changed {
                                     let meta = StreamPacket::SegmentMeta {
                                         session_id,
                                         epoch: *c_ep,
@@ -4383,6 +4894,7 @@ fn spawn_host_p2p_pump(
                                         sig: *sig,
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
+                                    last_meta_sha_sent.insert((peer_key.clone(), *c_ep, seg_idx), *sha);
                                 }
                                 let block_cooldown_ms =
                                     (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(240.0, 900.0) as u64;
@@ -4412,7 +4924,10 @@ fn spawn_host_p2p_pump(
                                     recovery_queue.push_back(QueuedHostBlock {
                                         peer: peer_key.clone(),
                                         epoch,
-                                        approx_bytes: (end - start) + 48,
+                                        approx_bytes: epilod_core::p2p_stream::wire_bytes_block(
+                                            end - start,
+                                            transport.peer_ip_udp_overhead_bytes(&peer_key),
+                                        ),
                                         pkt: StreamPacket::Block {
                                             session_id,
                                             epoch,
@@ -4496,7 +5011,11 @@ fn spawn_host_p2p_pump(
                                         recovery_queue.push_back(QueuedHostBlock {
                                             peer: peer_key.clone(),
                                             epoch,
-                                            approx_bytes: (end - start) + 48,
+                                            approx_bytes:
+                                                epilod_core::p2p_stream::wire_bytes_audio_block(
+                                                    end - start,
+                                                    transport.peer_ip_udp_overhead_bytes(&peer_key),
+                                                ),
                                             pkt: StreamPacket::AudioBlock {
                                                 session_id,
                                                 epoch,
@@ -4517,6 +5036,21 @@ fn spawn_host_p2p_pump(
                                 seg_cache.get(&seg_idx)
                             } {
                                 if *c_ep != epoch { continue; }
+                                if seg_forensics_enabled() && seg_idx <= 3 {
+                                    let tier = if low_tier_peers.contains(&peer_key) && low_tier_seg_cache.contains_key(&seg_idx) { "low" } else { "main" };
+                                    eprintln!(
+                                        "[FORENSICS-H t={}ms] NACK peer={} seg={} ep={} start={} ones={} tier={} bytes={} rate={:.0}k",
+                                        now,
+                                        peer_key,
+                                        seg_idx,
+                                        c_ep,
+                                        start_block,
+                                        bitmap.count_ones(),
+                                        tier,
+                                        data.len(),
+                                        coord.peer_rate_kbps(&peer_key).unwrap_or(-1.0),
+                                    );
+                                }
                                 last_recovery_served_ms.insert(rec_key, now);
                                 let is_single_probe = start_block == 0 && bitmap == 1;
                                 let req_blocks = bitmap.count_ones() as usize;
@@ -4542,7 +5076,11 @@ fn spawn_host_p2p_pump(
                                     coord.on_peer_loss(&peer_key, now);
                                 }
                                 let total_blocks = data.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
-                                if start_block == 0 {
+                                let meta_sha_changed = last_meta_sha_sent
+                                    .get(&(peer_key.clone(), *c_ep, seg_idx))
+                                    .copied()
+                                    != Some(*sha);
+                                if start_block == 0 || meta_sha_changed {
                                     let meta = StreamPacket::SegmentMeta {
                                         session_id,
                                         epoch: *c_ep,
@@ -4554,6 +5092,7 @@ fn spawn_host_p2p_pump(
                                         sig: *sig,
                                     };
                                     let _ = transport.send_packet(&peer_key, &meta).await;
+                                    last_meta_sha_sent.insert((peer_key.clone(), *c_ep, seg_idx), *sha);
                                 }
                                 let block_cooldown_ms =
                                     (coord.peer_rtt_ms(&peer_key) * 1.4).clamp(240.0, 900.0) as u64;
@@ -4585,7 +5124,10 @@ fn spawn_host_p2p_pump(
                                     recovery_queue.push_back(QueuedHostBlock {
                                         peer: peer_key.clone(),
                                         epoch,
-                                        approx_bytes: (end - start) + 48,
+                                        approx_bytes: epilod_core::p2p_stream::wire_bytes_block(
+                                            end - start,
+                                            transport.peer_ip_udp_overhead_bytes(&peer_key),
+                                        ),
                                         pkt: StreamPacket::Block {
                                             session_id,
                                             epoch,
@@ -5189,22 +5731,15 @@ impl StreamHostController {
         if was_transcode && !audio_branch_active {
             let mut guard = self.inner.lock().await;
             if let Some(session) = guard.as_mut() {
+                let is_downgrade = safe_kbps < old_kbps;
                 let pre_encoded = session.next_seg_idx.load(Ordering::Acquire);
                 let pre_unsent = self.next_send_seg_atomic.load(Ordering::Acquire);
-                let pre_raw = if pre_unsent > 0 && pre_unsent <= pre_encoded {
-                    if pre_unsent >= 2 && pre_unsent < pre_encoded {
-                        pre_unsent.saturating_add(1)
-                    } else {
-                        pre_unsent
-                    }
-                } else {
-                    pre_encoded
-                };
-                let pre_handoff = if session.last_abr_handoff_seg > 0 {
-                    pre_raw.max(session.last_abr_handoff_seg.saturating_add(1))
-                } else {
-                    pre_raw
-                };
+                let pre_handoff = compute_abr_handoff_seg(
+                    pre_encoded,
+                    pre_unsent,
+                    session.last_abr_handoff_seg,
+                    is_downgrade,
+                );
                 let pre_handoff_secs = (pre_handoff as f64) * session.grid.seg_duration_secs;
                 let pre_past_eof = session
                     .media
@@ -5222,26 +5757,23 @@ impl StreamHostController {
                     );
                     seamless_done = true;
                 } else {
+                    let abr_t0 = std::time::Instant::now();
+                    if abr_forensics_enabled() {
+                        eprintln!(
+                            "[ABR-H wall={}ms] ABR-START {old_kbps}k/{old_h}p->{safe_kbps}k/{safe_h}p pre_encoded={pre_encoded} pre_unsent={pre_unsent} pre_handoff={pre_handoff}",
+                            abr_wall_ms(),
+                        );
+                    }
                     Self::kill_child_and_pump(session).await;
+                    let kill_ms = abr_t0.elapsed().as_millis();
                     let encoded_next = session.next_seg_idx.load(Ordering::Acquire);
                     let unsent_next = self.next_send_seg_atomic.load(Ordering::Acquire);
-                    let raw_handoff_seg = if unsent_next > 0 && unsent_next <= encoded_next {
-                        // Once playback is past startup (seg >= 2), preserve 1 already-encoded
-                        // cushion segment in seg_cache if available so active fast viewers keep
-                        // downloading without stalling while the restarted encoder warms up.
-                        if unsent_next >= 2 && unsent_next < encoded_next {
-                            unsent_next.saturating_add(1)
-                        } else {
-                            unsent_next
-                        }
-                    } else {
-                        encoded_next
-                    };
-                    let handoff_seg = if session.last_abr_handoff_seg > 0 {
-                        raw_handoff_seg.max(session.last_abr_handoff_seg.saturating_add(1))
-                    } else {
-                        raw_handoff_seg
-                    };
+                    let handoff_seg = compute_abr_handoff_seg(
+                        encoded_next,
+                        unsent_next,
+                        session.last_abr_handoff_seg,
+                        is_downgrade,
+                    );
                     let handoff_secs = (handoff_seg as f64) * session.grid.seg_duration_secs;
                     let past_eof = session
                         .media
@@ -5287,6 +5819,13 @@ impl StreamHostController {
                             false,
                             lg.clone(),
                         )?;
+                        if abr_forensics_enabled() {
+                            eprintln!(
+                                "[ABR-H wall={}ms] ABR-SPAWN-DONE handoff_seg={handoff_seg} handoff_secs={handoff_secs:.2}s kill_ms={kill_ms} total_ms={}",
+                                abr_wall_ms(),
+                                abr_t0.elapsed().as_millis(),
+                            );
+                        }
                         log_host(
                             &lg,
                             epilod_core::logging::LogLevel::Info,
@@ -5425,35 +5964,58 @@ impl StreamHostController {
         // Pre-flight multi-packet 1.5s probe when no active stream pump owns inbound_tx.
         let can_own_rx = self.p2p_task.lock().await.is_none();
         if can_own_rx {
+            static PROBE_NONCE_COUNTER: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
             let (rx_tx, mut rx) = tokio::sync::mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(64);
             t.set_inbound_tx(rx_tx);
-            let probe_id = std::time::SystemTime::now()
+            let now_nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
-                .subsec_nanos()
-                | 1;
+                .as_nanos();
+            let probe_seq = PROBE_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let mut seed_buf = Vec::with_capacity(32 + peer.len());
+            seed_buf.extend_from_slice(&now_nanos.to_be_bytes());
+            seed_buf.extend_from_slice(&probe_seq.to_be_bytes());
+            seed_buf.extend_from_slice(peer.as_bytes());
+            let probe_seed = epilod_core::p2p_stream::sha256_bytes(&seed_buf);
             let total_pkts: u16 = 32;
+            let mut tracker = match epilod_core::p2p_stream::UploadProbeTracker::new(
+                peer.clone(),
+                probe_seed,
+                total_pkts,
+            ) {
+                Ok(tr) => tr,
+                Err(_) => {
+                    t.clear_inbound_tx();
+                    return StreamUploadProbeDto {
+                        measured_kbps: 0,
+                        recommended_kbps: epilod_core::p2p_stream::AUTO_CONSERVATIVE_START_RUNG
+                            .target_kbps,
+                        recommended_height: epilod_core::p2p_stream::AUTO_CONSERVATIVE_START_RUNG
+                            .max_height,
+                        direct_peer_used: false,
+                    };
+                }
+            };
             let t0 = std::time::Instant::now();
-            let mut sent = 0u16;
             for seq in 0..total_pkts {
+                let Ok(pkt_probe_id) = tracker.register_sent(seq, 1_100) else {
+                    break;
+                };
                 let pkt = StreamPacket::UploadProbe {
-                    probe_id,
+                    probe_id: pkt_probe_id,
                     seq,
                     total_pkts,
                     payload_len: 1_100,
                     padding: vec![0u8; 1_100],
                 };
-                if t.send_packet(&peer, &pkt).await.is_ok() {
-                    sent = sent.saturating_add(1);
-                }
+                let _ = t.send_packet(&peer, &pkt).await;
                 if (seq + 1) % 8 == 0 && seq + 1 < total_pkts {
                     tokio::time::sleep(Duration::from_millis(15)).await;
                 }
             }
-            let mut acked_pkts = 0u16;
-            let mut acked_bytes = 0u32;
             let deadline = tokio::time::Instant::now() + Duration::from_millis(900);
-            while sent > 0 && acked_pkts < sent {
+            while tracker.sent_pkts() > 0 && !tracker.is_complete() {
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
                     break;
@@ -5462,7 +6024,7 @@ impl StreamHostController {
                 match tokio::time::timeout(remain, rx.recv()).await {
                     Ok(Some((src, raw))) => {
                         if let Some((
-                            _,
+                            ack_peer,
                             StreamPacket::UploadProbeAck {
                                 probe_id: rid,
                                 received_pkts,
@@ -5471,19 +6033,19 @@ impl StreamHostController {
                             },
                         )) = t.open_from_addr(src, &raw)
                         {
-                            if rid == probe_id {
-                                acked_pkts = acked_pkts.saturating_add(received_pkts.max(1));
-                                acked_bytes = acked_bytes.saturating_add(received_bytes);
-                            }
+                            let _ = tracker.record_ack(&ack_peer, rid, received_pkts, received_bytes);
                         }
                     }
                     _ => break,
                 }
             }
             t.clear_inbound_tx();
-            if acked_bytes > 0 {
-                let elapsed = (t0.elapsed().as_millis() as u32).max(50);
-                let rec = recommend_profile_from_probe(acked_bytes, elapsed, data_saver);
+            if tracker.acked_bytes() > 0 {
+                let elapsed = epilod_core::p2p_stream::UploadProbeTracker::effective_elapsed_ms(
+                    t0.elapsed().as_millis() as u64,
+                    50,
+                );
+                let rec = recommend_profile_from_probe(tracker.acked_bytes(), elapsed, data_saver);
                 t.set_measured_upload_kbps(rec.measured_kbps);
                 return StreamUploadProbeDto {
                     measured_kbps: rec.measured_kbps,
@@ -6120,7 +6682,7 @@ impl StreamHostController {
     }
 
     pub async fn stop(&self) {
-        self.has_active_session.store(false, Ordering::Release);
+        let had_active = self.has_active_session.swap(false, Ordering::AcqRel);
         self.seek_req_gen.fetch_add(1, Ordering::AcqRel);
         // Abort audio_watch_task BEFORE locking self.inner so an in-flight set_audio_only_branch
         // cannot race to respawn ffmpeg after teardown starts.
@@ -6157,6 +6719,9 @@ impl StreamHostController {
             .clone();
         if let Some(t) = maybe_transport {
             t.clear_inbound_tx();
+            if had_active {
+                t.clear_measured_upload_kbps();
+            }
         }
     }
 
@@ -6711,6 +7276,20 @@ impl StreamHostController {
         session.pump_task = Some(task);
         Ok(())
     }
+}
+
+/// Caps peer-reported `UploadProbeAck.received_bytes` to the maximum bytes actually sent
+/// (`sent_pkts * 1_100`) using overflow-safe arithmetic so a forged ack cannot inflate
+/// `measured_upload_kbps`.
+pub(crate) fn bound_upload_probe_acked_bytes(
+    prev_acked: u32,
+    received_bytes: u32,
+    sent_pkts: u16,
+) -> u32 {
+    let max_acked_bytes = (sent_pkts as u32).saturating_mul(1_100);
+    prev_acked
+        .saturating_add(received_bytes)
+        .min(max_acked_bytes)
 }
 
 #[cfg(test)]
@@ -8195,6 +8774,38 @@ mod tests {
             ("viewer_slow".to_string(), 500.0, 6_000, false),
         ];
         assert!(evaluate_dual_tier_split(750, &recovered, &prev_low, false, false).is_empty());
+
+        // Startup dead-zone regression: at 750k Main-Tier, a slow viewer at 360 kbps
+        // (previously > 320k) is immediately isolated while the fast viewer stays HD.
+        let empty_prev = std::collections::HashSet::new();
+        let dead_zone = vec![
+            ("viewer_fast".to_string(), 1_000.0, 5_000, false),
+            ("viewer_slow".to_string(), 360.0, 1_500, true),
+        ];
+        assert_eq!(
+            evaluate_dual_tier_split(750, &dead_zone, &empty_prev, false, false),
+            vec!["viewer_slow".to_string()]
+        );
+        // Below 600k Main-Tier, the tighter 320 kbps threshold remains active.
+        assert!(evaluate_dual_tier_split(420, &dead_zone, &empty_prev, false, false).is_empty());
+    }
+
+    #[test]
+    fn compute_abr_handoff_seg_replaces_unsent_seg2_on_first_downgrade() {
+        // 1. unsent_next=2, seg=2 encoded but NOT enqueued/transmitted -> replace seg=2 on first downgrade.
+        assert_eq!(compute_abr_handoff_seg(8, 2, 0, true), 2);
+        // 2. unsent_next=3 (seg=2 already enqueued/partially transmitted) -> preserve +1 cushion (4).
+        assert_eq!(compute_abr_handoff_seg(8, 3, 0, true), 4);
+        // 3. Upgrade or past seg=2 -> preserve +1 cushion (3).
+        assert_eq!(compute_abr_handoff_seg(8, 2, 0, false), 3);
+        // 4. Existing handoff_seg=1 behavior unchanged.
+        assert_eq!(compute_abr_handoff_seg(8, 1, 0, true), 1);
+        // 5. Repeated ABR transition keeps strictly monotonic handoff > last_abr_handoff_seg.
+        assert_eq!(compute_abr_handoff_seg(8, 2, 2, true), 3);
+        assert_eq!(compute_abr_handoff_seg(8, 1, 3, true), 4);
+        // 6. Fallback when unsent_next == 0 or > encoded_next uses encoded_next.
+        assert_eq!(compute_abr_handoff_seg(8, 0, 0, true), 8);
+        assert_eq!(compute_abr_handoff_seg(4, 9, 0, true), 4);
     }
 
     #[test]
@@ -8221,5 +8832,44 @@ mod tests {
         assert_eq!(quality_priority_min_floor_kbps(false, true), 420);
         assert_eq!(quality_priority_min_floor_kbps(true, true), 80);
         assert_eq!(quality_priority_min_floor_kbps(false, false), 80);
+    }
+
+    #[test]
+    fn bound_upload_probe_acked_bytes_caps_forged_and_overflow_values() {
+        assert_eq!(bound_upload_probe_acked_bytes(0, 1_100, 32), 1_100);
+        assert_eq!(bound_upload_probe_acked_bytes(30_000, 10_000, 32), 35_200);
+        assert_eq!(bound_upload_probe_acked_bytes(u32::MAX, u32::MAX, 32), 35_200);
+        assert_eq!(bound_upload_probe_acked_bytes(0, 5_000, 0), 0);
+        assert_eq!(bound_upload_probe_acked_bytes(0, u32::MAX, u16::MAX), u16::MAX as u32 * 1_100);
+    }
+
+    #[test]
+    fn dual_tier_main_tier_nack_ratio_isolates_slow_peer_drops() {
+        let mut sent = std::collections::HashMap::new();
+        let mut rec = std::collections::HashMap::new();
+        sent.insert("fast".to_string(), 100);
+        rec.insert("fast".to_string(), 1);
+        sent.insert("slow".to_string(), 100);
+        rec.insert("slow".to_string(), 30);
+
+        let global_ratio = compute_abr_nack_ratio(
+            false,
+            &["fast".to_string(), "slow".to_string()],
+            &sent,
+            &rec,
+            200,
+            31,
+        );
+        assert!(global_ratio > 0.14, "global ratio includes slow peer drops: {global_ratio}");
+
+        let main_only_ratio = compute_abr_nack_ratio(
+            true,
+            &["fast".to_string()],
+            &sent,
+            &rec,
+            200,
+            31,
+        );
+        assert!(main_only_ratio < 0.02, "main-tier ratio must isolate slow peer drops: {main_only_ratio}");
     }
 }

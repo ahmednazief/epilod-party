@@ -129,6 +129,11 @@ pub struct VoiceTxTarget {
     pub turn_udp_sock: Option<Arc<tokio::net::UdpSocket>>,
 }
 
+pub struct PeerLifecycleDrain {
+    pub overflowed: bool,
+    pub peers: Vec<String>,
+}
+
 pub struct StreamTransportHandle {
     sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     sock_v6: std::sync::RwLock<Option<Arc<UdpSocket>>>,
@@ -150,6 +155,9 @@ pub struct StreamTransportHandle {
     measured_upload_kbps: AtomicU32,
     pub wire_room: std::sync::RwLock<String>,
     pub local_ed25519_seed: std::sync::RwLock<Option<[u8; 32]>>,
+    peer_lifecycle_seq: AtomicU64,
+    peer_lifecycle_events: std::sync::Mutex<std::collections::VecDeque<(u64, String)>>,
+    slot_topology_gen: AtomicU64,
 }
 
 impl StreamTransportHandle {
@@ -177,6 +185,9 @@ impl StreamTransportHandle {
             measured_upload_kbps: AtomicU32::new(0),
             wire_room: std::sync::RwLock::new(String::new()),
             local_ed25519_seed: std::sync::RwLock::new(None),
+            peer_lifecycle_seq: AtomicU64::new(0),
+            peer_lifecycle_events: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            slot_topology_gen: AtomicU64::new(0),
         }
     }
 
@@ -193,15 +204,24 @@ impl StreamTransportHandle {
     }
 
     pub fn local_upload_kbps(&self) -> u16 {
-        self.est_upload_kbps
-            .load(Ordering::Relaxed)
-            .min(u16::MAX as u32) as u16
+        let measured = self.measured_upload_kbps.load(Ordering::Relaxed);
+        let effective = if measured > 0 {
+            measured
+        } else {
+            self.est_upload_kbps.load(Ordering::Relaxed)
+        };
+        effective.min(u16::MAX as u32) as u16
     }
 
     pub fn set_measured_upload_kbps(&self, kbps: u32) {
         let clamped = kbps.clamp(120, 50_000);
         self.measured_upload_kbps.store(clamped, Ordering::Relaxed);
-        self.est_upload_kbps.store(clamped, Ordering::Relaxed);
+    }
+
+    /// Clears the probed stream upload measurement so `local_upload_kbps()` reverts
+    /// to the voice-mirrored `est_upload_kbps` fallback until a fresh probe succeeds.
+    pub fn clear_measured_upload_kbps(&self) {
+        self.measured_upload_kbps.store(0, Ordering::Relaxed);
     }
 
     pub fn measured_upload_kbps(&self) -> u32 {
@@ -252,24 +272,36 @@ impl StreamTransportHandle {
     /// Assigns canonical slots `1..MAX_SWARM_PEERS` in deterministic order across Host
     /// and all Viewers so `reachable_peers_mask` and `RelayForward { target_slot }`
     /// refer to the exact same peer on every node.
+    /// Increments `slot_topology_gen` whenever the resulting mapping changes.
     pub fn set_canonical_peer_slots(&self, non_host_peers_ordered: &[String]) {
         let mut by_peer = self.peer_slots.write().unwrap_or_else(|e| e.into_inner());
         let mut by_slot = self.slot_to_peer.write().unwrap_or_else(|e| e.into_inner());
-        by_peer.clear();
-        by_slot.clear();
+        let mut new_by_peer = HashMap::new();
+        let mut new_by_slot = HashMap::new();
         let mut next_slot: u8 = 1;
         for name in non_host_peers_ordered {
             if (next_slot as usize) >= epilod_core::p2p_stream::MAX_SWARM_PEERS {
                 break;
             }
             let key = name.trim().to_ascii_lowercase();
-            if key.is_empty() || by_peer.contains_key(&key) {
+            if key.is_empty() || new_by_peer.contains_key(&key) {
                 continue;
             }
-            by_peer.insert(key.clone(), next_slot);
-            by_slot.insert(next_slot, key);
+            new_by_peer.insert(key.clone(), next_slot);
+            new_by_slot.insert(next_slot, key);
             next_slot = next_slot.saturating_add(1);
         }
+        let changed = *by_peer != new_by_peer;
+        *by_peer = new_by_peer;
+        *by_slot = new_by_slot;
+        if changed {
+            self.slot_topology_gen.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[inline]
+    pub fn slot_topology_gen(&self) -> u64 {
+        self.slot_topology_gen.load(Ordering::Acquire)
     }
 
     pub fn reachable_peers_mask(&self) -> u16 {
@@ -371,6 +403,49 @@ impl StreamTransportHandle {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(peer_key_lower.to_string(), pk);
         }
+        self.record_peer_lifecycle_event(peer_key_lower);
+    }
+
+    fn record_peer_lifecycle_event(&self, peer_key_lower: &str) {
+        let mut events = self
+            .peer_lifecycle_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = self.peer_lifecycle_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        events.push_back((seq, peer_key_lower.to_string()));
+        while events.len() > 128 {
+            events.pop_front();
+        }
+    }
+
+    pub fn current_peer_lifecycle_seq(&self) -> u64 {
+        self.peer_lifecycle_seq.load(Ordering::Acquire)
+    }
+
+    /// Returns peer keys removed or re-registered strictly after `*cursor` and advances `*cursor`.
+    /// Sets `overflowed = true` if `*cursor` fell behind the oldest retained event so callers
+    /// safely clear/reconcile cached state instead of silently losing removals.
+    pub fn drain_peer_lifecycle_events_since(&self, cursor: &mut u64) -> PeerLifecycleDrain {
+        let events = self
+            .peer_lifecycle_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let overflowed = events
+            .front()
+            .is_some_and(|&(oldest_seq, _)| oldest_seq > cursor.saturating_add(1));
+        let mut peers = Vec::new();
+        for (seq, peer) in events.iter() {
+            if *seq > *cursor {
+                peers.push(peer.clone());
+                *cursor = *seq;
+            }
+        }
+        if let Some(&(newest_seq, _)) = events.back() {
+            if *cursor < newest_seq {
+                *cursor = newest_seq;
+            }
+        }
+        PeerLifecycleDrain { overflowed, peers }
     }
 
     pub fn set_peer_addr(&self, peer_key_lower: &str, addr: SocketAddr) {
@@ -392,6 +467,22 @@ impl StreamTransportHandle {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(peer_key_lower)
+    }
+
+    /// Returns the L3 IP+UDP header overhead (`48` bytes for IPv6, `28` bytes for IPv4)
+    /// for `peer_key_lower` based on the exact active destination address used by `send_packet`.
+    pub fn peer_ip_udp_overhead_bytes(&self, peer_key_lower: &str) -> usize {
+        let is_v6 = self
+            .peer_addrs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+            .is_some_and(|addr| addr.is_ipv6());
+        if is_v6 {
+            epilod_core::p2p_stream::STREAM_IPV6_UDP_OVERHEAD_BYTES
+        } else {
+            epilod_core::p2p_stream::STREAM_IPV4_UDP_OVERHEAD_BYTES
+        }
     }
 
     pub fn remove_peer(&self, peer_key_lower: &str) {
@@ -430,6 +521,7 @@ impl StreamTransportHandle {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&slot);
         }
+        self.record_peer_lifecycle_event(peer_key_lower);
     }
 
     pub fn peer_ed25519_key(&self, peer_key_lower: &str) -> Option<[u8; 32]> {
@@ -4379,6 +4471,7 @@ async fn run_p2p_actor_inner(
         voice_handle
             .stream
             .set_sockets(Some(Arc::clone(&sock_v4)), sock_v6.clone());
+        voice_handle.stream.clear_measured_upload_kbps();
     }
     let mut local_port_v4 = sock_v4.local_addr().map(|a| a.port()).unwrap_or(0);
     let mut local_port_v6 = sock_v6
@@ -4603,6 +4696,7 @@ async fn run_p2p_actor_inner(
                                         .unwrap_or_else(|e| e.into_inner()) =
                                         Some(Arc::clone(&sock_v4));
                                     voice_handle.stream.set_sock_v4(Some(Arc::clone(&sock_v4)));
+                                voice_handle.stream.clear_measured_upload_kbps();
                                     *pending_stun.lock().unwrap_or_else(|e| e.into_inner()) = None;
                                     re_punch_peers_after_recovery(
                                         &mut peers,
@@ -7792,6 +7886,7 @@ async fn run_p2p_actor_inner(
                                     .write()
                                     .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&sock_v4));
                                 voice_handle.stream.set_sock_v4(Some(Arc::clone(&sock_v4)));
+                                voice_handle.stream.clear_measured_upload_kbps();
                                 *pending_stun.lock().unwrap_or_else(|e| e.into_inner()) = None;
                                 if let Some(mut old_turn) = invalidate_turn_for_network_change(
                                     &mut turn_alloc,
@@ -22912,5 +23007,98 @@ mod tests {
         th.set_measured_upload_kbps(250);
         assert_eq!(th.measured_upload_kbps(), 250);
         assert_eq!(th.local_upload_kbps(), 250);
+        // Simulate the 120ms voice-mirror tick overwriting est_upload_kbps.
+        th.est_upload_kbps.store(1_000, Ordering::Relaxed);
+        assert_eq!(th.measured_upload_kbps(), 250);
+        assert_eq!(th.local_upload_kbps(), 250);
+        // Clearing restores fallback to voice-mirrored est_upload_kbps.
+        th.clear_measured_upload_kbps();
+        assert_eq!(th.measured_upload_kbps(), 0);
+        assert_eq!(th.local_upload_kbps(), 1_000);
+    }
+
+    #[test]
+    fn peer_lifecycle_events_track_remove_and_reregister() {
+        let th = StreamTransportHandle::new(0);
+        let mut cursor = th.current_peer_lifecycle_seq();
+        let empty = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!empty.overflowed);
+        assert!(empty.peers.is_empty());
+
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let c1 = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
+        th.register_peer("alice", c1, None);
+        let d1 = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!d1.overflowed);
+        assert_eq!(d1.peers, vec!["alice"]);
+        assert!(th.drain_peer_lifecycle_events_since(&mut cursor).peers.is_empty());
+
+        th.remove_peer("alice");
+        let c2 = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
+        th.register_peer("alice", c2, None);
+        let d2 = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!d2.overflowed);
+        assert_eq!(d2.peers, vec!["alice", "alice"]);
+    }
+
+    #[test]
+    fn peer_lifecycle_events_detect_overflow_and_preserve_subsequent_events() {
+        let th = StreamTransportHandle::new(0);
+        let mut cursor_exact = th.current_peer_lifecycle_seq();
+        let mut cursor_slow = cursor_exact;
+
+        // Exactly 128 events: no overflow.
+        for i in 0..128 {
+            th.remove_peer(&format!("p{i}"));
+        }
+        let d_128 = th.drain_peer_lifecycle_events_since(&mut cursor_exact);
+        assert!(!d_128.overflowed, "exactly 128 events must not overflow");
+        assert_eq!(d_128.peers.len(), 128);
+
+        // 129th event pushes p0 out for cursor_slow -> overflow detected!
+        th.remove_peer("p128");
+        let d_129 = th.drain_peer_lifecycle_events_since(&mut cursor_slow);
+        assert!(d_129.overflowed, "129 events must report overflow");
+        assert_eq!(d_129.peers.len(), 128);
+        assert_eq!(d_129.peers.last().map(String::as_str), Some("p128"));
+
+        // Subsequent events after overflow are delivered cleanly without losing any.
+        th.remove_peer("after_overflow");
+        let d_next = th.drain_peer_lifecycle_events_since(&mut cursor_slow);
+        assert!(!d_next.overflowed);
+        assert_eq!(d_next.peers, vec!["after_overflow"]);
+
+        // Several hundred events before draining -> overflow detected and cursor advances safely.
+        let mut cursor_stale = cursor_slow;
+        for i in 0..350 {
+            th.remove_peer(&format!("burst_{i}"));
+        }
+        let d_burst = th.drain_peer_lifecycle_events_since(&mut cursor_stale);
+        assert!(d_burst.overflowed);
+        assert_eq!(d_burst.peers.len(), 128);
+        assert_eq!(d_burst.peers.last().map(String::as_str), Some("burst_349"));
+
+        // Independent second consumer catches up cleanly too.
+        let d_exact2 = th.drain_peer_lifecycle_events_since(&mut cursor_exact);
+        assert!(d_exact2.overflowed);
+        assert_eq!(d_exact2.peers.len(), 128);
+    }
+
+    #[test]
+    fn canonical_slot_topology_gen_increments_only_on_mapping_change() {
+        let th = StreamTransportHandle::new(0);
+        assert_eq!(th.slot_topology_gen(), 0);
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 1);
+        // Same mapping does not bump topology generation.
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 1);
+        // Join shifts existing slots -> bumps generation.
+        th.set_canonical_peer_slots(&["aaa".into(), "alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 2);
+        // Leave shifts existing slots -> bumps generation.
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 3);
     }
 }

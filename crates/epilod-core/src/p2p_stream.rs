@@ -8,13 +8,64 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const STREAM_BLOCK_PAYLOAD_BYTES: usize = 1100;
 pub const STREAM_TAG_BYTES: usize = 4;
 pub const STREAM_SEQ_BYTES: usize = 8;
 pub const STREAM_HEADER_BYTES: usize = STREAM_TAG_BYTES + STREAM_SEQ_BYTES;
 pub const STREAM_AEAD_TAG_BYTES: usize = 16;
+pub const STREAM_AEAD_FRAMING_BYTES: usize = STREAM_HEADER_BYTES + STREAM_AEAD_TAG_BYTES;
+pub const STREAM_IPV4_UDP_OVERHEAD_BYTES: usize = 28; // 20B IPv4 + 8B UDP
+pub const STREAM_IPV6_UDP_OVERHEAD_BYTES: usize = 48; // 40B IPv6 + 8B UDP
+
+// Plaintext packet header sizes (verified against `StreamPacket::encode`).
+pub const STREAM_PKT_SEGMENT_META_PLAINTEXT_BYTES: usize = 131; // 1 + 16 + 4 + 4 + 4 + 4 + 2 + 32 + 64
+pub const STREAM_PKT_BLOCK_HEADER_BYTES: usize = 31; // 1 + 16 + 4 + 4 + 2 + 2 + 2
+pub const STREAM_PKT_FEC_HEADER_BYTES: usize = 35; // 1 + 16 + 4 + 4 + 2 + 1 + 1 + 2 + 2 + 2
+pub const STREAM_PKT_RELAY_HEADER_BYTES: usize = 5; // 1 + 1 + 1 + 2
+
+/// Exact L3 wire bytes (excluding L2 Ethernet/PPPoE framing) for a `Block` datagram.
+#[inline]
+pub fn wire_bytes_block(payload_len: usize, ip_udp_overhead: usize) -> usize {
+    payload_len
+        .saturating_add(STREAM_PKT_BLOCK_HEADER_BYTES)
+        .saturating_add(STREAM_AEAD_FRAMING_BYTES)
+        .saturating_add(ip_udp_overhead)
+}
+
+/// Exact L3 wire bytes (excluding L2 Ethernet/PPPoE framing) for an `AudioBlock` datagram.
+#[inline]
+pub fn wire_bytes_audio_block(payload_len: usize, ip_udp_overhead: usize) -> usize {
+    wire_bytes_block(payload_len, ip_udp_overhead)
+}
+
+/// Exact L3 wire bytes (excluding L2 Ethernet/PPPoE framing) for a `FecBlock` datagram.
+#[inline]
+pub fn wire_bytes_fec(payload_len: usize, ip_udp_overhead: usize) -> usize {
+    payload_len
+        .saturating_add(STREAM_PKT_FEC_HEADER_BYTES)
+        .saturating_add(STREAM_AEAD_FRAMING_BYTES)
+        .saturating_add(ip_udp_overhead)
+}
+
+/// Exact L3 wire bytes (excluding L2 Ethernet/PPPoE framing) for a `SegmentMeta` datagram.
+#[inline]
+pub fn wire_bytes_segment_meta(ip_udp_overhead: usize) -> usize {
+    STREAM_PKT_SEGMENT_META_PLAINTEXT_BYTES
+        .saturating_add(STREAM_AEAD_FRAMING_BYTES)
+        .saturating_add(ip_udp_overhead)
+}
+
+/// Exact L3 wire bytes (excluding L2 Ethernet/PPPoE framing) for a `RelayForward` datagram
+/// given `inner_encoded_len` (already-encoded inner packet bytes).
+#[inline]
+pub fn wire_bytes_relay_forward(inner_encoded_len: usize, ip_udp_overhead: usize) -> usize {
+    inner_encoded_len
+        .saturating_add(STREAM_PKT_RELAY_HEADER_BYTES)
+        .saturating_add(STREAM_AEAD_FRAMING_BYTES)
+        .saturating_add(ip_udp_overhead)
+}
 
 /// First-byte prefix disjoint from STUN (`0x00..=0x3F`) and TURN (`0x40..=0x7F`).
 pub const STREAM_TAG_PREFIX_MASK: u8 = 0xC0;
@@ -45,6 +96,15 @@ pub const SWARM_FLAG_MIRROR_READY: u8 = 0x08;
 pub const SWARM_FLAG_FULL_SUPPORT: u8 = 0x10;
 pub const SWARM_FLAG_HAS_INIT: u8 = 0x20;
 pub const SWARM_FLAG_FEC_V1: u8 = 0x40;
+// Bit `0x80` is intentionally reserved; new capabilities/states use `PKT_PEER_CAPS` (`0x15`).
+
+pub const PEER_CAPS_VERSION_V1: u8 = 1;
+pub const PEER_CAPS_ORIGIN_HOST: u8 = 1;
+pub const PEER_CAPS_ORIGIN_VIEWER: u8 = 2;
+pub const MAX_PEER_CAPS_ORIGIN_LEN: usize = 64;
+pub const MAX_PEER_CAPS_REGISTRY_ENTRIES: usize = MAX_SWARM_PEERS * 2;
+pub const STATE_HOST_STAR_UNICAST: u8 = 0x01;
+pub const STATE_VIEWER_AUDIO_ONLY: u8 = 0x02;
 
 pub const SWARM_STATUS_FLAG_BUFFERING: u8 = 0x01;
 pub const SWARM_STATUS_FLAG_URGENT_SEEK: u8 = 0x02;
@@ -86,6 +146,8 @@ const PKT_AUDIO_BLOCK: u8 = 0x11;
 const PKT_FEC_BLOCK: u8 = 0x12;
 const PKT_QUALITY_REQ: u8 = 0x13;
 const PKT_QUALITY_NOTICE: u8 = 0x14;
+const PKT_PEER_CAPS: u8 = 0x15;
+const PKT_PEER_CAPS_RELAY: u8 = 0x16;
 
 /// Fast wire check for whether a UDP datagram belongs to the P2P stream protocol (`0x80..=0xBF`).
 #[inline]
@@ -402,6 +464,107 @@ fn canonical_segment_message(header: &StreamSegmentHeader, track_kind: u8) -> Ve
     msg
 }
 
+fn canonical_peer_caps_relay_message(
+    wire_room: &str,
+    session_id: &[u8; 16],
+    origin_role: u8,
+    origin_peer: &str,
+    caps_version: u8,
+    cap_bits: u32,
+    state_bits: u8,
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(32 + wire_room.len() + 16 + origin_peer.len() + 8);
+    msg.extend_from_slice(b"epilod-peer-caps-relay-v1");
+    msg.extend_from_slice(&(wire_room.len() as u32).to_be_bytes());
+    msg.extend_from_slice(wire_room.as_bytes());
+    msg.extend_from_slice(session_id);
+    msg.push(origin_role);
+    msg.push(origin_peer.len() as u8);
+    msg.extend_from_slice(origin_peer.as_bytes());
+    msg.push(caps_version);
+    msg.extend_from_slice(&cap_bits.to_be_bytes());
+    msg.push(state_bits);
+    msg
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sign_peer_caps_relay(
+    ed25519_seed: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    origin_role: u8,
+    origin_peer: &str,
+    caps_version: u8,
+    cap_bits: u32,
+    state_bits: u8,
+) -> Result<[u8; 64], &'static str> {
+    validate_peer_caps_origin(origin_role, origin_peer)?;
+    if caps_version != PEER_CAPS_VERSION_V1 {
+        return Err("unsupported peer caps version");
+    }
+    let msg = canonical_peer_caps_relay_message(
+        wire_room,
+        session_id,
+        origin_role,
+        origin_peer,
+        caps_version,
+        cap_bits,
+        state_bits,
+    );
+    let (_, sig) = ed25519_sign(ed25519_seed, &msg);
+    Ok(sig)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_peer_caps_relay(
+    pubkey: &[u8; 32],
+    wire_room: &str,
+    session_id: &[u8; 16],
+    origin_role: u8,
+    origin_peer: &str,
+    caps_version: u8,
+    cap_bits: u32,
+    state_bits: u8,
+    sig: &[u8; 64],
+) -> Result<(), &'static str> {
+    validate_peer_caps_origin(origin_role, origin_peer)?;
+    if caps_version != PEER_CAPS_VERSION_V1 {
+        return Err("unsupported peer caps version");
+    }
+    let msg = canonical_peer_caps_relay_message(
+        wire_room,
+        session_id,
+        origin_role,
+        origin_peer,
+        caps_version,
+        cap_bits,
+        state_bits,
+    );
+    ed25519_verify(pubkey, &msg, sig)
+}
+
+fn validate_peer_caps_origin(origin_role: u8, origin_peer: &str) -> Result<(), &'static str> {
+    match origin_role {
+        PEER_CAPS_ORIGIN_HOST => {
+            if !origin_peer.is_empty() {
+                return Err("host peer caps relay must have empty origin_peer");
+            }
+            Ok(())
+        }
+        PEER_CAPS_ORIGIN_VIEWER => {
+            if origin_peer.is_empty()
+                || origin_peer.len() > MAX_PEER_CAPS_ORIGIN_LEN
+                || origin_peer.trim() != origin_peer
+                || origin_peer != origin_peer.to_ascii_lowercase()
+            {
+                return Err("invalid viewer peer caps origin");
+            }
+            Ok(())
+        }
+        _ => Err("invalid peer caps origin role"),
+    }
+}
+
 pub fn sign_init_segment(
     ed25519_seed: &[u8; 32],
     wire_room: &str,
@@ -664,6 +827,26 @@ pub enum StreamPacket {
         session_id: [u8; 16],
         target_kbps: u16,
         max_height: u16,
+    },
+    /// Backward-compatible extensible capability & transient state advertisement (`0x15`).
+    /// Old clients silently ignore unknown packet types in `open_from_addr`.
+    PeerCaps {
+        session_id: [u8; 16],
+        caps_version: u8,
+        cap_bits: u32,
+        state_bits: u8,
+    },
+    /// Host-signed origin-preserving capability relay (`0x16`).
+    /// Preserves `origin_role` and `origin_peer` across 1-hop relays without relying on
+    /// mutable canonical `origin_slot` indices or trusting intermediate helpers.
+    PeerCapsRelay {
+        session_id: [u8; 16],
+        origin_role: u8,
+        origin_peer: String,
+        caps_version: u8,
+        cap_bits: u32,
+        state_bits: u8,
+        host_sig: [u8; 64],
     },
 }
 
@@ -1074,6 +1257,44 @@ impl StreamPacket {
                 out.extend_from_slice(&target_kbps.to_be_bytes());
                 out.extend_from_slice(&max_height.to_be_bytes());
             }
+            Self::PeerCaps {
+                session_id,
+                caps_version,
+                cap_bits,
+                state_bits,
+            } => {
+                if *caps_version != PEER_CAPS_VERSION_V1 {
+                    return Err("unsupported peer caps version");
+                }
+                out.push(PKT_PEER_CAPS);
+                out.extend_from_slice(session_id);
+                out.push(*caps_version);
+                out.extend_from_slice(&cap_bits.to_be_bytes());
+                out.push(*state_bits);
+            }
+            Self::PeerCapsRelay {
+                session_id,
+                origin_role,
+                origin_peer,
+                caps_version,
+                cap_bits,
+                state_bits,
+                host_sig,
+            } => {
+                if *caps_version != PEER_CAPS_VERSION_V1 {
+                    return Err("unsupported peer caps version");
+                }
+                validate_peer_caps_origin(*origin_role, origin_peer)?;
+                out.push(PKT_PEER_CAPS_RELAY);
+                out.extend_from_slice(session_id);
+                out.push(*origin_role);
+                out.push(origin_peer.len() as u8);
+                out.extend_from_slice(origin_peer.as_bytes());
+                out.push(*caps_version);
+                out.extend_from_slice(&cap_bits.to_be_bytes());
+                out.push(*state_bits);
+                out.extend_from_slice(host_sig);
+            }
         }
         Ok(out)
     }
@@ -1421,6 +1642,50 @@ impl StreamPacket {
                 target_kbps: take_u16(&mut buf)?,
                 max_height: take_u16(&mut buf)?,
             },
+            PKT_PEER_CAPS => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let caps_version = take_u8(&mut buf)?;
+                if caps_version != PEER_CAPS_VERSION_V1 {
+                    return Err("unsupported peer caps version");
+                }
+                let cap_bits = take_u32(&mut buf)?;
+                let state_bits = take_u8(&mut buf)?;
+                Self::PeerCaps {
+                    session_id,
+                    caps_version,
+                    cap_bits,
+                    state_bits,
+                }
+            }
+            PKT_PEER_CAPS_RELAY => {
+                let session_id = take_arr::<16>(&mut buf)?;
+                let origin_role = take_u8(&mut buf)?;
+                let origin_len = take_u8(&mut buf)? as usize;
+                if origin_len > MAX_PEER_CAPS_ORIGIN_LEN {
+                    return Err("peer caps origin len out of bounds");
+                }
+                let origin_bytes = take_bytes(&mut buf, origin_len)?;
+                let origin_peer = std::str::from_utf8(origin_bytes)
+                    .map_err(|_| "invalid utf8 in peer caps origin")?
+                    .to_string();
+                validate_peer_caps_origin(origin_role, &origin_peer)?;
+                let caps_version = take_u8(&mut buf)?;
+                if caps_version != PEER_CAPS_VERSION_V1 {
+                    return Err("unsupported peer caps version");
+                }
+                let cap_bits = take_u32(&mut buf)?;
+                let state_bits = take_u8(&mut buf)?;
+                let host_sig = take_arr::<64>(&mut buf)?;
+                Self::PeerCapsRelay {
+                    session_id,
+                    origin_role,
+                    origin_peer,
+                    caps_version,
+                    cap_bits,
+                    state_bits,
+                    host_sig,
+                }
+            }
             _ => return Err("unknown stream packet type"),
         };
         if !buf.is_empty() {
@@ -1644,7 +1909,88 @@ pub fn select_fec_group_size(
     None
 }
 
-const MAX_FEC_GROUPS_PER_SEGMENT: usize = 64;
+pub const MAX_FEC_GROUPS_PER_SEGMENT_MIN: usize = 64;
+pub const MAX_FEC_GROUPS_PER_SEGMENT_MAX: usize = 192;
+
+/// Bounded dynamic pending-FEC group cap per in-flight segment.
+/// Scales with segment size while keeping worst-case RAM bounded across all
+/// `MAX_IN_FLIGHT_SEGMENTS_PER_VIEWER` (8) segments (`8 * 192 * ~1.14 KiB ≈ 1.75 MiB`).
+#[inline]
+pub fn max_pending_fec_groups(total_blocks: u16) -> usize {
+    ((total_blocks as usize) / 2)
+        .clamp(MAX_FEC_GROUPS_PER_SEGMENT_MIN, MAX_FEC_GROUPS_PER_SEGMENT_MAX)
+}
+
+/// Attempts immediate zero-allocation recovery for an incoming XOR FEC group.
+/// - Returns `Some(false)` when all covered blocks are already present (nothing to store).
+/// - Returns `Some(true)` when exactly 1 block was missing and recovered directly into `seg.buf`.
+/// - Returns `None` when 2+ blocks are missing (caller may queue in `seg.fec_groups`).
+fn try_recover_fec_group_in_place(
+    seg: &mut InFlightSegment,
+    start_block: u16,
+    stride: u8,
+    count: u8,
+    xor_len: u16,
+    data: &[u8],
+) -> Option<bool> {
+    let mut missing_idx: Option<usize> = None;
+    let mut missing_count = 0usize;
+    for k in 0..(count as usize) {
+        let bidx = (start_block as usize) + k * (stride as usize);
+        if bidx >= seg.received.len() {
+            return Some(false);
+        }
+        if !seg.received[bidx] {
+            missing_idx = Some(bidx);
+            missing_count += 1;
+            if missing_count > 1 {
+                return None;
+            }
+        }
+    }
+    if missing_count == 0 {
+        return Some(false);
+    }
+    let m_idx = missing_idx?;
+    let m_start = m_idx * STREAM_BLOCK_PAYLOAD_BYTES;
+    let m_expected_len = (seg.total_len - m_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+    let mut rec_len = xor_len;
+    for k in 0..(count as usize) {
+        let bidx = (start_block as usize) + k * (stride as usize);
+        if bidx == m_idx {
+            continue;
+        }
+        let b_start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+        let b_len = (seg.total_len - b_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+        rec_len ^= b_len as u16;
+    }
+    if (rec_len as usize) == m_expected_len && m_expected_len <= data.len() {
+        let dst = &mut seg.buf[m_start..m_start + m_expected_len];
+        dst.copy_from_slice(&data[..m_expected_len]);
+        for k in 0..(count as usize) {
+            let bidx = (start_block as usize) + k * (stride as usize);
+            if bidx == m_idx {
+                continue;
+            }
+            let b_start = bidx * STREAM_BLOCK_PAYLOAD_BYTES;
+            let b_len = (seg.total_len - b_start).min(STREAM_BLOCK_PAYLOAD_BYTES);
+            let copy_len = b_len.min(m_expected_len);
+            for j in 0..copy_len {
+                seg.buf[m_start + j] ^= seg.buf[b_start + j];
+            }
+        }
+        seg.received[m_idx] = true;
+        seg.received_count += 1;
+        let m_u16 = m_idx as u16;
+        seg.highest_received_block = Some(
+            seg.highest_received_block
+                .map_or(m_u16, |h| h.max(m_u16)),
+        );
+        Some(true)
+    } else {
+        Some(false)
+    }
+}
 
 struct PendingFecGroup {
     start_block: u16,
@@ -1972,18 +2318,29 @@ impl StreamSegmentAssembler {
         if xor_len > max_xor_len {
             return Err("fec xor_len out of bounds");
         }
-        let already_stored = seg.fec_groups.iter().any(|g| {
-            g.start_block == start_block && g.stride == stride && g.count == count
-        });
-        if !already_stored && seg.fec_groups.len() < MAX_FEC_GROUPS_PER_SEGMENT {
-            seg.fec_groups.push(PendingFecGroup {
-                start_block,
-                stride,
-                count,
-                xor_len,
-                data: data.to_vec(),
-            });
-            resolve_pending_fec(seg);
+        let cap = max_pending_fec_groups(seg.total_blocks);
+        match try_recover_fec_group_in_place(seg, start_block, stride, count, xor_len, data) {
+            Some(true) => {
+                // Recovered immediately without allocating/queuing; cascade any waiting groups.
+                if !seg.fec_groups.is_empty() {
+                    resolve_pending_fec(seg);
+                }
+            }
+            Some(false) => {}
+            None => {
+                let already_stored = seg.fec_groups.iter().any(|g| {
+                    g.start_block == start_block && g.stride == stride && g.count == count
+                });
+                if !already_stored && seg.fec_groups.len() < cap {
+                    seg.fec_groups.push(PendingFecGroup {
+                        start_block,
+                        stride,
+                        count,
+                        xor_len,
+                        data: data.to_vec(),
+                    });
+                }
+            }
         }
         if seg.received_count == seg.total_blocks as usize {
             let done = self.in_flight.remove(&seg_idx).unwrap();
@@ -2122,11 +2479,28 @@ pub struct PerPeerLedbatPacer {
     last_refill_ms: u64,
     last_congest_ms: Option<u64>,
     last_rtt_congest_ms: Option<u64>,
+    ip_udp_overhead_bytes: usize,
+    overhead_reconciled: bool,
 }
 
 impl PerPeerLedbatPacer {
     pub fn new(now_ms: u64, initial_kbps: f64) -> Self {
+        Self::new_with_overhead(now_ms, initial_kbps, STREAM_IPV4_UDP_OVERHEAD_BYTES, false)
+    }
+
+    /// Creates a pacer initialized for the peer's exact L3 IP+UDP overhead (`28` IPv4, `48` IPv6)
+    /// so two full wire-sized blocks are immediately available without waiting for refill.
+    pub fn new_with_overhead(
+        now_ms: u64,
+        initial_kbps: f64,
+        ip_udp_overhead_bytes: usize,
+        overhead_known: bool,
+    ) -> Self {
         let rate = initial_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS);
+        let oh = ip_udp_overhead_bytes.clamp(
+            STREAM_IPV4_UDP_OVERHEAD_BYTES,
+            STREAM_IPV6_UDP_OVERHEAD_BYTES,
+        );
         Self {
             base_rtt_ms: None,
             next_window_min_rtt_ms: None,
@@ -2135,11 +2509,46 @@ impl PerPeerLedbatPacer {
             rtt_var_ms: 0.0,
             target_queue_ms: STREAM_LEDBAT_TARGET_QUEUE_MS,
             rate_kbps: rate,
-            tokens_bytes: (STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64,
+            tokens_bytes: (wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, oh) * 2) as f64,
             last_refill_ms: now_ms,
             last_congest_ms: None,
             last_rtt_congest_ms: None,
+            ip_udp_overhead_bytes: oh,
+            overhead_reconciled: overhead_known,
         }
+    }
+
+    /// Sets the L3 IP+UDP overhead (`28` for IPv4, `48` for IPv6).
+    /// When reconciling a peer from default/smaller overhead to a larger overhead (e.g. IPv6)
+    /// before initial burst reconciliation, tops up `tokens_bytes` by the bounded 2-block delta
+    /// (at most `40 B`) so two full wire blocks fit without creating an unbounded burst.
+    pub fn set_ip_udp_overhead_bytes(&mut self, overhead: usize) {
+        let new_oh = overhead.clamp(
+            STREAM_IPV4_UDP_OVERHEAD_BYTES,
+            STREAM_IPV6_UDP_OVERHEAD_BYTES,
+        );
+        if !self.overhead_reconciled || new_oh > self.ip_udp_overhead_bytes {
+            let old_2blk =
+                (wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, self.ip_udp_overhead_bytes) * 2)
+                    as f64;
+            let new_2blk = (wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, new_oh) * 2) as f64;
+            if new_2blk > old_2blk {
+                let delta = new_2blk - old_2blk;
+                self.tokens_bytes = (self.tokens_bytes + delta).min(new_2blk);
+            }
+        }
+        self.ip_udp_overhead_bytes = new_oh;
+        self.overhead_reconciled = true;
+    }
+
+    #[inline]
+    pub fn ip_udp_overhead_bytes(&self) -> usize {
+        self.ip_udp_overhead_bytes
+    }
+
+    #[inline]
+    pub fn tokens_bytes(&self) -> f64 {
+        self.tokens_bytes
     }
 
     pub fn set_target_queue_ms(&mut self, target_ms: f64) {
@@ -2199,7 +2608,9 @@ impl PerPeerLedbatPacer {
         });
         let queue_delay_ms = rtt_ms - base;
         let low_rate_pkt_ms = if self.rate_kbps <= 350.0 {
-            ((STREAM_BLOCK_PAYLOAD_BYTES + 64) as f64 * 8.0 / self.rate_kbps.max(120.0)).min(40.0)
+            (wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, self.ip_udp_overhead_bytes) as f64 * 8.0
+                / self.rate_kbps.max(120.0))
+                .min(40.0)
                 * 0.5
         } else {
             0.0
@@ -2207,7 +2618,8 @@ impl PerPeerLedbatPacer {
         let effective_target =
             self.target_queue_ms + (self.rtt_var_ms * 0.45).min(14.0) + low_rate_pkt_ms;
         if queue_delay_ms > effective_target {
-            self.rate_kbps = (self.rate_kbps * 0.85).max(STREAM_MIN_BITRATE_KBPS);
+            let factor = if self.rate_kbps <= 300.0 { 0.92 } else { 0.85 };
+            self.rate_kbps = (self.rate_kbps * factor).max(STREAM_MIN_BITRATE_KBPS);
             self.last_congest_ms = Some(now_ms);
             self.last_rtt_congest_ms = Some(now_ms);
             true
@@ -2221,8 +2633,12 @@ impl PerPeerLedbatPacer {
     }
 
     /// Backoff on confirmed packet loss (e.g. NACK).
+    /// At ultra-low bitrates (`<= 300 kbps`), use a gentler multiplicative decrease (`0.90` vs
+    /// `0.80`) so a single random 4% loss cannot collapse pacing below the real-time media floor
+    /// while sustained congestion still ramps down to `STREAM_MIN_BITRATE_KBPS`.
     pub fn on_packet_loss(&mut self, now_ms: u64) {
-        self.rate_kbps = (self.rate_kbps * 0.80).max(STREAM_MIN_BITRATE_KBPS);
+        let factor = if self.rate_kbps <= 300.0 { 0.90 } else { 0.80 };
+        self.rate_kbps = (self.rate_kbps * factor).max(STREAM_MIN_BITRATE_KBPS);
         self.last_congest_ms = Some(now_ms);
     }
 
@@ -2260,7 +2676,9 @@ impl PerPeerLedbatPacer {
         } else {
             45.0 + 25.0 * ((effective_kbps - 1_500.0) / 1_500.0)
         };
-        let burst_cap = (bytes_per_ms * burst_ms).max((STREAM_BLOCK_PAYLOAD_BYTES * 2) as f64);
+        let min_burst =
+            (wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, self.ip_udp_overhead_bytes) * 2) as f64;
+        let burst_cap = (bytes_per_ms * burst_ms).max(min_burst);
         self.tokens_bytes = (self.tokens_bytes + bytes_per_ms * (elapsed_ms as f64)).min(burst_cap);
     }
 
@@ -2336,6 +2754,48 @@ impl HostUplinkCoordinator {
                 }
                 p
             })
+    }
+
+    pub fn ensure_peer_with_overhead(
+        &mut self,
+        peer_sid: &str,
+        now_ms: u64,
+        ip_udp_overhead: usize,
+    ) -> &mut PerPeerLedbatPacer {
+        let voice_active = self.voice_active;
+        let init_kbps = self.initial_peer_kbps;
+        let p = self.peers.entry(peer_sid.to_string()).or_insert_with(|| {
+            let mut p =
+                PerPeerLedbatPacer::new_with_overhead(now_ms, init_kbps, ip_udp_overhead, true);
+            if voice_active {
+                p.set_target_queue_ms(STREAM_LEDBAT_VOICE_TARGET_QUEUE_MS);
+            }
+            p
+        });
+        if !p.overhead_reconciled || ip_udp_overhead > p.ip_udp_overhead_bytes {
+            p.set_ip_udp_overhead_bytes(ip_udp_overhead);
+        }
+        p
+    }
+
+    pub fn try_consume_send_with_overhead(
+        &mut self,
+        peer_sid: &str,
+        now_ms: u64,
+        bytes: usize,
+        ip_udp_overhead: usize,
+    ) -> bool {
+        let effective_cap = if self.voice_active {
+            (self.global_cap_kbps - STREAM_VOICE_RESERVE_KBPS).max(STREAM_MIN_BITRATE_KBPS)
+        } else {
+            self.global_cap_kbps
+        };
+        self.ensure_peer_with_overhead(peer_sid, now_ms, ip_udp_overhead)
+            .try_consume(now_ms, bytes, effective_cap)
+    }
+
+    pub fn set_peer_ip_udp_overhead(&mut self, peer_sid: &str, now_ms: u64, overhead: usize) {
+        self.ensure_peer_with_overhead(peer_sid, now_ms, overhead);
     }
 
     pub fn remove_peer(&mut self, peer_sid: &str) {
@@ -2607,6 +3067,229 @@ impl SwarmPeerState {
     }
 }
 
+/// Tracks authenticated per-peer `PeerCaps` (`0x15`) state with soft-state expiration.
+/// Role sanitization MUST be enforced by the caller before `upsert`:
+/// - Only the authenticated Host peer may set `STATE_HOST_STAR_UNICAST`.
+/// - Only authenticated viewer peers (or Host-propagated viewer records) may set `STATE_VIEWER_AUDIO_ONLY`.
+#[derive(Debug, Clone, Default)]
+pub struct PeerCapsRegistry {
+    entries: HashMap<String, (u32, u8, u64)>,
+}
+
+impl PeerCapsRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn upsert(&mut self, peer_key: &str, cap_bits: u32, state_bits: u8, now_ms: u64) {
+        self.upsert_with_active(peer_key, cap_bits, state_bits, now_ms, &[]);
+    }
+
+    /// Inserts or updates `peer_key`. When inserting a new key at `MAX_PEER_CAPS_REGISTRY_ENTRIES`,
+    /// evicts deterministically by `(timestamp, peer_key)`, preferring inactive peers over any peer
+    /// listed in `active_peers`.
+    pub fn upsert_with_active(
+        &mut self,
+        peer_key: &str,
+        cap_bits: u32,
+        state_bits: u8,
+        now_ms: u64,
+        active_peers: &[String],
+    ) {
+        if !self.entries.contains_key(peer_key)
+            && self.entries.len() >= MAX_PEER_CAPS_REGISTRY_ENTRIES
+        {
+            let evict_inactive = self
+                .entries
+                .iter()
+                .filter(|(k, _)| !active_peers.iter().any(|a| a == k.as_str()))
+                .min_by(|(k1, &(_, _, t1)), (k2, &(_, _, t2))| {
+                    t1.cmp(&t2).then_with(|| k1.cmp(k2))
+                })
+                .map(|(k, _)| k.clone());
+            let victim = evict_inactive.or_else(|| {
+                self.entries
+                    .iter()
+                    .min_by(|(k1, &(_, _, t1)), (k2, &(_, _, t2))| {
+                        t1.cmp(&t2).then_with(|| k1.cmp(k2))
+                    })
+                    .map(|(k, _)| k.clone())
+            });
+            if let Some(oldest_key) = victim {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries
+            .insert(peer_key.to_string(), (cap_bits, state_bits, now_ms));
+    }
+
+    pub fn remove(&mut self, peer_key: &str) {
+        self.entries.remove(peer_key);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn prune_stale(&mut self, now_ms: u64, max_silent_ms: u64) {
+        self.entries
+            .retain(|_, &mut (_, _, updated_ms)| now_ms.saturating_sub(updated_ms) <= max_silent_ms);
+    }
+
+    /// Returns `true` ONLY when a fresh authenticated Host `PeerCaps` actively signals star unicast.
+    /// Defaults to `false` when no Host `PeerCaps` has been received (preserves legacy Old Host behavior).
+    pub fn host_star_unicast(&self, host_key: &str, now_ms: u64, max_silent_ms: u64) -> bool {
+        self.entries.get(host_key).is_some_and(|&(_, st, ts)| {
+            now_ms.saturating_sub(ts) <= max_silent_ms && (st & STATE_HOST_STAR_UNICAST) != 0
+        })
+    }
+
+    /// Returns `true` when a fresh authenticated viewer `PeerCaps` actively signals `AudioOnly`.
+    pub fn is_audio_only(&self, peer_key: &str, now_ms: u64, max_silent_ms: u64) -> bool {
+        self.entries.get(peer_key).is_some_and(|&(_, st, ts)| {
+            now_ms.saturating_sub(ts) <= max_silent_ms && (st & STATE_VIEWER_AUDIO_ONLY) != 0
+        })
+    }
+}
+
+/// Returns `true` ONLY when:
+/// 1. Authenticated Host `PeerCaps` actively signals `STATE_HOST_STAR_UNICAST`, AND
+/// 2. A fresh Host `SwarmAdvert` confirms the Host can directly reach `target_slot`.
+/// Otherwise returns `false` so proactive forwarding continues for CGNAT / partial-mesh peers.
+pub fn should_suppress_proactive_forward_to_target(
+    peer_caps: &PeerCapsRegistry,
+    sched: &SwarmScheduler,
+    host_key: &str,
+    host_slot: Option<u8>,
+    target_slot: u8,
+    now_ms: u64,
+    max_silent_ms: u64,
+) -> bool {
+    if !peer_caps.host_star_unicast(host_key, now_ms, max_silent_ms) {
+        return false;
+    }
+    let Some(hs) = host_slot else {
+        return false;
+    };
+    sched.get_peer(hs).is_some_and(|h| {
+        now_ms.saturating_sub(h.last_seen_ms) <= max_silent_ms && h.can_reach(target_slot)
+    })
+}
+
+/// Tracks a single host-side upload probe with per-sequence cryptographic tokens (`probe_id`),
+/// deduplication, sender identity check, and strict sent-byte bounding.
+#[derive(Debug)]
+pub struct UploadProbeTracker {
+    target_peer: String,
+    seed: [u8; 32],
+    total_pkts: u16,
+    sent_by_id: HashMap<u32, (u16, u16)>,
+    acked_seqs: HashSet<u16>,
+    sent_pkts: u16,
+    sent_bytes: u32,
+    acked_pkts: u16,
+    acked_bytes: u32,
+}
+
+impl UploadProbeTracker {
+    pub fn new(target_peer: String, seed: [u8; 32], total_pkts: u16) -> Result<Self, &'static str> {
+        if target_peer.is_empty() || total_pkts == 0 || total_pkts > MAX_UPLOAD_PROBE_PACKETS {
+            return Err("invalid upload probe parameters");
+        }
+        Ok(Self {
+            target_peer,
+            seed,
+            total_pkts,
+            sent_by_id: HashMap::with_capacity(total_pkts as usize),
+            acked_seqs: HashSet::with_capacity(total_pkts as usize),
+            sent_pkts: 0,
+            sent_bytes: 0,
+            acked_pkts: 0,
+            acked_bytes: 0,
+        })
+    }
+
+    pub fn register_sent(&mut self, seq: u16, payload_len: u16) -> Result<u32, &'static str> {
+        if seq >= self.total_pkts || payload_len == 0 || (payload_len as usize) > STREAM_BLOCK_PAYLOAD_BYTES {
+            return Err("upload probe packet out of bounds");
+        }
+        let mut attempt: u8 = 0;
+        let probe_id = loop {
+            let mut h = Sha256::new();
+            h.update(b"epilod-upload-probe-id-v1");
+            h.update(self.seed);
+            h.update(seq.to_be_bytes());
+            h.update([attempt]);
+            let d = h.finalize();
+            let id = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) | 1;
+            if !self.sent_by_id.contains_key(&id) {
+                break id;
+            }
+            attempt = attempt.checked_add(1).ok_or("probe id collision exhaustion")?;
+        };
+        self.sent_by_id.insert(probe_id, (seq, payload_len));
+        self.sent_pkts = self.sent_pkts.saturating_add(1);
+        self.sent_bytes = self.sent_bytes.saturating_add(payload_len as u32);
+        Ok(probe_id)
+    }
+
+    /// Validates an incoming `UploadProbeAck` and counts at most 1 packet and `sent_len` bytes
+    /// per unique locally-sent `seq`. Never trusts peer-reported `received_pkts > 1`.
+    pub fn record_ack(
+        &mut self,
+        sender_peer: &str,
+        probe_id: u32,
+        received_pkts: u16,
+        received_bytes: u32,
+    ) -> bool {
+        if sender_peer != self.target_peer || received_pkts == 0 || received_bytes == 0 {
+            return false;
+        }
+        let Some(&(seq, sent_len)) = self.sent_by_id.get(&probe_id) else {
+            return false;
+        };
+        if !self.acked_seqs.insert(seq) {
+            return false;
+        }
+        self.acked_pkts = self.acked_pkts.saturating_add(1);
+        let bounded = received_bytes.min(sent_len as u32);
+        self.acked_bytes = self.acked_bytes.saturating_add(bounded).min(self.sent_bytes);
+        true
+    }
+
+    #[inline]
+    pub fn is_complete(&self) -> bool {
+        self.sent_pkts > 0 && self.acked_pkts >= self.sent_pkts
+    }
+
+    #[inline]
+    pub fn sent_pkts(&self) -> u16 {
+        self.sent_pkts
+    }
+
+    #[inline]
+    pub fn sent_bytes(&self) -> u32 {
+        self.sent_bytes
+    }
+
+    #[inline]
+    pub fn acked_pkts(&self) -> u16 {
+        self.acked_pkts
+    }
+
+    #[inline]
+    pub fn acked_bytes(&self) -> u32 {
+        self.acked_bytes
+    }
+
+    #[inline]
+    pub fn effective_elapsed_ms(raw_elapsed_ms: u64, min_duration_ms: u64) -> u32 {
+        raw_elapsed_ms
+            .max(min_duration_ms)
+            .min(u32::MAX as u64) as u32
+    }
+}
+
 /// 3-Zone Cooperative Deficit Scheduler with partial-mesh reachability guards,
 /// mirror super-seeder hysteresis, Urgent Endgame deduplication, and 1-hop Peer Relay.
 #[derive(Debug, Default)]
@@ -2661,6 +3344,14 @@ impl SwarmScheduler {
 
     pub fn remove_peer(&mut self, peer_slot: u8) {
         self.peers.remove(&peer_slot);
+    }
+
+    /// Clears cached `reachable_peers_mask` on every peer entry after canonical slot renumbering
+    /// so stale reachability bits can never be interpreted under the new slot mapping.
+    pub fn clear_all_reachability_masks(&mut self) {
+        for p in self.peers.values_mut() {
+            p.reachable_peers_mask = 0;
+        }
     }
 
     /// Drops peers silent for longer than `max_silent_ms` so churned mirrors stop occupying
@@ -4722,5 +5413,839 @@ mod tests {
         assert!(asm
             .accept_meta(&sid, 1, 20, payload.len() as u32, 3000, 1, sha, &[0u8; 64])
             .unwrap());
+    }
+
+    #[test]
+    fn fec_dynamic_cap_bounds_and_high_bitrate_burst_recovery() {
+        assert_eq!(max_pending_fec_groups(1), 64);
+        assert_eq!(max_pending_fec_groups(128), 64);
+        assert_eq!(max_pending_fec_groups(200), 100);
+        assert_eq!(max_pending_fec_groups(495), 192);
+        assert_eq!(max_pending_fec_groups(u16::MAX), 192);
+
+        // High-bitrate 1,450 kbps (~543,750 B -> 495 blocks -> 84 groups at stride=4, group=6)
+        // and 2,000 kbps (~750,000 B -> 682 blocks -> 116 groups).
+        for &(seg_bytes, min_groups) in &[(543_750usize, 80usize), (750_000usize, 110usize)] {
+            let sid = [0x91u8; 16];
+            let data: Vec<u8> = (0..seg_bytes).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+            let sha = sha256_bytes(&data);
+            let total_blocks = expected_block_count(data.len() as u32).unwrap();
+            let groups = generate_interleaved_xor_fec(&data, 4, 6);
+            assert!(groups.len() >= min_groups, "expected >= {min_groups} groups, got {}", groups.len());
+
+            let mut asm = StreamSegmentAssembler::new("room-fec-hi".into(), sid, 1, None);
+            assert!(asm
+                .accept_meta(&sid, 1, 0, data.len() as u32, 3000, total_blocks, sha, &[0u8; 64])
+                .unwrap());
+
+            // Simulate severe burst loss / reordering: withhold the first 2 blocks of EVERY group
+            // while feeding ALL FEC groups first (forces >64 simultaneously unresolved groups!).
+            let mut withheld = std::collections::HashSet::new();
+            for g in &groups {
+                withheld.insert(g.start_block);
+                withheld.insert(g.start_block + g.stride as u16);
+                let res = asm
+                    .insert_fec_block(
+                        &sid,
+                        1,
+                        0,
+                        g.start_block,
+                        g.stride,
+                        g.count,
+                        total_blocks,
+                        g.xor_len,
+                        &g.data,
+                    )
+                    .unwrap();
+                assert!(matches!(res, AssembleResult::Pending));
+            }
+            let pending_after_all_fec = asm.in_flight.get(&0).unwrap().fec_groups.len();
+            assert!(
+                pending_after_all_fec > 64,
+                "dynamic cap must retain >64 simultaneously unresolved groups (got {pending_after_all_fec})"
+            );
+            assert_eq!(pending_after_all_fec, groups.len());
+
+            // Now deliver all non-withheld blocks + 1 of the 2 withheld blocks per group;
+            // FEC must recover the final missing block of every single group including groups >= 64!
+            let mut completed: Option<Vec<u8>> = None;
+            for b in 0..total_blocks {
+                if groups.iter().any(|g| g.start_block == b) {
+                    continue; // Leave g.start_block missing to be recovered by queued FEC!
+                }
+                let start = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+                let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(data.len());
+                if let AssembleResult::Complete { bytes, .. } = asm
+                    .insert_block(&sid, 1, 0, b, total_blocks, &data[start..end])
+                    .unwrap()
+                {
+                    completed = Some(bytes);
+                }
+            }
+            assert_eq!(completed.as_deref(), Some(data.as_slice()));
+            let _ = withheld;
+        }
+    }
+
+    #[test]
+    fn fec_immediate_recovery_succeeds_when_pending_buffer_is_at_exact_cap() {
+        let sid = [0x92u8; 16];
+        // 132 blocks -> cap = max(64, 132 / 2) = 66.
+        let total_blocks = 132u16;
+        assert_eq!(max_pending_fec_groups(total_blocks), 66);
+        let seg_len = (total_blocks as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+        let data: Vec<u8> = (0..seg_len).map(|i| ((i * 17 + 3) & 0xFF) as u8).collect();
+        let sha = sha256_bytes(&data);
+
+        let mut asm = StreamSegmentAssembler::new("room-fec-cap".into(), sid, 1, None);
+        assert!(asm
+            .accept_meta(&sid, 1, 0, data.len() as u32, 3000, total_blocks, sha, &[0u8; 64])
+            .unwrap());
+
+        // Deliver ONLY block 131 so blocks 0..=130 are missing.
+        let b131_start = 131 * STREAM_BLOCK_PAYLOAD_BYTES;
+        let b131 = &data[b131_start..b131_start + STREAM_BLOCK_PAYLOAD_BYTES];
+        assert!(matches!(
+            asm.insert_block(&sid, 1, 0, 131, total_blocks, b131).unwrap(),
+            AssembleResult::Pending
+        ));
+
+        // Fill pending buffer to EXACT cap = 66 unresolved 2-block groups covering 0..130:
+        // 65 pairs (0,1)..(128,129) with stride=1, plus 1 overlapping pair (0,2) with stride=2.
+        let pairs = generate_interleaved_xor_fec(&data[..130 * STREAM_BLOCK_PAYLOAD_BYTES], 1, 2);
+        assert_eq!(pairs.len(), 65);
+        for g in &pairs {
+            let res = asm
+                .insert_fec_block(
+                    &sid, 1, 0, g.start_block, g.stride, g.count, total_blocks, g.xor_len, &g.data,
+                )
+                .unwrap();
+            assert!(matches!(res, AssembleResult::Pending));
+        }
+        let b0 = &data[0..STREAM_BLOCK_PAYLOAD_BYTES];
+        let b2 = &data[2 * STREAM_BLOCK_PAYLOAD_BYTES..3 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let xor_0_2: Vec<u8> = b0.iter().zip(b2.iter()).map(|(a, b)| a ^ b).collect();
+        let res_66 = asm
+            .insert_fec_block(&sid, 1, 0, 0, 2, 2, total_blocks, 0, &xor_0_2)
+            .unwrap();
+        assert!(matches!(res_66, AssembleResult::Pending));
+        assert_eq!(asm.in_flight.get(&0).unwrap().fec_groups.len(), 66);
+        assert!(!asm.in_flight.get(&0).unwrap().received[130]);
+
+        // Construct valid FEC group for (130, 131) with ONLY block 130 missing.
+        let b130_start = 130 * STREAM_BLOCK_PAYLOAD_BYTES;
+        let b130 = &data[b130_start..b130_start + STREAM_BLOCK_PAYLOAD_BYTES];
+        let xor_130_131: Vec<u8> = b130.iter().zip(b131.iter()).map(|(a, b)| a ^ b).collect();
+        let rec_res = asm
+            .insert_fec_block(&sid, 1, 0, 130, 1, 2, total_blocks, 0, &xor_130_131)
+            .unwrap();
+        assert!(matches!(rec_res, AssembleResult::Pending));
+        let seg = asm.in_flight.get(&0).unwrap();
+        assert!(seg.received[130], "missing block 130 must recover immediately at exact cap");
+        assert_eq!(&seg.buf[b130_start..b130_start + STREAM_BLOCK_PAYLOAD_BYTES], b130);
+        assert_eq!(seg.fec_groups.len(), 66, "immediate recovery must not allocate/push a 67th group");
+
+        // An unresolvable 67th group (1, 3) must be dropped without exceeding cap=66.
+        let b1 = &data[STREAM_BLOCK_PAYLOAD_BYTES..2 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let b3 = &data[3 * STREAM_BLOCK_PAYLOAD_BYTES..4 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let xor_1_3: Vec<u8> = b1.iter().zip(b3.iter()).map(|(a, b)| a ^ b).collect();
+        assert!(matches!(
+            asm.insert_fec_block(&sid, 1, 0, 1, 2, 2, total_blocks, 0, &xor_1_3).unwrap(),
+            AssembleResult::Pending
+        ));
+        assert_eq!(asm.in_flight.get(&0).unwrap().fec_groups.len(), 66);
+
+        // Malformed inputs remain rejected even at exact cap.
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 0, 2, total_blocks, 0, &xor_1_3).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 1, total_blocks, 0, &xor_1_3).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 131, 1, 2, total_blocks, 0, &xor_1_3).is_err());
+    }
+
+    #[test]
+    fn fec_rejects_malformed_and_boundary_inputs() {
+        let sid = [0x93u8; 16];
+        let payload = vec![0x44u8; STREAM_BLOCK_PAYLOAD_BYTES * 4];
+        let sha = sha256_bytes(&payload);
+        let mut asm = StreamSegmentAssembler::new("room-fec-bad".into(), sid, 1, None);
+        assert!(asm.accept_meta(&sid, 1, 0, payload.len() as u32, 3000, 4, sha, &[0u8; 64]).unwrap());
+        let good = vec![0u8; STREAM_BLOCK_PAYLOAD_BYTES];
+        assert!(asm.insert_fec_block(&sid, 1, 0, u16::MAX, 8, 16, 4, 0, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 0, 2, 4, 0, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 9, 2, 4, 0, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 1, 4, 0, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 17, 4, 0, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 2, 4, 2048, &good).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 2, 4, 0, &[]).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 0, 1, 2, 4, 0, &vec![0u8; STREAM_BLOCK_PAYLOAD_BYTES + 1]).is_err());
+        assert!(asm.insert_fec_block(&sid, 1, 0, 3, 1, 2, 4, 0, &good).is_err());
+    }
+
+    #[test]
+    fn wire_bytes_helpers_match_actual_encoded_and_sealed_packets() {
+        let shared = [0x42u8; 32];
+        let a_pub = [0x01u8; 32];
+        let b_pub = [0x02u8; 32];
+        let sid = [0x11u8; 16];
+        let mut tx = StreamCrypto::derive(&shared, &a_pub, &b_pub, "host", "viewer");
+
+        let payload = vec![0xABu8; STREAM_BLOCK_PAYLOAD_BYTES];
+        let blk = StreamPacket::Block {
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 2,
+            block_idx: 3,
+            total_blocks: 10,
+            data: payload.clone(),
+        };
+        let blk_sealed = tx.seal(&blk.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire_bytes_block(payload.len(), STREAM_IPV4_UDP_OVERHEAD_BYTES),
+            blk_sealed.len() + STREAM_IPV4_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(
+            wire_bytes_block(payload.len(), STREAM_IPV6_UDP_OVERHEAD_BYTES),
+            blk_sealed.len() + STREAM_IPV6_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(wire_bytes_block(payload.len(), STREAM_IPV4_UDP_OVERHEAD_BYTES), payload.len() + 87);
+        assert_eq!(wire_bytes_block(payload.len(), STREAM_IPV6_UDP_OVERHEAD_BYTES), payload.len() + 107);
+
+        let ablk = StreamPacket::AudioBlock {
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 2,
+            block_idx: 0,
+            total_blocks: 1,
+            data: vec![0xCDu8; 512],
+        };
+        let ablk_sealed = tx.seal(&ablk.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire_bytes_audio_block(512, STREAM_IPV4_UDP_OVERHEAD_BYTES),
+            ablk_sealed.len() + STREAM_IPV4_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(
+            wire_bytes_audio_block(512, STREAM_IPV6_UDP_OVERHEAD_BYTES),
+            ablk_sealed.len() + STREAM_IPV6_UDP_OVERHEAD_BYTES
+        );
+
+        let fec = StreamPacket::FecBlock {
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 2,
+            start_block: 0,
+            stride: 4,
+            count: 2,
+            total_blocks: 10,
+            xor_len: 1100,
+            data: payload.clone(),
+        };
+        let fec_sealed = tx.seal(&fec.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire_bytes_fec(payload.len(), STREAM_IPV4_UDP_OVERHEAD_BYTES),
+            fec_sealed.len() + STREAM_IPV4_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(
+            wire_bytes_fec(payload.len(), STREAM_IPV6_UDP_OVERHEAD_BYTES),
+            fec_sealed.len() + STREAM_IPV6_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(wire_bytes_fec(payload.len(), STREAM_IPV4_UDP_OVERHEAD_BYTES), payload.len() + 91);
+        assert_eq!(wire_bytes_fec(payload.len(), STREAM_IPV6_UDP_OVERHEAD_BYTES), payload.len() + 111);
+
+        let meta = StreamPacket::SegmentMeta {
+            session_id: sid,
+            epoch: 1,
+            seg_idx: 2,
+            total_len: 1100,
+            duration_ms: 3000,
+            total_blocks: 1,
+            sha256: [0x11u8; 32],
+            sig: [0x22u8; 64],
+        };
+        let meta_sealed = tx.seal(&meta.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire_bytes_segment_meta(STREAM_IPV4_UDP_OVERHEAD_BYTES),
+            meta_sealed.len() + STREAM_IPV4_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(
+            wire_bytes_segment_meta(STREAM_IPV6_UDP_OVERHEAD_BYTES),
+            meta_sealed.len() + STREAM_IPV6_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(wire_bytes_segment_meta(STREAM_IPV4_UDP_OVERHEAD_BYTES), 187);
+        assert_eq!(wire_bytes_segment_meta(STREAM_IPV6_UDP_OVERHEAD_BYTES), 207);
+
+        let inner = meta.encode().unwrap();
+        let rf = StreamPacket::RelayForward {
+            target_slot: 2,
+            origin_slot: 0,
+            payload: inner.clone(),
+        };
+        let rf_sealed = tx.seal(&rf.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire_bytes_relay_forward(inner.len(), STREAM_IPV4_UDP_OVERHEAD_BYTES),
+            rf_sealed.len() + STREAM_IPV4_UDP_OVERHEAD_BYTES
+        );
+        assert_eq!(
+            wire_bytes_relay_forward(inner.len(), STREAM_IPV6_UDP_OVERHEAD_BYTES),
+            rf_sealed.len() + STREAM_IPV6_UDP_OVERHEAD_BYTES
+        );
+    }
+
+    #[test]
+    fn ledbat_min_bitrate_and_voice_reserve_allow_full_block_pacing() {
+        let mut coord = HostUplinkCoordinator::new(STREAM_MIN_BITRATE_KBPS);
+        coord.set_voice_active(true);
+        coord.set_peer_ip_udp_overhead("v6_peer", 0, STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        let cost_v4 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV4_UDP_OVERHEAD_BYTES);
+        let cost_v6 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert!(coord.try_consume_send("v4_peer", 0, cost_v4));
+        // Over 1 second at 120 kbps floor (15,000 B/s), pacer must allow steady transmission without starvation.
+        let mut sent_v4 = 1usize;
+        let mut sent_v6 = 0usize;
+        for t in (10..=1_000).step_by(10) {
+            if coord.try_consume_send("v4_peer", t, cost_v4) {
+                sent_v4 += 1;
+            }
+            if coord.try_consume_send("v6_peer", t, cost_v6) {
+                sent_v6 += 1;
+            }
+        }
+        assert!(sent_v4 >= 10, "expected >=10 IPv4 blocks/s at 120k floor, got {sent_v4}");
+        assert!(sent_v6 >= 10, "expected >=10 IPv6 blocks/s at 120k floor, got {sent_v6}");
+    }
+
+    #[test]
+    fn peer_caps_roundtrip_version_check_and_stale_expiration() {
+        let sid = [0xA5u8; 16];
+        let pkt = StreamPacket::PeerCaps {
+            session_id: sid,
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: 0x0000_0005,
+            state_bits: STATE_HOST_STAR_UNICAST,
+        };
+        let enc = pkt.encode().unwrap();
+        assert_eq!(enc.len(), 23);
+        assert_eq!(StreamPacket::decode(&enc).unwrap(), pkt);
+
+        // Unsupported version is rejected cleanly on both encode and decode.
+        let bad = StreamPacket::PeerCaps {
+            session_id: sid,
+            caps_version: 2,
+            cap_bits: 0,
+            state_bits: 0,
+        };
+        assert!(bad.encode().is_err());
+        let mut raw_bad = enc.clone();
+        raw_bad[17] = 2; // caps_version offset: 1 + 16
+        assert!(StreamPacket::decode(&raw_bad).is_err());
+
+        // Registry defaults host_star_unicast to false (Old Host + New Viewer compatibility).
+        let mut reg = PeerCapsRegistry::new();
+        assert!(!reg.host_star_unicast("host", 1_000, 8_000));
+        assert!(!reg.is_audio_only("alice", 1_000, 8_000));
+
+        // Fresh updates take effect and expire cleanly after max_silent_ms.
+        reg.upsert("host", 0, STATE_HOST_STAR_UNICAST, 1_000);
+        reg.upsert("alice", 0, STATE_VIEWER_AUDIO_ONLY, 1_000);
+        assert!(reg.host_star_unicast("host", 5_000, 8_000));
+        assert!(reg.is_audio_only("alice", 5_000, 8_000));
+        assert!(!reg.host_star_unicast("host", 9_500, 8_000));
+        assert!(!reg.is_audio_only("alice", 9_500, 8_000));
+        reg.prune_stale(9_500, 8_000);
+        assert!(!reg.host_star_unicast("host", 9_500, 100_000));
+        assert!(!reg.is_audio_only("alice", 9_500, 100_000));
+    }
+
+    #[test]
+    fn peer_caps_relay_signed_roundtrip_tamper_and_role_validation() {
+        let seed = [0x55u8; 32];
+        let (host_pub, _) = ed25519_sign(&seed, b"test");
+        let sid = [0xC1u8; 16];
+        let room = "room-caps-relay";
+
+        // Host-originated relay packet roundtrips and verifies.
+        let host_sig = sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_HOST,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_HOST_STAR_UNICAST,
+        )
+        .unwrap();
+        let host_pkt = StreamPacket::PeerCapsRelay {
+            session_id: sid,
+            origin_role: PEER_CAPS_ORIGIN_HOST,
+            origin_peer: String::new(),
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: 0,
+            state_bits: STATE_HOST_STAR_UNICAST,
+            host_sig,
+        };
+        let enc = host_pkt.encode().unwrap();
+        let dec = StreamPacket::decode(&enc).unwrap();
+        assert_eq!(dec, host_pkt);
+        assert!(verify_peer_caps_relay(
+            &host_pub,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_HOST,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_HOST_STAR_UNICAST,
+            &host_sig,
+        )
+        .is_ok());
+
+        // Viewer-originated relay packet roundtrips and verifies.
+        let viewer_sig = sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_VIEWER,
+            "alice",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_VIEWER_AUDIO_ONLY,
+        )
+        .unwrap();
+        let viewer_pkt = StreamPacket::PeerCapsRelay {
+            session_id: sid,
+            origin_role: PEER_CAPS_ORIGIN_VIEWER,
+            origin_peer: "alice".into(),
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: 0,
+            state_bits: STATE_VIEWER_AUDIO_ONLY,
+            host_sig: viewer_sig,
+        };
+        assert_eq!(StreamPacket::decode(&viewer_pkt.encode().unwrap()).unwrap(), viewer_pkt);
+
+        // Tampering with origin_peer, state_bits, or room fails signature verification.
+        assert!(verify_peer_caps_relay(
+            &host_pub,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_VIEWER,
+            "bob",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_VIEWER_AUDIO_ONLY,
+            &viewer_sig,
+        )
+        .is_err());
+        assert!(verify_peer_caps_relay(
+            &host_pub,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_HOST,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            0,
+            &host_sig,
+        )
+        .is_err());
+        assert!(verify_peer_caps_relay(
+            &host_pub,
+            "other-room",
+            &sid,
+            PEER_CAPS_ORIGIN_HOST,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_HOST_STAR_UNICAST,
+            &host_sig,
+        )
+        .is_err());
+
+        // Invalid role / origin combinations are rejected at encode and decode.
+        assert!(sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_HOST,
+            "alice",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_HOST_STAR_UNICAST,
+        )
+        .is_err());
+        assert!(sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_VIEWER,
+            "",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_VIEWER_AUDIO_ONLY,
+        )
+        .is_err());
+        assert!(sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            PEER_CAPS_ORIGIN_VIEWER,
+            "Alice",
+            PEER_CAPS_VERSION_V1,
+            0,
+            STATE_VIEWER_AUDIO_ONLY,
+        )
+        .is_err());
+        assert!(sign_peer_caps_relay(
+            &seed,
+            room,
+            &sid,
+            99,
+            "alice",
+            PEER_CAPS_VERSION_V1,
+            0,
+            0,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn star_unicast_per_peer_reachability_all_five_topologies() {
+        let mut caps = PeerCapsRegistry::new();
+        let mut sched = SwarmScheduler::new();
+        let now = 1_000u64;
+        // Host advertises star-unicast.
+        caps.upsert("host", 0, STATE_HOST_STAR_UNICAST, now);
+
+        // Topology 1: Host <-> A (slot 1) <-> B (slot 2), Host CANNOT reach B.
+        sched.upsert_advert(1, "host", 1u16 << 2, 0, 0, 1_000, 0, now); // host reaches slot 2? Wait: use slot 5 for host
+        let mut sched1 = SwarmScheduler::new();
+        sched1.upsert_advert(5, "host", 1u16 << 1, 0, 0, 1_000, 0, now); // Host reaches A(1), NOT B(2)
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched1, "host", Some(5), 1, now, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched1, "host", Some(5), 2, now, 8_000));
+
+        // Topology 2: Host <-> A(1), Host <-> B(2), A <-> C(3), Host CANNOT reach C(3).
+        let mut sched2 = SwarmScheduler::new();
+        sched2.upsert_advert(5, "host", (1u16 << 1) | (1u16 << 2), 0, 0, 1_000, 0, now);
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 1, now, 8_000));
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 2, now, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 3, now, 8_000));
+
+        // Topology 3: Host initially reaches A(1) & B(2), then loses B(2) while A still reaches B(2).
+        sched2.upsert_advert(5, "host", 1u16 << 1, 0, 0, 1_000, 0, now + 1_000);
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 2, now + 1_000, 8_000));
+
+        // Topology 4: Host regains direct connectivity to B(2).
+        sched2.upsert_advert(5, "host", (1u16 << 1) | (1u16 << 2), 0, 0, 1_000, 0, now + 2_000);
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 2, now + 2_000, 8_000));
+
+        // Topology 5: Capability refresh dropped -> expires after TTL (never suppresses stale state).
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 2, now + 9_001, 8_000));
+        // Also when Host SwarmAdvert is missing or stale -> never suppresses.
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched2, "host", None, 2, now + 2_000, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched2, "host", Some(5), 2, now + 10_500, 8_000));
+        let _ = sched;
+    }
+
+    #[test]
+    fn upload_probe_tracker_anti_replay_and_bounds() {
+        let seed = [0x33u8; 32];
+        let mut tr = UploadProbeTracker::new("viewer_a".into(), seed, 32).unwrap();
+        let mut ids = Vec::new();
+        for seq in 0..32u16 {
+            ids.push(tr.register_sent(seq, 1_100).unwrap());
+        }
+        assert_eq!(tr.sent_pkts(), 32);
+        assert_eq!(tr.sent_bytes(), 35_200);
+        // Out-of-range seq rejected.
+        assert!(tr.register_sent(32, 1_100).is_err());
+
+        // 1. Single ACK claiming all 32 packets and 35,200 bytes counts as AT MOST 1 packet & 1,100 B.
+        assert!(tr.record_ack("viewer_a", ids[0], 32, 35_200));
+        assert_eq!(tr.acked_pkts(), 1);
+        assert_eq!(tr.acked_bytes(), 1_100);
+        assert!(!tr.is_complete());
+
+        // 2. Duplicate ACK for same seq is rejected.
+        assert!(!tr.record_ack("viewer_a", ids[0], 1, 1_100));
+        assert_eq!(tr.acked_pkts(), 1);
+        assert_eq!(tr.acked_bytes(), 1_100);
+
+        // 3. Unknown / forged / replayed previous-probe probe_id rejected.
+        let mut old_tr = UploadProbeTracker::new("viewer_a".into(), [0x44u8; 32], 32).unwrap();
+        let old_id = old_tr.register_sent(0, 1_100).unwrap();
+        assert!(!tr.record_ack("viewer_a", old_id, 1, 1_100));
+        assert!(!tr.record_ack("viewer_a", 0xDEAD_BEEF, 1, 1_100));
+
+        // 4. Forged byte count u32::MAX capped to sent_len (1,100 B).
+        assert!(tr.record_ack("viewer_a", ids[1], 1, u32::MAX));
+        assert_eq!(tr.acked_pkts(), 2);
+        assert_eq!(tr.acked_bytes(), 2_200);
+
+        // 5. ACK from unexpected peer rejected.
+        assert!(!tr.record_ack("mallory", ids[2], 1, 1_100));
+        assert_eq!(tr.acked_pkts(), 2);
+
+        // 6. Zero pkts/bytes rejected.
+        assert!(!tr.record_ack("viewer_a", ids[2], 0, 1_100));
+        assert!(!tr.record_ack("viewer_a", ids[2], 1, 0));
+
+        // 7. Legitimate partial reception completes accurately.
+        for id in &ids[2..16] {
+            assert!(tr.record_ack("viewer_a", *id, 1, 1_100));
+        }
+        assert_eq!(tr.acked_pkts(), 16);
+        assert_eq!(tr.acked_bytes(), 17_600);
+        assert!(!tr.is_complete());
+
+        // 8. Integer-boundary elapsed_ms respects min floor and caps u64::MAX.
+        assert_eq!(UploadProbeTracker::effective_elapsed_ms(0, 50), 50);
+        assert_eq!(UploadProbeTracker::effective_elapsed_ms(12, 50), 50);
+        assert_eq!(UploadProbeTracker::effective_elapsed_ms(900, 50), 900);
+        assert_eq!(UploadProbeTracker::effective_elapsed_ms(u64::MAX, 50), u32::MAX);
+    }
+
+    #[test]
+    fn ledbat_burst_cap_allows_two_full_wire_blocks_ipv4_and_ipv6_with_voice_reserve() {
+        let cost_v4 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV4_UDP_OVERHEAD_BYTES);
+        let cost_v6 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert_eq!(cost_v4, 1_187);
+        assert_eq!(cost_v6, 1_207);
+
+        let mut coord = HostUplinkCoordinator::new(STREAM_MIN_BITRATE_KBPS);
+        coord.set_voice_active(true);
+        coord.set_peer_ip_udp_overhead("v4_peer", 0, STREAM_IPV4_UDP_OVERHEAD_BYTES);
+        coord.set_peer_ip_udp_overhead("v6_peer", 0, STREAM_IPV6_UDP_OVERHEAD_BYTES);
+
+        // IPv4 pacer starts with 2 * 1,187 = 2,374 B -> allows 2 immediate full wire blocks.
+        assert!(coord.try_consume_send("v4_peer", 0, cost_v4));
+        assert!(coord.try_consume_send("v4_peer", 0, cost_v4));
+        assert!(!coord.try_consume_send("v4_peer", 0, cost_v4));
+
+        // After full idle refill, IPv6 burst cap reaches 2 * 1,207 = 2,414 B -> allows 2 full blocks.
+        let _ = coord.try_consume_send("v6_peer", 500, 1);
+        let mut v6_burst = 0usize;
+        for _ in 0..3 {
+            if coord.try_consume_send("v6_peer", 1_000, cost_v6) {
+                v6_burst += 1;
+            }
+        }
+        assert_eq!(v6_burst, 2, "IPv6 burst floor must permit 2 full 1,207 B wire blocks");
+    }
+
+    #[test]
+    fn slot_renumber_invalidates_cached_reachability_masks_and_fails_open() {
+        let mut caps = PeerCapsRegistry::new();
+        let mut sched = SwarmScheduler::new();
+        let now = 1_000u64;
+        caps.upsert("host", 0, STATE_HOST_STAR_UNICAST, now);
+
+        // Initial mapping: host=5, alice=1 (reachable), bob=2 (unreachable).
+        sched.upsert_advert(5, "host", 1u16 << 1, 0, 0, 1_000, 0, now);
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 1, now, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 2, now, 8_000));
+
+        // 1. Peer joins and shifts existing slots (e.g. aaa -> 1, alice -> 2, bob -> 3).
+        // Topology change clears cached reachability masks immediately -> MUST fail open for all slots.
+        sched.clear_all_reachability_masks();
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 1, now + 50, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 2, now + 50, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 3, now + 50, 8_000));
+
+        // 2. Fresh Host advert arrives under new mapping: host reaches alice(2), NOT aaa(1) or bob(3).
+        sched.upsert_advert(5, "host", 1u16 << 2, 0, 0, 1_000, 0, now + 100);
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 1, now + 100, 8_000));
+        assert!(should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 2, now + 100, 8_000));
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 3, now + 100, 8_000));
+
+        // 3. Peer leaves and shifts slots again -> cleared again, fails open until fresh advert.
+        sched.clear_all_reachability_masks();
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 2, now + 200, 8_000));
+
+        // 4. Repeated topology changes during active stream always fail open when stale.
+        for step in 0..5u64 {
+            sched.upsert_advert(5, "host", 1u16 << 1, 0, 0, 1_000, 0, now + 300 + step * 10);
+            assert!(should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 1, now + 300 + step * 10, 8_000));
+            sched.clear_all_reachability_masks();
+            assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", Some(5), 1, now + 305 + step * 10, 8_000));
+        }
+
+        // 5. Advert arriving before topology update (host_slot=None) never suppresses.
+        assert!(!should_suppress_proactive_forward_to_target(&caps, &sched, "host", None, 1, now + 400, 8_000));
+    }
+
+    #[test]
+    fn ledbat_initial_burst_ipv4_ipv6_pre_pong_and_voice_reserve() {
+        let cost_v4 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV4_UDP_OVERHEAD_BYTES);
+        let cost_v6 = wire_bytes_block(STREAM_BLOCK_PAYLOAD_BYTES, STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert_eq!(cost_v4, 1_187);
+        assert_eq!(cost_v6, 1_207);
+
+        let mut coord = HostUplinkCoordinator::new(STREAM_MIN_BITRATE_KBPS);
+        coord.set_voice_active(true);
+
+        // IPv4: 2 full blocks immediately available at t=0 (2,374 B exact).
+        assert!(coord.try_consume_send_with_overhead("v4", 0, cost_v4, STREAM_IPV4_UDP_OVERHEAD_BYTES));
+        assert!(coord.try_consume_send_with_overhead("v4", 0, cost_v4, STREAM_IPV4_UDP_OVERHEAD_BYTES));
+        assert!(!coord.try_consume_send_with_overhead("v4", 0, 1, STREAM_IPV4_UDP_OVERHEAD_BYTES));
+        assert_eq!(coord.ensure_peer("v4", 0).tokens_bytes(), 0.0);
+
+        // IPv6 BEFORE first DelayPong: 2 full blocks immediately available at t=0 (2,414 B exact).
+        assert!(coord.try_consume_send_with_overhead("v6_pre_pong", 0, cost_v6, STREAM_IPV6_UDP_OVERHEAD_BYTES));
+        assert!(coord.try_consume_send_with_overhead("v6_pre_pong", 0, cost_v6, STREAM_IPV6_UDP_OVERHEAD_BYTES));
+        assert!(!coord.try_consume_send_with_overhead("v6_pre_pong", 0, 1, STREAM_IPV6_UDP_OVERHEAD_BYTES));
+        assert_eq!(coord.ensure_peer("v6_pre_pong", 0).tokens_bytes(), 0.0);
+
+        // Transition from default/unknown overhead (28 B) to IPv6 (48 B) reconciles +40 B bounded.
+        let mut p_unk = PerPeerLedbatPacer::new(0, STREAM_MIN_BITRATE_KBPS);
+        assert_eq!(p_unk.tokens_bytes(), 2_374.0);
+        p_unk.set_ip_udp_overhead_bytes(STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert_eq!(p_unk.tokens_bytes(), 2_414.0);
+        assert_eq!(p_unk.ip_udp_overhead_bytes(), STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert!(p_unk.try_consume(0, cost_v6, STREAM_MIN_BITRATE_KBPS));
+        assert!(p_unk.try_consume(0, cost_v6, STREAM_MIN_BITRATE_KBPS));
+        assert!(!p_unk.try_consume(0, 1, STREAM_MIN_BITRATE_KBPS));
+
+        // Transition from IPv4 to IPv6 mid-stream adds at most 40 B delta capped at 2,414 B.
+        let mut p_v4_to_v6 = PerPeerLedbatPacer::new_with_overhead(0, STREAM_MIN_BITRATE_KBPS, STREAM_IPV4_UDP_OVERHEAD_BYTES, true);
+        assert!(p_v4_to_v6.try_consume(0, cost_v4, STREAM_MIN_BITRATE_KBPS));
+        assert_eq!(p_v4_to_v6.tokens_bytes(), 1_187.0);
+        p_v4_to_v6.set_ip_udp_overhead_bytes(STREAM_IPV6_UDP_OVERHEAD_BYTES);
+        assert_eq!(p_v4_to_v6.tokens_bytes(), 1_227.0); // +40 B exact delta
+        assert!(p_v4_to_v6.try_consume(0, cost_v6, STREAM_MIN_BITRATE_KBPS));
+        assert_eq!(p_v4_to_v6.tokens_bytes(), 20.0);
+    }
+
+    #[test]
+    fn peer_caps_registry_eviction_is_deterministic_and_preserves_active_peers() {
+        let active: Vec<String> = (0..16).map(|i| format!("active_{i:02}")).collect();
+        let mut reg = PeerCapsRegistry::new();
+        for p in &active {
+            reg.upsert_with_active(p, 0, STATE_VIEWER_AUDIO_ONLY, 1_000, &active);
+        }
+        // Fill remaining 16 slots with inactive peers at identical timestamp 1_000.
+        for i in 0..16 {
+            reg.upsert_with_active(&format!("stale_{i:02}"), 0, STATE_VIEWER_AUDIO_ONLY, 1_000, &active);
+        }
+        assert_eq!(reg.entries.len(), MAX_PEER_CAPS_REGISTRY_ENTRIES);
+
+        // Insert 2 new peers beyond cap at newer timestamp: must deterministically evict stale_00 then stale_01 (never active_*).
+        reg.upsert_with_active("new_00", 0, STATE_VIEWER_AUDIO_ONLY, 1_001, &active);
+        reg.upsert_with_active("new_01", 0, STATE_VIEWER_AUDIO_ONLY, 1_002, &active);
+        assert!(!reg.entries.contains_key("stale_00"));
+        assert!(!reg.entries.contains_key("stale_01"));
+        assert!(reg.entries.contains_key("stale_02"));
+        for p in &active {
+            assert!(reg.is_audio_only(p, 1_000, 8_000), "active peer {p} must not be evicted");
+        }
+
+        // Remove and re-register clears old state cleanly.
+        reg.remove("active_00");
+        assert!(!reg.is_audio_only("active_00", 1_000, 8_000));
+        reg.upsert_with_active("active_00", 0, 0, 1_001, &active);
+        assert!(!reg.is_audio_only("active_00", 1_001, 8_000));
+
+        // Deterministic across repeated identical runs (without active list: ties break by peer_key asc).
+        let mut r1 = PeerCapsRegistry::new();
+        let mut r2 = PeerCapsRegistry::new();
+        for i in 0..MAX_PEER_CAPS_REGISTRY_ENTRIES {
+            r1.upsert(&format!("peer_{i:02}"), 0, 0, 500);
+            r2.upsert(&format!("peer_{:02}", MAX_PEER_CAPS_REGISTRY_ENTRIES - 1 - i), 0, 0, 500);
+        }
+        r1.upsert("overflow", 0, 0, 501);
+        r2.upsert("overflow", 0, 0, 501);
+        assert!(!r1.entries.contains_key("peer_00"));
+        assert!(!r2.entries.contains_key("peer_00"));
+        assert_eq!(r1.entries.len(), r2.entries.len());
+    }
+
+    #[test]
+    fn same_epoch_abr_splice_replaces_stale_meta_after_total_blocks_mismatch() {
+        let sid = [0xD4u8; 16];
+        let old_seg = vec![0x11u8; 291 * STREAM_BLOCK_PAYLOAD_BYTES];
+        let new_seg: Vec<u8> = (0..43 * STREAM_BLOCK_PAYLOAD_BYTES)
+            .map(|i| ((i * 37 + 9) & 0xFF) as u8)
+            .collect();
+        let old_sha = sha256_bytes(&old_seg);
+        let new_sha = sha256_bytes(&new_seg);
+
+        let mut asm = StreamSegmentAssembler::new("room-splice".into(), sid, 1, None);
+        assert!(asm
+            .accept_meta(&sid, 1, 1, old_seg.len() as u32, 3000, 291, old_sha, &[0u8; 64])
+            .unwrap());
+        // Block 0 from old 291-block segment arrives.
+        assert!(matches!(
+            asm.insert_block(&sid, 1, 1, 0, 291, &old_seg[..STREAM_BLOCK_PAYLOAD_BYTES])
+                .unwrap(),
+            AssembleResult::Pending
+        ));
+        // ABR replaces seg=1 with new 43-block segment; block 1 arrives before new SegmentMeta -> mismatch error.
+        assert_eq!(
+            asm.insert_block(
+                &sid,
+                1,
+                1,
+                1,
+                43,
+                &new_seg[STREAM_BLOCK_PAYLOAD_BYTES..2 * STREAM_BLOCK_PAYLOAD_BYTES],
+            ),
+            Err("block_idx out of bounds")
+        );
+        // Host re-sends new SegmentMeta -> assembler drops stale 291-block buffer and completes 43-block segment.
+        assert!(asm
+            .accept_meta(&sid, 1, 1, new_seg.len() as u32, 3000, 43, new_sha, &[0u8; 64])
+            .unwrap());
+        let mut completed = None;
+        for b in 0..43u16 {
+            let s = (b as usize) * STREAM_BLOCK_PAYLOAD_BYTES;
+            let e = s + STREAM_BLOCK_PAYLOAD_BYTES;
+            if let AssembleResult::Complete { bytes, .. } = asm
+                .insert_block(&sid, 1, 1, b, 43, &new_seg[s..e])
+                .unwrap()
+            {
+                completed = Some(bytes);
+            }
+        }
+        assert_eq!(completed.as_deref(), Some(new_seg.as_slice()));
+    }
+
+    #[test]
+    fn ledbat_low_rate_gentle_backoff_prevents_sub_realtime_collapse() {
+        // 1. At <= 300 kbps, a single packet loss backs off gently (0.90) instead of 0.80,
+        // keeping pacing above the ~143 kbps real-time wire requirement for 80 kbps video.
+        let mut p_low = PerPeerLedbatPacer::new(0, 220.0);
+        p_low.on_packet_loss(100);
+        assert!(
+            (p_low.rate_kbps - 198.0).abs() < 0.01,
+            "expected gentle 0.90 backoff at 220 kbps, got {}",
+            p_low.rate_kbps
+        );
+        // Sustained congestion still drives rate down to STREAM_MIN_BITRATE_KBPS.
+        for i in 1..=20 {
+            p_low.on_packet_loss(100 + i * 250);
+        }
+        assert!(
+            (p_low.rate_kbps - STREAM_MIN_BITRATE_KBPS).abs() < 0.01,
+            "sustained loss must still reach min bitrate floor, got {}",
+            p_low.rate_kbps
+        );
+
+        // 2. At <= 300 kbps, delay congestion backs off gently (0.92) instead of 0.85.
+        let mut p_delay = PerPeerLedbatPacer::new(0, 220.0);
+        assert!(!p_delay.on_rtt_sample(0, 80.0));
+        let pre_delay_low = p_delay.rate_kbps;
+        assert!(pre_delay_low <= 300.0);
+        assert!(p_delay.on_rtt_sample(200, 200.0));
+        assert!(
+            (p_delay.rate_kbps - pre_delay_low * 0.92).abs() < 0.01,
+            "expected gentle 0.92 delay backoff from {pre_delay_low}, got {}",
+            p_delay.rate_kbps
+        );
+
+        // 3. Above 300 kbps, existing 0.80 loss and 0.85 delay backoffs remain unchanged.
+        let mut p_hi = PerPeerLedbatPacer::new(0, 1_000.0);
+        p_hi.on_packet_loss(100);
+        assert!((p_hi.rate_kbps - 800.0).abs() < 0.01);
+        assert!(!p_hi.on_rtt_sample(200, 80.0));
+        let pre_delay_hi = p_hi.rate_kbps;
+        assert!(p_hi.on_rtt_sample(400, 200.0));
+        assert!((p_hi.rate_kbps - pre_delay_hi * 0.85).abs() < 0.01);
     }
 }

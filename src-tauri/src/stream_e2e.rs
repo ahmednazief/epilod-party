@@ -1347,7 +1347,11 @@ async fn spawn_weak_net_proxy(
                 in_burst = true;
             }
             if in_burst {
-                c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let seq = c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if std::env::var_os("EPILOD_250K_FORENSICS").is_some() {
+                    let wall_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+                    eprintln!("[250K-P wall={wall_ms}ms] DROP kind=burst drop_n={seq} sent={} len={n}", c_fwd.fwd_sent.load(std::sync::atomic::Ordering::Relaxed));
+                }
                 continue;
             }
             let now = tokio::time::Instant::now();
@@ -1358,7 +1362,11 @@ async fn spawn_weak_net_proxy(
             let pending_ms = queue_end.saturating_duration_since(now).as_secs_f64() * 1000.0;
             let pending_bytes = pending_ms * bytes_per_ms;
             if pending_bytes + (n as f64) > profile.queue_bytes {
-                c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let seq = c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if std::env::var_os("EPILOD_250K_FORENSICS").is_some() {
+                    let wall_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+                    eprintln!("[250K-P wall={wall_ms}ms] DROP kind=queue drop_n={seq} sent={} len={n} pending_ms={pending_ms:.0}", c_fwd.fwd_sent.load(std::sync::atomic::Ordering::Relaxed));
+                }
                 continue;
             }
             queue_end += Duration::from_secs_f64(tx_ms / 1000.0);
@@ -1501,9 +1509,28 @@ async fn run_mpv_weak_net_probe(
                                 if max_time >= 0.5 && seek_sent_at.is_none() && rebuffer_start.is_none() {
                                     rebuffer_events += 1;
                                     rebuffer_start = Some(tokio::time::Instant::now());
+                                    if std::env::var_os("EPILOD_ABR_FORENSICS").is_some() {
+                                        let wall_ms = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_millis();
+                                        eprintln!(
+                                            "[ABR-MPV wall={wall_ms}ms] REBUF-START pipe={pipe_name} ev={rebuffer_events} max_time={max_time:.2}s"
+                                        );
+                                    }
                                 }
                             } else if let Some(st) = rebuffer_start.take() {
-                                total_rebuffer_ms += st.elapsed().as_millis() as u64;
+                                let d = st.elapsed().as_millis() as u64;
+                                total_rebuffer_ms += d;
+                                if std::env::var_os("EPILOD_ABR_FORENSICS").is_some() {
+                                    let wall_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis();
+                                    eprintln!(
+                                        "[ABR-MPV wall={wall_ms}ms] REBUF-END pipe={pipe_name} dur_ms={d} total_ms={total_rebuffer_ms} max_time={max_time:.2}s"
+                                    );
+                                }
                             }
                         }
                         Some("time-pos") => {
