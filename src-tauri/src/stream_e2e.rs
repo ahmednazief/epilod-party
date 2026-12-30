@@ -1085,6 +1085,7 @@ async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
                 use_d3d11va_decode: false,
                 vulkan_libplacebo: false,
                 nvenc_tier: crate::stream_host::NvencQualityTier::Compat,
+                nvenc_bframes: false,
                 target_kbps,
                 max_width: max_w,
                 max_height: max_h,

@@ -275,6 +275,8 @@ pub struct EncoderProbeResult {
     pub vulkan_libplacebo: bool,
     #[serde(default)]
     pub nvenc_tier: NvencQualityTier,
+    #[serde(default)]
+    pub nvenc_bframes: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,6 +318,7 @@ pub struct FfmpegCommandSpec {
     pub use_d3d11va_decode: bool,
     pub vulkan_libplacebo: bool,
     pub nvenc_tier: NvencQualityTier,
+    pub nvenc_bframes: bool,
     pub target_kbps: u32,
     pub max_width: u32,
     pub max_height: u32,
@@ -528,12 +531,20 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
     let mut args = vec!["-hide_banner".to_string(), "-nostdin".to_string()];
     let input_str = normalize_ffmpeg_input_path(&spec.input_path);
     let target_k = spec.target_kbps.clamp(70, 8_000);
+    let is_nvenc = matches!(
+        spec.encoder,
+        StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
+    );
+    // Keep tight VBV for CBR, weak-uplink startup (<= 900k incl. 750k initial tier), and non-NVENC.
+    // Widen VBV only for NVENC VBR strictly above 900k so seg=0 never bursts into 250k/700k uplinks.
     let (maxrate_mult, bufsize_mult) = if target_k <= 300 {
         (1.04, 0.55)
     } else if target_k <= 500 {
         (1.06, 0.65)
-    } else {
+    } else if target_k <= 900 || !is_nvenc {
         (1.08, 0.70)
+    } else {
+        (1.50, 2.50)
     };
     let maxrate_k = ((target_k as f64) * maxrate_mult).round() as u32;
     let bufsize_k = ((target_k as f64) * bufsize_mult).round() as u32;
@@ -728,7 +739,21 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
             } else {
                 spec.nvenc_tier
             };
-            // Never pass -bf 2 to NVENC (incompatible with Pascal/GTX 1650 GPUs).
+            // O6-A v3: selective spatial AQ ONLY on HevcNvenc <= 900k (tight VBV, no -bf 2),
+            // keeping -aq-strength 8 on HqMultipass. Keep NO-AQ on H264Nvenc (all bitrates) and
+            // HevcNvenc > 900k (widened 1.50x/2.50x VBV + probe-gated -bf 2). Preserve -no-scenecut 1.
+            if spec.nvenc_bframes && target_k > 900 {
+                args.extend(["-bf".to_string(), "2".to_string()]);
+            }
+            let enable_hevc_low_aq = spec.encoder == StreamEncoderKind::HevcNvenc
+                && target_k <= 900
+                && !(eff_tier == NvencQualityTier::Compat && target_k <= 650);
+            if enable_hevc_low_aq {
+                args.extend(["-spatial-aq".to_string(), "1".to_string()]);
+                if eff_tier == NvencQualityTier::HqMultipass {
+                    args.extend(["-aq-strength".to_string(), "8".to_string()]);
+                }
+            }
             if target_k <= 650 {
                 // Strict CBR at <= 650 kbps so NVENC never overshoots into weak uplinks.
                 match eff_tier {
@@ -743,10 +768,6 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                         "cbr".to_string(),
                         "-rc-lookahead".to_string(),
                         "20".to_string(),
-                        "-spatial-aq".to_string(),
-                        "1".to_string(),
-                        "-aq-strength".to_string(),
-                        "8".to_string(),
                         "-no-scenecut".to_string(),
                         "1".to_string(),
                         "-b:v".to_string(),
@@ -757,8 +778,6 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                         "p4".to_string(),
                         "-rc".to_string(),
                         "cbr".to_string(),
-                        "-spatial-aq".to_string(),
-                        "1".to_string(),
                         "-no-scenecut".to_string(),
                         "1".to_string(),
                         "-b:v".to_string(),
@@ -790,10 +809,6 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                         "0".to_string(),
                         "-rc-lookahead".to_string(),
                         "20".to_string(),
-                        "-spatial-aq".to_string(),
-                        "1".to_string(),
-                        "-aq-strength".to_string(),
-                        "8".to_string(),
                         "-no-scenecut".to_string(),
                         "1".to_string(),
                         "-b:v".to_string(),
@@ -808,8 +823,6 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                         "0".to_string(),
                         "-no-scenecut".to_string(),
                         "1".to_string(),
-                        "-spatial-aq".to_string(),
-                        "1".to_string(),
                         "-b:v".to_string(),
                         format!("{target_k}k"),
                     ]),
@@ -821,8 +834,6 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                         "-cq".to_string(),
                         "0".to_string(),
                         "-no-scenecut".to_string(),
-                        "1".to_string(),
-                        "-spatial-aq".to_string(),
                         "1".to_string(),
                         "-b:v".to_string(),
                         format!("{target_k}k"),
@@ -1357,22 +1368,71 @@ async fn probe_nvenc_quality_tier(
     };
     let hq = [
         "-preset", "p5", "-tune", "hq", "-multipass", "qres", "-rc", "cbr",
-        "-rc-lookahead", "20", "-spatial-aq", "1", "-aq-strength", "8",
-        "-no-scenecut", "1", "-b:v", "400k", "-maxrate", "420k", "-bufsize", "240k",
+        "-rc-lookahead", "20", "-no-scenecut", "1",
+        "-b:v", "400k", "-maxrate", "424k", "-bufsize", "260k",
     ];
     let mut c1 = test_args(&hq);
     if matches!(tokio::time::timeout(Duration::from_secs(2), c1.status()).await, Ok(Ok(s)) if s.success()) {
         return NvencQualityTier::HqMultipass;
     }
     let bal = [
-        "-preset", "p4", "-rc", "cbr", "-spatial-aq", "1", "-no-scenecut", "1",
-        "-b:v", "400k", "-maxrate", "420k", "-bufsize", "240k",
+        "-preset", "p4", "-rc", "cbr", "-no-scenecut", "1",
+        "-b:v", "400k", "-maxrate", "424k", "-bufsize", "260k",
     ];
     let mut c2 = test_args(&bal);
     if matches!(tokio::time::timeout(Duration::from_secs(2), c2.status()).await, Ok(Ok(s)) if s.success()) {
         return NvencQualityTier::Balanced;
     }
     NvencQualityTier::Compat
+}
+
+async fn probe_nvenc_bframes(ffmpeg_exe: &Path, encoder: StreamEncoderKind) -> bool {
+    if !matches!(
+        encoder,
+        StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
+    ) {
+        return false;
+    }
+    let mut cmd = Command::new(ffmpeg_exe);
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x144:d=0.25",
+        "-frames:v",
+        "6",
+        "-pix_fmt",
+        "nv12",
+        "-c:v",
+        encoder.ffmpeg_name(),
+        "-bf",
+        "2",
+        "-rc",
+        "vbr",
+        "-no-scenecut",
+        "1",
+        "-b:v",
+        "750k",
+        "-maxrate",
+        "1125k",
+        "-bufsize",
+        "1875k",
+        "-f",
+        "null",
+        "-",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), cmd.status()).await,
+        Ok(Ok(s)) if s.success()
+    )
 }
 
 static CACHED_PROBE: OnceLock<EncoderProbeResult> = OnceLock::new();
@@ -1416,11 +1476,13 @@ pub async fn probe_encoders_cached(ffmpeg_exe: &Path) -> EncoderProbeResult {
         .unwrap_or(StreamEncoderKind::Libx264);
     let vulkan_libplacebo = test_vulkan_libplacebo(ffmpeg_exe).await;
     let nvenc_tier = probe_nvenc_quality_tier(ffmpeg_exe, selected).await;
+    let nvenc_bframes = probe_nvenc_bframes(ffmpeg_exe, selected).await;
     let res = EncoderProbeResult {
         selected,
         available,
         vulkan_libplacebo,
         nvenc_tier,
+        nvenc_bframes,
     };
     let _ = CACHED_PROBE.set(res.clone());
     res
@@ -1484,6 +1546,7 @@ struct ActiveHostSession {
     fallback_encoder: Arc<std::sync::Mutex<Option<StreamEncoderKind>>>,
     vulkan_libplacebo: bool,
     nvenc_tier: NvencQualityTier,
+    nvenc_bframes: bool,
     target_kbps: u32,
     max_width: u32,
     max_height: u32,
@@ -5574,6 +5637,7 @@ impl StreamHostController {
             use_d3d11va_decode: effective_d3d11va,
             vulkan_libplacebo: session.vulkan_libplacebo && hdr_stage < 1,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: DUAL_TIER_LOW_KBPS,
             max_width: 426,
             max_height: DUAL_TIER_LOW_HEIGHT,
@@ -6760,6 +6824,7 @@ impl StreamHostController {
             fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: probe.vulkan_libplacebo,
             nvenc_tier: probe.nvenc_tier,
+            nvenc_bframes: probe.nvenc_bframes,
             target_kbps,
             max_width: max_w,
             max_height: max_h,
@@ -7009,6 +7074,7 @@ impl StreamHostController {
             use_d3d11va_decode: effective_d3d11va,
             vulkan_libplacebo: session.vulkan_libplacebo && hdr_stage < 1,
             nvenc_tier: session.nvenc_tier,
+            nvenc_bframes: session.nvenc_bframes,
             target_kbps: session.target_kbps,
             max_width: session.max_width,
             max_height: session.max_height,
@@ -7437,6 +7503,23 @@ impl StreamHostController {
                 if matches!(
                     attempt_spec.encoder,
                     StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
+                ) && attempt_spec.nvenc_bframes
+                {
+                    log_host(
+                        &logger,
+                        epilod_core::logging::LogLevel::Warn,
+                        &format!(
+                            "FFmpeg exited early (attempt={attempt}, encoder={:?}, nvenc_bframes=true, encoded={encoded_secs:.1}s); disabling NVENC B-frames. stderr=[{tail_summary}]",
+                            attempt_spec.encoder
+                        ),
+                    );
+                    attempt_spec.nvenc_bframes = false;
+                    attempt_spec.aligned_start_secs = aligned_start_secs + encoded_secs;
+                    continue;
+                }
+                if matches!(
+                    attempt_spec.encoder,
+                    StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc
                 ) && attempt_spec.nvenc_tier != NvencQualityTier::Compat
                 {
                     log_host(
@@ -7540,6 +7623,7 @@ mod tests {
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 950,
             max_width: 1280,
             max_height: 720,
@@ -7586,6 +7670,7 @@ mod tests {
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 900,
             max_width: 1280,
             max_height: 720,
@@ -7751,6 +7836,7 @@ mod tests {
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -7779,6 +7865,7 @@ mod tests {
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 96,
             max_width: 640,
             max_height: 360,
@@ -7968,6 +8055,7 @@ mod tests {
                 use_d3d11va_decode: false,
                 vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+                nvenc_bframes: false,
                 target_kbps: 110,
                 max_width: 426,
                 max_height: 240,
@@ -8115,6 +8203,7 @@ mod tests {
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 854,
             max_height: 480,
@@ -8125,7 +8214,11 @@ mod tests {
             media: base_media.clone(),
         };
         let nvenc_args = build_ffmpeg_args(&nvenc_spec).join(" ");
-        assert!(nvenc_args.contains("-spatial-aq 1"), "got: {nvenc_args}");
+        assert!(!nvenc_args.contains("-spatial-aq"), "got: {nvenc_args}");
+        assert!(!nvenc_args.contains("-aq-strength"), "got: {nvenc_args}");
+        assert!(nvenc_args.contains("-no-scenecut 1"), "got: {nvenc_args}");
+        assert!(!nvenc_args.contains("-bf 2"), "got: {nvenc_args}");
+        assert!(nvenc_args.contains("-maxrate 810k -bufsize 525k"), "got: {nvenc_args}");
         assert!(nvenc_args.contains("-tag:v avc3"), "got: {nvenc_args}");
         assert!(
             nvenc_args.contains("-bsf:v dump_extra=freq=keyframe"),
@@ -8188,19 +8281,66 @@ mod tests {
         assert!(low_nvenc_args.contains(":flags=lanczos"), "got: {low_nvenc_args}");
         assert!(low_nvenc_args.contains("hqdn3d=1.2:1.2:3:3"), "got: {low_nvenc_args}");
 
-        // HqMultipass NVENC emits p5 + tune hq + multipass qres + rc-lookahead 20 + spatial-aq 1.
+        // HqMultipass NVENC emits p5 + tune hq + multipass qres + rc-lookahead 20 + NO-AQ.
         let hq_low_spec = FfmpegCommandSpec {
             nvenc_tier: NvencQualityTier::HqMultipass,
+            nvenc_bframes: false,
             target_kbps: 180,
             ..low_nvenc_spec.clone()
         };
         let hq_low_args = build_ffmpeg_args(&hq_low_spec).join(" ");
-        assert!(hq_low_args.contains("-preset p5 -tune hq -multipass qres -rc cbr -rc-lookahead 20 -spatial-aq 1 -aq-strength 8"), "got: {hq_low_args}");
+        assert!(hq_low_args.contains("-preset p5 -tune hq -multipass qres -rc cbr -rc-lookahead 20 -no-scenecut 1"), "got: {hq_low_args}");
+        assert!(hq_low_args.contains("-spatial-aq 1 -aq-strength 8"), "got: {hq_low_args}");
         assert!(!hq_low_args.contains("-bf 2"), "got: {hq_low_args}");
+
+        // O6-A v3: HEVC <= 900k keeps spatial-aq 1 (tight VBV, no -bf 2); HEVC > 900k uses NO-AQ + wide VBV + probe-gated -bf 2.
+        let hevc_750_hq = build_ffmpeg_args(&FfmpegCommandSpec {
+            encoder: StreamEncoderKind::HevcNvenc,
+            nvenc_tier: NvencQualityTier::HqMultipass,
+            nvenc_bframes: true,
+            target_kbps: 750,
+            max_width: 1280,
+            max_height: 720,
+            ..nvenc_spec.clone()
+        }).join(" ");
+        assert!(hevc_750_hq.contains("-spatial-aq 1 -aq-strength 8"), "got: {hevc_750_hq}");
+        assert!(hevc_750_hq.contains("-maxrate 810k -bufsize 525k"), "got: {hevc_750_hq}");
+        assert!(!hevc_750_hq.contains("-bf 2"), "got: {hevc_750_hq}");
+        assert!(hevc_750_hq.contains("-no-scenecut 1"), "got: {hevc_750_hq}");
+
+        let hevc_900_bal = build_ffmpeg_args(&FfmpegCommandSpec {
+            encoder: StreamEncoderKind::HevcNvenc,
+            nvenc_tier: NvencQualityTier::Balanced,
+            nvenc_bframes: true,
+            target_kbps: 900,
+            max_width: 1280,
+            max_height: 720,
+            ..nvenc_spec.clone()
+        }).join(" ");
+        assert!(hevc_900_bal.contains("-spatial-aq 1"), "got: {hevc_900_bal}");
+        assert!(!hevc_900_bal.contains("-aq-strength"), "got: {hevc_900_bal}");
+        assert!(hevc_900_bal.contains("-maxrate 972k -bufsize 630k"), "got: {hevc_900_bal}");
+        assert!(!hevc_900_bal.contains("-bf 2"), "got: {hevc_900_bal}");
+
+        let hevc_1200_hq = build_ffmpeg_args(&FfmpegCommandSpec {
+            encoder: StreamEncoderKind::HevcNvenc,
+            nvenc_tier: NvencQualityTier::HqMultipass,
+            nvenc_bframes: true,
+            target_kbps: 1200,
+            max_width: 1280,
+            max_height: 720,
+            ..nvenc_spec.clone()
+        }).join(" ");
+        assert!(!hevc_1200_hq.contains("-spatial-aq"), "got: {hevc_1200_hq}");
+        assert!(!hevc_1200_hq.contains("-aq-strength"), "got: {hevc_1200_hq}");
+        assert!(hevc_1200_hq.contains("-maxrate 1800k -bufsize 3000k"), "got: {hevc_1200_hq}");
+        assert!(hevc_1200_hq.contains("-bf 2"), "got: {hevc_1200_hq}");
+        assert!(hevc_1200_hq.contains("-no-scenecut 1"), "got: {hevc_1200_hq}");
 
         // Above 300k, hqdn3d is omitted so HD detail stays crisp.
         let hq_hd_spec = FfmpegCommandSpec {
             nvenc_tier: NvencQualityTier::HqMultipass,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -8208,7 +8348,59 @@ mod tests {
         };
         let hq_hd_args = build_ffmpeg_args(&hq_hd_spec).join(" ");
         assert!(!hq_hd_args.contains("hqdn3d"), "got: {hq_hd_args}");
-        assert!(hq_hd_args.contains("-rc vbr -cq 0 -rc-lookahead 20"), "got: {hq_hd_args}");
+        assert!(!hq_hd_args.contains("-spatial-aq"), "got: {hq_hd_args}");
+        assert!(!hq_hd_args.contains("-aq-strength"), "got: {hq_hd_args}");
+        assert!(hq_hd_args.contains("-rc vbr -cq 0 -rc-lookahead 20 -no-scenecut 1"), "got: {hq_hd_args}");
+        assert!(hq_hd_args.contains("-maxrate 810k -bufsize 525k"), "got: {hq_hd_args}");
+
+        // O6-A: probe-gated -bf 2 + widened VBV active ONLY strictly above 900k NVENC VBR.
+        let bf_750_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            nvenc_bframes: true,
+            ..hq_hd_spec.clone()
+        }).join(" ");
+        assert!(!bf_750_args.contains("-bf 2"), "got: {bf_750_args}");
+        assert!(bf_750_args.contains("-maxrate 810k -bufsize 525k"), "got: {bf_750_args}");
+
+        let bf_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            nvenc_bframes: true,
+            target_kbps: 1200,
+            ..hq_hd_spec.clone()
+        }).join(" ");
+        assert!(bf_1200_args.contains("-bf 2"), "got: {bf_1200_args}");
+        assert!(bf_1200_args.contains("-maxrate 1800k -bufsize 3000k"), "got: {bf_1200_args}");
+
+        let nobf_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            nvenc_bframes: false,
+            target_kbps: 1200,
+            ..hq_hd_spec.clone()
+        }).join(" ");
+        assert!(!nobf_1200_args.contains("-bf 2"), "got: {nobf_1200_args}");
+
+        let bf_ultra_low_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            nvenc_bframes: true,
+            target_kbps: 250,
+            ..low_nvenc_spec.clone()
+        }).join(" ");
+        assert!(!bf_ultra_low_args.contains("-bf 2"), "got: {bf_ultra_low_args}");
+        assert!(bf_ultra_low_args.contains("-maxrate 260k -bufsize 138k"), "got: {bf_ultra_low_args}");
+
+        let cbr_650_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            nvenc_bframes: true,
+            target_kbps: 650,
+            ..hq_hd_spec.clone()
+        }).join(" ");
+        assert!(cbr_650_args.contains("-rc cbr"), "got: {cbr_650_args}");
+        assert!(cbr_650_args.contains("-maxrate 702k -bufsize 455k"), "got: {cbr_650_args}");
+        assert!(!cbr_650_args.contains("-bf 2"), "got: {cbr_650_args}");
+
+        let qsv_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            encoder: StreamEncoderKind::HevcQsv,
+            nvenc_bframes: true,
+            target_kbps: 1200,
+            ..hq_hd_spec.clone()
+        }).join(" ");
+        assert!(!qsv_1200_args.contains("-bf 2"), "got: {qsv_1200_args}");
+        assert!(qsv_1200_args.contains("-maxrate 1296k -bufsize 840k"), "got: {qsv_1200_args}");
 
         // 4K sources auto-step HqMultipass down to Balanced (p4) for real-time safety.
         let hq_4k_spec = FfmpegCommandSpec {
@@ -8270,6 +8462,7 @@ mod tests {
             fallback_encoder: Arc::new(std::sync::Mutex::new(None)),
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -8678,6 +8871,7 @@ mod tests {
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -8734,6 +8928,7 @@ mod tests {
             use_d3d11va_decode: false,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -8781,6 +8976,7 @@ mod tests {
             use_d3d11va_decode: true,
             vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+            nvenc_bframes: false,
             target_kbps: 750,
             max_width: 1280,
             max_height: 720,
@@ -8889,6 +9085,7 @@ mod tests {
                 use_d3d11va_decode: should_use_d3d11va_for_media(&media),
                 vulkan_libplacebo: false,
             nvenc_tier: NvencQualityTier::Compat,
+                nvenc_bframes: false,
                 target_kbps: 500,
                 max_width: 854,
                 max_height: 480,
