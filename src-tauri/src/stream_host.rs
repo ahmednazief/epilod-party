@@ -342,9 +342,14 @@ pub fn normalize_ffmpeg_input_path(path: &Path) -> String {
 }
 
 pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -> bool {
-    if !media.has_video || media.is_hdr10 || media.is_hlg || media.is_dovi_p5 {
+    if !media.has_video || media.is_dovi_p5 {
         return false;
     }
+    // O8-B: Reject contradictory HDR10 + HLG flags conservatively.
+    if media.is_hdr10 && media.is_hlg {
+        return false;
+    }
+    let is_hdr = media.is_hdr10 || media.is_hlg;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -358,12 +363,17 @@ pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -
         return false;
     }
     let pix = media.pix_fmt.as_deref().unwrap_or("");
-    let pix_ok = match codec {
-        // O8-A: Allow 10-bit SDR HEVC (`yuv420p10le` / `p010le`) without opening 10-bit H.264
-        // (Hi10P) or HDR10/HLG/DoVi-P5 (rejected above).
-        "hevc" => matches!(pix, "yuv420p" | "nv12" | "yuv420p10le" | "p010le"),
-        "h264" => matches!(pix, "yuv420p" | "nv12"),
-        _ => false,
+    let pix_ok = if is_hdr {
+        // O8-B: HDR10/HLG SmartRemux strictly requires 10-bit HEVC.
+        codec == "hevc" && matches!(pix, "yuv420p10le" | "p010le")
+    } else {
+        match codec {
+            // O8-A: Allow 10-bit SDR HEVC (`yuv420p10le` / `p010le`) without opening 10-bit H.264
+            // (Hi10P).
+            "hevc" => matches!(pix, "yuv420p" | "nv12" | "yuv420p10le" | "p010le"),
+            "h264" => matches!(pix, "yuv420p" | "nv12"),
+            _ => false,
+        }
     };
     if !pix_ok {
         return false;
@@ -623,6 +633,23 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                 "-dn".to_string(),
             ]);
             args.extend(["-c:v".to_string(), "copy".to_string()]);
+            // O8-B: Stamp exact BT.2020 VUI tags only for validated HDR10 or HLG 10-bit HEVC
+            // SmartRemux (never for SDR, never for DoVi-P5, never for conflicting HDR10+HLG).
+            if !spec.media.is_dovi_p5 && spec.media.video_codec.as_deref() == Some("hevc") {
+                if spec.media.is_hdr10 && !spec.media.is_hlg {
+                    args.extend([
+                        "-bsf:v".to_string(),
+                        "hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9"
+                            .to_string(),
+                    ]);
+                } else if spec.media.is_hlg && !spec.media.is_hdr10 {
+                    args.extend([
+                        "-bsf:v".to_string(),
+                        "hevc_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9"
+                            .to_string(),
+                    ]);
+                }
+            }
             if spec.media.has_audio {
                 let a_codec = spec.media.audio_codec.as_deref().unwrap_or("");
                 let a_kbps = spec.media.audio_bitrate_kbps.unwrap_or(256);
@@ -703,7 +730,7 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
                 "smpte2084"
             };
             vf_parts.push(format!(
-                "setparams=color_primaries=bt2020:color_trc={hdr_trc}:colorspace=bt2020nc:range=tv,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12"
+                "setparams=color_primaries=bt2020:color_trc={hdr_trc}:colorspace=bt2020nc:range=tv,zscale=pin=bt2020:tin={hdr_trc}:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12"
             ));
         }
     } else {
@@ -8718,8 +8745,8 @@ mod tests {
             },
             900
         ));
-        // HDR10, HLG, and DoVi-P5 remain strictly rejected.
-        assert!(!can_smart_remux(
+        // O8-B: HDR10 & HLG allowed strictly for 10-bit HEVC; contradictory/DoVi-P5/8-bit/H.264 rejected.
+        assert!(can_smart_remux(
             p,
             &ProbedMediaInfo {
                 pix_fmt: Some("yuv420p10le".into()),
@@ -8728,11 +8755,69 @@ mod tests {
             },
             900
         ));
-        assert!(!can_smart_remux(
+        assert!(can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("p010le".into()),
+                is_hdr10: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(can_smart_remux(
             p,
             &ProbedMediaInfo {
                 pix_fmt: Some("yuv420p10le".into()),
                 is_hlg: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("p010le".into()),
+                is_hlg: true,
+                ..base.clone()
+            },
+            900
+        ));
+        // Contradictory HDR10 + HLG, DoVi-P5, 8-bit HDR, and H.264 HDR remain strictly rejected.
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hdr10: true,
+                is_hlg: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hdr10: true,
+                is_dovi_p5: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p".into()),
+                is_hdr10: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                video_codec: Some("h264".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hdr10: true,
                 ..base.clone()
             },
             900
@@ -9096,7 +9181,7 @@ mod tests {
         .join(" ");
         assert!(
             hdr10_args.contains(
-                "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,zscale=t=linear:npl=100"
+                "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,zscale=pin=bt2020:tin=smpte2084:min=bt2020nc:t=linear:npl=100"
             ),
             "got: {hdr10_args}"
         );
@@ -9111,8 +9196,64 @@ mod tests {
         })
         .join(" ");
         assert!(
-            hlg_args.contains("color_trc=arib-std-b67"),
+            hlg_args.contains(
+                "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc:range=tv,zscale=pin=bt2020:tin=arib-std-b67:min=bt2020nc:t=linear:npl=100"
+            ),
             "got: {hlg_args}"
+        );
+
+        // O8-B SmartRemux BSF signaling: exact HDR10 (16) and HLG (18); omitted for SDR.
+        let remux_hdr10_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            mode: HostEncodeMode::SmartRemux,
+            media: ProbedMediaInfo {
+                video_codec: Some("hevc".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hdr10: true,
+                ..base_media.clone()
+            },
+            ..base_spec.clone()
+        })
+        .join(" ");
+        assert!(
+            remux_hdr10_args.contains(
+                "-bsf:v hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9"
+            ),
+            "got: {remux_hdr10_args}"
+        );
+        assert!(!remux_hdr10_args.contains("zscale"), "got: {remux_hdr10_args}");
+
+        let remux_hlg_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            mode: HostEncodeMode::SmartRemux,
+            media: ProbedMediaInfo {
+                video_codec: Some("hevc".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hlg: true,
+                ..base_media.clone()
+            },
+            ..base_spec.clone()
+        })
+        .join(" ");
+        assert!(
+            remux_hlg_args.contains(
+                "-bsf:v hevc_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9"
+            ),
+            "got: {remux_hlg_args}"
+        );
+        assert!(!remux_hlg_args.contains("zscale"), "got: {remux_hlg_args}");
+
+        let remux_sdr_args = build_ffmpeg_args(&FfmpegCommandSpec {
+            mode: HostEncodeMode::SmartRemux,
+            media: ProbedMediaInfo {
+                video_codec: Some("hevc".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                ..base_media.clone()
+            },
+            ..base_spec.clone()
+        })
+        .join(" ");
+        assert!(
+            !remux_sdr_args.contains("hevc_metadata"),
+            "got: {remux_sdr_args}"
         );
 
         for pf in ["yuv444p", "yuv422p10le"] {
