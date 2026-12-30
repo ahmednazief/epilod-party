@@ -108,6 +108,41 @@ pub const STATE_VIEWER_AUDIO_ONLY: u8 = 0x02;
 /// Viewer advertises O7-A/O7-B authenticated variable-GOP duration support in `PKT_PEER_CAPS.cap_bits`.
 pub const CAP_VIEWER_DYNAMIC_DURATIONS: u32 = 1 << 0;
 
+/// Steady-state `SwarmAdvert` interval (ms) when streaming directly to a single peer
+/// with `has_init` confirmed, no relay routes, and unchanged state (O13).
+/// Kept strictly below `MIRROR_DISCONNECT_DEMOTE_MS` (`2_500ms`) so quiet links
+/// never prematurely trigger stale-peer demotion.
+pub const DIRECT_SWARM_ADVERT_INTERVAL_MS: u64 = 2_000;
+
+/// Returns `true` when a `SwarmAdvert` should be emitted on the current tick.
+///
+/// Throttles ONLY steady-state direct 1-peer adverts (`direct_peer_count == 1`,
+/// `!has_relay_routes`, `has_init`, same `epoch`, same `flags`) to
+/// `DIRECT_SWARM_ADVERT_INTERVAL_MS` (`2_000ms`). All other conditions — first advert,
+/// `!has_init` recovery, epoch bump, flags change, multiple peers, or relay routes —
+/// emit immediately.
+pub fn should_emit_direct_swarm_advert(
+    last_sent: Option<(u64, u32, u8)>,
+    now_ms: u64,
+    direct_peer_count: usize,
+    has_relay_routes: bool,
+    has_init: bool,
+    epoch: u32,
+    flags: u8,
+) -> bool {
+    if direct_peer_count != 1 || has_relay_routes || !has_init {
+        return true;
+    }
+    match last_sent {
+        None => true,
+        Some((last_ts, last_epoch, last_flags)) => {
+            last_epoch != epoch
+                || last_flags != flags
+                || now_ms.saturating_sub(last_ts) >= DIRECT_SWARM_ADVERT_INTERVAL_MS
+        }
+    }
+}
+
 pub const SWARM_STATUS_FLAG_BUFFERING: u8 = 0x01;
 pub const SWARM_STATUS_FLAG_URGENT_SEEK: u8 = 0x02;
 
@@ -6316,5 +6351,41 @@ mod tests {
         let encoded = pkt.encode().unwrap();
         let decoded = StreamPacket::decode(&encoded).unwrap();
         assert_eq!(decoded, pkt);
+    }
+
+    #[test]
+    fn o13_should_emit_direct_swarm_advert_throttles_only_steady_single_peer() {
+        // 0. Invariant: steady-state advert interval must stay strictly below stale-peer demotion TTL.
+        assert!(
+            DIRECT_SWARM_ADVERT_INTERVAL_MS < MIRROR_DISCONNECT_DEMOTE_MS,
+            "DIRECT_SWARM_ADVERT_INTERVAL_MS ({DIRECT_SWARM_ADVERT_INTERVAL_MS}) must be < MIRROR_DISCONNECT_DEMOTE_MS ({MIRROR_DISCONNECT_DEMOTE_MS})"
+        );
+        // 1. First advert is always immediate.
+        assert!(should_emit_direct_swarm_advert(None, 0, 1, false, true, 1, 0x05));
+        // 2. Single direct peer after init is throttled inside 2000ms window.
+        let prev = Some((1_000, 1, 0x05));
+        assert!(!should_emit_direct_swarm_advert(prev, 1_000, 1, false, true, 1, 0x05));
+        assert!(!should_emit_direct_swarm_advert(prev, 2_999, 1, false, true, 1, 0x05));
+        // 3. Becomes eligible at exact 2000ms boundary and beyond.
+        assert!(should_emit_direct_swarm_advert(prev, 3_000, 1, false, true, 1, 0x05));
+        assert!(should_emit_direct_swarm_advert(prev, 4_000, 1, false, true, 1, 0x05));
+        // 4. !has_init bypasses throttling (O10 recovery preserved).
+        assert!(should_emit_direct_swarm_advert(prev, 1_500, 1, false, false, 1, 0x05));
+        // 5. Epoch bump bypasses throttling.
+        assert!(should_emit_direct_swarm_advert(prev, 1_500, 1, false, true, 2, 0x05));
+        // 6. Flags change (e.g. HAS_INIT / FEC / data_mode) bypasses throttling.
+        assert!(should_emit_direct_swarm_advert(prev, 1_500, 1, false, true, 1, 0x07));
+        // 7. Multiple direct peers bypass throttling.
+        assert!(should_emit_direct_swarm_advert(prev, 1_500, 2, false, true, 1, 0x05));
+        // 8. Relay routes bypass Host throttling.
+        assert!(should_emit_direct_swarm_advert(prev, 1_500, 1, true, true, 1, 0x05));
+        // 9. Recovery -> steady state transition emits on has_init flip then throttles.
+        let rec = Some((1_000, 1, 0x01));
+        assert!(should_emit_direct_swarm_advert(rec, 1_200, 1, false, true, 1, 0x05));
+        let steady = Some((1_200, 1, 0x05));
+        assert!(!should_emit_direct_swarm_advert(steady, 2_200, 1, false, true, 1, 0x05));
+        assert!(should_emit_direct_swarm_advert(steady, 3_200, 1, false, true, 1, 0x05));
+        // 10. Clock regression saturates safely without panicking or emitting spuriously.
+        assert!(!should_emit_direct_swarm_advert(Some((5_000, 1, 0x05)), 4_000, 1, false, true, 1, 0x05));
     }
 }

@@ -2246,6 +2246,51 @@ fn abr_wall_ms() -> u128 {
         .as_millis()
 }
 
+/// Host-side steady-state `SwarmAdvert` throttle state machine (O13).
+///
+/// Wraps `epilod_core::p2p_stream::should_emit_direct_swarm_advert` with `have_seg_base`
+/// change tracking while preserving exact state-update semantics (including skipping
+/// state updates when `direct_peer_count == 0`).
+#[derive(Debug, Default, Clone, Copy)]
+struct HostAdvertThrottle {
+    last_sent: Option<(u64, u32, u8)>,
+    last_base: Option<u32>,
+}
+
+impl HostAdvertThrottle {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn should_emit(
+        &mut self,
+        now_ms: u64,
+        direct_peer_count: usize,
+        has_relay_routes: bool,
+        all_have_init_sent: bool,
+        epoch: u32,
+        flags: u8,
+        advert_base: u32,
+    ) -> bool {
+        let emit = self.last_base != Some(advert_base)
+            || epilod_core::p2p_stream::should_emit_direct_swarm_advert(
+                self.last_sent,
+                now_ms,
+                direct_peer_count,
+                has_relay_routes,
+                all_have_init_sent,
+                epoch,
+                flags,
+            );
+        if emit && direct_peer_count > 0 {
+            self.last_sent = Some((now_ms, epoch, flags));
+            self.last_base = Some(advert_base);
+        }
+        emit
+    }
+}
+
 fn spawn_host_p2p_pump(
     transport: Arc<crate::p2p::StreamTransportHandle>,
     target_kbps: u32,
@@ -2305,6 +2350,7 @@ fn spawn_host_p2p_pump(
         let mut var_gop_unknown_since_ms: Option<u64> = None;
         let mut last_use_swarm: Option<bool> = None;
         let mut last_caps_refresh_ms: u64 = 0;
+        let mut host_advert_throttle = HostAdvertThrottle::new();
         let mut cached_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut cached_audio_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut audio_init_sent_to: std::collections::HashSet<String> =
@@ -3294,14 +3340,15 @@ fn spawn_host_p2p_pump(
                         true,
                         true,
                     );
+                    let advert_base = seg_cache.keys().next().copied().unwrap_or(0);
                     let advert = StreamPacket::SwarmAdvert {
                         session_id: current_sid,
                         epoch: current_epoch,
                         peer_slot: 0,
                         reachable_peers_mask: host_mask,
-                        have_seg_base: seg_cache.keys().next().copied().unwrap_or(0),
+                        have_seg_base: advert_base,
                         have_seg_bitmap: {
-                            let base = seg_cache.keys().next().copied().unwrap_or(0);
+                            let base = advert_base;
                             let mut bm = 0u64;
                             for &k in seg_cache.keys() {
                                 if k >= base && k - base < 64 {
@@ -3314,6 +3361,17 @@ fn spawn_host_p2p_pump(
                         flags: advert_flags,
                     };
                     let peers_for_ping = peers.clone();
+                    let all_have_init_sent =
+                        peers.len() == 1 && init_sent_to.contains(&peers[0]);
+                    let emit_host_advert = host_advert_throttle.should_emit(
+                        now,
+                        peers.len(),
+                        !relay_routes.is_empty(),
+                        all_have_init_sent,
+                        current_epoch,
+                        advert_flags,
+                        advert_base,
+                    );
                     for peer in peers {
                         if let Some((sid, ref init_bytes, sig)) = cached_init {
                             if !init_sent_to.contains(&peer) {
@@ -3332,7 +3390,9 @@ fn spawn_host_p2p_pump(
                                 init_sent_to.insert(peer.clone());
                             }
                         }
-                        let _ = transport.send_packet(&peer, &advert).await;
+                        if emit_host_advert {
+                            let _ = transport.send_packet(&peer, &advert).await;
+                        }
                         let _ = transport.send_packet(&peer, &StreamPacket::DelayPing {
                             nonce: ping_nonce,
                             sender_tx_ms: tx_ms,
@@ -7613,6 +7673,80 @@ pub(crate) fn bound_upload_probe_acked_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o13_host_advert_throttle_deterministic_cases_a_through_k() {
+        use epilod_core::p2p_stream::{
+            DIRECT_SWARM_ADVERT_INTERVAL_MS, MIRROR_DISCONNECT_DEMOTE_MS,
+        };
+
+        assert!(
+            DIRECT_SWARM_ADVERT_INTERVAL_MS < MIRROR_DISCONNECT_DEMOTE_MS,
+            "DIRECT_SWARM_ADVERT_INTERVAL_MS ({DIRECT_SWARM_ADVERT_INTERVAL_MS}) must be < MIRROR_DISCONNECT_DEMOTE_MS ({MIRROR_DISCONNECT_DEMOTE_MS})"
+        );
+
+        let mut t = HostAdvertThrottle::new();
+
+        // Case A: First eligible advert emits immediately and records state.
+        assert!(t.should_emit(1_000, 1, false, true, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((1_000, 1, 0x05)));
+        assert_eq!(t.last_base, Some(0));
+
+        // Case B: Repeated eligible adverts at +1_000ms and +1_999ms are suppressed.
+        assert!(!t.should_emit(2_000, 1, false, true, 1, 0x05, 0));
+        assert!(!t.should_emit(2_999, 1, false, true, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((1_000, 1, 0x05)));
+
+        // Case C: Eligible advert at exactly +2_000ms emits and refreshes timestamp.
+        assert!(t.should_emit(3_000, 1, false, true, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((3_000, 1, 0x05)));
+
+        // Case D: Two direct peers bypass throttling and update state (Case J).
+        assert!(t.should_emit(3_500, 2, false, false, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((3_500, 1, 0x05)));
+        assert_eq!(t.last_base, Some(0));
+        // Transition back to 1 eligible peer respects the timestamp recorded by the bypass send.
+        assert!(!t.should_emit(4_500, 1, false, true, 1, 0x05, 0));
+        assert!(!t.should_emit(5_499, 1, false, true, 1, 0x05, 0));
+        assert!(t.should_emit(5_500, 1, false, true, 1, 0x05, 0));
+
+        // Case E: Active relay route bypasses throttling and updates state (Case J).
+        assert!(t.should_emit(6_000, 1, true, true, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((6_000, 1, 0x05)));
+        assert!(!t.should_emit(7_000, 1, false, true, 1, 0x05, 0));
+
+        // Case F: Unconfirmed init / recovery bypasses throttling and updates state (Case J).
+        assert!(t.should_emit(7_200, 1, false, false, 1, 0x05, 0));
+        assert_eq!(t.last_sent, Some((7_200, 1, 0x05)));
+        assert!(!t.should_emit(8_200, 1, false, true, 1, 0x05, 0));
+
+        // Case G: Epoch change emits immediately and records new epoch.
+        assert!(t.should_emit(8_400, 1, false, true, 2, 0x05, 0));
+        assert_eq!(t.last_sent, Some((8_400, 2, 0x05)));
+        assert!(!t.should_emit(9_400, 1, false, true, 2, 0x05, 0));
+
+        // Case H: Flags change emits immediately and records new flags.
+        assert!(t.should_emit(9_600, 1, false, true, 2, 0x07, 0));
+        assert_eq!(t.last_sent, Some((9_600, 2, 0x07)));
+        assert!(!t.should_emit(10_600, 1, false, true, 2, 0x07, 0));
+
+        // Case I: Segment-base change emits immediately and records new base.
+        assert!(t.should_emit(10_800, 1, false, true, 2, 0x07, 1));
+        assert_eq!(t.last_sent, Some((10_800, 2, 0x07)));
+        assert_eq!(t.last_base, Some(1));
+        assert!(!t.should_emit(11_800, 1, false, true, 2, 0x07, 1));
+
+        // Case J (zero peers): emits true without mutating last_sent / last_base.
+        let prev_sent = t.last_sent;
+        let prev_base = t.last_base;
+        assert!(t.should_emit(11_900, 0, false, false, 2, 0x07, 2));
+        assert_eq!(t.last_sent, prev_sent);
+        assert_eq!(t.last_base, prev_base);
+
+        // Case K: Backwards timestamp saturates safely via saturating_sub (no panic, no spurious emit).
+        assert!(!t.should_emit(9_000, 1, false, true, 2, 0x07, 1));
+        assert_eq!(t.last_sent, prev_sent);
+    }
 
     #[test]
     fn normalize_path_strips_verbatim_prefix_for_short_paths() {
