@@ -2760,3 +2760,656 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
     rx_v.abort();
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
+        return;
+    };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let tmp_dir = std::env::temp_dir().join(format!("epilod-wide-vargop-e2e-{stamp}"));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let mp4_path = tmp_dir.join("wide_vargop14.mp4");
+
+    // 14s 24fps H.264/AAC MP4 with WIDE variable GOP spread (~3.7s >> 0.60s strict cap):
+    //   [1.8s, 4.2s, 2.5s, 5.5s] — only eligible under O7-B `are_remux_durations_var_gop_safe`.
+    let gen = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=24:duration=14",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=14",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-b:v",
+            "1200k",
+            "-maxrate",
+            "1200k",
+            "-bufsize",
+            "2400k",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "999",
+            "-keyint_min",
+            "999",
+            "-sc_threshold",
+            "0",
+            "-force_key_frames",
+            "0,1.8,6.0,8.5",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            mp4_path.to_str().unwrap(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .expect("ffmpeg wide vargop mp4 gen failed");
+    assert!(
+        gen.status.success(),
+        "ffmpeg wide vargop mp4 gen failed: {:?}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    let keyframes = crate::stream_host::extract_remux_keyframes(&mp4_path)
+        .expect("extract_remux_keyframes failed");
+    let probed_dur = crate::stream_host::probe_media_file(&ffmpeg, &mp4_path)
+        .await
+        .duration_secs;
+    let probed_durs = crate::stream_host::keyframes_to_seg_durations(&keyframes, probed_dur);
+    let min_d = probed_durs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_d = probed_durs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    eprintln!("[E2E WIDE-VARGOP] keyframes={keyframes:?} probed_durs={probed_durs:?} spread={:.3}s", max_d - min_d);
+    assert_eq!(probed_durs.len(), 4, "expected 4 wide var-GOP segments, got {probed_durs:?}");
+    assert!(max_d - min_d > 3.0, "expected wide spread > 3.0s, got {:.3}s", max_d - min_d);
+    assert!(!crate::stream_host::are_remux_durations_p2p_safe(&probed_durs, 3.003));
+    assert!(crate::stream_host::are_remux_durations_var_gop_safe(&probed_durs));
+
+    let sock_h = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_v = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_h = sock_h.local_addr().unwrap();
+    let addr_v = sock_v.local_addr().unwrap();
+
+    let id_h = P2pIdentity::generate();
+    let id_v = P2pIdentity::generate();
+    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
+    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let host_seed = [0x82u8; 32];
+    let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-wide-vargop");
+
+    let th_h = Arc::new(StreamTransportHandle::new(0));
+    let th_v = Arc::new(StreamTransportHandle::new(0));
+    *th_h.wire_room.write().unwrap() = "e2e-wide-vargop-room".to_string();
+    *th_v.wire_room.write().unwrap() = "e2e-wide-vargop-room".to_string();
+    *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
+    th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
+    th_v.set_sock_v4(Some(Arc::clone(&sock_v)));
+    th_h.register_peer("viewer_a", c_h, None);
+    th_h.set_peer_addr("viewer_a", addr_v);
+    th_v.register_peer("host", c_v, Some(host_pub));
+    th_v.set_peer_addr("host", addr_h);
+
+    let th_h_rx = Arc::clone(&th_h);
+    let sock_h_rx = Arc::clone(&sock_h);
+    let rx_h = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h_rx.recv_from(&mut buf).await {
+            th_h_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+    let th_v_rx = Arc::clone(&th_v);
+    let sock_v_rx = Arc::clone(&sock_v);
+    let rx_v = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_v_rx.recv_from(&mut buf).await {
+            th_v_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host_ctrl = Arc::new(StreamHostController::new());
+    let viewer_ctrl = Arc::new(StreamViewerController::new());
+    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let v_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    host_ctrl.attach_logger(Arc::clone(&h_log));
+    viewer_ctrl.attach_logger(Arc::clone(&v_log));
+    host_ctrl.attach_transport(Arc::clone(&th_h));
+    viewer_ctrl.attach_transport(Arc::clone(&th_v));
+
+    let (sid, mode, dur_secs, seg_ms, _has_hdr, _ep, _port, _url) = host_ctrl
+        .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 0.0, None)
+        .await
+        .expect("start_p2p_stream wide vargop failed");
+    assert_eq!(mode, "remux", "wide variable-GOP must select SmartRemux");
+    assert_eq!(host_ctrl.active_aligned_start().await, Some((0, 0.0)));
+
+    let (v_port, v_token, v_url, _vep, _vstart) = viewer_ctrl
+        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .await
+        .expect("start_p2p_viewer wide vargop failed");
+
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < wait_deadline {
+        if viewer_ctrl.has_init().await && viewer_ctrl.buffered_segment_count().await >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let seg_count = viewer_ctrl.buffered_segment_count().await;
+    assert!(viewer_ctrl.has_init().await, "wide vargop viewer never got init.mp4");
+    assert_eq!(seg_count, 4, "expected all 4 wide var-GOP segments buffered, got {seg_count}");
+
+    let path_idx = v_url.find("/1/").expect("expected /1/ playlist path");
+    let req_path = &v_url[path_idx..];
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", v_port)).await.unwrap();
+    use tokio::io::AsyncWriteExt;
+    tcp.write_all(
+        format!("GET {req_path} HTTP/1.1\r\nHost: 127.0.0.1:{v_port}\r\nX-Epilod-Token: {v_token}\r\nConnection: close\r\n\r\n").as_bytes()
+    ).await.unwrap();
+    let mut resp = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp).await.unwrap();
+    let resp_str = String::from_utf8_lossy(&resp);
+    let body = resp_str.split("\r\n\r\n").nth(1).unwrap_or("");
+    eprintln!("[E2E WIDE-VARGOP] raw_resp_head={:?}", resp_str.lines().next());
+    for (tag, lg) in [("H", &h_log), ("V", &v_log)] {
+        if let Ok(g) = lg.lock() {
+            for e in g.snapshot(25).entries {
+                eprintln!("  [{tag}] {}: {}", e.target, e.message);
+            }
+        }
+    }
+    let target_dur: u32 = body
+        .lines()
+        .find_map(|l| l.strip_prefix("#EXT-X-TARGETDURATION:"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or_else(|| panic!("missing #EXT-X-TARGETDURATION; resp={resp_str}"));
+    let extinfs: Vec<f64> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .filter_map(|v| v.trim_end_matches(',').trim().parse().ok())
+        .collect();
+    assert_eq!(extinfs.len(), 4);
+    assert_eq!(target_dur, max_d.ceil() as u32);
+    for (i, (&ext, &probed)) in extinfs.iter().zip(probed_durs.iter()).enumerate() {
+        assert!((ext - probed).abs() <= 0.06, "seg={i} EXTINF={ext} != probed={probed}");
+    }
+    let expected_sum_ms: u64 = extinfs.iter().map(|d| (d * 1000.0).round() as u64).sum();
+    let ahead_ms = viewer_ctrl.buffered_ahead_ms(0.0).await;
+    eprintln!("[E2E WIDE-VARGOP] target={target_dur} extinfs={extinfs:?} ahead_ms={ahead_ms} expected_sum_ms={expected_sum_ms}");
+    assert!((ahead_ms as i64 - expected_sum_ms as i64).abs() <= 100);
+
+    // Real bundled mpv.exe: seek across all 3 boundaries (seg=1, seg=2, seg=3) and verify EOF.
+    let pipe_name = format!("epilod-e2e-wide-vargop-{}", std::process::id());
+    let mut mpv_child = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            "--msg-level=vd=v,ffmpeg=warn,cplayer=info",
+            &format!(r"--input-ipc-server=\\.\pipe\{pipe_name}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn mpv failed");
+    let stderr = mpv_child.stderr.take().expect("stderr piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errs = 0usize;
+        while let Ok(Some(l)) = lines.next_line().await {
+            let lower = l.to_ascii_lowercase();
+            if lower.contains("error while decoding") || lower.contains("cabac decode") {
+                errs += 1;
+            }
+        }
+        errs
+    });
+
+    let client = connect_mpv_pipe(&pipe_name).await;
+    let (r_half, mut w_half) = tokio::io::split(client);
+    let mut reader = BufReader::new(r_half);
+    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
+    send_mpv_line(&mut w_half, r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#).await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
+        send_mpv_line(&mut w_half, &cmd).await;
+    }
+    send_mpv_line(&mut w_half, &loadfile_cmd(20, &v_url)).await;
+    send_mpv_line(&mut w_half, &set_pause_cmd(21, false)).await;
+
+    let s1 = extinfs[0] + 0.70;
+    let s2 = extinfs[0] + extinfs[1] + 0.70;
+    let s3 = extinfs[0] + extinfs[1] + extinfs[2] + 1.00;
+    let mut file_loaded = 0usize;
+    let mut rebuffers = 0usize;
+    let mut phase = 0u8;
+    let mut landed = [None; 3];
+    let mut eof_seen = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let mut line = String::new();
+    while tokio::time::Instant::now() < deadline && phase < 5 {
+        let remain = deadline - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    file_loaded += 1;
+                    if phase == 0 {
+                        phase = 1;
+                        send_mpv_line(&mut w_half, &seek_absolute_cmd(30, s1)).await;
+                    }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file") {
+                    match v.get("reason").and_then(|x| x.as_str()) {
+                        Some("error") => panic!("mpv error: {v}"),
+                        Some("eof") => {
+                            eof_seen = true;
+                            if phase == 4 {
+                                phase = 5;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("property-change") {
+                    match v.get("name").and_then(|x| x.as_str()) {
+                        Some("paused-for-cache") => {
+                            if v.get("data").and_then(|x| x.as_bool()) == Some(true) && phase >= 1 && phase <= 3 {
+                                rebuffers += 1;
+                            }
+                        }
+                        Some("time-pos") => {
+                            if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                                if phase == 1 && (t - s1).abs() <= 0.60 {
+                                    landed[0] = Some(t);
+                                    phase = 2;
+                                    send_mpv_line(&mut w_half, &seek_absolute_cmd(31, s2)).await;
+                                } else if phase == 2 && (t - s2).abs() <= 0.60 {
+                                    landed[1] = Some(t);
+                                    phase = 3;
+                                    send_mpv_line(&mut w_half, &seek_absolute_cmd(32, s3)).await;
+                                } else if phase == 3 && (t - s3).abs() <= 0.60 {
+                                    landed[2] = Some(t);
+                                    phase = 4;
+                                    if eof_seen {
+                                        phase = 5;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let _ = mpv_child.kill().await;
+    let decode_errs = stderr_task.await.unwrap_or(0);
+    eprintln!(
+        "[E2E WIDE-VARGOP MPV] file_loaded={file_loaded} rebuffers={rebuffers} decode_errs={decode_errs} eof_seen={eof_seen} seeks={landed:?}"
+    );
+    assert_eq!(file_loaded, 1);
+    assert_eq!(decode_errs, 0);
+    assert_eq!(rebuffers, 0);
+    assert!(landed.iter().all(|x| x.is_some()), "missing seek landing: {landed:?}");
+    assert!(eof_seen, "mpv did not reach end-file reason=eof");
+
+    host_ctrl.stop().await;
+    viewer_ctrl.stop().await;
+    rx_h.abort();
+    rx_v.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
+        return;
+    };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let tmp_dir = std::env::temp_dir().join(format!("epilod-o7b-f3-e2e-{stamp}"));
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let mp4_path = tmp_dir.join("wide_vargop14_f3.mp4");
+
+    let gen = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=24:duration=14",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=14",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-b:v",
+            "1200k",
+            "-maxrate",
+            "1200k",
+            "-bufsize",
+            "2400k",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "999",
+            "-keyint_min",
+            "999",
+            "-sc_threshold",
+            "0",
+            "-force_key_frames",
+            "0,1.8,6.0,8.5",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            mp4_path.to_str().unwrap(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .expect("ffmpeg f3 mp4 gen failed");
+    assert!(gen.status.success());
+
+    let keyframes = crate::stream_host::extract_remux_keyframes(&mp4_path).unwrap();
+    let probed_dur = crate::stream_host::probe_media_file(&ffmpeg, &mp4_path)
+        .await
+        .duration_secs;
+    let probed_durs = crate::stream_host::keyframes_to_seg_durations(&keyframes, probed_dur);
+    assert_eq!(probed_durs.len(), 4);
+    assert!(!crate::stream_host::are_remux_durations_p2p_safe(&probed_durs, 3.003));
+    assert!(crate::stream_host::are_remux_durations_var_gop_safe(&probed_durs));
+
+    // --- PART 1: Legacy viewer (cap_bits == 0) forces safe SmartRemux -> Transcode fallback ---
+    let sock_h1 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_o1 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_h1 = sock_h1.local_addr().unwrap();
+    let addr_o1 = sock_o1.local_addr().unwrap();
+    let id_h1 = P2pIdentity::generate();
+    let id_o1 = P2pIdentity::generate();
+    let c_h1 = id_h1.try_establish_stream_with_psk(id_o1.pubkey, id_o1.session_id, None).unwrap();
+    let c_o1 = id_o1.try_establish_stream_with_psk(id_h1.pubkey, id_h1.session_id, None).unwrap();
+    let seed1 = [0x91u8; 32];
+    let (pub1, _) = ed25519_sign(&seed1, b"e2e-o7b-f3-old");
+    let th_h1 = Arc::new(StreamTransportHandle::new(0));
+    let th_o1 = Arc::new(StreamTransportHandle::new(0));
+    *th_h1.wire_room.write().unwrap() = "e2e-o7b-f3-old".to_string();
+    *th_o1.wire_room.write().unwrap() = "e2e-o7b-f3-old".to_string();
+    *th_h1.local_ed25519_seed.write().unwrap() = Some(seed1);
+    th_h1.set_sock_v4(Some(Arc::clone(&sock_h1)));
+    th_o1.set_sock_v4(Some(Arc::clone(&sock_o1)));
+    th_h1.register_peer("old_viewer", c_h1, None);
+    th_h1.set_peer_addr("old_viewer", addr_o1);
+    th_o1.register_peer("host", c_o1, Some(pub1));
+    th_o1.set_peer_addr("host", addr_h1);
+
+    let th_h1_rx = Arc::clone(&th_h1);
+    let sock_h1_rx = Arc::clone(&sock_h1);
+    let rx_h1 = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h1_rx.recv_from(&mut buf).await {
+            th_h1_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+    let host1 = Arc::new(StreamHostController::new());
+    let h1_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 2048)));
+    host1.attach_logger(Arc::clone(&h1_log));
+    host1.attach_transport(Arc::clone(&th_h1));
+
+    let (sid1_hex, mode1, _dur1, _seg1, _hdr1, _ep1, _p1, _u1) = host1
+        .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 0.0, None)
+        .await
+        .expect("start_p2p_stream f3 old peer failed");
+    assert_eq!(mode1, "remux");
+    let mut sid1_bytes = [0u8; 16];
+    for i in 0..16 {
+        sid1_bytes[i] = u8::from_str_radix(&sid1_hex[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    // Wait briefly so Host processes Init and sets current_sid, then advertise legacy cap_bits=0.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let old_caps = epilod_core::p2p_stream::StreamPacket::PeerCaps {
+        session_id: sid1_bytes,
+        caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+        cap_bits: 0,
+        state_bits: 0,
+    };
+    let _ = th_o1.send_packet("host", &old_caps).await;
+
+    let mut fallback_observed = false;
+    let fb_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < fb_deadline {
+        if let Ok(g) = h1_log.lock() {
+            if g.snapshot(50)
+                .entries
+                .iter()
+                .any(|e| e.message.contains("ABR adapted stream:"))
+            {
+                fallback_observed = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    eprintln!("[E2E O7B-F3 OLD-PEER] fallback_observed={fallback_observed}");
+    assert!(
+        fallback_observed,
+        "legacy peer (cap_bits == 0) must trigger safe SmartRemux -> Transcode fallback"
+    );
+    host1.stop().await;
+    rx_h1.abort();
+
+    // --- PART 2: Real UDP late join at 11.0s aligns to exact keyframe (seg=3, 8.5s) & mpv EOF ---
+    let sock_h2 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_v2 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_h2 = sock_h2.local_addr().unwrap();
+    let addr_v2 = sock_v2.local_addr().unwrap();
+    let id_h2 = P2pIdentity::generate();
+    let id_v2 = P2pIdentity::generate();
+    let c_h2 = id_h2.try_establish_stream_with_psk(id_v2.pubkey, id_v2.session_id, None).unwrap();
+    let c_v2 = id_v2.try_establish_stream_with_psk(id_h2.pubkey, id_h2.session_id, None).unwrap();
+    let seed2 = [0x92u8; 32];
+    let (pub2, _) = ed25519_sign(&seed2, b"e2e-o7b-f3-join");
+    let th_h2 = Arc::new(StreamTransportHandle::new(0));
+    let th_v2 = Arc::new(StreamTransportHandle::new(0));
+    *th_h2.wire_room.write().unwrap() = "e2e-o7b-f3-join".to_string();
+    *th_v2.wire_room.write().unwrap() = "e2e-o7b-f3-join".to_string();
+    *th_h2.local_ed25519_seed.write().unwrap() = Some(seed2);
+    th_h2.set_sock_v4(Some(Arc::clone(&sock_h2)));
+    th_v2.set_sock_v4(Some(Arc::clone(&sock_v2)));
+    th_h2.register_peer("viewer_late", c_h2, None);
+    th_h2.set_peer_addr("viewer_late", addr_v2);
+    th_v2.register_peer("host", c_v2, Some(pub2));
+    th_v2.set_peer_addr("host", addr_h2);
+
+    let th_h2_rx = Arc::clone(&th_h2);
+    let sock_h2_rx = Arc::clone(&sock_h2);
+    let rx_h2 = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h2_rx.recv_from(&mut buf).await {
+            th_h2_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+    let th_v2_rx = Arc::clone(&th_v2);
+    let sock_v2_rx = Arc::clone(&sock_v2);
+    let rx_v2 = tokio::spawn(async move {
+        let t0 = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_v2_rx.recv_from(&mut buf).await {
+            th_v2_rx.dispatch_inbound(src, &buf[..n], t0.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host2 = Arc::new(StreamHostController::new());
+    let viewer2 = Arc::new(StreamViewerController::new());
+    host2.attach_transport(Arc::clone(&th_h2));
+    viewer2.attach_transport(Arc::clone(&th_v2));
+
+    let (sid2, mode2, dur2, seg_ms2, _hdr2, _ep2, _p2, _u2) = host2
+        .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 11.0, None)
+        .await
+        .expect("start_p2p_stream f3 late join failed");
+    assert_eq!(mode2, "remux");
+    let aligned = host2
+        .active_aligned_start()
+        .await
+        .expect("expected active_aligned_start for SmartRemux");
+    eprintln!("[E2E O7B-F3 LATE-JOIN] aligned={aligned:?} keyframes={keyframes:?}");
+    assert_eq!(aligned.0, 3, "11.0s in [0, 1.833, 6.0, 8.5] must snap to seg=3");
+    assert!((aligned.1 - 8.5).abs() <= 0.05, "expected aligned start ~8.5s, got {}", aligned.1);
+
+    let (_vp2, v_token2, v_url2, _vep2, settled_start) = viewer2
+        .start_p2p_viewer_aligned(
+            sid2,
+            "host".into(),
+            dur2,
+            Some(seg_ms2),
+            None,
+            Some(11.0),
+            Some(aligned),
+        )
+        .await
+        .expect("start_p2p_viewer_aligned failed");
+    assert!(
+        (settled_start - aligned.1).abs() <= 0.05,
+        "settled_start={settled_start} aligned={aligned:?} seg_ms2={seg_ms2}"
+    );
+
+    let wait_dl = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < wait_dl {
+        if viewer2.has_init().await && viewer2.buffered_segment_count().await >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(viewer2.has_init().await);
+    assert_eq!(viewer2.buffered_segment_count().await, 1);
+    let rem_ahead_ms = viewer2.buffered_ahead_ms(settled_start).await;
+    eprintln!("[E2E O7B-F3 LATE-JOIN] settled_start={settled_start:.3}s rem_ahead_ms={rem_ahead_ms}");
+    // Remaining duration from keyframe 8.5s to EOF 14.0s MUST be ~5.5s (NOT 8.0s from 6.0s!).
+    assert!(
+        (rem_ahead_ms as i64 - 5_500).abs() <= 150,
+        "expected ~5500ms remaining from {settled_start:.3}s, got {rem_ahead_ms}ms"
+    );
+
+    let pipe_name = format!("epilod-e2e-o7b-f3-{}", std::process::id());
+    let mut mpv_child = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            "--msg-level=vd=v,ffmpeg=warn,cplayer=info",
+            &format!(r"--input-ipc-server=\\.\pipe\{pipe_name}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn mpv failed");
+    let stderr = mpv_child.stderr.take().unwrap();
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errs = 0usize;
+        while let Ok(Some(l)) = lines.next_line().await {
+            let lower = l.to_ascii_lowercase();
+            if lower.contains("error while decoding") || lower.contains("cabac decode") {
+                errs += 1;
+            }
+        }
+        errs
+    });
+
+    let client = connect_mpv_pipe(&pipe_name).await;
+    let (r_half, mut w_half) = tokio::io::split(client);
+    let mut reader = BufReader::new(r_half);
+    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token2, aligned.1) {
+        send_mpv_line(&mut w_half, &cmd).await;
+    }
+    send_mpv_line(&mut w_half, &loadfile_cmd(20, &v_url2)).await;
+    send_mpv_line(&mut w_half, &set_pause_cmd(21, false)).await;
+
+    let mut file_loaded = 0usize;
+    let mut eof_seen = false;
+    let mut first_pos: Option<f64> = None;
+    let dl = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut line = String::new();
+    while tokio::time::Instant::now() < dl && !eof_seen {
+        let remain = dl - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    file_loaded += 1;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file") {
+                    match v.get("reason").and_then(|x| x.as_str()) {
+                        Some("error") => panic!("mpv error on late join: {v}"),
+                        Some("eof") => eof_seen = true,
+                        _ => {}
+                    }
+                }
+                if first_pos.is_none()
+                    && v.get("event").and_then(|x| x.as_str()) == Some("property-change")
+                    && v.get("name").and_then(|x| x.as_str()) == Some("time-pos")
+                {
+                    first_pos = v.get("data").and_then(|x| x.as_f64());
+                }
+            }
+        }
+    }
+    let _ = mpv_child.kill().await;
+    let decode_errs = stderr_task.await.unwrap_or(0);
+    eprintln!(
+        "[E2E O7B-F3 LATE-JOIN MPV] file_loaded={file_loaded} first_pos={first_pos:?} decode_errs={decode_errs} eof_seen={eof_seen}"
+    );
+    assert_eq!(file_loaded, 1);
+    assert_eq!(decode_errs, 0);
+    assert!(eof_seen, "late-join mpv did not reach end-file reason=eof");
+
+    host2.stop().await;
+    viewer2.stop().await;
+    rx_h2.abort();
+    rx_v2.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

@@ -167,6 +167,26 @@ function sanitizeStreamInfo(raw, hostUsername) {
   if (raw.hasHdr === true) {
     info.hasHdr = true;
   }
+  const hasStartSegIdx = raw.startSegIdx !== undefined && raw.startSegIdx !== null;
+  const hasAlignedStartSecs = raw.alignedStartSecs !== undefined && raw.alignedStartSecs !== null;
+  if (hasStartSegIdx !== hasAlignedStartSecs) {
+    return null;
+  }
+  if (hasStartSegIdx && hasAlignedStartSecs) {
+    if (
+      typeof raw.startSegIdx !== "number" ||
+      !Number.isInteger(raw.startSegIdx) ||
+      raw.startSegIdx < 0 ||
+      raw.startSegIdx > 1_000_000 ||
+      typeof raw.alignedStartSecs !== "number" ||
+      !Number.isFinite(raw.alignedStartSecs) ||
+      raw.alignedStartSecs < 0
+    ) {
+      return null;
+    }
+    info.startSegIdx = raw.startSegIdx;
+    info.alignedStartSecs = raw.alignedStartSecs;
+  }
   if (TEXT_ENCODER.encode(JSON.stringify(info)).byteLength >= 500) {
     return null;
   }

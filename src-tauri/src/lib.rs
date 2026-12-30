@@ -809,6 +809,14 @@ mod windows_app {
                 None,
             )
             .await?;
+        let (start_seg_idx, aligned_start_secs) = match state
+            .stream_host
+            .active_aligned_start()
+            .await
+        {
+            Some((idx, secs)) => (Some(idx), Some(secs)),
+            None => (None, None),
+        };
         let info = epilod_core::cloud_sync::CloudStreamInfo {
             session_id: session_id.clone(),
             host_username: String::new(),
@@ -819,6 +827,8 @@ mod windows_app {
             size_hash: None,
             bitrate_kbps: Some(bitrate),
             has_hdr,
+            start_seg_idx,
+            aligned_start_secs,
         };
         state.sync.stream_start(info, replace.unwrap_or(false));
         Ok(StreamHostStartDto {
@@ -868,6 +878,8 @@ mod windows_app {
         duration_secs: Option<f64>,
         seg_duration_ms: Option<u32>,
         start_secs: Option<f64>,
+        start_seg_idx: Option<u32>,
+        aligned_start_secs: Option<f64>,
     ) -> Result<StreamViewerJoinDto, String> {
         check_rate(
             &state,
@@ -879,17 +891,38 @@ mod windows_app {
         if clean_sid.len() < 16 || !clean_sid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid stream session ID".to_string());
         }
-        let (port, _token, url, epoch, settled_start_secs) = state
-            .stream_viewer
-            .start_p2p_viewer(
-                clean_sid.clone(),
-                host_username,
-                duration_secs,
-                seg_duration_ms,
-                Some(app),
-                start_secs,
-            )
-            .await?;
+        let aligned_start = match (start_seg_idx, aligned_start_secs) {
+            (None, None) => None,
+            (Some(idx), Some(secs)) if secs.is_finite() && secs >= 0.0 => Some((idx, secs)),
+            (Some(_), Some(_)) => return Err("Invalid aligned_start_secs".to_string()),
+            _ => return Err("Partial stream alignment metadata".to_string()),
+        };
+        let (port, _token, url, epoch, settled_start_secs) = if aligned_start.is_some() {
+            state
+                .stream_viewer
+                .start_p2p_viewer_aligned(
+                    clean_sid.clone(),
+                    host_username,
+                    duration_secs,
+                    seg_duration_ms,
+                    Some(app),
+                    start_secs,
+                    aligned_start,
+                )
+                .await?
+        } else {
+            state
+                .stream_viewer
+                .start_p2p_viewer(
+                    clean_sid.clone(),
+                    host_username,
+                    duration_secs,
+                    seg_duration_ms,
+                    Some(app),
+                    start_secs,
+                )
+                .await?
+        };
         state.sync.reset_for_new_file();
         state.sync.set_local_file(Some(LocalFileMeta {
             name: media_name,

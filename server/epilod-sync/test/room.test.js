@@ -2696,4 +2696,90 @@ describe("RoomDO baseline & hardening", () => {
     bob.close();
     alice.close();
   });
+
+  it("O7-B: relays optional startSegIdx and alignedStartSecs and rejects partial/invalid alignment", async () => {
+    const room = `o7b-align-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.210" });
+    await hello(host, {
+      username: "Host",
+      room,
+      hostOnly: true,
+      claimEmpty: true,
+      caps: ["p2pstream1"],
+    });
+    const viewer = await connect(room, { "CF-Connecting-IP": "203.0.113.211" });
+    await hello(viewer, { username: "Viewer", room, caps: ["p2pstream1"] });
+
+    // 1. Both fields present -> relayed intact.
+    const sid1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    host.send({
+      type: "streamStart",
+      info: {
+        sessionId: sid1,
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "VarGop.mp4",
+        durationSecs: 14.0,
+        segDurationMs: 3003,
+        startSegIdx: 2,
+        alignedStartSecs: 6.0,
+      },
+    });
+    const msg1 = await viewer.nextMsg("streamStart", 2500);
+    expect(msg1.info.startSegIdx).toBe(2);
+    expect(msg1.info.alignedStartSecs).toBe(6.0);
+
+    // 2. Both fields absent (legacy message) -> still accepted with fields omitted.
+    const sid2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: sid2,
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Legacy.mp4",
+        segDurationMs: 3003,
+      },
+    });
+    const msg2 = await viewer.nextMsg("streamStart", 2500);
+    expect(msg2.info.startSegIdx).toBeUndefined();
+    expect(msg2.info.alignedStartSecs).toBeUndefined();
+
+    // 3. Partial alignment (missing alignedStartSecs) -> rejected with error.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: "cccccccccccccccccccccccccccccccc",
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Partial.mp4",
+        segDurationMs: 3003,
+        startSegIdx: 2,
+      },
+    });
+    const errPartial = await host.nextMsg("error", 2500);
+    expect(errPartial.type).toBe("error");
+
+    // 4. Negative alignedStartSecs -> rejected with error.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: "dddddddddddddddddddddddddddddddd",
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Neg.mp4",
+        segDurationMs: 3003,
+        startSegIdx: 2,
+        alignedStartSecs: -1.5,
+      },
+    });
+    const errNeg = await host.nextMsg("error", 2500);
+    expect(errNeg.type).toBe("error");
+
+    viewer.close();
+    host.close();
+  });
 });

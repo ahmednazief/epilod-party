@@ -32,6 +32,8 @@ export interface ActiveStreamInfo {
   sizeHash?: string | null;
   bitrateKbps?: number | null;
   hasHdr?: boolean;
+  startSegIdx?: number | null;
+  alignedStartSecs?: number | null;
 }
 
 export const STREAM_QUALITY_PROFILES: Record<

@@ -105,6 +105,8 @@ pub const MAX_PEER_CAPS_ORIGIN_LEN: usize = 64;
 pub const MAX_PEER_CAPS_REGISTRY_ENTRIES: usize = MAX_SWARM_PEERS * 2;
 pub const STATE_HOST_STAR_UNICAST: u8 = 0x01;
 pub const STATE_VIEWER_AUDIO_ONLY: u8 = 0x02;
+/// Viewer advertises O7-A/O7-B authenticated variable-GOP duration support in `PKT_PEER_CAPS.cap_bits`.
+pub const CAP_VIEWER_DYNAMIC_DURATIONS: u32 = 1 << 0;
 
 pub const SWARM_STATUS_FLAG_BUFFERING: u8 = 0x01;
 pub const SWARM_STATUS_FLAG_URGENT_SEEK: u8 = 0x02;
@@ -3149,6 +3151,42 @@ impl PeerCapsRegistry {
         self.entries.get(peer_key).is_some_and(|&(_, st, ts)| {
             now_ms.saturating_sub(ts) <= max_silent_ms && (st & STATE_VIEWER_AUDIO_ONLY) != 0
         })
+    }
+
+    /// Returns `Some(cap_bits)` when a fresh entry exists for `peer_key`, or `None` if missing/stale.
+    pub fn get_cap_bits(&self, peer_key: &str, now_ms: u64, max_silent_ms: u64) -> Option<u32> {
+        self.entries
+            .get(peer_key)
+            .filter(|&&(_, _, ts)| now_ms.saturating_sub(ts) <= max_silent_ms)
+            .map(|&(cap, _, _)| cap)
+    }
+
+    /// Returns `true` ONLY when a fresh authenticated viewer `PeerCaps` advertises
+    /// `CAP_VIEWER_DYNAMIC_DURATIONS` in `cap_bits`. Missing, stale, or `cap_bits == 0`
+    /// entries fail closed as unsupported (`false`).
+    pub fn supports_dynamic_durations(
+        &self,
+        peer_key: &str,
+        now_ms: u64,
+        max_silent_ms: u64,
+    ) -> bool {
+        self.entries.get(peer_key).is_some_and(|&(cap, _, ts)| {
+            now_ms.saturating_sub(ts) <= max_silent_ms && (cap & CAP_VIEWER_DYNAMIC_DURATIONS) != 0
+        })
+    }
+
+    /// Returns `true` ONLY when every peer in `peer_keys` (non-empty) has a fresh
+    /// `CAP_VIEWER_DYNAMIC_DURATIONS` advertisement. Unknown/stale/empty fails closed.
+    pub fn all_support_dynamic_durations(
+        &self,
+        peer_keys: &[String],
+        now_ms: u64,
+        max_silent_ms: u64,
+    ) -> bool {
+        !peer_keys.is_empty()
+            && peer_keys
+                .iter()
+                .all(|k| self.supports_dynamic_durations(k, now_ms, max_silent_ms))
     }
 }
 
@@ -6247,5 +6285,36 @@ mod tests {
         let pre_delay_hi = p_hi.rate_kbps;
         assert!(p_hi.on_rtt_sample(400, 200.0));
         assert!((p_hi.rate_kbps - pre_delay_hi * 0.85).abs() < 0.01);
+    }
+
+    #[test]
+    fn peer_caps_dynamic_durations_capability_roundtrip_and_fail_closed() {
+        let mut reg = PeerCapsRegistry::new();
+        // Missing peer fails closed.
+        assert!(!reg.supports_dynamic_durations("alice", 1_000, 8_000));
+        assert!(!reg.all_support_dynamic_durations(&[], 1_000, 8_000));
+        // Old viewer (cap_bits == 0) fails closed.
+        reg.upsert("old_v", 0, STATE_VIEWER_AUDIO_ONLY, 1_000);
+        assert!(!reg.supports_dynamic_durations("old_v", 1_500, 8_000));
+        // New viewer advertising CAP_VIEWER_DYNAMIC_DURATIONS passes until stale.
+        reg.upsert("new_v", CAP_VIEWER_DYNAMIC_DURATIONS, 0, 1_000);
+        assert!(reg.supports_dynamic_durations("new_v", 9_000, 8_000));
+        assert!(!reg.supports_dynamic_durations("new_v", 9_001, 8_000));
+        assert!(reg.all_support_dynamic_durations(&["new_v".to_string()], 2_000, 8_000));
+        assert!(!reg.all_support_dynamic_durations(
+            &["new_v".to_string(), "old_v".to_string()],
+            2_000,
+            8_000
+        ));
+        // Wire encode/decode round-trip preserves cap_bits without altering PEER_CAPS_VERSION_V1.
+        let pkt = StreamPacket::PeerCaps {
+            session_id: [0x42; 16],
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: CAP_VIEWER_DYNAMIC_DURATIONS,
+            state_bits: STATE_VIEWER_AUDIO_ONLY,
+        };
+        let encoded = pkt.encode().unwrap();
+        let decoded = StreamPacket::decode(&encoded).unwrap();
+        assert_eq!(decoded, pkt);
     }
 }

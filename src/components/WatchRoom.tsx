@@ -1374,6 +1374,8 @@ export function WatchRoom() {
             durationSecs: info.durationSecs ?? null,
             segDurationMs: info.segDurationMs ?? null,
             startSecs: replaceStartSecs,
+            startSegIdx: info.startSegIdx ?? null,
+            alignedStartSecs: info.alignedStartSecs ?? null,
           })
             .then(async (joined) => {
               await loadP2pStreamIntoMpvRef.current?.({
@@ -1970,6 +1972,8 @@ export function WatchRoom() {
         durationSecs: info.durationSecs ?? null,
         segDurationMs: info.segDurationMs ?? null,
         startSecs,
+        startSegIdx: info.startSegIdx ?? null,
+        alignedStartSecs: info.alignedStartSecs ?? null,
       });
       useStreamStore.getState().setRole("viewer");
       useStreamStore.getState().setBigSeekPendingSecs(null);
@@ -8765,6 +8769,8 @@ export function WatchRoom() {
                     mediaName: stNow.activeStream.mediaName,
                     durationSecs: stNow.activeStream.durationSecs ?? null,
                     segDurationMs: stNow.activeStream.segDurationMs ?? null,
+                    startSegIdx: stNow.activeStream.startSegIdx ?? null,
+                    alignedStartSecs: stNow.activeStream.alignedStartSecs ?? null,
                   }).catch(() => undefined);
                   await loadP2pStreamIntoMpvRef.current?.({
                     sessionId: stNow.activeStream.sessionId,

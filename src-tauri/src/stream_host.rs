@@ -364,6 +364,76 @@ pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -
     )
 }
 
+/// Minimum segment duration permitted under the O7-B variable-GOP SmartRemux policy.
+/// Prevents tiny-GOP header/`SegmentMeta` overhead storms while staying inside the Viewer O7-A
+/// accepted range (`0.10s..=10.0s`).
+pub(crate) const VAR_GOP_MIN_SEG_SECS: f64 = 0.50;
+/// Maximum segment duration (body & tail) permitted under the O7-B variable-GOP SmartRemux policy.
+/// Rejects 8–10s x265 GOPs to keep startup latency, FEC groups, and segment sizes bounded while
+/// staying safely inside the Viewer O7-A `10.0s` cap.
+pub(crate) const VAR_GOP_MAX_SEG_SECS: f64 = 6.50;
+
+/// Returns `true` when every segment duration is finite and within `[0.50s, 6.50s]`.
+/// Only valid when every relevant Viewer advertises `CAP_VIEWER_DYNAMIC_DURATIONS`.
+/// Rejects empty, non-finite, zero, negative, too-short, or too-long durations without clamping.
+pub(crate) fn are_remux_durations_var_gop_safe(durs: &[f64]) -> bool {
+    if durs.is_empty() {
+        return false;
+    }
+    durs.iter()
+        .all(|&d| d.is_finite() && (VAR_GOP_MIN_SEG_SECS..=VAR_GOP_MAX_SEG_SECS).contains(&d))
+}
+
+/// Returns `true` only when `is_var_gop_remux` is active and at least one peer in `direct_peers`
+/// is old (`cap_bits == 0`), unknown (missing entry), or stale (`> max_silent_ms`).
+/// Fails closed so no incompatible Viewer receives wide variable-GOP segments.
+#[allow(dead_code)]
+pub(crate) fn should_fallback_var_gop_to_transcode(
+    is_var_gop_remux: bool,
+    direct_peers: &[String],
+    peer_caps: &epilod_core::p2p_stream::PeerCapsRegistry,
+    now_ms: u64,
+    max_silent_ms: u64,
+) -> bool {
+    if !is_var_gop_remux || direct_peers.is_empty() {
+        return false;
+    }
+    !peer_caps.all_support_dynamic_durations(direct_peers, now_ms, max_silent_ms)
+}
+
+/// Computes the exact presentation timestamp (seconds) for a `SmartRemux -> Transcode` handoff
+/// at `handoff_seg`. Prefers `remux_keyframes[handoff_seg]`, falling back to the cumulative sum
+/// `remux_durations[..handoff_seg]`. Never falls back to uniform `handoff_seg * grid_seg_secs`.
+pub(crate) fn compute_remux_handoff_secs(
+    handoff_seg: u32,
+    remux_keyframes: Option<&[f64]>,
+    remux_durations: Option<&[f64]>,
+) -> Option<f64> {
+    let idx = handoff_seg as usize;
+    if let Some(kfs) = remux_keyframes {
+        if let Some(&t) = kfs.get(idx) {
+            if t.is_finite() && t >= 0.0 {
+                return Some(t);
+            }
+        }
+    }
+    if let Some(durs) = remux_durations {
+        if idx <= durs.len() {
+            let mut sum = 0.0;
+            for &d in &durs[..idx] {
+                if !d.is_finite() || d <= 0.0 {
+                    return None;
+                }
+                sum += d;
+            }
+            if sum.is_finite() && sum >= 0.0 {
+                return Some(sum);
+            }
+        }
+    }
+    None
+}
+
 /// Returns true only when SmartRemux keyframe intervals are short and tightly aligned
 /// to the transcode grid (`grid_seg_secs`, ~3.0s) so P2P viewers (which use a uniform
 /// `seg_duration_secs` without per-segment duration tables) never drift from host indices,
@@ -510,9 +580,14 @@ pub fn build_ffmpeg_args(spec: &FfmpegCommandSpec) -> Vec<String> {
         }
         HostEncodeMode::SmartRemux => {
             if spec.aligned_start_secs > 0.001 {
-                let pre = (spec.aligned_start_secs - 0.050).max(0.0);
+                // With `-noaccurate_seek` + `-c:v copy`, FFmpeg seeks to the latest keyframe
+                // <= `-ss`. Subtracting 50ms (or even passing the exact keyframe timestamp when
+                // AAC priming / MP4 edit-list offsets shift it slightly) snaps backward to the
+                // PREVIOUS keyframe. Nudging +50ms inside the target GOP (<< 0.50s min GOP)
+                // lands strictly on the intended keyframe every time.
+                let seek_target = spec.aligned_start_secs + 0.050;
                 args.push("-ss".to_string());
-                args.push(format!("{pre:.3}"));
+                args.push(format!("{seek_target:.3}"));
                 args.push("-noaccurate_seek".to_string());
             }
             args.push("-i".to_string());
@@ -1502,6 +1577,7 @@ pub struct StreamHostController {
     p2p_task: Mutex<Option<JoinHandle<()>>>,
     audio_watch_task: Mutex<Option<JoinHandle<()>>>,
     audio_only_requesters: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    is_var_gop_remux: Arc<AtomicBool>,
     audio_only_branch_enabled: Arc<AtomicBool>,
     prewarm: Mutex<Option<PrewarmedEpisode>>,
     counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
@@ -1516,6 +1592,7 @@ pub struct StreamHostController {
     oldest_cached_seg: Arc<AtomicU32>,
     next_send_seg_atomic: Arc<AtomicU32>,
     max_abr_ceiling_kbps: Arc<AtomicU32>,
+    active_max_height: Arc<AtomicU32>,
     quality_priority: Arc<AtomicBool>,
     dual_tier_active: Arc<AtomicBool>,
     has_active_session: Arc<AtomicBool>,
@@ -2080,6 +2157,7 @@ fn spawn_host_p2p_pump(
     oldest_cached_seg: Arc<AtomicU32>,
     next_send_seg_atomic: Arc<AtomicU32>,
     max_abr_ceiling_kbps: Arc<AtomicU32>,
+    active_max_height: Arc<AtomicU32>,
     quality_priority: Arc<AtomicBool>,
     dual_tier_active_atomic: Arc<AtomicBool>,
     counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
@@ -2091,6 +2169,7 @@ fn spawn_host_p2p_pump(
     viewer_needs_buffer_hold: Arc<AtomicBool>,
     active_seg_dur_bits: Arc<AtomicU64>,
     audio_only_requesters: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    is_var_gop_remux: Arc<AtomicBool>,
     ctrl_req_tx: tokio::sync::mpsc::Sender<HostControlReq>,
     logger: Option<Arc<std::sync::Mutex<epilod_core::logging::RingLogger>>>,
 ) -> (tokio::sync::mpsc::Sender<HostP2pEvent>, JoinHandle<()>) {
@@ -2125,6 +2204,8 @@ fn spawn_host_p2p_pump(
         let mut sched = SwarmScheduler::new();
         let mut peer_caps = epilod_core::p2p_stream::PeerCapsRegistry::new();
         let mut peer_lifecycle_cursor: u64 = transport.current_peer_lifecycle_seq();
+        let mut var_gop_fallback_triggered = false;
+        let mut var_gop_unknown_since_ms: Option<u64> = None;
         let mut last_use_swarm: Option<bool> = None;
         let mut last_caps_refresh_ms: u64 = 0;
         let mut cached_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
@@ -2840,17 +2921,73 @@ fn spawn_host_p2p_pump(
                     let latest_ep = active_epoch.load(Ordering::Acquire);
                     let mut sent_this_tick = 0usize;
                     let mut rec_burst = 0u8;
+                    // O7-B per-peer hard send gate (F1/F2/F4):
+                    // - Capture `now_gate = now_ms()` once for monotonic consistency (F4).
+                    // - Hold ONLY peers lacking a fresh `CAP_VIEWER_DYNAMIC_DURATIONS` so
+                    //   already-connected capable viewers keep streaming without stalling (F2).
+                    // - Explicit old peer (`cap_bits == 0`): trigger fallback immediately.
+                    // - Unknown / stale peer: hold its queue intact for up to 4_500 ms before
+                    //   triggering one-shot Transcode fallback at the active `max_height` (F1).
+                    let var_gop_blocked_peers: std::collections::HashSet<String> =
+                        if is_var_gop_remux.load(Ordering::Acquire) {
+                            let now_gate = now_ms();
+                            let peers_now = transport.list_direct_peers();
+                            let blocked: std::collections::HashSet<String> = peers_now
+                                .iter()
+                                .filter(|p| {
+                                    !peer_caps.supports_dynamic_durations(p, now_gate, 8_000)
+                                })
+                                .cloned()
+                                .collect();
+                            if !blocked.is_empty() {
+                                let has_explicit_old_peer = blocked.iter().any(|p| {
+                                    peer_caps
+                                        .get_cap_bits(p, now_gate, 8_000)
+                                        .is_some_and(|cap| {
+                                            (cap
+                                                & epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS)
+                                                == 0
+                                        })
+                                });
+                                let first_unknown =
+                                    *var_gop_unknown_since_ms.get_or_insert(now_gate);
+                                if !var_gop_fallback_triggered
+                                    && (has_explicit_old_peer
+                                        || now_gate.saturating_sub(first_unknown) >= 4_500)
+                                {
+                                    var_gop_fallback_triggered = true;
+                                    is_var_gop_remux.store(false, Ordering::Release);
+                                    let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
+                                        target_kbps: current_target_kbps,
+                                        max_height: active_max_height
+                                            .load(Ordering::Relaxed)
+                                            .clamp(240, 1080),
+                                        resume_secs: f64::from_bits(
+                                            host_playhead_bits.load(Ordering::Relaxed),
+                                        ),
+                                        requested_by: None,
+                                    });
+                                }
+                            } else {
+                                var_gop_unknown_since_ms = None;
+                            }
+                            blocked
+                        } else {
+                            var_gop_unknown_since_ms = None;
+                            std::collections::HashSet::new()
+                        };
                     while sent_this_tick < 24 {
                         let now_tick = now_ms();
                         let prefer_normal = rec_burst >= 4 && !normal_queue.is_empty();
                         let (from_recovery, next_item) = if prefer_normal {
                             if let Some(item) = normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                coord.try_consume_send_with_overhead(
-                                    peer,
-                                    now_tick,
-                                    bytes,
-                                    transport.peer_ip_udp_overhead_bytes(peer),
-                                )
+                                !var_gop_blocked_peers.contains(peer)
+                                    && coord.try_consume_send_with_overhead(
+                                        peer,
+                                        now_tick,
+                                        bytes,
+                                        transport.peer_ip_udp_overhead_bytes(peer),
+                                    )
                             }) {
                                 rec_burst = 0;
                                 (false, Some(item))
@@ -2858,22 +2995,24 @@ fn spawn_host_p2p_pump(
                                 (
                                     true,
                                     recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                        coord.try_consume_send_with_overhead(
-                                            peer,
-                                            now_tick,
-                                            bytes,
-                                            transport.peer_ip_udp_overhead_bytes(peer),
-                                        )
+                                        !var_gop_blocked_peers.contains(peer)
+                                            && coord.try_consume_send_with_overhead(
+                                                peer,
+                                                now_tick,
+                                                bytes,
+                                                transport.peer_ip_udp_overhead_bytes(peer),
+                                            )
                                     }),
                                 )
                             }
                         } else if let Some(item) = recovery_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                            coord.try_consume_send_with_overhead(
-                                peer,
-                                now_tick,
-                                bytes,
-                                transport.peer_ip_udp_overhead_bytes(peer),
-                            )
+                            !var_gop_blocked_peers.contains(peer)
+                                && coord.try_consume_send_with_overhead(
+                                    peer,
+                                    now_tick,
+                                    bytes,
+                                    transport.peer_ip_udp_overhead_bytes(peer),
+                                )
                         }) {
                             rec_burst = rec_burst.saturating_add(1);
                             (true, Some(item))
@@ -2882,12 +3021,13 @@ fn spawn_host_p2p_pump(
                             (
                                 false,
                                 normal_queue.pop_next_ready(latest_ep, |peer, bytes| {
-                                    coord.try_consume_send_with_overhead(
-                                        peer,
-                                        now_tick,
-                                        bytes,
-                                        transport.peer_ip_udp_overhead_bytes(peer),
-                                    )
+                                    !var_gop_blocked_peers.contains(peer)
+                                        && coord.try_consume_send_with_overhead(
+                                            peer,
+                                            now_tick,
+                                            bytes,
+                                            transport.peer_ip_udp_overhead_bytes(peer),
+                                        )
                                 }),
                             )
                         };
@@ -3519,7 +3659,9 @@ fn spawn_host_p2p_pump(
                                         < (current_target_kbps as f64 + audio_k) * 1.12
                                         || nack_ratio > 0.14))
                         };
-                        if is_congested {
+                        if var_gop_unknown_since_ms.is_some() {
+                            congestion_streak_ms = 0;
+                        } else if is_congested {
                             congestion_streak_ms = congestion_streak_ms.saturating_add(500);
                             healthy_streak_ms = 0;
                             sustained_healthy_ms = 0;
@@ -3553,8 +3695,13 @@ fn spawn_host_p2p_pump(
                         let abr_handoff_progressed = last_abr_handoff_seg.is_none_or(|prev_seg| {
                             min_peer_cursor_seg > prev_seg || since_last_abr >= 20_000
                         });
+                        let var_gop_startup_grace = is_var_gop_remux.load(Ordering::Acquire)
+                            && min_buf_ms == 0
+                            && congestion_streak_ms < 6_500;
                         let allow_abr_down = if manual_quality_locked {
                             !paused && abr_any_starving && min_buf_ms < 500 && congestion_streak_ms >= 4_000
+                        } else if var_gop_startup_grace {
+                            false
                         } else if qp {
                             !paused && congestion_streak_ms >= 5_000 && since_last_abr >= EMERGENCY_ABR_COOLDOWN_MS
                         } else if !paused
@@ -3573,7 +3720,7 @@ fn spawn_host_p2p_pump(
                                 paused,
                             )
                         };
-                        if abr_handoff_progressed && allow_abr_down {
+                        if var_gop_unknown_since_ms.is_none() && abr_handoff_progressed && allow_abr_down {
                             if let Some(raw_next) = abr_target_for_throughput(
                                 current_target_kbps,
                                 min_peer_kbps,
@@ -5162,6 +5309,7 @@ impl StreamHostController {
             audio_only_requesters: Arc::new(
                 std::sync::Mutex::new(std::collections::HashSet::new()),
             ),
+            is_var_gop_remux: Arc::new(AtomicBool::new(false)),
             audio_only_branch_enabled: Arc::new(AtomicBool::new(false)),
             prewarm: Mutex::new(None),
             counters: Arc::new(std::sync::Mutex::new(HostSwarmCounters::default())),
@@ -5178,6 +5326,7 @@ impl StreamHostController {
             oldest_cached_seg: Arc::new(AtomicU32::new(0)),
             next_send_seg_atomic: Arc::new(AtomicU32::new(0)),
             max_abr_ceiling_kbps: Arc::new(AtomicU32::new(3_800)),
+            active_max_height: Arc::new(AtomicU32::new(720)),
             quality_priority: Arc::new(AtomicBool::new(false)),
             dual_tier_active: Arc::new(AtomicBool::new(false)),
             has_active_session: Arc::new(AtomicBool::new(false)),
@@ -5218,7 +5367,9 @@ impl StreamHostController {
                 match extract_remux_keyframes(&file_path) {
                     Ok(kfs) if !kfs.is_empty() => {
                         let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
-                        if are_remux_durations_p2p_safe(&durs, grid.seg_duration_secs) {
+                        if are_remux_durations_p2p_safe(&durs, grid.seg_duration_secs)
+                            || are_remux_durations_var_gop_safe(&durs)
+                        {
                             ("remux", Some(kfs), Some(durs))
                         } else {
                             ("transcode", None, None)
@@ -5687,7 +5838,7 @@ impl StreamHostController {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let (old_kbps, old_h, was_transcode, audio_branch_active) = {
+        let (old_kbps, old_h, was_transcode, audio_branch_active, remux_handoff_secs) = {
             let mut guard = self.inner.lock().await;
             let Some(session) = guard.as_mut() else {
                 return Ok(());
@@ -5695,16 +5846,32 @@ impl StreamHostController {
             if matches!(session.mode, HostEncodeMode::AudioOnly) {
                 return Ok(());
             }
-            if session.target_kbps == safe_kbps && session.max_height == safe_h {
+            // Allow same-bitrate/same-height calls on `SmartRemux` so the O7-B
+            // legacy/unknown-peer fallback (`SmartRemux -> Transcode`) is never short-circuited.
+            if !matches!(session.mode, HostEncodeMode::SmartRemux)
+                && session.target_kbps == safe_kbps
+                && session.max_height == safe_h
+            {
                 return Ok(());
             }
             let old_kbps = session.target_kbps;
             let old_h = session.max_height;
             let was_transcode = matches!(session.mode, HostEncodeMode::Transcode);
             let audio_branch_active = session.audio_branch_active;
+            let handoff_seg_for_remux = self.next_send_seg_atomic.load(Ordering::Acquire);
+            let remux_handoff_secs = if matches!(session.mode, HostEncodeMode::SmartRemux) {
+                compute_remux_handoff_secs(
+                    handoff_seg_for_remux,
+                    session.remux_keyframes.as_deref(),
+                    session.remux_durations.as_deref(),
+                )
+            } else {
+                None
+            };
             session.target_kbps = safe_kbps;
             session.max_height = safe_h;
             session.max_width = safe_w;
+            self.active_max_height.store(safe_h, Ordering::Relaxed);
             if matches!(session.mode, HostEncodeMode::SmartRemux) {
                 session.mode = HostEncodeMode::Transcode;
                 session.remux_keyframes = None;
@@ -5714,7 +5881,12 @@ impl StreamHostController {
                     Ordering::Relaxed,
                 );
             }
-            (old_kbps, old_h, was_transcode, audio_branch_active)
+            (old_kbps, old_h, was_transcode, audio_branch_active, remux_handoff_secs)
+        };
+        let resume_secs = if !was_transcode {
+            remux_handoff_secs.unwrap_or(resume_secs)
+        } else {
+            resume_secs
         };
         log_host(
             &lg,
@@ -6095,6 +6267,27 @@ impl StreamHostController {
             .map(|s| s.session_id.clone())
     }
 
+    /// Returns the exact keyframe-snapped `(start_seg_idx, aligned_start_secs)` for an active
+    /// `SmartRemux` session so remote late-joining Viewers never guess their starting segment
+    /// index from uniform `seg_duration_ms`. Returns `None` for non-remux or invalid sessions.
+    pub async fn active_aligned_start(&self) -> Option<(u32, f64)> {
+        let guard = self.inner.lock().await;
+        let s = guard.as_ref()?;
+        if !matches!(s.mode, HostEncodeMode::SmartRemux) {
+            return None;
+        }
+        let kfs = s.remux_keyframes.as_deref()?;
+        if kfs.is_empty() || !s.epoch_start_secs.is_finite() || s.epoch_start_secs < 0.0 {
+            return None;
+        }
+        let (idx, snapped) = snap_seek_to_keyframe(kfs, s.epoch_start_secs);
+        if snapped.is_finite() && snapped >= 0.0 {
+            Some((idx, snapped))
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn start_p2p_stream(
         self: &Arc<Self>,
@@ -6156,6 +6349,7 @@ impl StreamHostController {
                 Arc::clone(&self.oldest_cached_seg),
                 Arc::clone(&self.next_send_seg_atomic),
                 Arc::clone(&self.max_abr_ceiling_kbps),
+                Arc::clone(&self.active_max_height),
                 Arc::clone(&self.quality_priority),
                 Arc::clone(&self.dual_tier_active),
                 Arc::clone(&self.counters),
@@ -6167,6 +6361,7 @@ impl StreamHostController {
                 Arc::clone(&self.viewer_needs_buffer_hold),
                 Arc::clone(&self.active_seg_dur_bits),
                 Arc::clone(&self.audio_only_requesters),
+                Arc::clone(&self.is_var_gop_remux),
                 ctrl_tx,
                 logger_clone,
             );
@@ -6444,9 +6639,10 @@ impl StreamHostController {
                 (p.media, HostEncodeMode::AudioOnly, None, None)
             } else if p.remux_keyframes.is_some()
                 && (is_local_loopback
-                    || p.remux_durations
-                        .as_deref()
-                        .is_some_and(|d| are_remux_durations_p2p_safe(d, p_grid.seg_duration_secs)))
+                    || p.remux_durations.as_deref().is_some_and(|d| {
+                        are_remux_durations_p2p_safe(d, p_grid.seg_duration_secs)
+                            || are_remux_durations_var_gop_safe(d)
+                    }))
             {
                 (
                     p.media,
@@ -6470,6 +6666,7 @@ impl StreamHostController {
                         let durs = keyframes_to_seg_durations(&kfs, media.duration_secs);
                         if is_local_loopback
                             || are_remux_durations_p2p_safe(&durs, m_grid.seg_duration_secs)
+                            || are_remux_durations_var_gop_safe(&durs)
                         {
                             (HostEncodeMode::SmartRemux, Some(kfs), Some(durs))
                         } else {
@@ -6486,6 +6683,13 @@ impl StreamHostController {
         let (eff_fps_num, eff_fps_den) =
             effective_stream_fps(media.fps_num, media.fps_den, target_kbps);
         let grid = compute_transcode_grid(eff_fps_num, eff_fps_den);
+        let is_wide_var_gop = matches!(mode, HostEncodeMode::SmartRemux)
+            && remux_durations.as_deref().is_some_and(|d| {
+                !are_remux_durations_p2p_safe(d, grid.seg_duration_secs)
+                    && are_remux_durations_var_gop_safe(d)
+            });
+        self.is_var_gop_remux
+            .store(is_wide_var_gop, Ordering::Release);
         let ceiling_kbps = media
             .total_bitrate_kbps
             .filter(|&b| b > 0)
@@ -6495,6 +6699,7 @@ impl StreamHostController {
             .store(ceiling_kbps, Ordering::Release);
         let max_h = max_height.clamp(240, 1080);
         let max_w = ((max_h as f64 * 16.0 / 9.0).round() as u32) & !1;
+        self.active_max_height.store(max_h, Ordering::Relaxed);
 
         let mut id_bytes = [0u8; 16];
         epilod_core::p2p::fill_random_bytes(&mut id_bytes);
@@ -7402,7 +7607,7 @@ mod tests {
         spec.mode = HostEncodeMode::SmartRemux;
         spec.aligned_start_secs = 120.0;
         let remux = build_ffmpeg_args(&spec).join(" ");
-        assert!(remux.contains("-ss 119.950 -noaccurate_seek"));
+        assert!(remux.contains("-ss 120.050 -noaccurate_seek"));
         assert!(remux.contains("-c:v copy"));
     }
 
@@ -8284,6 +8489,141 @@ mod tests {
             &[3.003, 3.003, 2.999, 1.5],
             3.003
         ));
+    }
+
+    #[test]
+    fn o7b_var_gop_policy_fallback_and_abr_handoff_work() {
+        // Variable-GOP eligibility policy: [0.50s, 6.50s], no 0.60s spread cap, no clamping.
+        assert!(are_remux_durations_var_gop_safe(&[2.0, 4.0, 6.0]));
+        assert!(are_remux_durations_var_gop_safe(&[1.8, 4.2, 2.5, 5.5]));
+        assert!(are_remux_durations_var_gop_safe(&[0.50, 6.50]));
+        assert!(!are_remux_durations_var_gop_safe(&[1.0, 3.0, 8.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[0.2, 3.0, 3.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[8.0, 8.0, 8.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[]));
+        assert!(!are_remux_durations_var_gop_safe(&[f64::NAN, 3.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[f64::INFINITY, 3.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[-1.0, 3.0]));
+        assert!(!are_remux_durations_var_gop_safe(&[0.0, 3.0]));
+
+        // Dynamic fallback check: fail-closed on old, unknown, or stale viewers.
+        let mut reg = epilod_core::p2p_stream::PeerCapsRegistry::new();
+        let peers_a = vec!["alice".to_string()];
+        let peers_ab = vec!["alice".to_string(), "bob".to_string()];
+        // Unknown peer (missing entry) forces fallback.
+        assert!(should_fallback_var_gop_to_transcode(true, &peers_a, &reg, 1_000, 8_000));
+        // Capable peer allows variable-GOP.
+        reg.upsert(
+            "alice",
+            epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+            0,
+            1_000,
+        );
+        assert!(!should_fallback_var_gop_to_transcode(true, &peers_a, &reg, 2_000, 8_000));
+        // Adding unknown bob forces fallback.
+        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 2_000, 8_000));
+        // Old bob (cap_bits == 0) forces fallback.
+        reg.upsert("bob", 0, 0, 2_000);
+        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 2_000, 8_000));
+        // New bob allows variable-GOP until alice goes stale (> 8_000 ms).
+        reg.upsert(
+            "bob",
+            epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+            0,
+            9_000,
+        );
+        assert!(!should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 9_000, 8_000));
+        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 9_001, 8_000));
+        // Non-var-GOP sessions never trigger fallback.
+        assert!(!should_fallback_var_gop_to_transcode(false, &peers_ab, &reg, 9_001, 8_000));
+
+        // ABR SmartRemux -> Transcode handoff: [2.0, 4.0, 6.0], keyframes [0.0, 2.0, 6.0, 12.0].
+        let kfs = [0.0, 2.0, 6.0, 12.0];
+        let durs = [2.0, 4.0, 6.0];
+        assert_eq!(compute_remux_handoff_secs(3, Some(&kfs), Some(&durs)), Some(12.0));
+        assert_eq!(compute_remux_handoff_secs(3, None, Some(&durs)), Some(12.0));
+        assert_eq!(compute_remux_handoff_secs(2, Some(&kfs), None), Some(6.0));
+        // Out-of-bounds / invalid returns None (never silently guesses uniform grid).
+        assert_eq!(compute_remux_handoff_secs(4, Some(&kfs), Some(&durs)), None);
+        assert_eq!(compute_remux_handoff_secs(3, None, None), None);
+    }
+
+    #[test]
+    fn o7b_f1_f2_per_peer_var_gop_hold_and_active_max_height() {
+        // O7B-F1: active_max_height preserves 720p and 1080p instead of hardcoding 720p.
+        let host = StreamHostController::new();
+        assert_eq!(host.active_max_height.load(Ordering::Relaxed), 720);
+        host.active_max_height.store(1080, Ordering::Relaxed);
+        assert_eq!(host.active_max_height.load(Ordering::Relaxed).clamp(240, 1080), 1080);
+
+        // O7B-F2: Per-peer hold blocks ONLY unknown peer `bob`; capable peer `alice`
+        // keeps receiving every queued block intact in FIFO order with zero drops.
+        let mut reg = epilod_core::p2p_stream::PeerCapsRegistry::new();
+        reg.upsert(
+            "alice",
+            epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+            0,
+            1_000,
+        );
+        let peers = vec!["alice".to_string(), "bob".to_string()];
+        let now_gate = 2_000u64;
+        let blocked: std::collections::HashSet<String> = peers
+            .iter()
+            .filter(|p| !reg.supports_dynamic_durations(p, now_gate, 8_000))
+            .cloned()
+            .collect();
+        assert!(!blocked.contains("alice"));
+        assert!(blocked.contains("bob"));
+
+        let mut q = PerPeerSendQueues::new();
+        for seq in 0u16..3 {
+            q.push_back(QueuedHostBlock {
+                peer: "alice".to_string(),
+                epoch: 1,
+                approx_bytes: 1_000,
+                pkt: epilod_core::p2p_stream::StreamPacket::Block {
+                    session_id: [0x11; 16],
+                    epoch: 1,
+                    seg_idx: 0,
+                    block_idx: seq,
+                    total_blocks: 3,
+                    data: vec![seq as u8],
+                },
+            }, None);
+            q.push_back(QueuedHostBlock {
+                peer: "bob".to_string(),
+                epoch: 1,
+                approx_bytes: 1_000,
+                pkt: epilod_core::p2p_stream::StreamPacket::Block {
+                    session_id: [0x11; 16],
+                    epoch: 1,
+                    seg_idx: 0,
+                    block_idx: seq,
+                    total_blocks: 3,
+                    data: vec![100 + seq as u8],
+                },
+            }, None);
+        }
+        let mut alice_received = Vec::new();
+        while let Some(item) = q.pop_next_ready(1, |peer, _| !blocked.contains(peer)) {
+            assert_eq!(item.peer, "alice");
+            if let epilod_core::p2p_stream::StreamPacket::Block { block_idx, .. } = item.pkt {
+                alice_received.push(block_idx);
+            }
+        }
+        assert_eq!(alice_received, vec![0, 1, 2]);
+        // All 3 of bob's packets remain queued intact — zero drops, zero reordering.
+        assert_eq!(q.len(), 3);
+        // Once bob advertises capability, bob drains cleanly in order.
+        let mut bob_received = Vec::new();
+        while let Some(item) = q.pop_next_ready(1, |_, _| true) {
+            assert_eq!(item.peer, "bob");
+            if let epilod_core::p2p_stream::StreamPacket::Block { block_idx, .. } = item.pkt {
+                bob_received.push(block_idx);
+            }
+        }
+        assert_eq!(bob_received, vec![0, 1, 2]);
+        assert_eq!(q.len(), 0);
     }
 
     #[test]

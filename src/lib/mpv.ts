@@ -924,6 +924,8 @@ export interface StreamEventPayload {
   sizeHash?: string | null;
   bitrateKbps?: number | null;
   hasHdr?: boolean;
+  startSegIdx?: number | null;
+  alignedStartSecs?: number | null;
 }
 
 export async function mpvLoadP2pStream(params: {
@@ -967,6 +969,8 @@ export async function streamViewerJoin(params: {
   durationSecs?: number | null;
   segDurationMs?: number | null;
   startSecs?: number | null;
+  startSegIdx?: number | null;
+  alignedStartSecs?: number | null;
 }): Promise<StreamViewerJoinResult> {
   return safeInvoke<StreamViewerJoinResult>("stream_viewer_join", {
     sessionId: params.sessionId,
@@ -975,6 +979,8 @@ export async function streamViewerJoin(params: {
     durationSecs: params.durationSecs ?? null,
     segDurationMs: params.segDurationMs ?? null,
     startSecs: params.startSecs ?? null,
+    startSegIdx: params.startSegIdx ?? null,
+    alignedStartSecs: params.alignedStartSecs ?? null,
   });
 }
 

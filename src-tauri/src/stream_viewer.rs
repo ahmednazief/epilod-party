@@ -314,7 +314,7 @@ impl StreamViewerBuffer {
             let base_secs = start_seg as f64 * self.seg_duration_secs
                 + self.epoch_tfdt_offset_secs
                 + self.evicted_dur_delta_secs;
-            if secs >= base_secs {
+            if secs + 1e-6 >= base_secs {
                 let mut acc = base_secs;
                 let max_idx = self.total_segments.max(
                     self.dynamic_seg_durations
@@ -775,7 +775,7 @@ impl StreamViewerController {
             let caps_pkt = epilod_core::p2p_stream::StreamPacket::PeerCaps {
                 session_id,
                 caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
-                cap_bits: 0,
+                cap_bits: epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
                 state_bits: if enabled {
                     epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
                 } else {
@@ -986,6 +986,31 @@ impl StreamViewerController {
         app_handle: Option<tauri::AppHandle>,
         initial_start_secs: Option<f64>,
     ) -> Result<(u16, String, String, u16, f64), String> {
+        self.start_p2p_viewer_aligned(
+            session_id,
+            host_username,
+            duration_secs,
+            seg_duration_ms,
+            app_handle,
+            initial_start_secs,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a P2P viewer session, optionally using explicit Host-provided keyframe-snapped
+    /// `(start_seg_idx, aligned_start_secs)` so variable-GOP late joins never guess the segment
+    /// index via `floor(start_secs / seg_dur)`.
+    pub async fn start_p2p_viewer_aligned(
+        self: &Arc<Self>,
+        session_id: String,
+        host_username: String,
+        duration_secs: Option<f64>,
+        seg_duration_ms: Option<u32>,
+        app_handle: Option<tauri::AppHandle>,
+        initial_start_secs: Option<f64>,
+        aligned_start: Option<(u32, f64)>,
+    ) -> Result<(u16, String, String, u16, f64), String> {
         let seg_dur = seg_duration_ms
             .map(|ms| (ms as f64 / 1000.0).clamp(0.5, 10.0))
             .unwrap_or(3.003);
@@ -995,18 +1020,40 @@ impl StreamViewerController {
             }
             _ => (1, false),
         };
-        let initial_start_seg = initial_start_secs
-            .filter(|s| s.is_finite() && *s > 0.5)
-            .map(|s| {
-                let raw = (s / seg_dur).floor().max(0.0) as u32;
-                if is_vod {
-                    raw.min(total_segments.saturating_sub(1))
-                } else {
-                    raw
+        let (initial_start_seg, initial_playhead, initial_tfdt_offset) =
+            if let Some((seg_idx, aligned_secs)) = aligned_start {
+                if !aligned_secs.is_finite() || aligned_secs < 0.0 {
+                    return Err("invalid aligned_start_secs".to_string());
                 }
-            })
-            .unwrap_or(0);
-        let initial_playhead = initial_start_seg as f64 * seg_dur;
+                let eff_total = if is_vod {
+                    total_segments.max(seg_idx.saturating_add(1))
+                } else {
+                    total_segments
+                };
+                if is_vod && seg_idx >= eff_total {
+                    return Err("aligned start_seg_idx out of bounds".to_string());
+                }
+                let nominal = seg_idx as f64 * seg_dur;
+                (seg_idx, aligned_secs, aligned_secs - nominal)
+            } else {
+                let s = initial_start_secs
+                    .filter(|s| s.is_finite() && *s > 0.5)
+                    .map(|s| {
+                        let raw = (s / seg_dur).floor().max(0.0) as u32;
+                        if is_vod {
+                            raw.min(total_segments.saturating_sub(1))
+                        } else {
+                            raw
+                        }
+                    })
+                    .unwrap_or(0);
+                (s, s as f64 * seg_dur, 0.0)
+            };
+        let eff_total_segments = if is_vod {
+            total_segments.max(initial_start_seg.saturating_add(1))
+        } else {
+            total_segments
+        };
         let (port, token) = self
             .start_session(ViewerSessionMeta {
                 session_id: session_id.clone(),
@@ -1014,10 +1061,25 @@ impl StreamViewerController {
                 epoch_start_seg: initial_start_seg,
                 seg_duration_secs: seg_dur,
                 seg_durations_override: None,
-                total_segments,
+                total_segments: eff_total_segments,
                 is_vod,
             })
             .await?;
+        if initial_tfdt_offset != 0.0 {
+            if let Some(buf) = self
+                .inner
+                .lock()
+                .await
+                .as_ref()
+                .map(|s| Arc::clone(&s.buffer))
+            {
+                let mut w = buf.write().await;
+                if w.session_id == session_id && w.epoch == 1 {
+                    w.epoch_tfdt_offset_secs = initial_tfdt_offset;
+                    w.playhead_secs = initial_playhead;
+                }
+            }
+        }
 
         let maybe_transport = self
             .transport
@@ -1284,7 +1346,7 @@ impl StreamViewerController {
                                 let caps_pkt = StreamPacket::PeerCaps {
                                     session_id: sid_bytes,
                                     caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
-                                    cap_bits: 0,
+                                    cap_bits: epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
                                     state_bits: if want_audio {
                                         epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
                                     } else {
@@ -2076,6 +2138,27 @@ impl StreamViewerController {
                                                 );
                                             }
                                             init_asm.reset();
+                                            // Immediately confirm `CAP_VIEWER_DYNAMIC_DURATIONS`
+                                            // once verified `init.mp4` arrives so the Host's
+                                            // `current_sid` is guaranteed active and any O7-B
+                                            // `var_gop_hold` releases without waiting 2s.
+                                            let init_caps_pkt = StreamPacket::PeerCaps {
+                                                session_id: sid_bytes,
+                                                caps_version:
+                                                    epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+                                                cap_bits:
+                                                    epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+                                                state_bits: if audio_only_mode
+                                                    .load(std::sync::atomic::Ordering::Acquire)
+                                                {
+                                                    epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
+                                                } else {
+                                                    0
+                                                },
+                                            };
+                                            for p in t.list_direct_peers() {
+                                                let _ = t.send_packet(&p, &init_caps_pkt).await;
+                                            }
                                             latest_video_init = Some(init_bytes.clone());
                                             latest_video_init_at_ms = now;
                                             me.push_init(&sid_str, active_epoch, init_bytes).await;
@@ -2161,13 +2244,20 @@ impl StreamViewerController {
                                                 (seg_idx >= 3).then_some(seg_idx)
                                             };
                                             if let Some(start_seg) = bump_start {
-                                                me.begin_new_epoch(&sid_str, active_epoch, start_seg).await;
-                                                if let Some(ref init_b) = latest_video_init {
-                                                    me.push_init(&sid_str, active_epoch, init_b.clone()).await;
-                                                }
-                                                if boot_tx.is_none() {
-                                                    pending_epoch_reload = Some((active_epoch, start_seg));
-                                                    pending_epoch_reload_since_ms = now;
+                                                // Preserve Host-provided `aligned_start` offset
+                                                // when the first SegmentMeta confirms the exact
+                                                // same `(epoch, initial_start_seg)`.
+                                                if !(initial_tfdt_offset != 0.0
+                                                    && start_seg == initial_start_seg)
+                                                {
+                                                    me.begin_new_epoch(&sid_str, active_epoch, start_seg).await;
+                                                    if let Some(ref init_b) = latest_video_init {
+                                                        me.push_init(&sid_str, active_epoch, init_b.clone()).await;
+                                                    }
+                                                    if boot_tx.is_none() {
+                                                        pending_epoch_reload = Some((active_epoch, start_seg));
+                                                        pending_epoch_reload_since_ms = now;
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -4817,6 +4907,61 @@ mod tests {
             .await;
         assert_eq!(ctrl.buffered_segment_count().await, 2);
         assert_eq!(ctrl.buffered_ahead_ms(6.0).await, 6_020);
+        ctrl.stop().await;
+    }
+
+    #[tokio::test]
+    async fn start_p2p_viewer_aligned_uses_exact_keyframe_start_and_rejects_invalid() {
+        let ctrl = Arc::new(StreamViewerController::new());
+        // Invalid aligned_start rejected rather than silently falling back to uniform grid.
+        assert!(ctrl
+            .start_p2p_viewer_aligned(
+                "o7b-bad".into(),
+                "host".into(),
+                Some(12.0),
+                Some(3_000),
+                None,
+                Some(11.0),
+                Some((2, -1.0)),
+            )
+            .await
+            .is_err());
+        assert!(ctrl
+            .start_p2p_viewer_aligned(
+                "o7b-bad2".into(),
+                "host".into(),
+                Some(12.0),
+                Some(3_000),
+                None,
+                Some(11.0),
+                Some((2, f64::NAN)),
+            )
+            .await
+            .is_err());
+
+        // Concrete O7-B example: keyframes=[0,2,6,12], durs=[2,4,6], late join at 11s -> seg=2, 6.0s.
+        let (_port, _token, _url, ep, start_secs) = ctrl
+            .start_p2p_viewer_aligned(
+                "o7b-join".into(),
+                "host".into(),
+                Some(12.0),
+                Some(3_000),
+                None,
+                Some(11.0),
+                Some((2, 6.0)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ep, 1);
+        assert!((start_secs - 6.0).abs() < 1e-6);
+        ctrl.push_segment_with_duration("o7b-join", 1, 2, vec![2; 16], Some(6_000))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 1);
+        assert_eq!(ctrl.buffered_ahead_ms(6.0).await, 6_000);
+        // Pre-join segment rejected.
+        ctrl.push_segment_with_duration("o7b-join", 1, 1, vec![1; 16], Some(4_000))
+            .await;
+        assert_eq!(ctrl.buffered_segment_count().await, 1);
         ctrl.stop().await;
     }
 }

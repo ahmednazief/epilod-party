@@ -795,6 +795,25 @@ pub struct CloudStreamInfo {
     pub bitrate_kbps: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_hdr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_seg_idx: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aligned_start_secs: Option<f64>,
+}
+
+impl CloudStreamInfo {
+    /// Validates optional variable-GOP late-join alignment fields.
+    /// Either both are absent (`Ok(None)`) or both are present with finite, non-negative
+    /// `aligned_start_secs` (`Ok(Some((start_seg_idx, aligned_start_secs)))`).
+    /// Partial or invalid values return `Err`.
+    pub fn validate_alignment(&self) -> Result<Option<(u32, f64)>, &'static str> {
+        match (self.start_seg_idx, self.aligned_start_secs) {
+            (None, None) => Ok(None),
+            (Some(idx), Some(secs)) if secs.is_finite() && secs >= 0.0 => Ok(Some((idx, secs))),
+            (Some(_), Some(_)) => Err("invalid aligned_start_secs"),
+            _ => Err("partial stream alignment metadata"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2045,7 +2064,10 @@ mod tests {
             size_hash: Some("deadbeef".into()),
             bitrate_kbps: Some(750),
             has_hdr: false,
+            start_seg_idx: Some(2),
+            aligned_start_secs: Some(6.0),
         };
+        assert_eq!(info.validate_alignment(), Ok(Some((2, 6.0))));
         let msg = CloudClientMsg::StreamStart {
             info: info.clone(),
             replace: true,
@@ -2079,6 +2101,27 @@ mod tests {
                 username: "Bob".into()
             }
         );
+
+        // Legacy payload without alignment fields must still deserialize cleanly.
+        let legacy_raw = r#"{"sessionId":"0123456789abcdef0123456789abcdef","hostUsername":"Alice","mode":"remux","mediaName":"Old.mkv","segDurationMs":3000}"#;
+        let legacy: CloudStreamInfo = serde_json::from_str(legacy_raw).unwrap();
+        assert_eq!(legacy.start_seg_idx, None);
+        assert_eq!(legacy.aligned_start_secs, None);
+        assert_eq!(legacy.validate_alignment(), Ok(None));
+        let legacy_ser = serde_json::to_string(&legacy).unwrap();
+        assert!(!legacy_ser.contains("start_seg_idx"));
+        assert!(!legacy_ser.contains("aligned_start_secs"));
+
+        // Partial / non-finite alignment must fail validation.
+        let mut partial = legacy.clone();
+        partial.start_seg_idx = Some(2);
+        assert!(partial.validate_alignment().is_err());
+        let mut bad_secs = legacy;
+        bad_secs.start_seg_idx = Some(2);
+        bad_secs.aligned_start_secs = Some(-1.0);
+        assert!(bad_secs.validate_alignment().is_err());
+        bad_secs.aligned_start_secs = Some(f64::NAN);
+        assert!(bad_secs.validate_alignment().is_err());
     }
 
     #[test]
