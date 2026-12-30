@@ -358,7 +358,14 @@ pub fn can_smart_remux(path: &Path, media: &ProbedMediaInfo, target_kbps: u32) -
         return false;
     }
     let pix = media.pix_fmt.as_deref().unwrap_or("");
-    if pix != "yuv420p" && pix != "nv12" {
+    let pix_ok = match codec {
+        // O8-A: Allow 10-bit SDR HEVC (`yuv420p10le` / `p010le`) without opening 10-bit H.264
+        // (Hi10P) or HDR10/HLG/DoVi-P5 (rejected above).
+        "hevc" => matches!(pix, "yuv420p" | "nv12" | "yuv420p10le" | "p010le"),
+        "h264" => matches!(pix, "yuv420p" | "nv12"),
+        _ => false,
+    };
+    if !pix_ok {
         return false;
     }
     matches!(
@@ -8681,6 +8688,98 @@ mod tests {
         assert!(are_remux_durations_p2p_safe(
             &[3.003, 3.003, 2.999, 1.5],
             3.003
+        ));
+    }
+
+    #[test]
+    fn o8a_can_smart_remux_allows_10bit_sdr_hevc_and_rejects_hdr_dovi_and_bad_pixfmt() {
+        let base = ProbedMediaInfo {
+            has_video: true,
+            video_codec: Some("hevc".into()),
+            pix_fmt: Some("yuv420p".into()),
+            total_bitrate_kbps: Some(900),
+            ..Default::default()
+        };
+        let p = Path::new(r"D:\Movies\ep.mkv");
+        assert!(can_smart_remux(p, &base, 900));
+        assert!(can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("p010le".into()),
+                ..base.clone()
+            },
+            900
+        ));
+        // HDR10, HLG, and DoVi-P5 remain strictly rejected.
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hdr10: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                is_hlg: true,
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                is_dovi_p5: true,
+                ..base.clone()
+            },
+            900
+        ));
+        // Unsupported pixel formats and 10-bit H.264 (Hi10P) remain rejected.
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                pix_fmt: Some("yuv444p".into()),
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                video_codec: Some("h264".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                ..base.clone()
+            },
+            900
+        ));
+        // Bitrate safety gate unchanged: > target_kbps + 120 rejected.
+        assert!(can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                total_bitrate_kbps: Some(1020),
+                ..base.clone()
+            },
+            900
+        ));
+        assert!(!can_smart_remux(
+            p,
+            &ProbedMediaInfo {
+                total_bitrate_kbps: Some(1021),
+                ..base
+            },
+            900
         ));
     }
 

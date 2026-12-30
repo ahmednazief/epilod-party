@@ -846,8 +846,14 @@ fn read_ebml_uint(data: &[u8]) -> u64 {
     v
 }
 
-/// Extracts keyframe timestamps (seconds) from an MKV file's `SeekHead -> Cues` element.
-/// Returns `Err` cleanly if `Cues` or `TimestampScale` is missing so caller falls back to Transcode.
+const MKV_CUES_ID_BYTES: [u8; 4] = [0x1C, 0x53, 0xBB, 0x6B];
+/// Bounded tail-scan window used when an MKV omits `Cues` from its head `SeekHead`.
+const MKV_CUES_TAIL_SCAN_BYTES: u64 = 1024 * 1024;
+
+/// Extracts keyframe timestamps (seconds) from an MKV file's `SeekHead -> Cues` element,
+/// falling back to a bounded EOF tail scan when `Cues` is absent from the first 256 KiB.
+/// Returns `Err` cleanly if `Cues` is missing, malformed, truncated, or oversized so caller
+/// falls back to Transcode.
 pub fn extract_mkv_cues_times(path: &Path) -> Result<Vec<f64>, String> {
     let mut file = File::open(path).map_err(|e| format!("Failed opening MKV: {e}"))?;
     let file_len = file
@@ -874,7 +880,12 @@ fn parse_mkv_cues_from_file(
         return Err("Not a valid MKV/EBML file".to_string());
     }
     let (hdr_size, hdr_data) = read_ebml_vint(head, after_id, false).ok_or("Bad EBML size")?;
-    pos = hdr_data + hdr_size as usize;
+    pos = hdr_data
+        .checked_add(usize::try_from(hdr_size).map_err(|_| "Bad EBML size")?)
+        .ok_or("EBML header size overflow")?;
+    if pos >= head.len() {
+        return Err("MKV EBML header exceeds initial window".to_string());
+    }
 
     // Segment (0x18538067)
     let (seg_id, after_seg) = read_ebml_vint(head, pos, true).ok_or("Missing MKV Segment")?;
@@ -970,8 +981,24 @@ fn parse_mkv_cues_from_file(
         scan = end;
     }
 
-    let cues_abs = seg_data_start as u64
-        + cues_rel_offset.ok_or_else(|| "MKV has no Cues entry in SeekHead".to_string())?;
+    if let Some(rel_off) = cues_rel_offset {
+        let cues_abs = (seg_data_start as u64)
+            .checked_add(rel_off)
+            .ok_or_else(|| "MKV Cues offset overflow".to_string())?;
+        return read_and_parse_mkv_cues_at(file, file_len, cues_abs, timestamp_scale_ns);
+    }
+
+    // Bounded EOF tail-scan fallback for large MKVs whose `Cues` lives near EOF without a
+    // head `SeekHead` entry inside the first 256 KiB.
+    scan_mkv_cues_tail(file, file_len, seg_data_start as u64, timestamp_scale_ns)
+}
+
+fn read_and_parse_mkv_cues_at(
+    file: &mut File,
+    file_len: u64,
+    cues_abs: u64,
+    timestamp_scale_ns: u64,
+) -> Result<Vec<f64>, String> {
     if cues_abs + 4 >= file_len {
         return Err("MKV Cues offset outside file bounds".to_string());
     }
@@ -986,16 +1013,88 @@ fn parse_mkv_cues_from_file(
         return Err("MKV SeekHead Cues offset did not point to Cues element".to_string());
     }
     let (csize, c_data) = read_ebml_vint(&chdr[..avail], c_after, false).ok_or("Bad Cues size")?;
-    if csize > MAX_KEYFRAME_INDEX_READ_BYTES {
+    if csize == 0 || csize > MAX_KEYFRAME_INDEX_READ_BYTES {
         return Err("MKV Cues exceeds indexing limit".to_string());
     }
+    let payload_start = cues_abs
+        .checked_add(c_data as u64)
+        .ok_or_else(|| "MKV Cues payload offset overflow".to_string())?;
+    let payload_end = payload_start
+        .checked_add(csize)
+        .ok_or_else(|| "MKV Cues payload end overflow".to_string())?;
+    if payload_end > file_len {
+        return Err("MKV Cues payload truncated".to_string());
+    }
     let mut cues_buf = vec![0u8; csize as usize];
-    file.seek(SeekFrom::Start(cues_abs + c_data as u64))
+    file.seek(SeekFrom::Start(payload_start))
         .map_err(|e| format!("MKV Cues payload seek failed: {e}"))?;
     file.read_exact(&mut cues_buf)
         .map_err(|e| format!("MKV Cues payload read failed: {e}"))?;
 
     parse_cues_payload(&cues_buf, timestamp_scale_ns)
+}
+
+fn scan_mkv_cues_tail(
+    file: &mut File,
+    file_len: u64,
+    seg_data_start: u64,
+    timestamp_scale_ns: u64,
+) -> Result<Vec<f64>, String> {
+    if file_len <= seg_data_start.saturating_add(4) {
+        return Err("MKV has no Cues entry in SeekHead".to_string());
+    }
+    let tail_start = file_len
+        .saturating_sub(MKV_CUES_TAIL_SCAN_BYTES)
+        .max(seg_data_start);
+    let tail_len = (file_len - tail_start) as usize;
+    let mut tail = vec![0u8; tail_len];
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("MKV tail seek failed: {e}"))?;
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("MKV tail read failed: {e}"))?;
+
+    // Scan in reverse so real EOF Cues are validated before any earlier misleading bytes.
+    let mut idx = tail.len().saturating_sub(4);
+    loop {
+        if tail[idx..idx + 4] == MKV_CUES_ID_BYTES {
+            if let Some((csize, c_data_rel)) = read_ebml_vint(&tail, idx + 4, false) {
+                if csize > 0 && csize <= MAX_KEYFRAME_INDEX_READ_BYTES {
+                    let payload_start_abs = tail_start
+                        .checked_add(c_data_rel as u64)
+                        .unwrap_or(u64::MAX);
+                    let payload_end_abs = payload_start_abs.checked_add(csize).unwrap_or(u64::MAX);
+                    if payload_end_abs <= file_len && payload_end_abs > payload_start_abs {
+                        let p_start = c_data_rel;
+                        if let Some(p_end) = usize::try_from(csize)
+                            .ok()
+                            .and_then(|n| p_start.checked_add(n))
+                            .filter(|&e| e <= tail.len())
+                        {
+                            let payload = &tail[p_start..p_end];
+                            // Strict structural validation against false-positive signatures:
+                            // first child must be CuePoint (0xBB), entire payload must parse
+                            // cleanly, and timestamps must be finite, non-negative, and monotonic.
+                            if payload.first() == Some(&0xBB) {
+                                if let Ok(times) = parse_cues_payload(payload, timestamp_scale_ns) {
+                                    let monotonic = !times.is_empty()
+                                        && times.iter().all(|t| t.is_finite() && *t >= 0.0)
+                                        && times.windows(2).all(|w| w[1] >= w[0]);
+                                    if monotonic {
+                                        return Ok(times);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if idx == 0 {
+            break;
+        }
+        idx -= 1;
+    }
+    Err("MKV has no valid Cues in SeekHead or tail window".to_string())
 }
 
 fn parse_cues_payload(cues: &[u8], timestamp_scale_ns: u64) -> Result<Vec<f64>, String> {
@@ -1291,5 +1390,133 @@ mod tests {
         }
         let times = parse_cues_payload(&cues, 1_000_000).unwrap();
         assert_eq!(times, vec![0.0, 3.0]);
+    }
+
+    fn ebml_vint_size(n: usize) -> Vec<u8> {
+        if n < 0x7F {
+            vec![0x80 | n as u8]
+        } else if n < 0x3FFF {
+            vec![0x40 | ((n >> 8) as u8), (n & 0xFF) as u8]
+        } else {
+            let v = n as u32;
+            vec![
+                0x10 | ((v >> 24) as u8),
+                ((v >> 16) & 0xFF) as u8,
+                ((v >> 8) & 0xFF) as u8,
+                (v & 0xFF) as u8,
+            ]
+        }
+    }
+
+    fn mk_cues_element(times_ms: &[u16]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        for &ms in times_ms {
+            let mut cp = Vec::new();
+            cp.push(0xB3);
+            cp.push(0x82);
+            cp.extend_from_slice(&ms.to_be_bytes());
+            payload.push(0xBB);
+            payload.push(0x80 | cp.len() as u8);
+            payload.extend_from_slice(&cp);
+        }
+        let mut out = MKV_CUES_ID_BYTES.to_vec();
+        out.extend_from_slice(&ebml_vint_size(payload.len()));
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    fn mk_minimal_mkv(seek_head_cues_pos: Option<u64>, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        // EBML header (minimal valid ID + size 0x81 + DocType/pad byte)
+        out.extend_from_slice(&[0x1A, 0x45, 0xDF, 0xA3, 0x81, 0x00]);
+        // Segment header with unknown size
+        out.extend_from_slice(&[
+            0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ]);
+        if let Some(pos) = seek_head_cues_pos {
+            let pos_bytes = pos.to_be_bytes();
+            let mut entry = Vec::new();
+            entry.extend_from_slice(&[0x53, 0xAB, 0x84, 0x1C, 0x53, 0xBB, 0x6B]);
+            entry.extend_from_slice(&[0x53, 0xAC, 0x88]);
+            entry.extend_from_slice(&pos_bytes);
+            let mut sh = vec![0x4D, 0xBB];
+            sh.push(0x80 | entry.len() as u8);
+            sh.extend_from_slice(&entry);
+            out.extend_from_slice(&[0x11, 0x4D, 0x9B, 0x74]);
+            out.push(0x80 | sh.len() as u8);
+            out.extend_from_slice(&sh);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn write_temp_mkv(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "epilod_o8a_{}_{}_{}.mkv",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn mkv_cues_tail_scan_early_eof_beyond_256k_and_malformed_guards() {
+        // 1. Early Cues inside SeekHead fast path.
+        let early_cues = mk_cues_element(&[0, 2000, 5000]);
+        let seek_head_len = 4 + 1 + 2 + 1 + 7 + 11; // exact SeekHead element size (26 bytes)
+        let early_bytes = mk_minimal_mkv(Some(seek_head_len as u64), &early_cues);
+        let p_early = write_temp_mkv("early", &early_bytes);
+        assert_eq!(
+            extract_mkv_cues_times(&p_early).unwrap(),
+            vec![0.0, 2.0, 5.0]
+        );
+        let _ = std::fs::remove_file(&p_early);
+
+        // 2. Cues near EOF without SeekHead entry, strictly beyond the 256 KiB head window.
+        let mut big_body = vec![0xAAu8; 320 * 1024];
+        // Insert a misleading Cues ID signature followed by garbage inside media payload.
+        big_body[100..108].copy_from_slice(&[0x1C, 0x53, 0xBB, 0x6B, 0x84, 0xDE, 0xAD, 0xBE]);
+        // Append another misleading Cues ID claiming an oversized length (> file_len).
+        big_body[200..209].copy_from_slice(&[0x1C, 0x53, 0xBB, 0x6B, 0x1F, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let eof_cues = mk_cues_element(&[0, 3000, 6500]);
+        big_body.extend_from_slice(&eof_cues);
+        let eof_bytes = mk_minimal_mkv(None, &big_body);
+        assert!(eof_bytes.len() > 256 * 1024);
+        let p_eof = write_temp_mkv("eof", &eof_bytes);
+        assert_eq!(extract_mkv_cues_times(&p_eof).unwrap(), vec![0.0, 3.0, 6.5]);
+        let _ = std::fs::remove_file(&p_eof);
+
+        // 3. Missing Cues cleanly returns Err.
+        let missing_bytes = mk_minimal_mkv(None, &vec![0x55u8; 4096]);
+        let p_missing = write_temp_mkv("missing", &missing_bytes);
+        assert!(extract_mkv_cues_times(&p_missing).is_err());
+        let _ = std::fs::remove_file(&p_missing);
+
+        // 4. Truncated Cues element declaration cleanly returns Err.
+        let mut trunc = mk_cues_element(&[0, 3000]);
+        trunc.truncate(trunc.len() - 3);
+        let trunc_bytes = mk_minimal_mkv(None, &trunc);
+        let p_trunc = write_temp_mkv("trunc", &trunc_bytes);
+        assert!(extract_mkv_cues_times(&p_trunc).is_err());
+        let _ = std::fs::remove_file(&p_trunc);
+
+        // 5. Oversized Cues element declaration (> MAX_KEYFRAME_INDEX_READ_BYTES) cleanly returns Err.
+        let oversized_bytes = mk_minimal_mkv(
+            None,
+            &[0x1C, 0x53, 0xBB, 0x6B, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF],
+        );
+        let p_over = write_temp_mkv("over", &oversized_bytes);
+        assert!(extract_mkv_cues_times(&p_over).is_err());
+        let _ = std::fs::remove_file(&p_over);
+
+        // 6. Malformed header / non-EBML bytes cleanly return Err.
+        let p_bad = write_temp_mkv("bad", b"not an mkv file");
+        assert!(extract_mkv_cues_times(&p_bad).is_err());
+        let _ = std::fs::remove_file(&p_bad);
     }
 }
