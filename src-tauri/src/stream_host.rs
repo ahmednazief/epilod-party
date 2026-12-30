@@ -2464,7 +2464,6 @@ fn spawn_host_p2p_pump(
                                             data: chunk.to_vec(),
                                         };
                                         let _ = transport.send_packet(peer_ref, &pkt).await;
-                                        let _ = transport.send_packet(peer_ref, &pkt).await;
                                     }
                                     init_sent_to.insert(peer_ref.clone());
                                 }
@@ -2883,7 +2882,6 @@ fn spawn_host_p2p_pump(
                                                         sig: isig,
                                                         data: chunk.to_vec(),
                                                     };
-                                                    let _ = transport.send_packet(peer, &pkt).await;
                                                     let _ = transport.send_packet(peer, &pkt).await;
                                                 }
                                                 init_sent_to.insert(peer.clone());
@@ -3329,7 +3327,6 @@ fn spawn_host_p2p_pump(
                                         sig,
                                         data: chunk.to_vec(),
                                     };
-                                    let _ = transport.send_packet(&peer, &pkt).await;
                                     let _ = transport.send_packet(&peer, &pkt).await;
                                 }
                                 init_sent_to.insert(peer.clone());
@@ -3953,7 +3950,6 @@ fn spawn_host_p2p_pump(
                                         sig,
                                         data: chunk.to_vec(),
                                     };
-                                    let _ = transport.send_packet(&peer, &pkt).await;
                                     let _ = transport.send_packet(&peer, &pkt).await;
                                 }
                                 init_sent_to.insert(peer);
