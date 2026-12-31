@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { env, SELF } from "cloudflare:test";
+import { sanitizeOAuthVaultKey } from "../src/index.js";
 
 async function sha256(text) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -101,5 +102,192 @@ describe("OAuth CORS, payload bounds, multi-device tokens & /diag/admin hardenin
       headers: { Origin: "https://evil.example.com" },
     });
     expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("preserves and updates auto vaultKey on /oauth/sync while keeping unencrypted rejection intact", async () => {
+    const wid = "w_aabbccddeeff001122334455";
+    const initialKey = "a1".repeat(32);
+    const rotatedKey = "b2".repeat(32);
+    const stub = env.PRESENCE.getByName("oauth:discord:vault-key-test");
+    await stub.oauthSetBinding({
+      provider: "discord",
+      subject: "vault-key-test",
+      displayHint: "KeyTester",
+      watcherId: wid,
+      syncTokenHash: await sha256("tok-vault-1"),
+      vaultPayload: { encryptedVaultJson: "{}", keyMode: "auto" },
+      vaultKey: initialKey,
+      updatedAt: 1000,
+    });
+
+    // Omitting vaultKey preserves existing key
+    const keepRes = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": "tok-vault-1" },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "vault-key-test",
+        watcherId: wid,
+      }),
+    });
+    expect(keepRes.status).toBe(200);
+    expect((await stub.oauthGetBinding()).vaultKey).toBe(initialKey);
+
+    // Valid 64-hex vaultKey updates cleanly
+    const rotateRes = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": "tok-vault-1" },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "vault-key-test",
+        watcherId: wid,
+        vaultKey: rotatedKey,
+      }),
+    });
+    expect(rotateRes.status).toBe(200);
+    expect((await stub.oauthGetBinding()).vaultKey).toBe(rotatedKey);
+
+    // Plaintext ed25519_seed_hex is still rejected
+    const rejectRes = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": "tok-vault-1" },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "vault-key-test",
+        watcherId: wid,
+        vaultPayload: { ed25519_seed_hex: "c".repeat(64) },
+      }),
+    });
+    expect(rejectRes.status).toBe(400);
+  });
+
+  it("sanitizeOAuthVaultKey validates length, type, and whitespace strictly", () => {
+    const valid = "ab".repeat(32);
+    expect(sanitizeOAuthVaultKey(valid)).toBe(valid);
+    expect(sanitizeOAuthVaultKey(`  ${valid}  `)).toBe(valid);
+    expect(sanitizeOAuthVaultKey(null)).toBeNull();
+    expect(sanitizeOAuthVaultKey(undefined)).toBeNull();
+    expect(sanitizeOAuthVaultKey(12345)).toBeNull();
+    expect(sanitizeOAuthVaultKey("a".repeat(31))).toBeNull();
+    expect(sanitizeOAuthVaultKey("a".repeat(129))).toBeNull();
+    expect(sanitizeOAuthVaultKey(`${"a".repeat(20)} ${"b".repeat(20)}`)).toBeNull();
+  });
+
+  it("blocks unauthorized restore, cross-account access, and invalidates credentials after unlink", async () => {
+    const widA = "w_111111111111111111111111";
+    const widB = "w_222222222222222222222222";
+    const tokenA = "tok-sec-account-a";
+    const keyA = "d4".repeat(32);
+    const stubA = env.PRESENCE.getByName("oauth:discord:sec-acct-a");
+    await stubA.oauthSetBinding({
+      provider: "discord",
+      subject: "sec-acct-a",
+      displayHint: "AcctA",
+      watcherId: widA,
+      syncTokenHash: await sha256(tokenA),
+      vaultPayload: { encryptedVaultJson: "{\"v\":1}", keyMode: "auto" },
+      vaultKey: keyA,
+      updatedAt: 1000,
+    });
+
+    // 1. Unauthorized restore without valid PKCE parameters cannot retrieve vaultKey
+    const badRestore = await SELF.fetch("https://epilod.test/oauth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: "discord",
+        mode: "restore",
+        subject: "sec-acct-a",
+        watcherId: widA,
+      }),
+    });
+    expect(badRestore.status).toBe(400);
+    const badRestoreBody = await badRestore.json();
+    expect(badRestoreBody.vaultKey).toBeUndefined();
+
+    // 2. Cross-account sync & unlink using account B watcherId fails with 403
+    const crossSync = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": tokenA },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "sec-acct-a",
+        watcherId: widB,
+      }),
+    });
+    expect(crossSync.status).toBe(403);
+
+    const crossUnlink = await SELF.fetch("https://epilod.test/oauth/unlink", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": tokenA },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "sec-acct-a",
+        watcherId: widB,
+      }),
+    });
+    expect(crossUnlink.status).toBe(403);
+    expect((await stubA.oauthGetBinding())?.vaultKey).toBe(keyA);
+
+    // 3. Missing / wrong token rejected safely on sync and unlink
+    const noTokSync = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "discord", subject: "sec-acct-a", watcherId: widA }),
+    });
+    expect(noTokSync.status).toBe(401);
+
+    const wrongTokUnlink = await SELF.fetch("https://epilod.test/oauth/unlink", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": "wrong-token" },
+      body: JSON.stringify({ provider: "discord", subject: "sec-acct-a", watcherId: widA }),
+    });
+    expect(wrongTokUnlink.status).toBe(403);
+
+    // 4. Legitimate unlink clears entire escrowed binding and revokes old syncToken
+    const unlinkOk = await SELF.fetch("https://epilod.test/oauth/unlink", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": tokenA },
+      body: JSON.stringify({ provider: "discord", subject: "sec-acct-a", watcherId: widA }),
+    });
+    expect(unlinkOk.status).toBe(200);
+    expect(await stubA.oauthGetBinding()).toBeNull();
+
+    // 5. Replayed old syncToken after unlink fails closed (403)
+    const replayAfterUnlink = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": tokenA },
+      body: JSON.stringify({ provider: "discord", subject: "sec-acct-a", watcherId: widA }),
+    });
+    expect(replayAfterUnlink.status).toBe(403);
+  });
+
+  it("passphrase-mode /oauth/sync never stores a server-side vaultKey", async () => {
+    const wid = "w_333333333333333333333333";
+    const tok = "tok-passphrase-only";
+    const stub = env.PRESENCE.getByName("oauth:discord:pass-only-test");
+    await stub.oauthSetBinding({
+      provider: "discord",
+      subject: "pass-only-test",
+      displayHint: "PassUser",
+      watcherId: wid,
+      syncTokenHash: await sha256(tok),
+      vaultPayload: { encryptedVaultJson: "{\"v\":1}", keyMode: "passphrase" },
+      vaultKey: null,
+      updatedAt: 1000,
+    });
+
+    const syncRes = await SELF.fetch("https://epilod.test/oauth/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": tok },
+      body: JSON.stringify({
+        provider: "discord",
+        subject: "pass-only-test",
+        watcherId: wid,
+        vaultPayload: { encryptedVaultJson: "{\"v\":2}", keyMode: "passphrase" },
+      }),
+    });
+    expect(syncRes.status).toBe(200);
+    expect((await stub.oauthGetBinding())?.vaultKey).toBeNull();
   });
 });

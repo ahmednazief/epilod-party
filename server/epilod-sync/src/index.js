@@ -202,6 +202,13 @@ function resolveAllowedCorsOrigin(request) {
   return isAllowedWsOrigin(request) ? origin.trim() : null;
 }
 
+export function sanitizeOAuthVaultKey(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 32 || trimmed.length > 128 || /\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
 async function verifyOAuthEd25519({ pubkeyHex, sigHex, mode, provider, watcherId, ts, nowMs }) {
   if (
     !HEX64_RE.test(pubkeyHex) ||
@@ -813,6 +820,7 @@ export default {
           syncToken,
           vaultPayload: existing.vaultPayload,
           backupPayload: existing.backupPayload ?? null,
+          vaultKey: typeof existing.vaultKey === "string" ? existing.vaultKey : null,
           updatedAt: existing.updatedAt ?? nowMs,
         }, 200, {}, corsOrigin);
       }
@@ -862,6 +870,7 @@ export default {
         ? body.deviceId.trim().slice(0, 64)
         : `dev_${syncTokenHash.slice(0, 12)}`;
       const syncTokenHashes = addOAuthDeviceToken(existing, deviceId, syncTokenHash, nowMs);
+      const incomingVaultKey = sanitizeOAuthVaultKey(body?.vaultKey);
       await bindingStub.oauthSetBinding({
         provider,
         subject,
@@ -871,6 +880,7 @@ export default {
         syncTokenHashes,
         vaultPayload: body.vaultPayload,
         backupPayload: body.backupPayload ?? null,
+        vaultKey: incomingVaultKey,
         updatedAt: nowMs,
       });
 
@@ -927,10 +937,13 @@ export default {
         return jsonResponse({ ok: false, error: "Invalid OAuth sync token" }, 403, {}, corsOrigin);
       }
       const nowMs = Date.now();
+      const incomingVaultKey = sanitizeOAuthVaultKey(body?.vaultKey);
       await bindingStub.oauthSetBinding({
         ...existing,
         vaultPayload: body?.vaultPayload ?? existing.vaultPayload,
         backupPayload: body?.backupPayload ?? existing.backupPayload,
+        vaultKey:
+          incomingVaultKey ?? (typeof existing.vaultKey === "string" ? existing.vaultKey : null),
         updatedAt: nowMs,
       });
       return jsonResponse({ ok: true, updatedAt: nowMs }, 200, {}, corsOrigin);
