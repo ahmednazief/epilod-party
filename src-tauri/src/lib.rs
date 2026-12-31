@@ -27,12 +27,12 @@ pub mod sparse_align;
 pub mod storage;
 #[cfg(all(test, windows))]
 mod stream_e2e;
-#[cfg(all(test, windows))]
-mod stream_soak;
 #[cfg(windows)]
 pub mod stream_host;
 #[cfg(windows)]
 pub mod stream_shaders;
+#[cfg(all(test, windows))]
+mod stream_soak;
 #[cfg(windows)]
 pub mod stream_subtitles;
 #[cfg(windows)]
@@ -236,11 +236,11 @@ mod windows_app {
     use epilod_core::mpv_ipc::{
         loadfile_cmd, reset_p2p_stream_mpv_props_cmds, set_aid_cmd, set_aspect_mode_cmds,
         set_audio_delay_cmd, set_dialogue_boost_cmd, set_loop_cmd, set_mute_cmd,
-        set_p2p_cinema_restore_cmds, set_p2p_stream_mpv_props_cmds, set_pause_cmd, set_secondary_sub_delay_cmd,
-        set_secondary_sub_pos_cmd, set_secondary_sub_track_cmd, set_sid_cmd, set_speed_cmd,
-        set_sub_delay_cmd, set_sub_style_cmds_with_bold, set_video_margin_left_cmd,
-        set_video_margin_right_cmd, set_volume_cmd, show_osd_text_cmd, sub_add_cmd_with_title,
-        sub_remove_cmd,
+        set_p2p_cinema_restore_cmds, set_p2p_stream_mpv_props_cmds, set_pause_cmd,
+        set_secondary_sub_delay_cmd, set_secondary_sub_pos_cmd, set_secondary_sub_track_cmd,
+        set_sid_cmd, set_speed_cmd, set_sub_delay_cmd, set_sub_style_cmds_with_bold,
+        set_video_margin_left_cmd, set_video_margin_right_cmd, set_volume_cmd, show_osd_text_cmd,
+        sub_add_cmd_with_title, sub_remove_cmd,
     };
     use epilod_core::p2p::{
         sanitize_chat_id, sanitize_shared_subtitle_ext, sanitize_shared_subtitle_name,
@@ -809,14 +809,11 @@ mod windows_app {
                 None,
             )
             .await?;
-        let (start_seg_idx, aligned_start_secs) = match state
-            .stream_host
-            .active_aligned_start()
-            .await
-        {
-            Some((idx, secs)) => (Some(idx), Some(secs)),
-            None => (None, None),
-        };
+        let (start_seg_idx, aligned_start_secs) =
+            match state.stream_host.active_aligned_start().await {
+                Some((idx, secs)) => (Some(idx), Some(secs)),
+                None => (None, None),
+            };
         let info = epilod_core::cloud_sync::CloudStreamInfo {
             session_id: session_id.clone(),
             host_username: String::new(),
@@ -1071,7 +1068,12 @@ mod windows_app {
         target_kbps: u16,
         max_height: u16,
     ) -> Result<(), String> {
-        check_rate(&state, "p2p_stream_quality_req", 12, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_quality_req",
+            12,
+            Duration::from_secs(10),
+        )?;
         state
             .stream_viewer
             .request_quality(target_kbps, max_height)
@@ -1084,7 +1086,12 @@ mod windows_app {
         target_kbps: u32,
         max_height: u32,
     ) -> Result<bool, String> {
-        check_rate(&state, "p2p_stream_host_quality", 12, Duration::from_secs(10))?;
+        check_rate(
+            &state,
+            "p2p_stream_host_quality",
+            12,
+            Duration::from_secs(10),
+        )?;
         state
             .stream_host
             .set_manual_quality(target_kbps, max_height)
@@ -2252,13 +2259,12 @@ mod windows_app {
         text: String,
     ) -> Result<(), String> {
         check_rate(&state, "sync_poll_add_option", 8, Duration::from_secs(15))?;
-        let encoded = epilod_core::p2p::encode_epo_poll_add_option(
-            &epilod_core::p2p::PollAddOptionPacket {
+        let encoded =
+            epilod_core::p2p::encode_epo_poll_add_option(&epilod_core::p2p::PollAddOptionPacket {
                 poll_id: poll_id.clone(),
                 text,
-            },
-        )
-        .ok_or_else(|| "Invalid poll option.".to_string())?;
+            })
+            .ok_or_else(|| "Invalid poll option.".to_string())?;
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -4583,7 +4589,7 @@ mod windows_app {
                                     serde_json::json!({ "action": "previous" }),
                                 );
                             }
-                            _ => return,
+                            _ => {}
                         };
                     })
                     .build(),

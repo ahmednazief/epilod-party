@@ -1059,10 +1059,8 @@ fn scan_mkv_cues_tail(
         if tail[idx..idx + 4] == MKV_CUES_ID_BYTES {
             if let Some((csize, c_data_rel)) = read_ebml_vint(&tail, idx + 4, false) {
                 if csize > 0 && csize <= MAX_KEYFRAME_INDEX_READ_BYTES {
-                    let payload_start_abs = tail_start
-                        .checked_add(c_data_rel as u64)
-                        .unwrap_or(u64::MAX);
-                    let payload_end_abs = payload_start_abs.checked_add(csize).unwrap_or(u64::MAX);
+                    let payload_start_abs = tail_start.saturating_add(c_data_rel as u64);
+                    let payload_end_abs = payload_start_abs.saturating_add(csize);
                     if payload_end_abs <= file_len && payload_end_abs > payload_start_abs {
                         let p_start = c_data_rel;
                         if let Some(p_end) = usize::try_from(csize)

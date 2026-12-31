@@ -14,10 +14,10 @@ use epilod_core::p2p::{
     decode_epv_outro_hint, decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react,
     encode_epn_room_name, encode_epr_reaction, encode_ept_chat_chunks, encode_epv_outro_hint,
     encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket, EptChatReassembler,
-    RatingOutroHintPacket, RatingVotePacket, ReactionFallbackPacket,
-    EP2_AVATAR_PREFIX, EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX,
-    EP_POLL_ADD_OPTION_PREFIX, EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX,
-    EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX, MAX_REACTION_BURST_COUNT,
+    RatingOutroHintPacket, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
+    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_POLL_ADD_OPTION_PREFIX,
+    EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX, EP_REACTION_CHAT_PREFIX,
+    EP_ROOM_NAME_PREFIX, MAX_REACTION_BURST_COUNT,
 };
 use epilod_core::room_code::{
     generate as generate_room_code, is_six_digit_code, normalize as normalize_room_code,
@@ -1679,9 +1679,7 @@ fn apply_sync_actions(
                 );
             }
             SyncAction::SetPaused(p) => {
-                if let Some(sh) =
-                    app.try_state::<Arc<crate::stream_host::StreamHostController>>()
-                {
+                if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
                     sh.set_room_paused(p);
                 }
                 if !p {

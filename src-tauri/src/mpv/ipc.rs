@@ -301,7 +301,10 @@ where
                                     if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
                                         sv.set_playhead_secs_sync(pos);
                                     }
-                                    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                    if let Some(sh) = app
+                                        .try_state::<Arc<crate::stream_host::StreamHostController>>(
+                                        )
+                                    {
                                         sh.set_playhead_secs(pos);
                                     }
                                     let _ = app.emit(
@@ -507,10 +510,15 @@ where
                                 ui_time_throttle.reset();
                                 let _ = ui_time_throttle.should_emit(pos, Instant::now());
                                 snapshot.lock().unwrap_or_else(|e| e.into_inner()).position = pos;
-                                if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+                                if let Some(sv) = app
+                                    .try_state::<Arc<crate::stream_viewer::StreamViewerController>>(
+                                    )
+                                {
                                     sv.set_playhead_secs_sync(pos);
                                 }
-                                if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                                if let Some(sh) =
+                                    app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                                {
                                     sh.set_playhead_secs(pos);
                                 }
                                 let _ = app.emit(

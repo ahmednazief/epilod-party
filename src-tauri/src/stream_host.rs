@@ -1,4 +1,4 @@
-﻿//! Host-side `ffmpeg.exe` fMP4 pipe encoder engine for Epilod Live P2P Swarm Streaming.
+//! Host-side `ffmpeg.exe` fMP4 pipe encoder engine for Epilod Live P2P Swarm Streaming.
 //!
 //! Uses only the bundled `ffmpeg.exe` (no `ffprobe.exe`), pipes fragmented MP4 directly
 //! over `stdout` (`pipe:1`) with zero temp disk writes, shifts dual-`traf` `tfdt` timestamps
@@ -159,8 +159,7 @@ pub(crate) fn apply_dual_tier_exit_hysteresis(
     }
     healthy_since_ms.retain(|p, _| prev_low_peers.contains(p) && active_peers.contains(p));
 
-    let desired_set: std::collections::HashSet<String> =
-        desired_low.iter().cloned().collect();
+    let desired_set: std::collections::HashSet<String> = desired_low.iter().cloned().collect();
     let mut effective_low = desired_low;
 
     // Any peer still selected as low-tier is unhealthy — clear its recovery timer.
@@ -213,8 +212,7 @@ pub(crate) fn compute_abr_handoff_seg(
     is_downgrade: bool,
 ) -> u32 {
     let raw = if unsent_next > 0 && unsent_next <= encoded_next {
-        let replace_unsent_seg2 =
-            last_abr_handoff_seg == 0 && is_downgrade && unsent_next == 2;
+        let replace_unsent_seg2 = last_abr_handoff_seg == 0 && is_downgrade && unsent_next == 2;
         if unsent_next >= 2 && unsent_next < encoded_next && !replace_unsent_seg2 {
             unsent_next.saturating_add(1)
         } else {
@@ -310,11 +308,7 @@ impl StreamEncoderKind {
     pub fn is_hevc(self) -> bool {
         matches!(
             self,
-            Self::HevcNvenc
-                | Self::HevcQsv
-                | Self::HevcAmf
-                | Self::HevcD3d12va
-                | Self::Libx265
+            Self::HevcNvenc | Self::HevcQsv | Self::HevcAmf | Self::HevcD3d12va | Self::Libx265
         )
     }
 
@@ -1352,13 +1346,12 @@ pub(crate) fn build_ffmpeg_args_with_cuda(
             ]);
         }
         StreamEncoderKind::HevcNvenc | StreamEncoderKind::H264Nvenc => {
-            let eff_tier = if spec.media.width >= 3200
-                && spec.nvenc_tier == NvencQualityTier::HqMultipass
-            {
-                NvencQualityTier::Balanced
-            } else {
-                spec.nvenc_tier
-            };
+            let eff_tier =
+                if spec.media.width >= 3200 && spec.nvenc_tier == NvencQualityTier::HqMultipass {
+                    NvencQualityTier::Balanced
+                } else {
+                    spec.nvenc_tier
+                };
             // O6-A v3: selective spatial AQ ONLY on HevcNvenc <= 900k (tight VBV, no -bf 2),
             // keeping -aq-strength 8 on HqMultipass. Keep NO-AQ on H264Nvenc (all bitrates) and
             // HevcNvenc > 900k (widened 1.50x/2.50x VBV + probe-gated -bf 2). Preserve -no-scenecut 1.
@@ -1491,8 +1484,7 @@ pub(crate) fn build_ffmpeg_args_with_cuda(
         StreamEncoderKind::Libx265 => {
             let pools = select_libx265_pools(detect_logical_cpus(), target_k)
                 .expect("resolve_initial_session_encoder guarantees eligible libx265 pools");
-            let x265_params =
-                format_x265_params(spec.grid.gop_frames, maxrate_k, bufsize_k, pools);
+            let x265_params = format_x265_params(spec.grid.gop_frames, maxrate_k, bufsize_k, pools);
             args.extend([
                 "-preset".to_string(),
                 "veryfast".to_string(),
@@ -1679,7 +1671,12 @@ fn parse_audio_channel_count(fields: &[&str]) -> u32 {
         } else if fl.contains("7.1") || fl.contains("7.0") || fl.contains("octagonal") {
             return 8;
         } else if let Some(ch_str) = fl.strip_suffix(" channels") {
-            if let Ok(v) = ch_str.split_whitespace().last().unwrap_or("").parse::<u32>() {
+            if let Ok(v) = ch_str
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .parse::<u32>()
+            {
                 return v.clamp(1, 16);
             }
         }
@@ -2024,20 +2021,47 @@ async fn probe_nvenc_quality_tier(
         cmd
     };
     let hq = [
-        "-preset", "p5", "-tune", "hq", "-multipass", "qres", "-rc", "cbr",
-        "-rc-lookahead", "20", "-no-scenecut", "1",
-        "-b:v", "400k", "-maxrate", "424k", "-bufsize", "260k",
+        "-preset",
+        "p5",
+        "-tune",
+        "hq",
+        "-multipass",
+        "qres",
+        "-rc",
+        "cbr",
+        "-rc-lookahead",
+        "20",
+        "-no-scenecut",
+        "1",
+        "-b:v",
+        "400k",
+        "-maxrate",
+        "424k",
+        "-bufsize",
+        "260k",
     ];
     let mut c1 = test_args(&hq);
-    if matches!(tokio::time::timeout(Duration::from_secs(2), c1.status()).await, Ok(Ok(s)) if s.success()) {
+    if matches!(tokio::time::timeout(Duration::from_secs(2), c1.status()).await, Ok(Ok(s)) if s.success())
+    {
         return NvencQualityTier::HqMultipass;
     }
     let bal = [
-        "-preset", "p4", "-rc", "cbr", "-no-scenecut", "1",
-        "-b:v", "400k", "-maxrate", "424k", "-bufsize", "260k",
+        "-preset",
+        "p4",
+        "-rc",
+        "cbr",
+        "-no-scenecut",
+        "1",
+        "-b:v",
+        "400k",
+        "-maxrate",
+        "424k",
+        "-bufsize",
+        "260k",
     ];
     let mut c2 = test_args(&bal);
-    if matches!(tokio::time::timeout(Duration::from_secs(2), c2.status()).await, Ok(Ok(s)) if s.success()) {
+    if matches!(tokio::time::timeout(Duration::from_secs(2), c2.status()).await, Ok(Ok(s)) if s.success())
+    {
         return NvencQualityTier::Balanced;
     }
     NvencQualityTier::Compat
@@ -2523,6 +2547,8 @@ pub(crate) fn should_apply_starvation_protect(
 }
 
 /// Host ABR downgrade target selector.
+// Preserves the existing internal signature shared across host ABR logic and tests.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn select_host_abr_downgrade_target(
     current_target_kbps: u32,
     min_peer_kbps: f64,
@@ -2947,14 +2973,17 @@ pub(crate) fn apply_host_init_event_state(
     true
 }
 
+pub(crate) type CachedInitEntry = ([u8; 16], u32, Vec<u8>, [u8; 64]);
+pub(crate) type FreshCachedInit<'a> = (&'a [u8; 16], u32, &'a [u8], &'a [u8; 64]);
+
 /// Returns `Some((sid, epoch, bytes, sig))` only when `cached_init` matches `expected_sid`
 /// and is fresh against `latest_active_epoch`.
 #[inline]
 pub(crate) fn get_fresh_cached_init<'a>(
-    cached_init: &'a Option<([u8; 16], u32, Vec<u8>, [u8; 64])>,
+    cached_init: &'a Option<CachedInitEntry>,
     expected_sid: &[u8; 16],
     latest_active_epoch: u32,
-) -> Option<(&'a [u8; 16], u32, &'a [u8], &'a [u8; 64])> {
+) -> Option<FreshCachedInit<'a>> {
     let (sid, ep, bytes, sig) = cached_init.as_ref()?;
     if sid == expected_sid && is_cached_init_fresh(*ep, latest_active_epoch) {
         Some((sid, *ep, bytes.as_slice(), sig))
@@ -3181,6 +3210,8 @@ impl HostAdvertThrottle {
     }
 }
 
+// Preserves the existing internal pump task launch signature without introducing a throwaway struct.
+#[allow(clippy::too_many_arguments)]
 fn spawn_host_p2p_pump(
     transport: Arc<crate::p2p::StreamTransportHandle>,
     target_kbps: u32,
@@ -3214,13 +3245,12 @@ fn spawn_host_p2p_pump(
 
     let handle = tokio::spawn(async move {
         use epilod_core::p2p_stream::{
-            abr_step_down, abr_target_up_for_throughput,
-            expected_block_count, generate_interleaved_xor_fec, select_fec_group_size,
-            sign_init_segment, sign_init_segment_for_track, sign_segment_header,
-            sign_segment_header_for_track, HostUplinkCoordinator, StreamPacket,
-            StreamSegmentHeader, SwarmDataMode, SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES,
-            STREAM_TRACK_AUDIO_ONLY, SWARM_FLAG_FEC_V1, SWARM_STATUS_FLAG_BUFFERING,
-            SWARM_STATUS_FLAG_URGENT_SEEK,
+            abr_step_down, abr_target_up_for_throughput, expected_block_count,
+            generate_interleaved_xor_fec, select_fec_group_size, sign_init_segment,
+            sign_init_segment_for_track, sign_segment_header, sign_segment_header_for_track,
+            HostUplinkCoordinator, StreamPacket, StreamSegmentHeader, SwarmDataMode,
+            SwarmScheduler, STREAM_BLOCK_PAYLOAD_BYTES, STREAM_TRACK_AUDIO_ONLY, SWARM_FLAG_FEC_V1,
+            SWARM_STATUS_FLAG_BUFFERING, SWARM_STATUS_FLAG_URGENT_SEEK,
         };
         let t0 = std::time::Instant::now();
         let now_ms = || t0.elapsed().as_millis() as u64;
@@ -3245,7 +3275,7 @@ fn spawn_host_p2p_pump(
         let mut last_use_swarm: Option<bool> = None;
         let mut last_caps_refresh_ms: u64 = 0;
         let mut host_advert_throttle = HostAdvertThrottle::new();
-        let mut cached_init: Option<([u8; 16], u32, Vec<u8>, [u8; 64])> = None;
+        let mut cached_init: Option<CachedInitEntry> = None;
         let mut cached_audio_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut audio_init_sent_to: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -3273,7 +3303,8 @@ fn spawn_host_p2p_pump(
         let mut relay_first_meta_sent = false;
         let mut current_audio_epoch = 0u32;
         let mut init_sent_to: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut relay_init_sent_to: std::collections::HashSet<u8> = std::collections::HashSet::new();
+        let mut relay_init_sent_to: std::collections::HashSet<u8> =
+            std::collections::HashSet::new();
         let mut relay_routes: Vec<(String, u8)> = Vec::new();
         let mut meta_seeded_to: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -3546,9 +3577,17 @@ fn spawn_host_p2p_pump(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(&peer_key_f);
-                if !is_audio_f && normal_queue.peer_is_empty(&peer_key_f) && (!seg_cache.is_empty() || !low_tier_seg_cache.is_empty()) {
-                    let use_low_cache = low_tier_peers.contains(&peer_key_f) && !low_tier_seg_cache.is_empty();
-                    let active_cache = if use_low_cache { &low_tier_seg_cache } else { &seg_cache };
+                if !is_audio_f
+                    && normal_queue.peer_is_empty(&peer_key_f)
+                    && (!seg_cache.is_empty() || !low_tier_seg_cache.is_empty())
+                {
+                    let use_low_cache =
+                        low_tier_peers.contains(&peer_key_f) && !low_tier_seg_cache.is_empty();
+                    let active_cache = if use_low_cache {
+                        &low_tier_seg_cache
+                    } else {
+                        &seg_cache
+                    };
                     let oldest_k = active_cache.keys().next().copied().unwrap_or(0);
                     let mut cursor = peer_next_seg.get(&peer_key_f).copied().unwrap_or(oldest_k);
                     if cursor < oldest_k {
@@ -3565,8 +3604,8 @@ fn spawn_host_p2p_pump(
                     let dm_la = *data_mode.read().unwrap_or_else(|e| e.into_inner());
                     let is_saver_la = dm_la == SwarmDataMode::DataSaver;
                     let qp_la = quality_priority.load(Ordering::Relaxed) && !is_saver_la;
-                    let since_abr_la = last_abr_change_ms
-                        .map_or(u64::MAX, |t| now_la.saturating_sub(t));
+                    let since_abr_la =
+                        last_abr_change_ms.map_or(u64::MAX, |t| now_la.saturating_sub(t));
                     let is_paused_la = room_paused.load(Ordering::Relaxed);
                     let peer_healthy_for_deep_bank =
                         viewer_status.get(&peer_key_f).is_some_and(|vs| {
@@ -5794,23 +5833,22 @@ fn spawn_host_p2p_pump(
                                     session_id: psid,
                                     target_kbps,
                                     max_height,
-                                }) => {
-                                    if psid == current_sid {
-                                        if let Some(relayed_name) =
-                                            transport.peer_for_slot(origin_slot)
-                                        {
-                                            if target_kbps == 0 || max_height == 0 {
-                                                viewer_quality_reqs.remove(&relayed_name);
-                                            } else {
-                                                viewer_quality_reqs.insert(
-                                                    relayed_name.clone(),
-                                                    (
-                                                        (target_kbps as u32).clamp(120, 2_500),
-                                                        (max_height as u32).clamp(360, 1_080),
-                                                    ),
-                                                );
-                                            }
-                                            let is_saver_now = *data_mode
+                                }) if psid == current_sid => {
+                                    if let Some(relayed_name) =
+                                        transport.peer_for_slot(origin_slot)
+                                    {
+                                        if target_kbps == 0 || max_height == 0 {
+                                            viewer_quality_reqs.remove(&relayed_name);
+                                        } else {
+                                            viewer_quality_reqs.insert(
+                                                relayed_name.clone(),
+                                                (
+                                                    (target_kbps as u32).clamp(120, 2_500),
+                                                    (max_height as u32).clamp(360, 1_080),
+                                                ),
+                                            );
+                                        }
+                                        let is_saver_now = *data_mode
                                                 .read()
                                                 .unwrap_or_else(|e| e.into_inner())
                                                 == SwarmDataMode::DataSaver;
@@ -5837,7 +5875,6 @@ fn spawn_host_p2p_pump(
                                                 manual_quality_locked = false;
                                             }
                                         }
-                                    }
                                 }
                                 _ => {}
                             }
@@ -7308,9 +7345,9 @@ impl StreamHostController {
         }
         let can_adapt = {
             let guard = self.inner.lock().await;
-            guard.as_ref().is_some_and(|s| {
-                !matches!(s.mode, HostEncodeMode::AudioOnly)
-            })
+            guard
+                .as_ref()
+                .is_some_and(|s| !matches!(s.mode, HostEncodeMode::AudioOnly))
         };
         if !can_adapt {
             return Ok(false);
@@ -7440,9 +7477,7 @@ impl StreamHostController {
                     "ABR target {safe_kbps}k exceeds Libx265 eligibility; transitioning to Libx264 in a new epoch"
                 ),
             );
-            let _ = self
-                .fallback_libx265_to_libx264(resume_secs, viewer)
-                .await;
+            let _ = self.fallback_libx265_to_libx264(resume_secs, viewer).await;
             return Ok(());
         }
 
@@ -7564,9 +7599,7 @@ impl StreamHostController {
 
         let sid_for_notice = {
             let guard = self.inner.lock().await;
-            guard
-                .as_ref()
-                .map(|s| decode_session_id_16(&s.session_id))
+            guard.as_ref().map(|s| decode_session_id_16(&s.session_id))
         };
         if let (Some(sid_b), Some(ref tx)) = (sid_for_notice, &*self.p2p_tx.lock().await) {
             let _ = tx.try_send(HostP2pEvent::BroadcastQuality {
@@ -7753,7 +7786,8 @@ impl StreamHostController {
                             },
                         )) = t.open_from_addr(src, &raw)
                         {
-                            let _ = tracker.record_ack(&ack_peer, rid, received_pkts, received_bytes);
+                            let _ =
+                                tracker.record_ack(&ack_peer, rid, received_pkts, received_bytes);
                         }
                     }
                     _ => break,
@@ -8147,7 +8181,10 @@ impl StreamHostController {
         if !self.is_hosting() {
             return;
         }
-        let my_gen = self.seek_req_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let my_gen = self
+            .seek_req_gen
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         let me = Arc::clone(self);
         tokio::spawn(async move {
             if me.seek_req_gen.load(Ordering::Acquire) != my_gen || !me.is_hosting() {
@@ -8265,6 +8302,7 @@ impl StreamHostController {
         }
     }
 
+    #[cfg(test)]
     async fn can_start_av1_smart_remux(
         &self,
         path: &Path,
@@ -8411,7 +8449,9 @@ impl StreamHostController {
                         .await;
                     guard = self.inner.lock().await;
                     if self.av1_session_gen.load(Ordering::Acquire) != wait_gen {
-                        return Err("Stream startup cancelled during AV1 capability wait".to_string());
+                        return Err(
+                            "Stream startup cancelled during AV1 capability wait".to_string()
+                        );
                     }
                     ok
                 } else {
@@ -8454,18 +8494,14 @@ impl StreamHostController {
             });
         self.is_var_gop_remux
             .store(is_wide_var_gop, Ordering::Release);
-        let init_av1_active = should_activate_av1_gate(
-            &mode,
-            media.video_codec.as_deref(),
-            probe.selected,
-        );
-        self.is_av1_active
-            .store(init_av1_active, Ordering::Release);
+        let init_av1_active =
+            should_activate_av1_gate(&mode, media.video_codec.as_deref(), probe.selected);
+        self.is_av1_active.store(init_av1_active, Ordering::Release);
         let ceiling_kbps = media
             .total_bitrate_kbps
             .filter(|&b| b > 0)
             .map(|b| b.saturating_add(200).max(target_kbps).min(3_800))
-            .unwrap_or_else(|| target_kbps.max(1_450).min(3_800));
+            .unwrap_or_else(|| target_kbps.clamp(1_450, 3_800));
         self.max_abr_ceiling_kbps
             .store(ceiling_kbps, Ordering::Release);
         let max_h = max_height.clamp(240, 1080);
@@ -8599,7 +8635,10 @@ impl StreamHostController {
             use_audio_branch,
             true,
             None,
-            self.logger.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            self.logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         )?;
         *guard = Some(session);
         self.has_active_session.store(true, Ordering::Release);
@@ -8645,7 +8684,9 @@ impl StreamHostController {
                 Some(prev) => prev,
                 None => {
                     finish_av1_fallback(&self.av1_fallback_state, false);
-                    return Err("Session is not currently AV1 transcode or AV1 SmartRemux".to_string());
+                    return Err(
+                        "Session is not currently AV1 transcode or AV1 SmartRemux".to_string()
+                    );
                 }
             }
         };
@@ -8783,7 +8824,10 @@ impl StreamHostController {
             use_audio_branch,
             true,
             None,
-            self.logger.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            self.logger
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         )?;
         Ok((next_epoch, aligned_secs))
     }
@@ -8813,7 +8857,8 @@ impl StreamHostController {
             .store(false, Ordering::Release);
         self.dual_tier_active.store(false, Ordering::Release);
         self.av1_session_gen.fetch_add(1, Ordering::AcqRel);
-        self.av1_fallback_state.store(AV1_FB_IDLE, Ordering::Release);
+        self.av1_fallback_state
+            .store(AV1_FB_IDLE, Ordering::Release);
         self.is_av1_active.store(false, Ordering::Release);
         self.quality_priority.store(false, Ordering::Release);
         self.oldest_cached_seg.store(0, Ordering::Release);
@@ -9060,9 +9105,8 @@ impl StreamHostController {
                 };
                 let args = build_ffmpeg_args_with_cuda(&attempt_spec, attempt_use_cuda);
                 let cs_t0 = std::time::Instant::now();
-                let mut abr_cold_start = abr_cold_start_handoff.map(|hs| {
-                    AbrColdStartTracker::new(hs, 0)
-                });
+                let mut abr_cold_start =
+                    abr_cold_start_handoff.map(|hs| AbrColdStartTracker::new(hs, 0));
                 let mut cmd = Command::new(&ffmpeg_exe);
                 cmd.args(&args)
                     .stdin(Stdio::null())
@@ -9230,14 +9274,12 @@ impl StreamHostController {
                         );
                         // Do NOT mutate `fallback_encoder` before `fallback_libx265_to_libx264`
                         // validates and begins the transition; only mark pending if queued.
-                        let queued = ctrl_req_tx
-                            .as_ref()
-                            .is_some_and(|tx| {
-                                tx.try_send(HostControlReq::FallbackEncoderToLibx264 {
-                                    resume_secs: playhead,
-                                })
-                                .is_ok()
-                            });
+                        let queued = ctrl_req_tx.as_ref().is_some_and(|tx| {
+                            tx.try_send(HostControlReq::FallbackEncoderToLibx264 {
+                                resume_secs: playhead,
+                            })
+                            .is_ok()
+                        });
                         if queued {
                             libx265_fallback_pending.store(true, Ordering::Release);
                             if let Some(mut c) = child_slot.lock().await.take() {
@@ -9544,6 +9586,7 @@ impl StreamHostController {
 /// Caps peer-reported `UploadProbeAck.received_bytes` to the maximum bytes actually sent
 /// (`sent_pkts * 1_100`) using overflow-safe arithmetic so a forged ack cannot inflate
 /// `measured_upload_kbps`.
+#[cfg(test)]
 pub(crate) fn bound_upload_probe_acked_bytes(
     prev_acked: u32,
     received_bytes: u32,
@@ -9641,7 +9684,9 @@ mod tests {
         // Viewer disconnects -> remaining AV1-capable viewer stays eligible.
         assert!(!should_fallback_av1_to_hevc(true, &va, &reg, 2_300, 8_000));
         // Once fallback completed (is_av1_active=false), no further fallback loop.
-        assert!(!should_fallback_av1_to_hevc(false, &vab, &reg, 2_400, 8_000));
+        assert!(!should_fallback_av1_to_hevc(
+            false, &vab, &reg, 2_400, 8_000
+        ));
     }
 
     #[test]
@@ -9703,8 +9748,14 @@ mod tests {
         assert!(av1_args.contains("-no-scenecut 1"), "got: {av1_args}");
         assert!(av1_args.contains("-tag:v av01"), "got: {av1_args}");
         assert!(av1_args.contains("-g 72 -keyint_min 72"), "got: {av1_args}");
-        assert!(av1_args.contains("-bsf:v dump_extra=freq=keyframe"), "got: {av1_args}");
-        assert!(av1_args.contains("-flags +global_header"), "got: {av1_args}");
+        assert!(
+            av1_args.contains("-bsf:v dump_extra=freq=keyframe"),
+            "got: {av1_args}"
+        );
+        assert!(
+            av1_args.contains("-flags +global_header"),
+            "got: {av1_args}"
+        );
         assert!(!av1_args.contains("-spatial-aq"), "got: {av1_args}");
         assert!(!av1_args.contains("-bf 2"), "got: {av1_args}");
 
@@ -9712,7 +9763,9 @@ mod tests {
         let mut reg = epilod_core::p2p_stream::PeerCapsRegistry::new();
         let peers_a = vec!["va".to_string()];
         let peers_ab = vec!["va".to_string(), "vb".to_string()];
-        assert!(should_fallback_av1_to_hevc(true, &peers_a, &reg, 1_000, 8_000));
+        assert!(should_fallback_av1_to_hevc(
+            true, &peers_a, &reg, 1_000, 8_000
+        ));
         reg.upsert(
             "va",
             epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS
@@ -9720,24 +9773,31 @@ mod tests {
             0,
             1_000,
         );
-        assert!(!should_fallback_av1_to_hevc(true, &peers_a, &reg, 2_000, 8_000));
-        assert!(should_fallback_av1_to_hevc(true, &peers_ab, &reg, 2_000, 8_000));
+        assert!(!should_fallback_av1_to_hevc(
+            true, &peers_a, &reg, 2_000, 8_000
+        ));
+        assert!(should_fallback_av1_to_hevc(
+            true, &peers_ab, &reg, 2_000, 8_000
+        ));
         reg.upsert(
             "vb",
             epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
             0,
             2_000,
         );
-        assert!(should_fallback_av1_to_hevc(true, &peers_ab, &reg, 2_000, 8_000));
-        reg.upsert(
-            "vb",
-            epilod_core::p2p_stream::CAP_VIEWER_AV1,
-            0,
-            2_000,
-        );
-        assert!(!should_fallback_av1_to_hevc(true, &peers_ab, &reg, 2_000, 8_000));
-        assert!(should_fallback_av1_to_hevc(true, &peers_ab, &reg, 10_001, 8_000));
-        assert!(!should_fallback_av1_to_hevc(false, &peers_ab, &reg, 10_001, 8_000));
+        assert!(should_fallback_av1_to_hevc(
+            true, &peers_ab, &reg, 2_000, 8_000
+        ));
+        reg.upsert("vb", epilod_core::p2p_stream::CAP_VIEWER_AV1, 0, 2_000);
+        assert!(!should_fallback_av1_to_hevc(
+            true, &peers_ab, &reg, 2_000, 8_000
+        ));
+        assert!(should_fallback_av1_to_hevc(
+            true, &peers_ab, &reg, 10_001, 8_000
+        ));
+        assert!(!should_fallback_av1_to_hevc(
+            false, &peers_ab, &reg, 10_001, 8_000
+        ));
     }
 
     #[test]
@@ -9829,8 +9889,16 @@ mod tests {
         assert!(args.contains("-forced-idr 1"), "got: {args}");
         assert!(args.contains("-tag:v hev1"), "got: {args}");
         assert!(args.contains("-g 72 -keyint_min 72"), "got: {args}");
-        assert!(args.contains("-bsf:v dump_extra=freq=keyframe"), "got: {args}");
-        assert!(args.contains("-x265-params keyint=72:min-keyint=72:scenecut=0:open-gop=0:repeat-headers=1"), "got: {args}");
+        assert!(
+            args.contains("-bsf:v dump_extra=freq=keyframe"),
+            "got: {args}"
+        );
+        assert!(
+            args.contains(
+                "-x265-params keyint=72:min-keyint=72:scenecut=0:open-gop=0:repeat-headers=1"
+            ),
+            "got: {args}"
+        );
         assert!(!args.contains("-no-scenecut"), "got: {args}");
         assert!(!args.contains("-spatial-aq"), "got: {args}");
     }
@@ -9926,10 +9994,12 @@ mod tests {
             DIRECT_SWARM_ADVERT_INTERVAL_MS, MIRROR_DISCONNECT_DEMOTE_MS,
         };
 
-        assert!(
-            DIRECT_SWARM_ADVERT_INTERVAL_MS < MIRROR_DISCONNECT_DEMOTE_MS,
-            "DIRECT_SWARM_ADVERT_INTERVAL_MS ({DIRECT_SWARM_ADVERT_INTERVAL_MS}) must be < MIRROR_DISCONNECT_DEMOTE_MS ({MIRROR_DISCONNECT_DEMOTE_MS})"
-        );
+        const {
+            assert!(
+                DIRECT_SWARM_ADVERT_INTERVAL_MS < MIRROR_DISCONNECT_DEMOTE_MS,
+                "DIRECT_SWARM_ADVERT_INTERVAL_MS must be < MIRROR_DISCONNECT_DEMOTE_MS"
+            );
+        }
 
         let mut t = HostAdvertThrottle::new();
 
@@ -10464,7 +10534,7 @@ mod tests {
                 encoder: StreamEncoderKind::HevcNvenc,
                 use_d3d11va_decode: false,
                 vulkan_libplacebo: false,
-            nvenc_tier: NvencQualityTier::Compat,
+                nvenc_tier: NvencQualityTier::Compat,
                 nvenc_bframes: false,
                 target_kbps: 110,
                 max_width: 426,
@@ -10485,8 +10555,14 @@ mod tests {
                 assert!(joined.contains("-b:v 110k"), "expected -b:v 110k: {joined}");
                 assert!(joined.contains("-b:a 24k"), "expected -b:a 24k: {joined}");
                 assert!(joined.contains("-rc cbr"), "expected -rc cbr: {joined}");
-                assert!(!joined.contains("-cq "), "unexpected -cq at <=300k: {joined}");
-                assert!(!joined.contains("-spatial-aq"), "unexpected -spatial-aq at <=300k: {joined}");
+                assert!(
+                    !joined.contains("-cq "),
+                    "unexpected -cq at <=300k: {joined}"
+                );
+                assert!(
+                    !joined.contains("-spatial-aq"),
+                    "unexpected -spatial-aq at <=300k: {joined}"
+                );
             }
         }
     }
@@ -10519,14 +10595,15 @@ mod tests {
     #[test]
     fn per_peer_send_queues_never_head_of_line_block_fast_peer() {
         let mut q = PerPeerSendQueues::new();
-        let make_pkt = |seg_idx: u32, block_idx: u16| epilod_core::p2p_stream::StreamPacket::Block {
-            session_id: [1u8; 16],
-            epoch: 2,
-            seg_idx,
-            block_idx,
-            total_blocks: 4,
-            data: vec![0u8; 8],
-        };
+        let make_pkt =
+            |seg_idx: u32, block_idx: u16| epilod_core::p2p_stream::StreamPacket::Block {
+                session_id: [1u8; 16],
+                epoch: 2,
+                seg_idx,
+                block_idx,
+                total_blocks: 4,
+                data: vec![0u8; 8],
+            };
         q.push_back(
             QueuedHostBlock {
                 peer: "slow".into(),
@@ -10557,14 +10634,18 @@ mod tests {
         );
 
         // Slow peer has no tokens; fast peer MUST still pop immediately.
-        let popped = q.pop_next_ready(2, |peer, _| peer == "fast").expect("fast pkt");
+        let popped = q
+            .pop_next_ready(2, |peer, _| peer == "fast")
+            .expect("fast pkt");
         assert_eq!(popped.peer, "fast");
         assert_eq!(popped.epoch, 2);
 
         // Stale epoch 1 packet for fast peer is skipped when checked.
         assert!(q.pop_next_ready(2, |peer, _| peer == "fast").is_none());
         // Slow peer's packet remains intact until slow peer has tokens.
-        let slow_popped = q.pop_next_ready(2, |peer, _| peer == "slow").expect("slow pkt");
+        let slow_popped = q
+            .pop_next_ready(2, |peer, _| peer == "slow")
+            .expect("slow pkt");
         assert_eq!(slow_popped.peer, "slow");
         assert!(q.is_empty());
     }
@@ -10580,22 +10661,49 @@ mod tests {
     #[test]
     fn progressive_deep_buffer_banking_and_smart_hold_fairness() {
         // Startup (< 10s) and post-ABR (< 6s) keep tight 6-seg lookahead.
-        assert_eq!(compute_per_peer_lookahead_segs(false, false, 5_000, 99_000), 6);
-        assert_eq!(compute_per_peer_lookahead_segs(false, false, 20_000, 3_000), 6);
+        assert_eq!(
+            compute_per_peer_lookahead_segs(false, false, 5_000, 99_000),
+            6
+        );
+        assert_eq!(
+            compute_per_peer_lookahead_segs(false, false, 20_000, 3_000),
+            6
+        );
         // Once settled, bank 40 segs (2 min) playing and 60 segs (3 min) paused.
-        assert_eq!(compute_per_peer_lookahead_segs(false, false, 20_000, 10_000), 40);
-        assert_eq!(compute_per_peer_lookahead_segs(true, false, 20_000, 10_000), 60);
+        assert_eq!(
+            compute_per_peer_lookahead_segs(false, false, 20_000, 10_000),
+            40
+        );
+        assert_eq!(
+            compute_per_peer_lookahead_segs(true, false, 20_000, 10_000),
+            60
+        );
         // Data saver always stays capped at 6 segs (18s).
-        assert_eq!(compute_per_peer_lookahead_segs(true, true, 60_000, 60_000), 6);
+        assert_eq!(
+            compute_per_peer_lookahead_segs(true, true, 60_000, 60_000),
+            6
+        );
 
         // Intimate rooms (<= 3 viewers) hold for any starving peer regardless of strikes.
         assert!(evaluate_room_buffer_hold(2, &[(true, 5), (false, 0)]));
-        assert!(evaluate_room_buffer_hold(3, &[(true, 3), (false, 0), (false, 0)]));
+        assert!(evaluate_room_buffer_hold(
+            3,
+            &[(true, 3), (false, 0), (false, 0)]
+        ));
         // Large rooms (>= 4 viewers) stop holding for 1 chronic dead link (strikes >= 2),
         // unless another viewer is also starving.
-        assert!(!evaluate_room_buffer_hold(8, &[(true, 2), (false, 0), (false, 0), (false, 0)]));
-        assert!(evaluate_room_buffer_hold(8, &[(true, 1), (false, 0), (false, 0), (false, 0)]));
-        assert!(evaluate_room_buffer_hold(8, &[(true, 3), (true, 2), (false, 0), (false, 0)]));
+        assert!(!evaluate_room_buffer_hold(
+            8,
+            &[(true, 2), (false, 0), (false, 0), (false, 0)]
+        ));
+        assert!(evaluate_room_buffer_hold(
+            8,
+            &[(true, 1), (false, 0), (false, 0), (false, 0)]
+        ));
+        assert!(evaluate_room_buffer_hold(
+            8,
+            &[(true, 3), (true, 2), (false, 0), (false, 0)]
+        ));
     }
 
     #[test]
@@ -10628,7 +10736,10 @@ mod tests {
         assert!(!nvenc_args.contains("-aq-strength"), "got: {nvenc_args}");
         assert!(nvenc_args.contains("-no-scenecut 1"), "got: {nvenc_args}");
         assert!(!nvenc_args.contains("-bf 2"), "got: {nvenc_args}");
-        assert!(nvenc_args.contains("-maxrate 810k -bufsize 525k"), "got: {nvenc_args}");
+        assert!(
+            nvenc_args.contains("-maxrate 810k -bufsize 525k"),
+            "got: {nvenc_args}"
+        );
         assert!(nvenc_args.contains("-tag:v avc3"), "got: {nvenc_args}");
         assert!(
             nvenc_args.contains("-bsf:v dump_extra=freq=keyframe"),
@@ -10684,12 +10795,24 @@ mod tests {
         assert!(low_nvenc_args.contains("-b:v 80k"), "got: {low_nvenc_args}");
         assert!(low_nvenc_args.contains("-rc cbr"), "got: {low_nvenc_args}");
         assert!(!low_nvenc_args.contains("-cq "), "got: {low_nvenc_args}");
-        assert!(!low_nvenc_args.contains("-spatial-aq"), "got: {low_nvenc_args}");
+        assert!(
+            !low_nvenc_args.contains("-spatial-aq"),
+            "got: {low_nvenc_args}"
+        );
         assert!(!low_nvenc_args.contains("-bf 2"), "got: {low_nvenc_args}");
         assert!(low_nvenc_args.contains("-b:a 24k"), "got: {low_nvenc_args}");
-        assert!(low_nvenc_args.contains("-application audio"), "got: {low_nvenc_args}");
-        assert!(low_nvenc_args.contains(":flags=lanczos"), "got: {low_nvenc_args}");
-        assert!(low_nvenc_args.contains("hqdn3d=1.2:1.2:3:3"), "got: {low_nvenc_args}");
+        assert!(
+            low_nvenc_args.contains("-application audio"),
+            "got: {low_nvenc_args}"
+        );
+        assert!(
+            low_nvenc_args.contains(":flags=lanczos"),
+            "got: {low_nvenc_args}"
+        );
+        assert!(
+            low_nvenc_args.contains("hqdn3d=1.2:1.2:3:3"),
+            "got: {low_nvenc_args}"
+        );
 
         // HqMultipass NVENC emits p5 + tune hq + multipass qres + rc-lookahead 20 + NO-AQ.
         let hq_low_spec = FfmpegCommandSpec {
@@ -10699,8 +10822,16 @@ mod tests {
             ..low_nvenc_spec.clone()
         };
         let hq_low_args = build_ffmpeg_args(&hq_low_spec).join(" ");
-        assert!(hq_low_args.contains("-preset p5 -tune hq -multipass qres -rc cbr -rc-lookahead 20 -no-scenecut 1"), "got: {hq_low_args}");
-        assert!(hq_low_args.contains("-spatial-aq 1 -aq-strength 8"), "got: {hq_low_args}");
+        assert!(
+            hq_low_args.contains(
+                "-preset p5 -tune hq -multipass qres -rc cbr -rc-lookahead 20 -no-scenecut 1"
+            ),
+            "got: {hq_low_args}"
+        );
+        assert!(
+            hq_low_args.contains("-spatial-aq 1 -aq-strength 8"),
+            "got: {hq_low_args}"
+        );
         assert!(!hq_low_args.contains("-bf 2"), "got: {hq_low_args}");
 
         // O6-A v3: HEVC <= 900k keeps spatial-aq 1 (tight VBV, no -bf 2); HEVC > 900k uses NO-AQ + wide VBV + probe-gated -bf 2.
@@ -10712,9 +10843,16 @@ mod tests {
             max_width: 1280,
             max_height: 720,
             ..nvenc_spec.clone()
-        }).join(" ");
-        assert!(hevc_750_hq.contains("-spatial-aq 1 -aq-strength 8"), "got: {hevc_750_hq}");
-        assert!(hevc_750_hq.contains("-maxrate 810k -bufsize 525k"), "got: {hevc_750_hq}");
+        })
+        .join(" ");
+        assert!(
+            hevc_750_hq.contains("-spatial-aq 1 -aq-strength 8"),
+            "got: {hevc_750_hq}"
+        );
+        assert!(
+            hevc_750_hq.contains("-maxrate 810k -bufsize 525k"),
+            "got: {hevc_750_hq}"
+        );
         assert!(!hevc_750_hq.contains("-bf 2"), "got: {hevc_750_hq}");
         assert!(hevc_750_hq.contains("-no-scenecut 1"), "got: {hevc_750_hq}");
 
@@ -10726,10 +10864,20 @@ mod tests {
             max_width: 1280,
             max_height: 720,
             ..nvenc_spec.clone()
-        }).join(" ");
-        assert!(hevc_900_bal.contains("-spatial-aq 1"), "got: {hevc_900_bal}");
-        assert!(!hevc_900_bal.contains("-aq-strength"), "got: {hevc_900_bal}");
-        assert!(hevc_900_bal.contains("-maxrate 972k -bufsize 630k"), "got: {hevc_900_bal}");
+        })
+        .join(" ");
+        assert!(
+            hevc_900_bal.contains("-spatial-aq 1"),
+            "got: {hevc_900_bal}"
+        );
+        assert!(
+            !hevc_900_bal.contains("-aq-strength"),
+            "got: {hevc_900_bal}"
+        );
+        assert!(
+            hevc_900_bal.contains("-maxrate 972k -bufsize 630k"),
+            "got: {hevc_900_bal}"
+        );
         assert!(!hevc_900_bal.contains("-bf 2"), "got: {hevc_900_bal}");
 
         let hevc_1200_hq = build_ffmpeg_args(&FfmpegCommandSpec {
@@ -10740,12 +10888,22 @@ mod tests {
             max_width: 1280,
             max_height: 720,
             ..nvenc_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(!hevc_1200_hq.contains("-spatial-aq"), "got: {hevc_1200_hq}");
-        assert!(!hevc_1200_hq.contains("-aq-strength"), "got: {hevc_1200_hq}");
-        assert!(hevc_1200_hq.contains("-maxrate 1800k -bufsize 3000k"), "got: {hevc_1200_hq}");
+        assert!(
+            !hevc_1200_hq.contains("-aq-strength"),
+            "got: {hevc_1200_hq}"
+        );
+        assert!(
+            hevc_1200_hq.contains("-maxrate 1800k -bufsize 3000k"),
+            "got: {hevc_1200_hq}"
+        );
         assert!(hevc_1200_hq.contains("-bf 2"), "got: {hevc_1200_hq}");
-        assert!(hevc_1200_hq.contains("-no-scenecut 1"), "got: {hevc_1200_hq}");
+        assert!(
+            hevc_1200_hq.contains("-no-scenecut 1"),
+            "got: {hevc_1200_hq}"
+        );
 
         // Above 300k, hqdn3d is omitted so HD detail stays crisp.
         let hq_hd_spec = FfmpegCommandSpec {
@@ -10760,47 +10918,73 @@ mod tests {
         assert!(!hq_hd_args.contains("hqdn3d"), "got: {hq_hd_args}");
         assert!(!hq_hd_args.contains("-spatial-aq"), "got: {hq_hd_args}");
         assert!(!hq_hd_args.contains("-aq-strength"), "got: {hq_hd_args}");
-        assert!(hq_hd_args.contains("-rc vbr -cq 0 -rc-lookahead 20 -no-scenecut 1"), "got: {hq_hd_args}");
-        assert!(hq_hd_args.contains("-maxrate 810k -bufsize 525k"), "got: {hq_hd_args}");
+        assert!(
+            hq_hd_args.contains("-rc vbr -cq 0 -rc-lookahead 20 -no-scenecut 1"),
+            "got: {hq_hd_args}"
+        );
+        assert!(
+            hq_hd_args.contains("-maxrate 810k -bufsize 525k"),
+            "got: {hq_hd_args}"
+        );
 
         // O6-A: probe-gated -bf 2 + widened VBV active ONLY strictly above 900k NVENC VBR.
         let bf_750_args = build_ffmpeg_args(&FfmpegCommandSpec {
             nvenc_bframes: true,
             ..hq_hd_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(!bf_750_args.contains("-bf 2"), "got: {bf_750_args}");
-        assert!(bf_750_args.contains("-maxrate 810k -bufsize 525k"), "got: {bf_750_args}");
+        assert!(
+            bf_750_args.contains("-maxrate 810k -bufsize 525k"),
+            "got: {bf_750_args}"
+        );
 
         let bf_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
             nvenc_bframes: true,
             target_kbps: 1200,
             ..hq_hd_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(bf_1200_args.contains("-bf 2"), "got: {bf_1200_args}");
-        assert!(bf_1200_args.contains("-maxrate 1800k -bufsize 3000k"), "got: {bf_1200_args}");
+        assert!(
+            bf_1200_args.contains("-maxrate 1800k -bufsize 3000k"),
+            "got: {bf_1200_args}"
+        );
 
         let nobf_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
             nvenc_bframes: false,
             target_kbps: 1200,
             ..hq_hd_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(!nobf_1200_args.contains("-bf 2"), "got: {nobf_1200_args}");
 
         let bf_ultra_low_args = build_ffmpeg_args(&FfmpegCommandSpec {
             nvenc_bframes: true,
             target_kbps: 250,
             ..low_nvenc_spec.clone()
-        }).join(" ");
-        assert!(!bf_ultra_low_args.contains("-bf 2"), "got: {bf_ultra_low_args}");
-        assert!(bf_ultra_low_args.contains("-maxrate 260k -bufsize 138k"), "got: {bf_ultra_low_args}");
+        })
+        .join(" ");
+        assert!(
+            !bf_ultra_low_args.contains("-bf 2"),
+            "got: {bf_ultra_low_args}"
+        );
+        assert!(
+            bf_ultra_low_args.contains("-maxrate 260k -bufsize 138k"),
+            "got: {bf_ultra_low_args}"
+        );
 
         let cbr_650_args = build_ffmpeg_args(&FfmpegCommandSpec {
             nvenc_bframes: true,
             target_kbps: 650,
             ..hq_hd_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(cbr_650_args.contains("-rc cbr"), "got: {cbr_650_args}");
-        assert!(cbr_650_args.contains("-maxrate 702k -bufsize 455k"), "got: {cbr_650_args}");
+        assert!(
+            cbr_650_args.contains("-maxrate 702k -bufsize 455k"),
+            "got: {cbr_650_args}"
+        );
         assert!(!cbr_650_args.contains("-bf 2"), "got: {cbr_650_args}");
 
         let qsv_1200_args = build_ffmpeg_args(&FfmpegCommandSpec {
@@ -10808,9 +10992,13 @@ mod tests {
             nvenc_bframes: true,
             target_kbps: 1200,
             ..hq_hd_spec.clone()
-        }).join(" ");
+        })
+        .join(" ");
         assert!(!qsv_1200_args.contains("-bf 2"), "got: {qsv_1200_args}");
-        assert!(qsv_1200_args.contains("-maxrate 1296k -bufsize 840k"), "got: {qsv_1200_args}");
+        assert!(
+            qsv_1200_args.contains("-maxrate 1296k -bufsize 840k"),
+            "got: {qsv_1200_args}"
+        );
 
         // 4K sources auto-step HqMultipass down to Balanced (p4) for real-time safety.
         let hq_4k_spec = FfmpegCommandSpec {
@@ -10846,14 +11034,29 @@ mod tests {
     #[test]
     fn resolve_upload_aware_start_rung_clamps_weak_known_upload() {
         // Unknown upload (0 or < 120) preserves requested rung.
-        assert_eq!(resolve_upload_aware_start_rung(750, 720, 0, false), (750, 720));
-        assert_eq!(resolve_upload_aware_start_rung(750, 720, 80, false), (750, 720));
+        assert_eq!(
+            resolve_upload_aware_start_rung(750, 720, 0, false),
+            (750, 720)
+        );
+        assert_eq!(
+            resolve_upload_aware_start_rung(750, 720, 80, false),
+            (750, 720)
+        );
         // Known 250 kbps upload clamps 750k/720p down to 110k/240p.
-        assert_eq!(resolve_upload_aware_start_rung(750, 720, 250, false), (110, 240));
+        assert_eq!(
+            resolve_upload_aware_start_rung(750, 720, 250, false),
+            (110, 240)
+        );
         // Known 180 kbps upload clamps 750k/720p down to 80k/240p.
-        assert_eq!(resolve_upload_aware_start_rung(750, 720, 180, false), (80, 240));
+        assert_eq!(
+            resolve_upload_aware_start_rung(750, 720, 180, false),
+            (80, 240)
+        );
         // Fast upload leaves requested rung alone.
-        assert_eq!(resolve_upload_aware_start_rung(750, 720, 4_000, false), (750, 720));
+        assert_eq!(
+            resolve_upload_aware_start_rung(750, 720, 4_000, false),
+            (750, 720)
+        );
     }
 
     #[tokio::test]
@@ -10921,9 +11124,15 @@ mod tests {
     #[test]
     fn emergency_abr_fast_drop_triggers_sooner_when_viewer_starving() {
         // Normal congestion: waits for 2.5s streak & 10s cooldown.
-        assert!(!should_trigger_abr_downgrade(1_500, 4_000, 1_800, false, false));
-        assert!(!should_trigger_abr_downgrade(2_500, 6_000, 1_800, false, false));
-        assert!(should_trigger_abr_downgrade(2_500, 10_000, 1_800, false, false));
+        assert!(!should_trigger_abr_downgrade(
+            1_500, 4_000, 1_800, false, false
+        ));
+        assert!(!should_trigger_abr_downgrade(
+            2_500, 6_000, 1_800, false, false
+        ));
+        assert!(should_trigger_abr_downgrade(
+            2_500, 10_000, 1_800, false, false
+        ));
 
         // Starving (< 500ms buffer, not paused): fast-drops at 1.5s streak & 4s cooldown.
         assert!(!should_trigger_abr_downgrade(1_000, 4_000, 0, true, false));
@@ -10953,7 +11162,7 @@ mod tests {
         let mut last_use_swarm = Some(true);
         let mut init_sent_to = std::collections::HashSet::new();
         let mut relay_init_sent_to = std::collections::HashSet::new();
-        let mut cached_init: Option<([u8; 16], u32, Vec<u8>, [u8; 64])>;
+        let mut cached_init: Option<CachedInitEntry>;
 
         // A. Accept epoch-1 AV1 Init in session A.
         assert!(apply_host_init_event_state(
@@ -10966,7 +11175,12 @@ mod tests {
             &mut init_sent_to,
             &mut relay_init_sent_to,
         ));
-        peer_caps.upsert("bob", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, 1_000);
+        peer_caps.upsert(
+            "bob",
+            CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1,
+            0,
+            1_000,
+        );
         init_sent_to.insert("bob".to_string());
         relay_init_sent_to.insert(2);
         cached_init = Some((sid_a, 1, av1_init.clone(), sig1));
@@ -11008,33 +11222,64 @@ mod tests {
         ));
         assert!(init_sent_to.is_empty());
         assert!(relay_init_sent_to.is_empty());
-        assert!(peer_caps.supports_av1("bob", 1_500, 8_000), "same-session epoch bump keeps peer_caps");
+        assert!(
+            peer_caps.supports_av1("bob", 1_500, 8_000),
+            "same-session epoch bump keeps peer_caps"
+        );
         cached_init = Some((sid_a, 2, hevc_init.clone(), sig2));
-        let served = get_fresh_cached_init(&cached_init, &sid_a, 2).expect("fresh epoch-2 HEVC init");
+        let served =
+            get_fresh_cached_init(&cached_init, &sid_a, 2).expect("fresh epoch-2 HEVC init");
         assert_eq!(served.1, 2);
         assert_eq!(served.2, hevc_init.as_slice());
 
         // Multiple epoch transitions (1 -> 2 -> 3): stale epoch-1 and epoch-2 rejected at epoch 3.
         assert!(!apply_host_init_event_state(
-            sid_a, 1, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
-            &mut init_sent_to, &mut relay_init_sent_to,
+            sid_a,
+            1,
+            3,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
         ));
         assert!(!apply_host_init_event_state(
-            sid_a, 2, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
-            &mut init_sent_to, &mut relay_init_sent_to,
+            sid_a,
+            2,
+            3,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
         ));
         assert!(apply_host_init_event_state(
-            sid_a, 3, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
-            &mut init_sent_to, &mut relay_init_sent_to,
+            sid_a,
+            3,
+            3,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
         ));
         cached_init = Some((sid_a, 3, h264_init.clone(), sig3));
-        assert_eq!(get_fresh_cached_init(&cached_init, &sid_a, 3).unwrap().2, h264_init.as_slice());
+        assert_eq!(
+            get_fresh_cached_init(&cached_init, &sid_a, 3).unwrap().2,
+            h264_init.as_slice()
+        );
 
         // Session boundary: new session_id clears peer_caps and last_use_swarm; old sid rejected.
         assert!(get_fresh_cached_init(&cached_init, &sid_b, 1).is_none());
         assert!(apply_host_init_event_state(
-            sid_b, 1, 1, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
-            &mut init_sent_to, &mut relay_init_sent_to,
+            sid_b,
+            1,
+            1,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
         ));
         assert_eq!(current_sid, sid_b);
         assert!(last_use_swarm.is_none());
@@ -11061,8 +11306,14 @@ mod tests {
     fn o14_phase1_audio_bitrate_parser_and_smart_remux_copy_decision() {
         // Valid formats incl. trailing FFmpeg stream disposition suffixes.
         assert_eq!(parse_ffmpeg_audio_bitrate_kbps("95 kb/s"), Some(95));
-        assert_eq!(parse_ffmpeg_audio_bitrate_kbps("95 kb/s (default)"), Some(95));
-        assert_eq!(parse_ffmpeg_audio_bitrate_kbps("95 kb/s (forced)"), Some(95));
+        assert_eq!(
+            parse_ffmpeg_audio_bitrate_kbps("95 kb/s (default)"),
+            Some(95)
+        );
+        assert_eq!(
+            parse_ffmpeg_audio_bitrate_kbps("95 kb/s (forced)"),
+            Some(95)
+        );
         assert_eq!(
             parse_ffmpeg_audio_bitrate_kbps("95 kb/s (default) (forced)"),
             Some(95)
@@ -11071,7 +11322,10 @@ mod tests {
             parse_ffmpeg_audio_bitrate_kbps("  128 kb/s (default) (comment)  "),
             Some(128)
         );
-        assert_eq!(parse_ffmpeg_audio_bitrate_kbps("64 KB/S (Default)"), Some(64));
+        assert_eq!(
+            parse_ffmpeg_audio_bitrate_kbps("64 KB/S (Default)"),
+            Some(64)
+        );
 
         // Reject malformed, missing unit, zero, decimal, empty, and unrelated fields.
         assert_eq!(parse_ffmpeg_audio_bitrate_kbps(""), None);
@@ -11167,8 +11421,14 @@ mod tests {
         };
 
         // 1. Even aspect-preserving no-upscale dims.
-        assert_eq!(compute_even_scale_dims(1920, 1080, 1280, 720), Some((1280, 720)));
-        assert_eq!(compute_even_scale_dims(854, 480, 1280, 720), Some((854, 480)));
+        assert_eq!(
+            compute_even_scale_dims(1920, 1080, 1280, 720),
+            Some((1280, 720))
+        );
+        assert_eq!(
+            compute_even_scale_dims(854, 480, 1280, 720),
+            Some((854, 480))
+        );
         let odd = compute_even_scale_dims(1921, 1081, 1280, 720).unwrap();
         assert_eq!(odd.0 % 2, 0);
         assert_eq!(odd.1 % 2, 0);
@@ -11178,9 +11438,20 @@ mod tests {
         for codec in ["h264", "hevc", "av1", "vp9"] {
             let mut m = base_media.clone();
             m.video_codec = Some(codec.to_string());
-            let spec = make_spec(m, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750);
-            assert!(should_use_cuda_scale(&spec, false), "expected cuda eligible for {codec}");
-            assert!(!should_use_cuda_scale(&spec, true), "cuda_disabled must suppress cuda");
+            let spec = make_spec(
+                m,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750,
+            );
+            assert!(
+                should_use_cuda_scale(&spec, false),
+                "expected cuda eligible for {codec}"
+            );
+            assert!(
+                !should_use_cuda_scale(&spec, true),
+                "cuda_disabled must suppress cuda"
+            );
         }
         let spec_ok = make_spec(
             base_media.clone(),
@@ -11207,7 +11478,9 @@ mod tests {
             .iter()
             .any(|a| a == "scale_cuda=w=1280:h=720:interp_algo=lanczos:format=nv12,setsar=1"));
         assert!(cuda_args.windows(2).any(|w| w == ["-b:v", "750k"]));
-        assert!(cuda_args.windows(2).any(|w| w == ["-color_primaries", "bt709"]));
+        assert!(cuda_args
+            .windows(2)
+            .any(|w| w == ["-color_primaries", "bt709"]));
         assert!(cuda_args.windows(2).any(|w| w == ["-fps_mode", "cfr"]));
         assert!(cuda_args.windows(2).any(|w| w == ["-c:v", "hevc_nvenc"]));
 
@@ -11221,48 +11494,88 @@ mod tests {
         let mut m_hdr = base_media.clone();
         m_hdr.is_hdr10 = true;
         assert!(!should_use_cuda_scale(
-            &make_spec(m_hdr, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_hdr,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_hlg = base_media.clone();
         m_hlg.is_hlg = true;
         assert!(!should_use_cuda_scale(
-            &make_spec(m_hlg, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_hlg,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_dovi = base_media.clone();
         m_dovi.is_dovi_p5 = true;
         assert!(!should_use_cuda_scale(
-            &make_spec(m_dovi, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_dovi,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_int = base_media.clone();
         m_int.is_interlaced = true;
         assert!(!should_use_cuda_scale(
-            &make_spec(m_int, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_int,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_10b = base_media.clone();
         m_10b.pix_fmt = Some("yuv420p10le".to_string());
         assert!(!should_use_cuda_scale(
-            &make_spec(m_10b, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_10b,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_444 = base_media.clone();
         m_444.pix_fmt = Some("yuv444p".to_string());
         assert!(!should_use_cuda_scale(
-            &make_spec(m_444, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_444,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         let mut m_unk_codec = base_media.clone();
         m_unk_codec.video_codec = Some("mpeg2video".to_string());
         assert!(!should_use_cuda_scale(
-            &make_spec(m_unk_codec, HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                m_unk_codec,
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         // hqdn3d ultra-low bitrate (<= 300k).
         assert!(!should_use_cuda_scale(
-            &make_spec(base_media.clone(), HostEncodeMode::Transcode, StreamEncoderKind::HevcNvenc, 300),
+            &make_spec(
+                base_media.clone(),
+                HostEncodeMode::Transcode,
+                StreamEncoderKind::HevcNvenc,
+                300
+            ),
             false
         ));
         // Non-NVENC & dormant AV1 & non-Transcode modes.
@@ -11282,11 +11595,21 @@ mod tests {
             );
         }
         assert!(!should_use_cuda_scale(
-            &make_spec(base_media.clone(), HostEncodeMode::SmartRemux, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                base_media.clone(),
+                HostEncodeMode::SmartRemux,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
         assert!(!should_use_cuda_scale(
-            &make_spec(base_media, HostEncodeMode::AudioOnly, StreamEncoderKind::HevcNvenc, 750),
+            &make_spec(
+                base_media,
+                HostEncodeMode::AudioOnly,
+                StreamEncoderKind::HevcNvenc,
+                750
+            ),
             false
         ));
     }
@@ -11298,8 +11621,18 @@ mod tests {
         };
         let mut reg = PeerCapsRegistry::new();
         let now = 20_000u64;
-        reg.upsert("helper_av1", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, now);
-        reg.upsert("target_av1", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, now);
+        reg.upsert(
+            "helper_av1",
+            CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1,
+            0,
+            now,
+        );
+        reg.upsert(
+            "target_av1",
+            CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1,
+            0,
+            now,
+        );
         reg.upsert("target_non_av1", CAP_VIEWER_DYNAMIC_DURATIONS, 0, now);
         reg.upsert(
             "target_edge_ok",
@@ -11450,7 +11783,12 @@ mod tests {
         };
         let mut reg = PeerCapsRegistry::new();
         let now = 10_000u64;
-        reg.upsert("av1_ok", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, now);
+        reg.upsert(
+            "av1_ok",
+            CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1,
+            0,
+            now,
+        );
         reg.upsert("non_av1", CAP_VIEWER_DYNAMIC_DURATIONS, 0, now);
         reg.upsert(
             "av1_stale",
@@ -11463,12 +11801,7 @@ mod tests {
         assert!(!is_peer_av1_blocked(false, "non_av1", &reg, now, 8_000));
         assert!(!is_peer_av1_blocked(false, "unknown", &reg, now, 8_000));
         assert!(!is_relay_route_av1_blocked(
-            false,
-            "non_av1",
-            None,
-            &reg,
-            now,
-            8_000
+            false, "non_av1", None, &reg, now, 8_000
         ));
 
         // Active AV1 strictly isolates non-AV1, unknown, and stale peers.
@@ -11511,12 +11844,7 @@ mod tests {
             8_000
         ));
         assert!(is_relay_route_av1_blocked(
-            true,
-            "av1_ok",
-            None,
-            &reg,
-            now,
-            8_000
+            true, "av1_ok", None, &reg, now, 8_000
         ));
     }
 
@@ -11555,45 +11883,105 @@ mod tests {
         assert!(!can_smart_remux(mp4, &av1_sdr, 900));
 
         // 2. Empty peer set fails closed.
-        assert!(!can_smart_remux_for_peers(mp4, &av1_sdr, 900, &[], &caps, now, 8_000));
+        assert!(!can_smart_remux_for_peers(
+            mp4,
+            &av1_sdr,
+            900,
+            &[],
+            &caps,
+            now,
+            8_000
+        ));
 
         // 3. Unknown peer fails closed.
         let p1 = vec!["peer_a".to_string()];
-        assert!(!can_smart_remux_for_peers(mp4, &av1_sdr, 900, &p1, &caps, now, 8_000));
+        assert!(!can_smart_remux_for_peers(
+            mp4, &av1_sdr, 900, &p1, &caps, now, 8_000
+        ));
 
         // 4. All-AV1 peers permit 8-bit SDR AV1 in mp4/mkv.
         caps.upsert("peer_a", CAP_VIEWER_AV1, 0, now);
-        assert!(can_smart_remux_for_peers(mp4, &av1_sdr, 900, &p1, &caps, now, 8_000));
-        assert!(can_smart_remux_for_peers(mkv, &av1_sdr, 900, &p1, &caps, now, 8_000));
+        assert!(can_smart_remux_for_peers(
+            mp4, &av1_sdr, 900, &p1, &caps, now, 8_000
+        ));
+        assert!(can_smart_remux_for_peers(
+            mkv, &av1_sdr, 900, &p1, &caps, now, 8_000
+        ));
 
         // 5. Rejects unsupported containers, 10-bit, HDR10, HLG, DoVi, and over-bitrate.
-        assert!(!can_smart_remux_for_peers(webm, &av1_sdr, 900, &p1, &caps, now, 8_000));
+        assert!(!can_smart_remux_for_peers(
+            webm, &av1_sdr, 900, &p1, &caps, now, 8_000
+        ));
         for bad in [
-            ProbedMediaInfo { pix_fmt: Some("yuv420p10le".into()), ..av1_sdr.clone() },
-            ProbedMediaInfo { is_hdr10: true, ..av1_sdr.clone() },
-            ProbedMediaInfo { is_hlg: true, ..av1_sdr.clone() },
-            ProbedMediaInfo { is_dovi_p5: true, ..av1_sdr.clone() },
-            ProbedMediaInfo { total_bitrate_kbps: Some(1_500), ..av1_sdr.clone() },
+            ProbedMediaInfo {
+                pix_fmt: Some("yuv420p10le".into()),
+                ..av1_sdr.clone()
+            },
+            ProbedMediaInfo {
+                is_hdr10: true,
+                ..av1_sdr.clone()
+            },
+            ProbedMediaInfo {
+                is_hlg: true,
+                ..av1_sdr.clone()
+            },
+            ProbedMediaInfo {
+                is_dovi_p5: true,
+                ..av1_sdr.clone()
+            },
+            ProbedMediaInfo {
+                total_bitrate_kbps: Some(1_500),
+                ..av1_sdr.clone()
+            },
         ] {
-            assert!(!can_smart_remux_for_peers(mp4, &bad, 900, &p1, &caps, now, 8_000));
+            assert!(!can_smart_remux_for_peers(
+                mp4, &bad, 900, &p1, &caps, now, 8_000
+            ));
         }
 
         // 6. Stale or mixed-capability peers fail closed.
-        assert!(!can_smart_remux_for_peers(mp4, &av1_sdr, 900, &p1, &caps, now + 9_000, 8_000));
+        assert!(!can_smart_remux_for_peers(
+            mp4,
+            &av1_sdr,
+            900,
+            &p1,
+            &caps,
+            now + 9_000,
+            8_000
+        ));
         caps.upsert("peer_b", 0, 0, now);
         let both = vec!["peer_a".to_string(), "peer_b".to_string()];
-        assert!(!can_smart_remux_for_peers(mp4, &av1_sdr, 900, &both, &caps, now, 8_000));
+        assert!(!can_smart_remux_for_peers(
+            mp4, &av1_sdr, 900, &both, &caps, now, 8_000
+        ));
 
         // 7. should_activate_av1_gate activates for AV1 SmartRemux and Av1Nvenc only.
-        assert!(should_activate_av1_gate(&HostEncodeMode::SmartRemux, Some("av1"), StreamEncoderKind::HevcNvenc));
-        assert!(should_activate_av1_gate(&HostEncodeMode::Transcode, Some("h264"), StreamEncoderKind::Av1Nvenc));
-        assert!(!should_activate_av1_gate(&HostEncodeMode::SmartRemux, Some("hevc"), StreamEncoderKind::HevcNvenc));
+        assert!(should_activate_av1_gate(
+            &HostEncodeMode::SmartRemux,
+            Some("av1"),
+            StreamEncoderKind::HevcNvenc
+        ));
+        assert!(should_activate_av1_gate(
+            &HostEncodeMode::Transcode,
+            Some("h264"),
+            StreamEncoderKind::Av1Nvenc
+        ));
+        assert!(!should_activate_av1_gate(
+            &HostEncodeMode::SmartRemux,
+            Some("hevc"),
+            StreamEncoderKind::HevcNvenc
+        ));
 
         // 8. Fallback transition switches AV1 SmartRemux -> Transcode and preserves rollback info.
         let mut mode = HostEncodeMode::SmartRemux;
         let mut fb: Option<StreamEncoderKind> = None;
-        let (prev_mode, prev_fb) = begin_av1_mode_fallback_transition(&mut mode, Some("av1"), StreamEncoderKind::HevcNvenc, &mut fb)
-            .expect("should claim AV1 SmartRemux fallback");
+        let (prev_mode, prev_fb) = begin_av1_mode_fallback_transition(
+            &mut mode,
+            Some("av1"),
+            StreamEncoderKind::HevcNvenc,
+            &mut fb,
+        )
+        .expect("should claim AV1 SmartRemux fallback");
         assert!(matches!(prev_mode, HostEncodeMode::SmartRemux));
         assert_eq!(prev_fb, None);
         assert!(matches!(mode, HostEncodeMode::Transcode));
@@ -11602,8 +11990,13 @@ mod tests {
         // If session encoder was Av1Nvenc, fallback also swaps to HevcNvenc.
         let mut mode2 = HostEncodeMode::SmartRemux;
         let mut fb2: Option<StreamEncoderKind> = None;
-        let (prev_mode2, prev_fb2) = begin_av1_mode_fallback_transition(&mut mode2, Some("av1"), StreamEncoderKind::Av1Nvenc, &mut fb2)
-            .expect("should claim AV1 SmartRemux+Av1Nvenc fallback");
+        let (prev_mode2, prev_fb2) = begin_av1_mode_fallback_transition(
+            &mut mode2,
+            Some("av1"),
+            StreamEncoderKind::Av1Nvenc,
+            &mut fb2,
+        )
+        .expect("should claim AV1 SmartRemux+Av1Nvenc fallback");
         assert!(matches!(prev_mode2, HostEncodeMode::SmartRemux));
         assert_eq!(prev_fb2, None);
         assert!(matches!(mode2, HostEncodeMode::Transcode));
@@ -11612,7 +12005,13 @@ mod tests {
         // Non-AV1 SmartRemux is rejected by fallback transition.
         let mut mode3 = HostEncodeMode::SmartRemux;
         let mut fb3: Option<StreamEncoderKind> = None;
-        assert!(begin_av1_mode_fallback_transition(&mut mode3, Some("hevc"), StreamEncoderKind::HevcNvenc, &mut fb3).is_none());
+        assert!(begin_av1_mode_fallback_transition(
+            &mut mode3,
+            Some("hevc"),
+            StreamEncoderKind::HevcNvenc,
+            &mut fb3
+        )
+        .is_none());
 
         // 9. build_ffmpeg_args for AV1 SmartRemux never emits hevc_metadata.
         let av1_args = build_ffmpeg_args(&FfmpegCommandSpec {
@@ -11715,7 +12114,10 @@ mod tests {
 
         // All-AV1 peer -> true.
         *peers_state.lock().unwrap() = vec!["peer_a".to_string()];
-        caps_state.lock().unwrap().upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
+        caps_state
+            .lock()
+            .unwrap()
+            .upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
         assert!(host.can_start_av1_smart_remux(mp4, &av1_sdr, 900).await);
 
         // Mixed-capability peer joins -> false.
@@ -11734,11 +12136,17 @@ mod tests {
         // Reconnect without AV1 -> false; reconnect with AV1 -> true.
         caps_state.lock().unwrap().upsert("peer_a", 0, 0, 19_000);
         assert!(!host.can_start_av1_smart_remux(mp4, &av1_sdr, 900).await);
-        caps_state.lock().unwrap().upsert("peer_a", CAP_VIEWER_AV1, 0, 19_000);
+        caps_state
+            .lock()
+            .unwrap()
+            .upsert("peer_a", CAP_VIEWER_AV1, 0, 19_000);
         assert!(host.can_start_av1_smart_remux(mp4, &av1_sdr, 900).await);
 
         // Non-AV1 codec is rejected by AV1 gate helper (HEVC/H264 use can_smart_remux directly).
-        let hevc = ProbedMediaInfo { video_codec: Some("hevc".into()), ..av1_sdr.clone() };
+        let hevc = ProbedMediaInfo {
+            video_codec: Some("hevc".into()),
+            ..av1_sdr.clone()
+        };
         assert!(!host.can_start_av1_smart_remux(mp4, &hevc, 900).await);
         assert!(can_smart_remux(mp4, &hevc, 900));
 
@@ -11819,7 +12227,10 @@ mod tests {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
             *p_upd.lock().unwrap() = vec!["peer_a".to_string()];
-            c_upd.lock().unwrap().upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
+            c_upd
+                .lock()
+                .unwrap()
+                .upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
         });
         assert!(
             host.wait_for_av1_smart_remux_eligibility(
@@ -11904,7 +12315,9 @@ mod tests {
         let (tx5, p5, c5, _n5, task5) = spawn_responder();
         *host5.p2p_tx.lock().await = Some(tx5);
         *p5.lock().unwrap() = vec!["peer_a".to_string(), "peer_b".to_string()];
-        c5.lock().unwrap().upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
+        c5.lock()
+            .unwrap()
+            .upsert("peer_a", CAP_VIEWER_AV1, 0, 10_000);
         c5.lock().unwrap().upsert("peer_b", 0, 0, 10_000);
         let gen5 = host5.av1_session_gen.load(Ordering::Acquire);
         assert!(
@@ -11923,7 +12336,10 @@ mod tests {
         let _ = task5.await;
 
         // 6. Non-eligible AV1 (10-bit / HDR) skips wait immediately.
-        let av1_10bit = ProbedMediaInfo { pix_fmt: Some("yuv420p10le".into()), ..av1_sdr.clone() };
+        let av1_10bit = ProbedMediaInfo {
+            pix_fmt: Some("yuv420p10le".into()),
+            ..av1_sdr.clone()
+        };
         assert!(!is_av1_sdr8_smart_remux_source(mp4, &av1_10bit, 900));
         assert!(
             !host4
@@ -12283,7 +12699,10 @@ mod tests {
         // 1. DUAL-TIER B3 runs 06, 07, 09 in startup fill (seen_buf=false): 0.78, 420k.
         for (peer_k, nack) in [(796.3, 0.049), (787.9, 0.0), (825.8, 0.048)] {
             let (_, eff) = abr_effective_throughput_kbps(peer_k, nack);
-            assert!(eff >= 750.0, "expected eff >= 750 for ({peer_k}, {nack}), got {eff}");
+            assert!(
+                eff >= 750.0,
+                "expected eff >= 750 for ({peer_k}, {nack}), got {eff}"
+            );
             let (rung, sp) = select_host_abr_downgrade_target(
                 750,
                 peer_k,
@@ -12295,38 +12714,81 @@ mod tests {
                 false,
                 AbrDowngradeReason::NormalCongestion,
             );
-            assert!(!sp, "B3.2 startup fill must use 0.78 for ({peer_k}, {nack})");
+            assert!(
+                !sp,
+                "B3.2 startup fill must use 0.78 for ({peer_k}, {nack})"
+            );
             assert_eq!(rung.expect("rung").target_kbps, 420);
         }
 
         // 2. Boundary: immediately below, equal to, and above current_target_kbps=750 (nack=0).
         let (r_below, sp_below) = select_host_abr_downgrade_target(
-            750, 749.9, audio, false, 0.0, 0, false, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            749.9,
+            audio,
+            false,
+            0.0,
+            0,
+            false,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(sp_below);
         assert_eq!(r_below.expect("rung").target_kbps, 280);
 
         let (r_eq, sp_eq) = select_host_abr_downgrade_target(
-            750, 750.0, audio, false, 0.0, 0, false, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            750.0,
+            audio,
+            false,
+            0.0,
+            0,
+            false,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(!sp_eq);
         assert_eq!(r_eq.expect("rung").target_kbps, 420);
 
         let (r_above, sp_above) = select_host_abr_downgrade_target(
-            750, 750.1, audio, false, 0.0, 0, false, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            750.1,
+            audio,
+            false,
+            0.0,
+            0,
+            false,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(!sp_above);
         assert_eq!(r_above.expect("rung").target_kbps, 420);
 
         // 3. ADSL-700k weak-link & MIXED-SPEED high-NACK inputs stay protected (0.62).
         let (r_adsl, sp_adsl) = select_host_abr_downgrade_target(
-            750, 559.9, audio, false, 0.033, 0, false, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            559.9,
+            audio,
+            false,
+            0.033,
+            0,
+            false,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(sp_adsl);
         assert_eq!(r_adsl.expect("rung").target_kbps, 180);
 
         let (r_mixed, sp_mixed) = select_host_abr_downgrade_target(
-            750, 516.0, audio, false, 0.500, 0, false, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            516.0,
+            audio,
+            false,
+            0.500,
+            0,
+            false,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(sp_mixed);
         assert_eq!(r_mixed.expect("rung").target_kbps, 80);
@@ -12347,14 +12809,30 @@ mod tests {
 
         // 5. Confirmed sustained starvation keeps 0.62 even on NormalCongestion with eff >= 750.
         let (r_stv, sp_stv) = select_host_abr_downgrade_target(
-            750, 787.9, audio, false, 0.0, 0, true, false, AbrDowngradeReason::NormalCongestion,
+            750,
+            787.9,
+            audio,
+            false,
+            0.0,
+            0,
+            true,
+            false,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(sp_stv);
         assert_eq!(r_stv.expect("rung").target_kbps, 280);
 
         // 6. Nonzero buffer keeps 0.78 even with eff < 750, starving=true, seen_buf=true.
         let (r_nz, sp_nz) = select_host_abr_downgrade_target(
-            750, 500.0, audio, false, 0.0, 500, true, true, AbrDowngradeReason::NormalCongestion,
+            750,
+            500.0,
+            audio,
+            false,
+            0.0,
+            500,
+            true,
+            true,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(!sp_nz);
         assert_eq!(r_nz.expect("rung").target_kbps, 280);
@@ -12411,24 +12889,38 @@ mod tests {
         let mut status_map = std::collections::HashMap::<String, ViewerStatusEntry>::new();
         status_map.insert("va".to_string(), mk_entry(0, 1_000, true));
         status_map.clear();
-        assert!(!status_map.get("va").is_some_and(|v| v.has_seen_playable_buffer));
+        assert!(!status_map
+            .get("va")
+            .is_some_and(|v| v.has_seen_playable_buffer));
 
         status_map.insert("va".to_string(), mk_entry(0, 1_000, true));
         status_map.retain(|_, v| 8_000u64.saturating_sub(v.updated_ms) <= 6_000);
-        assert!(!status_map.get("va").is_some_and(|v| v.has_seen_playable_buffer));
+        assert!(!status_map
+            .get("va")
+            .is_some_and(|v| v.has_seen_playable_buffer));
 
         // 8. Post-startup zero-buffer underrun retains 0.62 even when eff >= target!
         let (r_underrun, sp_underrun) = select_host_abr_downgrade_target(
-            750, 787.9, 86.0, false, 0.0, 0, false, true, AbrDowngradeReason::NormalCongestion,
+            750,
+            787.9,
+            86.0,
+            false,
+            0.0,
+            0,
+            false,
+            true,
+            AbrDowngradeReason::NormalCongestion,
         );
         assert!(sp_underrun);
         assert_eq!(r_underrun.expect("rung").target_kbps, 280);
 
         // 9. Dual-Tier: slow/non-contributing viewer with seen=true cannot contaminate fast tier.
-        let main_only_entries = vec![("va".to_string(), mk_entry(0, 8_000, false))];
+        let main_only_entries = [("va".to_string(), mk_entry(0, 8_000, false))];
         let slow_entry = mk_entry(0, 8_000, true);
         assert!(slow_entry.has_seen_playable_buffer);
-        let any_seen_main = main_only_entries.iter().any(|(_, v)| v.has_seen_playable_buffer);
+        let any_seen_main = main_only_entries
+            .iter()
+            .any(|(_, v)| v.has_seen_playable_buffer);
         assert!(!any_seen_main);
         let (r_dt_clean, sp_dt_clean) = select_host_abr_downgrade_target(
             750,
@@ -12445,11 +12937,13 @@ mod tests {
         assert_eq!(r_dt_clean.expect("rung").target_kbps, 420);
 
         // 10. If ANY contributing ABR peer has seen playable buffer, protection remains enabled.
-        let mixed_main_entries = vec![
+        let mixed_main_entries = [
             ("va".to_string(), mk_entry(0, 8_000, false)),
             ("vc".to_string(), mk_entry(0, 8_000, true)),
         ];
-        let any_seen_mixed = mixed_main_entries.iter().any(|(_, v)| v.has_seen_playable_buffer);
+        let any_seen_mixed = mixed_main_entries
+            .iter()
+            .any(|(_, v)| v.has_seen_playable_buffer);
         assert!(any_seen_mixed);
         let (r_dt_prot, sp_dt_prot) = select_host_abr_downgrade_target(
             750,
@@ -12468,7 +12962,15 @@ mod tests {
         // 11. Invalid effective throughput target check (fail-safe 0.62).
         for bad_rate in [f64::NAN, -100.0] {
             let (r_bad, sp_bad) = select_host_abr_downgrade_target(
-                750, bad_rate, 86.0, false, 0.0, 0, false, false, AbrDowngradeReason::NormalCongestion,
+                750,
+                bad_rate,
+                86.0,
+                false,
+                0.0,
+                0,
+                false,
+                false,
+                AbrDowngradeReason::NormalCongestion,
             );
             assert!(sp_bad);
             assert!(r_bad.expect("rung").target_kbps < 750);
@@ -12489,14 +12991,15 @@ mod tests {
     #[test]
     fn per_peer_send_queues_clear_peer_and_retain_below_seg_isolate_slow_peer() {
         let mut q = PerPeerSendQueues::new();
-        let make_block = |seg_idx: u32, block_idx: u16| epilod_core::p2p_stream::StreamPacket::Block {
-            session_id: [1u8; 16],
-            epoch: 1,
-            seg_idx,
-            block_idx,
-            total_blocks: 4,
-            data: vec![0u8; 8],
-        };
+        let make_block =
+            |seg_idx: u32, block_idx: u16| epilod_core::p2p_stream::StreamPacket::Block {
+                session_id: [1u8; 16],
+                epoch: 1,
+                seg_idx,
+                block_idx,
+                total_blocks: 4,
+                data: vec![0u8; 8],
+            };
         let make_meta = |seg_idx: u32| epilod_core::p2p_stream::StreamPacket::SegmentMeta {
             session_id: [1u8; 16],
             epoch: 1,
@@ -12508,19 +13011,39 @@ mod tests {
             sig: [0u8; 64],
         };
         q.push_back(
-            QueuedHostBlock { peer: "fast".into(), epoch: 1, approx_bytes: 64, pkt: make_block(1, 0) },
+            QueuedHostBlock {
+                peer: "fast".into(),
+                epoch: 1,
+                approx_bytes: 64,
+                pkt: make_block(1, 0),
+            },
             None,
         );
         q.push_back(
-            QueuedHostBlock { peer: "fast".into(), epoch: 1, approx_bytes: 64, pkt: make_block(3, 0) },
+            QueuedHostBlock {
+                peer: "fast".into(),
+                epoch: 1,
+                approx_bytes: 64,
+                pkt: make_block(3, 0),
+            },
             None,
         );
         q.push_back(
-            QueuedHostBlock { peer: "slow".into(), epoch: 1, approx_bytes: 64, pkt: make_meta(0) },
+            QueuedHostBlock {
+                peer: "slow".into(),
+                epoch: 1,
+                approx_bytes: 64,
+                pkt: make_meta(0),
+            },
             None,
         );
         q.push_back(
-            QueuedHostBlock { peer: "slow".into(), epoch: 1, approx_bytes: 64, pkt: make_block(0, 0) },
+            QueuedHostBlock {
+                peer: "slow".into(),
+                epoch: 1,
+                approx_bytes: 64,
+                pkt: make_block(0, 0),
+            },
             None,
         );
 
@@ -12558,7 +13081,12 @@ mod tests {
             }
         };
         q.push_back(
-            QueuedHostBlock { peer: "viewer_b".into(), epoch: 1, approx_bytes: 64, pkt: make_block(1, 0, 5) },
+            QueuedHostBlock {
+                peer: "viewer_b".into(),
+                epoch: 1,
+                approx_bytes: 64,
+                pkt: make_block(1, 0, 5),
+            },
             None,
         );
         assert!(q.contains_block("viewer_b", 1, 0, 5));
@@ -12605,11 +13133,17 @@ mod tests {
         assert_eq!(resolve_viewer_quality_target(&reqs, false), None);
 
         reqs.insert("engy".to_string(), (750, 720));
-        assert_eq!(resolve_viewer_quality_target(&reqs, false), Some((750, 720)));
+        assert_eq!(
+            resolve_viewer_quality_target(&reqs, false),
+            Some((750, 720))
+        );
 
         // Multi-viewer room: weakest viewer wins so nobody stalls.
         reqs.insert("omar".to_string(), (380, 480));
-        assert_eq!(resolve_viewer_quality_target(&reqs, false), Some((380, 480)));
+        assert_eq!(
+            resolve_viewer_quality_target(&reqs, false),
+            Some((380, 480))
+        );
 
         // Host Data Saver mode caps requested quality cleanly.
         reqs.clear();
@@ -12808,7 +13342,9 @@ mod tests {
         let peers_a = vec!["alice".to_string()];
         let peers_ab = vec!["alice".to_string(), "bob".to_string()];
         // Unknown peer (missing entry) forces fallback.
-        assert!(should_fallback_var_gop_to_transcode(true, &peers_a, &reg, 1_000, 8_000));
+        assert!(should_fallback_var_gop_to_transcode(
+            true, &peers_a, &reg, 1_000, 8_000
+        ));
         // Capable peer allows variable-GOP.
         reg.upsert(
             "alice",
@@ -12816,12 +13352,18 @@ mod tests {
             0,
             1_000,
         );
-        assert!(!should_fallback_var_gop_to_transcode(true, &peers_a, &reg, 2_000, 8_000));
+        assert!(!should_fallback_var_gop_to_transcode(
+            true, &peers_a, &reg, 2_000, 8_000
+        ));
         // Adding unknown bob forces fallback.
-        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 2_000, 8_000));
+        assert!(should_fallback_var_gop_to_transcode(
+            true, &peers_ab, &reg, 2_000, 8_000
+        ));
         // Old bob (cap_bits == 0) forces fallback.
         reg.upsert("bob", 0, 0, 2_000);
-        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 2_000, 8_000));
+        assert!(should_fallback_var_gop_to_transcode(
+            true, &peers_ab, &reg, 2_000, 8_000
+        ));
         // New bob allows variable-GOP until alice goes stale (> 8_000 ms).
         reg.upsert(
             "bob",
@@ -12829,15 +13371,24 @@ mod tests {
             0,
             9_000,
         );
-        assert!(!should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 9_000, 8_000));
-        assert!(should_fallback_var_gop_to_transcode(true, &peers_ab, &reg, 9_001, 8_000));
+        assert!(!should_fallback_var_gop_to_transcode(
+            true, &peers_ab, &reg, 9_000, 8_000
+        ));
+        assert!(should_fallback_var_gop_to_transcode(
+            true, &peers_ab, &reg, 9_001, 8_000
+        ));
         // Non-var-GOP sessions never trigger fallback.
-        assert!(!should_fallback_var_gop_to_transcode(false, &peers_ab, &reg, 9_001, 8_000));
+        assert!(!should_fallback_var_gop_to_transcode(
+            false, &peers_ab, &reg, 9_001, 8_000
+        ));
 
         // ABR SmartRemux -> Transcode handoff: [2.0, 4.0, 6.0], keyframes [0.0, 2.0, 6.0, 12.0].
         let kfs = [0.0, 2.0, 6.0, 12.0];
         let durs = [2.0, 4.0, 6.0];
-        assert_eq!(compute_remux_handoff_secs(3, Some(&kfs), Some(&durs)), Some(12.0));
+        assert_eq!(
+            compute_remux_handoff_secs(3, Some(&kfs), Some(&durs)),
+            Some(12.0)
+        );
         assert_eq!(compute_remux_handoff_secs(3, None, Some(&durs)), Some(12.0));
         assert_eq!(compute_remux_handoff_secs(2, Some(&kfs), None), Some(6.0));
         // Out-of-bounds / invalid returns None (never silently guesses uniform grid).
@@ -12851,7 +13402,12 @@ mod tests {
         let host = StreamHostController::new();
         assert_eq!(host.active_max_height.load(Ordering::Relaxed), 720);
         host.active_max_height.store(1080, Ordering::Relaxed);
-        assert_eq!(host.active_max_height.load(Ordering::Relaxed).clamp(240, 1080), 1080);
+        assert_eq!(
+            host.active_max_height
+                .load(Ordering::Relaxed)
+                .clamp(240, 1080),
+            1080
+        );
 
         // O7B-F2: Per-peer hold blocks ONLY unknown peer `bob`; capable peer `alice`
         // keeps receiving every queued block intact in FIFO order with zero drops.
@@ -12862,7 +13418,7 @@ mod tests {
             0,
             1_000,
         );
-        let peers = vec!["alice".to_string(), "bob".to_string()];
+        let peers = ["alice".to_string(), "bob".to_string()];
         let now_gate = 2_000u64;
         let blocked: std::collections::HashSet<String> = peers
             .iter()
@@ -12874,32 +13430,38 @@ mod tests {
 
         let mut q = PerPeerSendQueues::new();
         for seq in 0u16..3 {
-            q.push_back(QueuedHostBlock {
-                peer: "alice".to_string(),
-                epoch: 1,
-                approx_bytes: 1_000,
-                pkt: epilod_core::p2p_stream::StreamPacket::Block {
-                    session_id: [0x11; 16],
+            q.push_back(
+                QueuedHostBlock {
+                    peer: "alice".to_string(),
                     epoch: 1,
-                    seg_idx: 0,
-                    block_idx: seq,
-                    total_blocks: 3,
-                    data: vec![seq as u8],
+                    approx_bytes: 1_000,
+                    pkt: epilod_core::p2p_stream::StreamPacket::Block {
+                        session_id: [0x11; 16],
+                        epoch: 1,
+                        seg_idx: 0,
+                        block_idx: seq,
+                        total_blocks: 3,
+                        data: vec![seq as u8],
+                    },
                 },
-            }, None);
-            q.push_back(QueuedHostBlock {
-                peer: "bob".to_string(),
-                epoch: 1,
-                approx_bytes: 1_000,
-                pkt: epilod_core::p2p_stream::StreamPacket::Block {
-                    session_id: [0x11; 16],
+                None,
+            );
+            q.push_back(
+                QueuedHostBlock {
+                    peer: "bob".to_string(),
                     epoch: 1,
-                    seg_idx: 0,
-                    block_idx: seq,
-                    total_blocks: 3,
-                    data: vec![100 + seq as u8],
+                    approx_bytes: 1_000,
+                    pkt: epilod_core::p2p_stream::StreamPacket::Block {
+                        session_id: [0x11; 16],
+                        epoch: 1,
+                        seg_idx: 0,
+                        block_idx: seq,
+                        total_blocks: 3,
+                        data: vec![100 + seq as u8],
+                    },
                 },
-            }, None);
+                None,
+            );
         }
         let mut alice_received = Vec::new();
         while let Some(item) = q.pop_next_ready(1, |peer, _| !blocked.contains(peer)) {
@@ -12995,7 +13557,10 @@ mod tests {
             },
         };
         let args_1080p = build_ffmpeg_args(&base_spec).join(" ");
-        assert!(!args_1080p.contains("-hwaccel d3d11va"), "got: {args_1080p}");
+        assert!(
+            !args_1080p.contains("-hwaccel d3d11va"),
+            "got: {args_1080p}"
+        );
 
         let spec_4k = FfmpegCommandSpec {
             media: ProbedMediaInfo {
@@ -13140,7 +13705,10 @@ mod tests {
             ),
             "got: {remux_hdr10_args}"
         );
-        assert!(!remux_hdr10_args.contains("zscale"), "got: {remux_hdr10_args}");
+        assert!(
+            !remux_hdr10_args.contains("zscale"),
+            "got: {remux_hdr10_args}"
+        );
 
         let remux_hlg_args = build_ffmpeg_args(&FfmpegCommandSpec {
             mode: HostEncodeMode::SmartRemux,
@@ -13244,7 +13812,7 @@ mod tests {
                 encoder: StreamEncoderKind::Libx264,
                 use_d3d11va_decode: should_use_d3d11va_for_media(&media),
                 vulkan_libplacebo: false,
-            nvenc_tier: NvencQualityTier::Compat,
+                nvenc_tier: NvencQualityTier::Compat,
                 nvenc_bframes: false,
                 target_kbps: 500,
                 max_width: 854,
@@ -13264,7 +13832,9 @@ mod tests {
                 .kill_on_drop(true);
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
-            let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{label}: spawn failed: {e}"));
+            let mut child = cmd
+                .spawn()
+                .unwrap_or_else(|e| panic!("{label}: spawn failed: {e}"));
             let mut stdout = child.stdout.take().expect("stdout");
             let stderr = child.stderr.take().expect("stderr");
             let stderr_task = tokio::spawn(async move {
@@ -13309,19 +13879,37 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
-                    "-pix_fmt", "yuv420p10le",
-                    "-color_primaries", "bt2020",
-                    "-color_trc", "smpte2084",
-                    "-colorspace", "bt2020nc",
-                    "-c:v", "libx265", "-preset", "ultrafast",
-                    "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=24:duration=2",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    "-color_primaries",
+                    "bt2020",
+                    "-color_trc",
+                    "smpte2084",
+                    "-colorspace",
+                    "bt2020nc",
+                    "-c:v",
+                    "libx265",
+                    "-preset",
+                    "ultrafast",
+                    "-x265-params",
+                    "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error",
                 ],
                 &f_hdr10,
             )
             .await
         );
-        let m_hdr10 = verify_stream(&ffmpeg, "hdr10_x265", &f_hdr10, HostEncodeMode::Transcode, None).await;
+        let m_hdr10 = verify_stream(
+            &ffmpeg,
+            "hdr10_x265",
+            &f_hdr10,
+            HostEncodeMode::Transcode,
+            None,
+        )
+        .await;
         assert!(m_hdr10.is_hdr10);
 
         // 2. HLG 10-bit x265 (exercises arib-std-b67 + zscale tone-map)
@@ -13330,19 +13918,31 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
-                    "-pix_fmt", "yuv420p10le",
-                    "-color_primaries", "bt2020",
-                    "-color_trc", "arib-std-b67",
-                    "-colorspace", "bt2020nc",
-                    "-c:v", "libx265", "-preset", "ultrafast",
-                    "-x265-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=24:duration=2",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    "-color_primaries",
+                    "bt2020",
+                    "-color_trc",
+                    "arib-std-b67",
+                    "-colorspace",
+                    "bt2020nc",
+                    "-c:v",
+                    "libx265",
+                    "-preset",
+                    "ultrafast",
+                    "-x265-params",
+                    "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:log-level=error",
                 ],
                 &f_hlg,
             )
             .await
         );
-        let m_hlg = verify_stream(&ffmpeg, "hlg_x265", &f_hlg, HostEncodeMode::Transcode, None).await;
+        let m_hlg =
+            verify_stream(&ffmpeg, "hlg_x265", &f_hlg, HostEncodeMode::Transcode, None).await;
         assert!(m_hlg.is_hlg);
 
         // 3. Odd-dimension 853x480 4:4:4 H.264 MKV
@@ -13351,15 +13951,29 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "testsrc=size=853x480:rate=24:duration=2",
-                    "-pix_fmt", "yuv444p",
-                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=853x480:rate=24:duration=2",
+                    "-pix_fmt",
+                    "yuv444p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
                 ],
                 &f_444,
             )
             .await
         );
-        verify_stream(&ffmpeg, "odd_853x480_yuv444p", &f_444, HostEncodeMode::Transcode, None).await;
+        verify_stream(
+            &ffmpeg,
+            "odd_853x480_yuv444p",
+            &f_444,
+            HostEncodeMode::Transcode,
+            None,
+        )
+        .await;
 
         // 4. Interlaced MPEG-2 .ts (verifies interlaced detection -> bwdif)
         let f_int = dir.join("interlaced.ts");
@@ -13367,16 +13981,31 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=29.97:duration=2",
-                    "-flags", "+ilme+ildct",
-                    "-c:v", "mpeg2video",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=29.97:duration=2",
+                    "-flags",
+                    "+ilme+ildct",
+                    "-c:v",
+                    "mpeg2video",
                 ],
                 &f_int,
             )
             .await
         );
-        let m_int = verify_stream(&ffmpeg, "interlaced_mpeg2_ts", &f_int, HostEncodeMode::Transcode, None).await;
-        assert!(m_int.is_interlaced, "expected interlaced detection on mpeg2 .ts");
+        let m_int = verify_stream(
+            &ffmpeg,
+            "interlaced_mpeg2_ts",
+            &f_int,
+            HostEncodeMode::Transcode,
+            None,
+        )
+        .await;
+        assert!(
+            m_int.is_interlaced,
+            "expected interlaced detection on mpeg2 .ts"
+        );
 
         // 5. Multi-track MKV (5.1 AC3 + mono AAC, selecting track 2)
         let f_multi = dir.join("multi.mkv");
@@ -13384,18 +14013,45 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=2",
-                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2,aformat=channel_layouts=5.1",
-                    "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=2,aformat=channel_layouts=mono",
-                    "-map", "0:v", "-map", "1:a", "-map", "2:a",
-                    "-c:v", "libx264", "-preset", "ultrafast",
-                    "-c:a:0", "ac3", "-c:a:1", "aac",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=24:duration=2",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=2,aformat=channel_layouts=5.1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=660:sample_rate=48000:duration=2,aformat=channel_layouts=mono",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "2:a",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-c:a:0",
+                    "ac3",
+                    "-c:a:1",
+                    "aac",
                 ],
                 &f_multi,
             )
             .await
         );
-        let m_multi = verify_stream(&ffmpeg, "multitrack_51_mono_mkv", &f_multi, HostEncodeMode::Transcode, Some(2)).await;
+        let m_multi = verify_stream(
+            &ffmpeg,
+            "multitrack_51_mono_mkv",
+            &f_multi,
+            HostEncodeMode::Transcode,
+            Some(2),
+        )
+        .await;
         assert!(m_multi.audio_stream_channels.contains(&(1, 6)));
         assert!(m_multi.audio_stream_channels.contains(&(2, 1)));
 
@@ -13405,7 +14061,14 @@ mod tests {
         assert!(
             run_ff_gen(
                 &ffmpeg,
-                &["-f", "lavfi", "-i", "color=c=blue:s=160x160:d=0.1", "-frames:v", "1"],
+                &[
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=blue:s=160x160:d=0.1",
+                    "-frames:v",
+                    "1"
+                ],
                 &f_art,
             )
             .await
@@ -13414,17 +14077,35 @@ mod tests {
             run_ff_gen(
                 &ffmpeg,
                 &[
-                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
-                    "-i", f_art.to_str().unwrap(),
-                    "-map", "0:a", "-map", "1:v",
-                    "-c:a", "libmp3lame", "-c:v", "mjpeg",
-                    "-disposition:v", "attached_pic",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=44100:duration=2",
+                    "-i",
+                    f_art.to_str().unwrap(),
+                    "-map",
+                    "0:a",
+                    "-map",
+                    "1:v",
+                    "-c:a",
+                    "libmp3lame",
+                    "-c:v",
+                    "mjpeg",
+                    "-disposition:v",
+                    "attached_pic",
                 ],
                 &f_mp3,
             )
             .await
         );
-        let m_mp3 = verify_stream(&ffmpeg, "mp3_attached_pic", &f_mp3, HostEncodeMode::AudioOnly, None).await;
+        let m_mp3 = verify_stream(
+            &ffmpeg,
+            "mp3_attached_pic",
+            &f_mp3,
+            HostEncodeMode::AudioOnly,
+            None,
+        )
+        .await;
         assert!(!m_mp3.has_video);
         assert!(m_mp3.has_audio);
     }
@@ -13535,9 +14216,15 @@ mod tests {
     fn bound_upload_probe_acked_bytes_caps_forged_and_overflow_values() {
         assert_eq!(bound_upload_probe_acked_bytes(0, 1_100, 32), 1_100);
         assert_eq!(bound_upload_probe_acked_bytes(30_000, 10_000, 32), 35_200);
-        assert_eq!(bound_upload_probe_acked_bytes(u32::MAX, u32::MAX, 32), 35_200);
+        assert_eq!(
+            bound_upload_probe_acked_bytes(u32::MAX, u32::MAX, 32),
+            35_200
+        );
         assert_eq!(bound_upload_probe_acked_bytes(0, 5_000, 0), 0);
-        assert_eq!(bound_upload_probe_acked_bytes(0, u32::MAX, u16::MAX), u16::MAX as u32 * 1_100);
+        assert_eq!(
+            bound_upload_probe_acked_bytes(0, u32::MAX, u16::MAX),
+            u16::MAX as u32 * 1_100
+        );
     }
 
     #[test]
@@ -13557,16 +14244,16 @@ mod tests {
             200,
             31,
         );
-        assert!(global_ratio > 0.14, "global ratio includes slow peer drops: {global_ratio}");
-
-        let main_only_ratio = compute_abr_nack_ratio(
-            true,
-            &["fast".to_string()],
-            &sent,
-            &rec,
-            200,
-            31,
+        assert!(
+            global_ratio > 0.14,
+            "global ratio includes slow peer drops: {global_ratio}"
         );
-        assert!(main_only_ratio < 0.02, "main-tier ratio must isolate slow peer drops: {main_only_ratio}");
+
+        let main_only_ratio =
+            compute_abr_nack_ratio(true, &["fast".to_string()], &sent, &rec, 200, 31);
+        assert!(
+            main_only_ratio < 0.02,
+            "main-tier ratio must isolate slow peer drops: {main_only_ratio}"
+        );
     }
 }

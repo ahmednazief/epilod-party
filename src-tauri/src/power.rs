@@ -102,8 +102,9 @@ where
         TranslateMessage, MSG, WNDCLASSW, WS_OVERLAPPED,
     };
 
+    type PowerResumeCallback = Arc<dyn Fn(&AppHandle) + Send + Sync>;
     static APP_SLOT: OnceLock<AppHandle> = OnceLock::new();
-    static CALLBACK_SLOT: OnceLock<Arc<dyn Fn(&AppHandle) + Send + Sync>> = OnceLock::new();
+    static CALLBACK_SLOT: OnceLock<PowerResumeCallback> = OnceLock::new();
     static DEBOUNCER: OnceLock<Mutex<PowerResumeDebouncer>> = OnceLock::new();
 
     let _ = APP_SLOT.set(app);
@@ -116,7 +117,7 @@ where
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_POWERBROADCAST && is_resume_power_event(wparam as usize) {
+        if msg == WM_POWERBROADCAST && is_resume_power_event(wparam) {
             let should = DEBOUNCER
                 .get()
                 .and_then(|m| m.lock().ok().map(|mut d| d.should_trigger(Instant::now())))

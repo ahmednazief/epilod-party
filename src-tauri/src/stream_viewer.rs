@@ -103,6 +103,7 @@ impl BlockNackTracker {
         self.entries.retain(|&(ep, _, _), _| ep >= min_epoch);
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
@@ -121,6 +122,8 @@ impl BlockNackTracker {
     ///
     /// Returns `(start_block, bitmap)` with up to `max_bits` (<= 64) selected bits and marks
     /// only the emitted blocks as `RequestPending`.
+    // Preserves the existing internal NACK selector signature shared across viewer and tests.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn select_nack_bitmap(
         &mut self,
         epoch: u32,
@@ -395,9 +398,7 @@ impl StreamViewerBuffer {
                 self.dynamic_seg_durations.remove(&seg_idx);
             }
             while self.dynamic_seg_durations.len() > MAX_DYNAMIC_SEG_DURATIONS_ENTRIES {
-                if let Some((oldest_idx, oldest_d)) =
-                    self.dynamic_seg_durations.pop_first()
-                {
+                if let Some((oldest_idx, oldest_d)) = self.dynamic_seg_durations.pop_first() {
                     self.evicted_dur_delta_secs += oldest_d - self.seg_duration_secs;
                     self.dynamic_dur_floor_seg =
                         self.dynamic_dur_floor_seg.max(oldest_idx.saturating_add(1));
@@ -512,7 +513,7 @@ impl StreamViewerBuffer {
 
     /// Updates `seg_duration_secs` (used when remux host reports exact duration).
     pub fn set_default_seg_duration(&mut self, secs: f64) {
-        if secs.is_finite() && secs >= 0.5 && secs <= 10.0 {
+        if secs.is_finite() && (0.5..=10.0).contains(&secs) {
             self.seg_duration_secs = secs;
         }
     }
@@ -799,11 +800,7 @@ impl StreamViewerController {
         Ok(())
     }
 
-    pub async fn request_quality(
-        &self,
-        target_kbps: u16,
-        max_height: u16,
-    ) -> Result<(), String> {
+    pub async fn request_quality(&self, target_kbps: u16, max_height: u16) -> Result<(), String> {
         let is_auto = target_kbps == 0 || max_height == 0;
         let normalized = if is_auto {
             (0u16, 0u16)
@@ -1001,6 +998,8 @@ impl StreamViewerController {
     /// Starts a P2P viewer session, optionally using explicit Host-provided keyframe-snapped
     /// `(start_seg_idx, aligned_start_secs)` so variable-GOP late joins never guess the segment
     /// index via `floor(start_secs / seg_dur)`.
+    // Preserves the existing public viewer startup signature used by commands and E2E tests.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_p2p_viewer_aligned(
         self: &Arc<Self>,
         session_id: String,
@@ -1201,7 +1200,7 @@ impl StreamViewerController {
                 let mut last_any_block_rx_ms: u64 = 0;
                 let mut last_quick_advert_ms: u64 = 0;
                 let mut last_seg_nack_ms = std::collections::HashMap::<u32, u64>::new();
-    let mut block_nack_tracker = BlockNackTracker::new();
+                let mut block_nack_tracker = BlockNackTracker::new();
                 let mut last_meta_refresh_ms = std::collections::HashMap::<(u32, u16), u64>::new();
                 let mut nack_tick = tokio::time::interval(Duration::from_millis(100));
                 let mut advert_tick = tokio::time::interval(Duration::from_millis(1_000));
@@ -1492,7 +1491,7 @@ impl StreamViewerController {
                             if ep_start > 0 && me.buffered_segment_count().await < 4 {
                                 let prev_seg = ep_start - 1;
                                 let last_ms = last_seg_nack_ms.get(&prev_seg).copied().unwrap_or(0);
-                                if host_adv_base.map_or(true, |b| prev_seg >= b)
+                                if host_adv_base.is_none_or(|b| prev_seg >= b)
                                     && !in_flight_segs.contains_key(&prev_seg)
                                     && now.saturating_sub(last_ms) >= 800
                                 {
@@ -2944,10 +2943,10 @@ impl StreamViewerController {
                                         }
                                     }
                                 }
-                                StreamPacket::StreamEof { session_id: psid, epoch, .. } => {
-                                    if psid == sid_bytes {
-                                        me.mark_eof(&sid_str, epoch as u16).await;
-                                    }
+                                StreamPacket::StreamEof { session_id: psid, epoch, .. }
+                                    if psid == sid_bytes =>
+                                {
+                                    me.mark_eof(&sid_str, epoch as u16).await;
                                 }
                                 _ => {}
                             }
@@ -4081,11 +4080,7 @@ pub async fn probe_viewer_av1_decode_once(
     }
     let ok = run_viewer_av1_decode_probe(ffmpeg_exe, mpv_exe).await;
     let _ = VIEWER_AV1_PROBE_CACHE.set(ok);
-    apply_av1_probe_result_with_flags(
-        ok,
-        &VIEWER_AV1_WITHDRAWN,
-        &VIEWER_AV1_DECODE_SUPPORTED,
-    )
+    apply_av1_probe_result_with_flags(ok, &VIEWER_AV1_WITHDRAWN, &VIEWER_AV1_DECODE_SUPPORTED)
 }
 
 pub async fn run_viewer_av1_decode_probe(
@@ -4528,10 +4523,18 @@ mod tests {
         th_a.set_sock_v4(Some(Arc::clone(&sock_a)));
         th_b.set_sock_v4(Some(Arc::clone(&sock_b)));
 
-        let c_ha = id_h.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
-        let c_ah = id_a.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
-        let c_ab = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
-        let c_ba = id_b.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
+        let c_ha = id_h
+            .try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None)
+            .unwrap();
+        let c_ah = id_a
+            .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+            .unwrap();
+        let c_ab = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        let c_ba = id_b
+            .try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None)
+            .unwrap();
         th_h.register_peer("viewer_a", c_ha, None);
         th_h.set_peer_addr("viewer_a", addr_a);
         th_a.register_peer("host", c_ah, Some(host_pub));
@@ -4558,7 +4561,14 @@ mod tests {
         let va = Arc::new(StreamViewerController::new());
         va.attach_transport(Arc::clone(&th_a));
         let _ = va
-            .start_p2p_viewer(sid_hex.clone(), "host".into(), Some(12.0), Some(3000), None, None)
+            .start_p2p_viewer(
+                sid_hex.clone(),
+                "host".into(),
+                Some(12.0),
+                Some(3000),
+                None,
+                None,
+            )
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(80)).await;
@@ -4645,8 +4655,14 @@ mod tests {
                 }
             }
         }
-        assert!(!raw_seen, "A must never forward raw unsigned PeerCaps from Host to B");
-        assert!(signed_relay_seen, "A must forward host-signed PeerCapsRelay intact to B");
+        assert!(
+            !raw_seen,
+            "A must never forward raw unsigned PeerCaps from Host to B"
+        );
+        assert!(
+            signed_relay_seen,
+            "A must forward host-signed PeerCapsRelay intact to B"
+        );
 
         // 3. Stale session_id PeerCapsRelay and PeerCapsViewer with mismatched origin are ignored cleanly.
         let stale_sid = [0x99u8; 16];
@@ -4715,8 +4731,12 @@ mod tests {
         *th_h.local_ed25519_seed.write().unwrap() = Some(host_seed);
         th_h.set_sock_v4(Some(Arc::clone(&sock_h)));
         th_v.set_sock_v4(Some(Arc::clone(&sock_v)));
-        let c_hv = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-        let c_vh = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+        let c_hv = id_h
+            .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+            .unwrap();
+        let c_vh = id_v
+            .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+            .unwrap();
         th_h.register_peer("viewer_b", c_hv, None);
         th_h.set_peer_addr("viewer_b", addr_v);
         th_v.register_peer("host", c_vh, Some(host_pub));
@@ -4880,7 +4900,10 @@ mod tests {
         let seg = 2u32;
 
         // 1. Newly discovered block is ignored when baseline allow_new=false.
-        assert_eq!(t.phase(ep, seg, 110, 1_000, 240), BlockNackPhase::NeverRequested);
+        assert_eq!(
+            t.phase(ep, seg, 110, 1_000, 240),
+            BlockNackPhase::NeverRequested
+        );
         assert_eq!(
             t.select_nack_bitmap(ep, seg, &[110, 112], 1_000, false, 240, 32),
             None
@@ -4891,8 +4914,14 @@ mod tests {
             .select_nack_bitmap(ep, seg, &[110, 112], 1_000, true, 240, 32)
             .expect("first NACK");
         assert_eq!(got, (110, 0b101));
-        assert_eq!(t.phase(ep, seg, 110, 1_100, 240), BlockNackPhase::RequestPending);
-        assert_eq!(t.phase(ep, seg, 112, 1_100, 240), BlockNackPhase::RequestPending);
+        assert_eq!(
+            t.phase(ep, seg, 110, 1_100, 240),
+            BlockNackPhase::RequestPending
+        );
+        assert_eq!(
+            t.phase(ep, seg, 112, 1_100, 240),
+            BlockNackPhase::RequestPending
+        );
 
         // 3. In-flight retransmission is NOT duplicated while pending.
         assert_eq!(
@@ -4907,8 +4936,14 @@ mod tests {
         assert_eq!(sib, (115, 0b1));
 
         // 5. At t=1240, 110 & 112 are RetryEligible while sibling 115 is still RequestPending!
-        assert_eq!(t.phase(ep, seg, 110, 1_240, 240), BlockNackPhase::RetryEligible);
-        assert_eq!(t.phase(ep, seg, 115, 1_240, 240), BlockNackPhase::RequestPending);
+        assert_eq!(
+            t.phase(ep, seg, 110, 1_240, 240),
+            BlockNackPhase::RetryEligible
+        );
+        assert_eq!(
+            t.phase(ep, seg, 115, 1_240, 240),
+            BlockNackPhase::RequestPending
+        );
         let retry = t
             .select_nack_bitmap(ep, seg, &[110, 112, 115], 1_240, false, 240, 32)
             .expect("only timed-out blocks retried");
@@ -4926,8 +4961,14 @@ mod tests {
         assert_eq!(retry3, (110, 0b1));
 
         // 7. High RTT (300ms) respects larger timeout bound.
-        assert_eq!(t.phase(ep, seg, 110, 1_960, 360), BlockNackPhase::RequestPending);
-        assert_eq!(t.phase(ep, seg, 110, 2_080, 360), BlockNackPhase::RetryEligible);
+        assert_eq!(
+            t.phase(ep, seg, 110, 1_960, 360),
+            BlockNackPhase::RequestPending
+        );
+        assert_eq!(
+            t.phase(ep, seg, 110, 2_080, 360),
+            BlockNackPhase::RetryEligible
+        );
 
         // 8. Segment completion and epoch reset prune all associated state cleanly.
         t.clear_segment(ep, seg);
@@ -4954,16 +4995,22 @@ mod tests {
         // 2. Late successful probe cannot override an explicit capability withdrawal.
         let withdrawn = AtomicBool::new(true);
         let supported = AtomicBool::new(false);
-        assert!(!apply_av1_probe_result_with_flags(true, &withdrawn, &supported));
+        assert!(!apply_av1_probe_result_with_flags(
+            true, &withdrawn, &supported
+        ));
         assert!(!supported.load(Ordering::Acquire));
 
         // 3. Probe failure remains fail-closed even when not withdrawn.
         withdrawn.store(false, Ordering::Release);
-        assert!(!apply_av1_probe_result_with_flags(false, &withdrawn, &supported));
+        assert!(!apply_av1_probe_result_with_flags(
+            false, &withdrawn, &supported
+        ));
         assert!(!supported.load(Ordering::Acquire));
 
         // 4. Legitimate probe success sets supported when not withdrawn.
-        assert!(apply_av1_probe_result_with_flags(true, &withdrawn, &supported));
+        assert!(apply_av1_probe_result_with_flags(
+            true, &withdrawn, &supported
+        ));
         assert!(supported.load(Ordering::Acquire));
     }
 
@@ -5081,7 +5128,10 @@ mod tests {
             let ms = if i == 0 { 1_800 } else { 3_000 };
             cap_buf.insert_segment_with_duration(i, vec![1; 4], Some(ms));
         }
-        assert_eq!(cap_buf.dynamic_seg_durations.len(), MAX_DYNAMIC_SEG_DURATIONS_ENTRIES);
+        assert_eq!(
+            cap_buf.dynamic_seg_durations.len(),
+            MAX_DYNAMIC_SEG_DURATIONS_ENTRIES
+        );
         assert_eq!(cap_buf.dynamic_dur_floor_seg, 1);
         assert!((cap_buf.evicted_dur_delta_secs - (-1.2)).abs() < 1e-6);
         // Timestamp of seg=1 and seg=4096 remain exact (1.8s and 4096*3 - 1.2).

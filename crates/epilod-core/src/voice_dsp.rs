@@ -4716,7 +4716,10 @@ mod tests {
         assert!(stereo[6] > stereo[0]);
 
         // NaN gain or pan must not poison output either.
-        mix_mono_peers_to_stereo(&[(&clean, f32::NAN, f32::NAN), (&clean, 1.0, 0.0)], &mut stereo);
+        mix_mono_peers_to_stereo(
+            &[(&clean, f32::NAN, f32::NAN), (&clean, 1.0, 0.0)],
+            &mut stereo,
+        );
         assert!(stereo.iter().all(|s| s.is_finite()));
     }
 }

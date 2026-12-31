@@ -162,8 +162,16 @@ async fn spawn_chaos_proxy(
     profile: ChaosLinkProfile,
     shared_egress: Option<Arc<Mutex<SharedEgressCap>>>,
 ) -> ChaosLinkProxy {
-    let host_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind host side"));
-    let viewer_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind viewer side"));
+    let host_side = Arc::new(
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind host side"),
+    );
+    let viewer_side = Arc::new(
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind viewer side"),
+    );
     let host_side_addr = host_side.local_addr().unwrap();
     let viewer_side_addr = viewer_side.local_addr().unwrap();
     let blackout = Arc::new(AtomicBool::new(false));
@@ -179,9 +187,9 @@ async fn spawn_chaos_proxy(
         let mut queue_end = tokio::time::Instant::now();
         let mut in_burst = false;
         let p_bad_to_good = 0.55;
-        let p_good_to_bad =
-            (profile.burst_loss_rate * p_bad_to_good / (1.0 - profile.burst_loss_rate))
-                .clamp(0.0, 0.5);
+        let p_good_to_bad = (profile.burst_loss_rate * p_bad_to_good
+            / (1.0 - profile.burst_loss_rate))
+            .clamp(0.0, 0.5);
         let mut buf = [0u8; 2048];
         while let Ok((n, _src)) = hs_fwd.recv_from(&mut buf).await {
             c_fwd.fwd_sent.fetch_add(1, Ordering::Relaxed);
@@ -463,7 +471,7 @@ impl MpvSoakPlayer {
     }
 }
 
-async fn make_soak_mkv(ffmpeg: &PathBuf, out_path: &PathBuf, duration_secs: u32) {
+async fn make_soak_mkv(ffmpeg: &std::path::Path, out_path: &std::path::Path, duration_secs: u32) {
     let gen = Command::new(ffmpeg)
         .args([
             "-y",
@@ -518,7 +526,11 @@ fn spawn_rx_loop(th: Arc<StreamTransportHandle>, sock: Arc<UdpSocket>) -> JoinHa
     })
 }
 
-async fn wait_for_buf(ctrl: &Arc<StreamViewerController>, target_ms: u64, timeout_secs: u64) -> u64 {
+async fn wait_for_buf(
+    ctrl: &Arc<StreamViewerController>,
+    target_ms: u64,
+    timeout_secs: u64,
+) -> u64 {
     let t0 = tokio::time::Instant::now();
     let deadline = t0 + Duration::from_secs(timeout_secs);
     while tokio::time::Instant::now() < deadline {
@@ -536,7 +548,10 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
     let Some((ffmpeg, mpv)) = locate_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-soak-2p-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("soak120.mkv");
@@ -562,8 +577,12 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
 
     let id_h = P2pIdentity::generate();
     let id_v = P2pIdentity::generate();
-    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x31u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"soak-2p");
 
@@ -585,8 +604,9 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
 
     let host_ctrl = Arc::new(StreamHostController::new());
     let viewer_ctrl = Arc::new(StreamViewerController::new());
-    let host_2p_log =
-        Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let host_2p_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&host_2p_log));
     host_ctrl.attach_transport(Arc::clone(&th_h));
     viewer_ctrl.attach_transport(Arc::clone(&th_v));
@@ -597,7 +617,14 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
         .await
         .expect("start host 2p soak");
     let (_vp, v_token, v_url, _vep, _vs) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start viewer 2p soak");
 
@@ -630,7 +657,9 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
         peak_ahead_ms = peak_ahead_ms.max(viewer_ctrl.buffered_ahead_ms(s.time_pos).await);
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let after_pause_ahead_ms = viewer_ctrl.buffered_ahead_ms(player.snapshot().await.time_pos).await;
+    let after_pause_ahead_ms = viewer_ctrl
+        .buffered_ahead_ms(player.snapshot().await.time_pos)
+        .await;
     peak_ahead_ms = peak_ahead_ms.max(after_pause_ahead_ms);
     player.set_pause(false, 101).await;
     host_ctrl.set_room_paused(false);
@@ -718,9 +747,18 @@ async fn soak_2peer_1mbps_2min_pause_blackout_seek_frame_drops() {
 
     assert_eq!(snap.file_loaded, 1, "mpv must not reload");
     assert_eq!(snap.decode_errs, 0, "0 decode errors required");
-    assert_eq!(snap.decoder_frame_drops, 0, "0 decoder frame drops required");
-    assert_eq!(snap.total_rebuffer_ms, 0, "0 rebuffer ms required even through 8s blackout");
-    assert!(peak_ahead_ms >= 25_000, "deep banking should reach >= 25s (got {peak_ahead_ms}ms)");
+    assert_eq!(
+        snap.decoder_frame_drops, 0,
+        "0 decoder frame drops required"
+    );
+    assert_eq!(
+        snap.total_rebuffer_ms, 0,
+        "0 rebuffer ms required even through 8s blackout"
+    );
+    assert!(
+        peak_ahead_ms >= 25_000,
+        "deep banking should reach >= 25s (got {peak_ahead_ms}ms)"
+    );
     assert!(
         blackout_end_pos >= blackout_start_pos + 6.5,
         "viewer should play smoothly straight through 8s blackout ({blackout_start_pos:.1}s -> {blackout_end_pos:.1}s)"
@@ -737,7 +775,10 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
     let Some((ffmpeg, mpv)) = locate_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-soak-3p-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("soak90.mkv");
@@ -806,8 +847,12 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
         )
         .await;
         let id_v = P2pIdentity::generate();
-        let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-        let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+        let c_h = id_h
+            .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+            .unwrap();
+        let c_v = id_v
+            .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+            .unwrap();
         th_h.register_peer(name, c_h, None);
         th_h.set_peer_addr(name, p.host_side_addr);
         let th_v = Arc::new(StreamTransportHandle::new(0));
@@ -821,12 +866,15 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
         v_ctrls.push((name, vc));
         proxies.push(p);
     }
-    let vc_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let vc_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     v_ctrls[2].1.attach_logger(Arc::clone(&vc_log));
 
     let host_ctrl = Arc::new(StreamHostController::new());
-    let host_3p_log =
-        Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let host_3p_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&host_3p_log));
     host_ctrl.attach_transport(Arc::clone(&th_h));
 
@@ -838,7 +886,14 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
     let mut urls = Vec::new();
     for (name, vc) in &v_ctrls {
         let (_vp, tok, url, _vep, _vs) = vc
-            .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+            .start_p2p_viewer(
+                sid.clone(),
+                "host".into(),
+                dur_secs,
+                Some(seg_ms),
+                None,
+                None,
+            )
             .await
             .expect("start viewer 3p soak");
         urls.push((*name, tok, url));
@@ -923,11 +978,13 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
                 pl.set_pause(true, req_id).await;
             }
         } else if auto_hold_active {
-            let timed_out = auto_hold_started.is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
+            let timed_out =
+                auto_hold_started.is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
             if !need_hold || timed_out {
                 auto_hold_active = false;
                 auto_hold_started = None;
-                auto_hold_cooldown_until = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+                auto_hold_cooldown_until =
+                    Some(tokio::time::Instant::now() + Duration::from_secs(6));
                 if room_paused {
                     room_paused = false;
                     host_ctrl.set_room_paused(false);
@@ -949,15 +1006,12 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
             v_ctrls[i].1.set_playhead_secs(s.time_pos).await;
             if !room_paused && s.max_time >= 1.0 && !pl.rebuffer_active.load(Ordering::Relaxed) {
                 let diff = room_pos - s.time_pos; // >0 means behind room
-                if diff.abs() > 1.2
+                if (diff.abs() > 1.2
                     && v_ctrls[i].1.buffered_ahead_ms(room_pos).await >= 1_500
-                    && last_catchup_seek[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
-                {
-                    last_catchup_seek[i] = Some(tokio::time::Instant::now());
-                    req_id += 1;
-                    pl.seek_abs(room_pos, req_id).await;
-                } else if diff > 3.5
-                    && last_catchup_seek[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                    && last_catchup_seek[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(1)))
+                    || (diff > 3.5
+                        && last_catchup_seek[i]
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
                 {
                     last_catchup_seek[i] = Some(tokio::time::Instant::now());
                     req_id += 1;
@@ -1009,7 +1063,9 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
         .map(|(_, s)| s.time_pos)
         .fold(f64::NEG_INFINITY, f64::max);
     let spread_ms = ((max_pos - min_pos) * 1000.0).round() as u64;
-    eprintln!("[SOAK 3P-SYNC] room_pos={room_pos:.2}s, spread={spread_ms}ms, hold_events={hold_events}");
+    eprintln!(
+        "[SOAK 3P-SYNC] room_pos={room_pos:.2}s, spread={spread_ms}ms, hold_events={hold_events}"
+    );
     for (i, (name, s)) in final_snaps.iter().enumerate() {
         let segs = v_ctrls[i].1.buffered_segment_count().await;
         let fs = proxies[i].counters.fwd_sent.load(Ordering::Relaxed);
@@ -1057,7 +1113,11 @@ async fn soak_3peer_mixed_pause_play_hold_and_resync() {
             assert_eq!(s.decoder_frame_drops, 0, "{name} had decoder frame drops");
         }
         if *name == "va" {
-            assert_eq!(s.total_rebuffer_ms, 0, "{name} rebuffered ({}ms)", s.total_rebuffer_ms);
+            assert_eq!(
+                s.total_rebuffer_ms, 0,
+                "{name} rebuffered ({}ms)",
+                s.total_rebuffer_ms
+            );
         } else if *name == "vb" {
             assert!(
                 s.total_rebuffer_ms <= 1_500,
@@ -1078,7 +1138,10 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
     let Some((ffmpeg, mpv)) = locate_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-soak-8p-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("soak90_8p.mkv");
@@ -1114,14 +1177,42 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
     }
 
     let specs = [
-        ("v1", 3_000u32, 3_000.0, 0.01, SwarmDataMode::FullSupport, true),
-        ("v2", 3_000u32, 3_000.0, 0.01, SwarmDataMode::FullSupport, true),
+        (
+            "v1",
+            3_000u32,
+            3_000.0,
+            0.01,
+            SwarmDataMode::FullSupport,
+            true,
+        ),
+        (
+            "v2",
+            3_000u32,
+            3_000.0,
+            0.01,
+            SwarmDataMode::FullSupport,
+            true,
+        ),
         ("v3", 2_000u32, 2_000.0, 0.02, SwarmDataMode::Balanced, true),
         ("v4", 2_000u32, 2_000.0, 0.02, SwarmDataMode::Balanced, true),
         ("v5", 1_000u32, 1_000.0, 0.04, SwarmDataMode::Balanced, true),
         ("v6", 1_000u32, 1_000.0, 0.04, SwarmDataMode::Balanced, true),
-        ("v7", 1_000u32, 1_000.0, 0.03, SwarmDataMode::Balanced, false), // CGNAT!
-        ("v8", 1_000u32, 1_000.0, 0.03, SwarmDataMode::DataSaver, true),
+        (
+            "v7",
+            1_000u32,
+            1_000.0,
+            0.03,
+            SwarmDataMode::Balanced,
+            false,
+        ), // CGNAT!
+        (
+            "v8",
+            1_000u32,
+            1_000.0,
+            0.03,
+            SwarmDataMode::DataSaver,
+            true,
+        ),
     ];
 
     let mut nodes = Vec::new();
@@ -1142,11 +1233,15 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
         vc.attach_transport(Arc::clone(&th));
 
         // Register host key on viewer (even v7 needs host's Ed25519 key to verify relayed segments).
-        let c_vh = id.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+        let c_vh = id
+            .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+            .unwrap();
         th.register_peer("host", c_vh, Some(host_pub));
 
         if *direct_host {
-            let c_hv = id_h.try_establish_stream_with_psk(id.pubkey, id.session_id, None).unwrap();
+            let c_hv = id_h
+                .try_establish_stream_with_psk(id.pubkey, id.session_id, None)
+                .unwrap();
             th_h.register_peer(name, c_hv, None);
             let p = spawn_chaos_proxy(
                 sock_h.local_addr().unwrap(),
@@ -1168,7 +1263,9 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
             proxies.insert(*name, p);
         } else {
             // Reserve v7's slot index deterministically on host (without setting reachable addr!)
-            let c_hv = id_h.try_establish_stream_with_psk(id.pubkey, id.session_id, None).unwrap();
+            let c_hv = id_h
+                .try_establish_stream_with_psk(id.pubkey, id.session_id, None)
+                .unwrap();
             th_h.register_peer(name, c_hv, None);
             let _ = th_h.assign_or_get_slot(name);
         }
@@ -1187,7 +1284,9 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
         });
     }
 
-    let v7_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let v7_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     nodes[6].vc.attach_logger(Arc::clone(&v7_log));
 
     // Assign canonical slots 1..=8 in identical order on Host and ALL 8 viewers so
@@ -1207,9 +1306,7 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
             let touches_v7 = nodes[i].name == "v7" || nodes[j].name == "v7";
             let connect = if touches_v7 {
                 // Only v2, v3, v4 can relay to CGNAT v7 (so v1 disconnect doesn't kill v7!).
-                nodes[i].name == "v2"
-                    || nodes[i].name == "v3"
-                    || nodes[i].name == "v4"
+                nodes[i].name == "v2" || nodes[i].name == "v3" || nodes[i].name == "v4"
             } else {
                 a_is_seeder || b_is_seeder
             };
@@ -1242,9 +1339,15 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
 
     let mut mpv_targets = Vec::new();
     for n in &nodes {
-        let (_vp, tok, url, _vep, _vs) = n
-            .vc
-            .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        let (_vp, tok, url, _vep, _vs) =
+            n.vc.start_p2p_viewer(
+                sid.clone(),
+                "host".into(),
+                dur_secs,
+                Some(seg_ms),
+                None,
+                None,
+            )
             .await
             .expect("start viewer 8p soak");
         if matches!(n.name, "v2" | "v5" | "v8") {
@@ -1314,7 +1417,11 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
             has_init,
             segs,
             fs,
-            if fs > 0 { fd as f64 * 100.0 / fs as f64 } else { 0.0 },
+            if fs > 0 {
+                fd as f64 * 100.0 / fs as f64
+            } else {
+                0.0
+            },
         );
         seg_counts.push((n.name, has_init, segs));
     }
@@ -1331,7 +1438,10 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
         );
     }
 
-    if seg_counts.iter().any(|(name, _, segs)| *name == "v7" && *segs < 8) {
+    if seg_counts
+        .iter()
+        .any(|(name, _, segs)| *name == "v7" && *segs < 8)
+    {
         if let Ok(g) = v7_log.lock() {
             for e in g.snapshot(20).entries {
                 eprintln!("  [V7-LOG] {}: {}", e.target, e.message);
@@ -1365,7 +1475,10 @@ async fn soak_8peer_swarm_1_5mbps_host_and_mirror_churn() {
     }
     for (name, s) in &final_players {
         assert_eq!(s.decode_errs, 0, "mpv:{name} had decode errors");
-        assert_eq!(s.decoder_frame_drops, 0, "mpv:{name} dropped decoder frames");
+        assert_eq!(
+            s.decoder_frame_drops, 0,
+            "mpv:{name} dropped decoder frames"
+        );
         assert!(
             s.max_time >= 25.0,
             "mpv:{name} stalled early (max_time={:.1}s)",

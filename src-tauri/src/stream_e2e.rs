@@ -1,4 +1,4 @@
-﻿//! Full live Windows end-to-end verification for Epilod Live P2P Swarm Streaming.
+//! Full live Windows end-to-end verification for Epilod Live P2P Swarm Streaming.
 //!
 //! Exercises the real production components end-to-end:
 //! 1. Bundled `ffmpeg.exe` generating a real 12s MKV movie with embedded SRT subtitle.
@@ -498,12 +498,11 @@ async fn live_e2e_ffmpeg_encrypted_udp_mpv_seek_shaders_audio_only_and_subtitles
                                 break;
                             }
                         }
-                    } else if v.get("event").is_some()
-                        || v.get("request_id").and_then(|x| x.as_u64()) == Some(25)
+                    } else if (v.get("event").is_some()
+                        || v.get("request_id").and_then(|x| x.as_u64()) == Some(25))
+                        && back_events.len() < 20
                     {
-                        if back_events.len() < 20 {
-                            back_events.push(trimmed.to_string());
-                        }
+                        back_events.push(trimmed.to_string());
                     }
                 }
             }
@@ -931,11 +930,21 @@ async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
         .start_p2p_stream(ffmpeg.clone(), mkv_path.clone(), 750, 720, None, 0.0, None)
         .await
         .expect("start_p2p_stream abr failed");
-    assert_eq!(mode, "transcode", "ABR seamless test requires transcode mode");
+    assert_eq!(
+        mode, "transcode",
+        "ABR seamless test requires transcode mode"
+    );
     assert_eq!(ep, 1);
 
     let (_vp, v_token, v_url, _vep, _vstart) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "alice".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "alice".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer abr failed");
 
@@ -947,7 +956,10 @@ async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    assert!(viewer_ctrl.has_init().await, "viewer never received init.mp4");
+    assert!(
+        viewer_ctrl.has_init().await,
+        "viewer never received init.mp4"
+    );
 
     // Trigger mid-stream ABR switch from 750k/720p -> 280k/360p while epoch stays 1!
     host_ctrl
@@ -1032,7 +1044,10 @@ async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
         "[E2E ABR] file_loaded_count={file_loaded_count}, max_time={max_time:.2}s, epoch={}",
         host_ctrl.swarm_stats_snapshot().epoch
     );
-    assert_eq!(file_loaded_count, 1, "mpv must NOT reload across seamless ABR switch");
+    assert_eq!(
+        file_loaded_count, 1,
+        "mpv must NOT reload across seamless ABR switch"
+    );
     assert!(
         max_time >= 7.5,
         "mpv stalled before crossing seamless ABR handoff boundary (max_time={max_time:.2}s)"
@@ -1131,7 +1146,10 @@ async fn live_e2e_seamless_mid_stream_abr_zero_reload() {
 
     let (hi_init, hi_segs) = encode_fmp4(750, 1280, 720).await;
     let (_lo_init, lo_segs) = encode_fmp4(280, 640, 360).await;
-    assert!(hi_segs.len() >= 1 && lo_segs.len() >= 2, "expected hi>=1, lo>=2 segs");
+    assert!(
+        !hi_segs.is_empty() && lo_segs.len() >= 2,
+        "expected hi>=1, lo>=2 segs"
+    );
 
     let splice_viewer = Arc::new(StreamViewerController::new());
     let splice_sid = "abrsplice00000000000000000000001".to_string();
@@ -1285,7 +1303,11 @@ struct ProxyCounters {
 struct DetRng(u64);
 impl DetRng {
     fn new(seed: u64) -> Self {
-        Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed })
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
     }
     fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
@@ -1319,8 +1341,16 @@ async fn spawn_weak_net_proxy(
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 ) {
-    let host_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind proxy host side"));
-    let viewer_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind proxy viewer side"));
+    let host_side = Arc::new(
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind proxy host side"),
+    );
+    let viewer_side = Arc::new(
+        UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind proxy viewer side"),
+    );
     let host_side_addr = host_side.local_addr().unwrap();
     let viewer_side_addr = viewer_side.local_addr().unwrap();
     let counters = Arc::new(ProxyCounters::default());
@@ -1335,11 +1365,14 @@ async fn spawn_weak_net_proxy(
         let mut in_burst = false;
         // 2-state Gilbert-Elliott targeting average `profile.burst_loss_rate`.
         let p_bad_to_good = 0.55;
-        let p_good_to_bad = (profile.burst_loss_rate * p_bad_to_good / (1.0 - profile.burst_loss_rate))
+        let p_good_to_bad = (profile.burst_loss_rate * p_bad_to_good
+            / (1.0 - profile.burst_loss_rate))
             .clamp(0.0, 0.5);
         let mut buf = [0u8; 2048];
         while let Ok((n, _src)) = hs_fwd.recv_from(&mut buf).await {
-            c_fwd.fwd_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            c_fwd
+                .fwd_sent
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if in_burst {
                 if rng.next_f64() < p_bad_to_good {
                     in_burst = false;
@@ -1348,10 +1381,19 @@ async fn spawn_weak_net_proxy(
                 in_burst = true;
             }
             if in_burst {
-                let seq = c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let seq = c_fwd
+                    .fwd_dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
                 if std::env::var_os("EPILOD_250K_FORENSICS").is_some() {
-                    let wall_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-                    eprintln!("[250K-P wall={wall_ms}ms] DROP kind=burst drop_n={seq} sent={} len={n}", c_fwd.fwd_sent.load(std::sync::atomic::Ordering::Relaxed));
+                    let wall_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis();
+                    eprintln!(
+                        "[250K-P wall={wall_ms}ms] DROP kind=burst drop_n={seq} sent={} len={n}",
+                        c_fwd.fwd_sent.load(std::sync::atomic::Ordering::Relaxed)
+                    );
                 }
                 continue;
             }
@@ -1363,9 +1405,15 @@ async fn spawn_weak_net_proxy(
             let pending_ms = queue_end.saturating_duration_since(now).as_secs_f64() * 1000.0;
             let pending_bytes = pending_ms * bytes_per_ms;
             if pending_bytes + (n as f64) > profile.queue_bytes {
-                let seq = c_fwd.fwd_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let seq = c_fwd
+                    .fwd_dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
                 if std::env::var_os("EPILOD_250K_FORENSICS").is_some() {
-                    let wall_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+                    let wall_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis();
                     eprintln!("[250K-P wall={wall_ms}ms] DROP kind=queue drop_n={seq} sent={} len={n} pending_ms={pending_ms:.0}", c_fwd.fwd_sent.load(std::sync::atomic::Ordering::Relaxed));
                 }
                 continue;
@@ -1389,9 +1437,13 @@ async fn spawn_weak_net_proxy(
         let mut rng = DetRng::new(profile.seed ^ 0xA5A5_5A5A_1234_5678);
         let mut buf = [0u8; 2048];
         while let Ok((n, _src)) = vs_rev.recv_from(&mut buf).await {
-            c_rev.rev_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            c_rev
+                .rev_sent
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if rng.next_f64() < profile.rev_loss_rate {
-                c_rev.rev_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                c_rev
+                    .rev_dropped
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
             let one_way_ms = rng.range_u64(profile.min_rtt_ms / 2, profile.max_rtt_ms / 2);
@@ -1405,7 +1457,13 @@ async fn spawn_weak_net_proxy(
         }
     });
 
-    (host_side_addr, viewer_side_addr, counters, fwd_task, rev_task)
+    (
+        host_side_addr,
+        viewer_side_addr,
+        counters,
+        fwd_task,
+        rev_task,
+    )
 }
 
 struct MpvPlaybackMetrics {
@@ -1507,7 +1565,10 @@ async fn run_mpv_weak_net_probe(
                         Some("paused-for-cache") => {
                             if v.get("data").and_then(|x| x.as_bool()) == Some(true) {
                                 // Only count mid-playback rebuffer once playback actually began.
-                                if max_time >= 0.5 && seek_sent_at.is_none() && rebuffer_start.is_none() {
+                                if max_time >= 0.5
+                                    && seek_sent_at.is_none()
+                                    && rebuffer_start.is_none()
+                                {
                                     rebuffer_events += 1;
                                     rebuffer_start = Some(tokio::time::Instant::now());
                                     if std::env::var_os("EPILOD_ABR_FORENSICS").is_some() {
@@ -1548,7 +1609,8 @@ async fn run_mpv_weak_net_probe(
                                     if max_time >= target_play_secs {
                                         if do_cached_seek {
                                             seek_sent_at = Some(tokio::time::Instant::now());
-                                            send_mpv_line(&mut w_half, &seek_absolute_cmd(30, 0.2)).await;
+                                            send_mpv_line(&mut w_half, &seek_absolute_cmd(30, 0.2))
+                                                .await;
                                         } else {
                                             break;
                                         }
@@ -1577,7 +1639,7 @@ async fn run_mpv_weak_net_probe(
     }
 }
 
-async fn make_24s_test_mkv(ffmpeg: &PathBuf, out_path: &PathBuf) {
+async fn make_24s_test_mkv(ffmpeg: &std::path::Path, out_path: &std::path::Path) {
     let gen = Command::new(ffmpeg)
         .args([
             "-y",
@@ -1615,7 +1677,11 @@ async fn make_24s_test_mkv(ffmpeg: &PathBuf, out_path: &PathBuf) {
         .output()
         .await
         .expect("ffmpeg 24s mkv gen failed");
-    assert!(gen.status.success(), "ffmpeg 24s mkv gen failed: {:?}", String::from_utf8_lossy(&gen.stderr));
+    assert!(
+        gen.status.success(),
+        "ffmpeg 24s mkv gen failed: {:?}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
 }
 
 fn locate_bundled_bins() -> Option<(PathBuf, PathBuf)> {
@@ -1638,7 +1704,10 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-adsl-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("adsl24.mkv");
@@ -1662,8 +1731,12 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
 
     let id_h = P2pIdentity::generate();
     let id_v = P2pIdentity::generate();
-    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x51u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-adsl");
 
@@ -1701,8 +1774,12 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
 
     let host_ctrl = Arc::new(StreamHostController::new());
     let viewer_ctrl = Arc::new(StreamViewerController::new());
-    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let v_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let h_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let v_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&h_log));
     viewer_ctrl.attach_logger(Arc::clone(&v_log));
     host_ctrl.attach_transport(Arc::clone(&th_h));
@@ -1715,7 +1792,14 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
     assert_eq!(mode, "transcode");
 
     let (_vp, v_token, v_url, _vep, _vstart) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer adsl failed");
 
@@ -1728,12 +1812,17 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
     let buf_ms = start_wait.elapsed().as_millis() as u64;
-    assert!(viewer_ctrl.has_init().await, "ADSL viewer never got init.mp4");
+    assert!(
+        viewer_ctrl.has_init().await,
+        "ADSL viewer never got init.mp4"
+    );
 
     let pipe_name = format!("epilod-e2e-adsl-{}", std::process::id());
     let metrics = run_mpv_weak_net_probe(&mpv, &pipe_name, &v_url, &v_token, 12.0, 40, true).await;
     let fwd_sent = counters.fwd_sent.load(std::sync::atomic::Ordering::Relaxed);
-    let fwd_dropped = counters.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
+    let fwd_dropped = counters
+        .fwd_dropped
+        .load(std::sync::atomic::Ordering::Relaxed);
     let segs = viewer_ctrl.buffered_segment_count().await;
     eprintln!(
         "[E2E {}] buf_2500={}ms, fwd_sent={fwd_sent}, fwd_dropped={fwd_dropped} ({:.1}%), segs={segs}, file_loaded={}, max_time={:.2}s, rebuffers={}, rebuffer_ms={}, cached_seek={:?}ms, decode_errs={}",
@@ -1756,12 +1845,20 @@ async fn regression_egyptian_adsl_weak_net_zero_stall_live_e2e() {
     }
 
     assert_eq!(metrics.file_loaded, 1, "ADSL viewer must not reload mpv");
-    assert_eq!(metrics.decode_errs, 0, "ADSL viewer must have 0 decode errors");
-    assert!(metrics.max_time >= 12.0, "ADSL viewer stalled before 12s (max_time={:.2}s)", metrics.max_time);
+    assert_eq!(
+        metrics.decode_errs, 0,
+        "ADSL viewer must have 0 decode errors"
+    );
+    assert!(
+        metrics.max_time >= 12.0,
+        "ADSL viewer stalled before 12s (max_time={:.2}s)",
+        metrics.max_time
+    );
     assert!(
         metrics.total_rebuffer_ms <= 250 && metrics.rebuffer_events <= 1,
         "ADSL viewer must not stall mid-playback (got {}ms across {} events)",
-        metrics.total_rebuffer_ms, metrics.rebuffer_events
+        metrics.total_rebuffer_ms,
+        metrics.rebuffer_events
     );
     assert!(
         metrics.cached_seek_ms.is_some_and(|ms| ms < 1_500),
@@ -1784,7 +1881,10 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-mixed-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("mixed24.mkv");
@@ -1823,10 +1923,18 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
     let id_h = P2pIdentity::generate();
     let id_a = P2pIdentity::generate();
     let id_b = P2pIdentity::generate();
-    let c_ha = id_h.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
-    let c_ah = id_a.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
-    let c_hb = id_h.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
-    let c_bh = id_b.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_ha = id_h
+        .try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None)
+        .unwrap();
+    let c_ah = id_a
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
+    let c_hb = id_h
+        .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+        .unwrap();
+    let c_bh = id_b
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x61u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-mixed");
 
@@ -1882,9 +1990,15 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
     let host_ctrl = Arc::new(StreamHostController::new());
     let va_ctrl = Arc::new(StreamViewerController::new());
     let vb_ctrl = Arc::new(StreamViewerController::new());
-    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let va_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let vb_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let h_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let va_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let vb_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&h_log));
     va_ctrl.attach_logger(Arc::clone(&va_log));
     vb_ctrl.attach_logger(Arc::clone(&vb_log));
@@ -1899,11 +2013,25 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
     assert_eq!(mode, "transcode");
 
     let (_vpa, va_token, va_url, _vepa, _vsa) = va_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer A failed");
     let (_vpb, _vb_token, _vb_url, _vepb, _vsb) = vb_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer B failed");
 
@@ -1935,7 +2063,11 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
     let va_drop = cnt_a.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
     let vb_fwd = cnt_b.fwd_sent.load(std::sync::atomic::Ordering::Relaxed);
     let vb_drop = cnt_b.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
-    let vb_drop_pct = if vb_fwd > 0 { vb_drop as f64 * 100.0 / vb_fwd as f64 } else { 0.0 };
+    let vb_drop_pct = if vb_fwd > 0 {
+        vb_drop as f64 * 100.0 / vb_fwd as f64
+    } else {
+        0.0
+    };
     let va_segs = va_ctrl.buffered_segment_count().await;
     let vb_segs = vb_ctrl.buffered_segment_count().await;
     let vb_init = vb_ctrl.has_init().await;
@@ -1962,11 +2094,16 @@ async fn regression_mixed_speed_multi_viewer_zero_starvation_live_e2e() {
 
     assert_eq!(ma.file_loaded, 1, "Viewer A must not reload mpv");
     assert_eq!(ma.decode_errs, 0, "Viewer A must have 0 decode errors");
-    assert!(ma.max_time >= 10.0, "Viewer A starved/stalled before 10s (max_time={:.2}s)", ma.max_time);
+    assert!(
+        ma.max_time >= 10.0,
+        "Viewer A starved/stalled before 10s (max_time={:.2}s)",
+        ma.max_time
+    );
     assert!(
         ma.total_rebuffer_ms <= 600 && ma.rebuffer_events <= 1,
         "Viewer A must not starve due to slow Viewer B (got {}ms across {} events)",
-        ma.total_rebuffer_ms, ma.rebuffer_events
+        ma.total_rebuffer_ms,
+        ma.rebuffer_events
     );
     assert!(vb_init, "Viewer B must receive init.mp4");
     assert!(
@@ -1997,7 +2134,10 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-250k-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("ultra24.mkv");
@@ -2021,8 +2161,12 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
 
     let id_h = P2pIdentity::generate();
     let id_v = P2pIdentity::generate();
-    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x61u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-250k");
 
@@ -2060,8 +2204,12 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
 
     let host_ctrl = Arc::new(StreamHostController::new());
     let viewer_ctrl = Arc::new(StreamViewerController::new());
-    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let v_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let h_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let v_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&h_log));
     viewer_ctrl.attach_logger(Arc::clone(&v_log));
     host_ctrl.attach_transport(Arc::clone(&th_h));
@@ -2075,7 +2223,14 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
     assert_eq!(mode, "transcode");
 
     let (_vp, v_token, v_url, _vep, _vstart) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer 250k failed");
 
@@ -2088,13 +2243,22 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let buf_ms = start_wait.elapsed().as_millis() as u64;
-    assert!(viewer_ctrl.has_init().await, "250k viewer never got init.mp4");
+    assert!(
+        viewer_ctrl.has_init().await,
+        "250k viewer never got init.mp4"
+    );
 
     let pipe_name = format!("epilod-e2e-250k-{}", std::process::id());
     let metrics = run_mpv_weak_net_probe(&mpv, &pipe_name, &v_url, &v_token, 12.0, 55, false).await;
     let fwd_sent = counters.fwd_sent.load(std::sync::atomic::Ordering::Relaxed);
-    let fwd_dropped = counters.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
-    let fwd_drop_pct = if fwd_sent > 0 { fwd_dropped as f64 * 100.0 / fwd_sent as f64 } else { 0.0 };
+    let fwd_dropped = counters
+        .fwd_dropped
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let fwd_drop_pct = if fwd_sent > 0 {
+        fwd_dropped as f64 * 100.0 / fwd_sent as f64
+    } else {
+        0.0
+    };
     let segs = viewer_ctrl.buffered_segment_count().await;
     eprintln!(
         "[E2E {}] buf_4500={}ms, fwd_sent={fwd_sent}, fwd_dropped={fwd_dropped} ({fwd_drop_pct:.1}%), segs={segs}, file_loaded={}, max_time={:.2}s, rebuffers={}, rebuffer_ms={}, decode_errs={}",
@@ -2115,12 +2279,20 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
     }
 
     assert_eq!(metrics.file_loaded, 1, "250k viewer must not reload mpv");
-    assert_eq!(metrics.decode_errs, 0, "250k viewer must have 0 decode errors");
-    assert!(metrics.max_time >= 12.0, "250k viewer stalled before 12s (max_time={:.2}s)", metrics.max_time);
+    assert_eq!(
+        metrics.decode_errs, 0,
+        "250k viewer must have 0 decode errors"
+    );
+    assert!(
+        metrics.max_time >= 12.0,
+        "250k viewer stalled before 12s (max_time={:.2}s)",
+        metrics.max_time
+    );
     assert!(
         metrics.total_rebuffer_ms <= 400 && metrics.rebuffer_events <= 1,
         "250k viewer must stay smooth mid-playback (got {}ms across {} events)",
-        metrics.total_rebuffer_ms, metrics.rebuffer_events
+        metrics.total_rebuffer_ms,
+        metrics.rebuffer_events
     );
     assert!(
         fwd_drop_pct < 25.0,
@@ -2137,12 +2309,16 @@ async fn regression_quarter_mbps_250k_host_uplink_smooth_movie_live_e2e() {
 }
 
 #[tokio::test]
-async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_stays_smooth_live_e2e() {
+async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_stays_smooth_live_e2e(
+) {
     let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-dualtier-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mkv_path = tmp_dir.join("dualtier24.mkv");
@@ -2181,10 +2357,18 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
     let id_h = P2pIdentity::generate();
     let id_a = P2pIdentity::generate();
     let id_b = P2pIdentity::generate();
-    let c_ha = id_h.try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None).unwrap();
-    let c_ah = id_a.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
-    let c_hb = id_h.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
-    let c_bh = id_b.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_ha = id_h
+        .try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None)
+        .unwrap();
+    let c_ah = id_a
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
+    let c_hb = id_h
+        .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+        .unwrap();
+    let c_bh = id_b
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x71u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-dualtier");
 
@@ -2239,9 +2423,15 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
     let host_ctrl = Arc::new(StreamHostController::new());
     let va_ctrl = Arc::new(StreamViewerController::new());
     let vb_ctrl = Arc::new(StreamViewerController::new());
-    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let va_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let vb_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let h_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let va_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let vb_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&h_log));
     va_ctrl.attach_logger(Arc::clone(&va_log));
     vb_ctrl.attach_logger(Arc::clone(&vb_log));
@@ -2256,11 +2446,25 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
     assert_eq!(mode, "transcode");
 
     let (_vpa, va_token, va_url, _vepa, _vsa) = va_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer A failed");
     let (_vpb, _vb_token, _vb_url, _vepb, _vsb) = vb_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer B failed");
 
@@ -2290,7 +2494,11 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
     let va_drop = cnt_a.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
     let vb_fwd = cnt_b.fwd_sent.load(std::sync::atomic::Ordering::Relaxed);
     let vb_drop = cnt_b.fwd_dropped.load(std::sync::atomic::Ordering::Relaxed);
-    let vb_drop_pct = if vb_fwd > 0 { vb_drop as f64 * 100.0 / vb_fwd as f64 } else { 0.0 };
+    let vb_drop_pct = if vb_fwd > 0 {
+        vb_drop as f64 * 100.0 / vb_fwd as f64
+    } else {
+        0.0
+    };
     let va_segs = va_ctrl.buffered_segment_count().await;
     let vb_segs = vb_ctrl.buffered_segment_count().await;
     let vb_init = vb_ctrl.has_init().await;
@@ -2338,11 +2546,16 @@ async fn regression_dual_tier_simulcast_keeps_fast_viewer_hd_while_slow_viewer_s
 
     assert_eq!(ma.file_loaded, 1, "Viewer A must not reload mpv");
     assert_eq!(ma.decode_errs, 0, "Viewer A must have 0 decode errors");
-    assert!(ma.max_time >= 10.0, "Viewer A starved/stalled before 10s (max_time={:.2}s)", ma.max_time);
+    assert!(
+        ma.max_time >= 10.0,
+        "Viewer A starved/stalled before 10s (max_time={:.2}s)",
+        ma.max_time
+    );
     assert!(
         ma.total_rebuffer_ms <= 600 && ma.rebuffer_events <= 1,
         "Viewer A must not starve (got {}ms across {} events)",
-        ma.total_rebuffer_ms, ma.rebuffer_events
+        ma.total_rebuffer_ms,
+        ma.rebuffer_events
     );
     assert!(
         !va_post_sizes.is_empty() && va_post_avg >= 120 * 1024,
@@ -2381,7 +2594,10 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-vargop-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mp4_path = tmp_dir.join("vargop15.mp4");
@@ -2467,8 +2683,12 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
 
     let id_h = P2pIdentity::generate();
     let id_v = P2pIdentity::generate();
-    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x71u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-vargop");
 
@@ -2512,10 +2732,20 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
         .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 0.0, None)
         .await
         .expect("start_p2p_stream vargop failed");
-    assert_eq!(mode, "remux", "expected real Host SmartRemux for variable-GOP fixture");
+    assert_eq!(
+        mode, "remux",
+        "expected real Host SmartRemux for variable-GOP fixture"
+    );
 
     let (v_port, v_token, v_url, _vep, _vstart) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer vargop failed");
 
@@ -2530,14 +2760,19 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let seg_count = viewer_ctrl.buffered_segment_count().await;
-    assert!(viewer_ctrl.has_init().await, "vargop viewer never received init.mp4");
+    assert!(
+        viewer_ctrl.has_init().await,
+        "vargop viewer never received init.mp4"
+    );
     assert_eq!(
         seg_count, expected_seg_count,
         "expected all {expected_seg_count} authenticated segments buffered before playlist fetch/mpv open, got {seg_count}"
     );
 
     // Fetch actual served HLS playlist from loopback HTTP server with X-Epilod-Token.
-    let path_idx = v_url.find("/1/").expect("expected /1/ playlist path in v_url");
+    let path_idx = v_url
+        .find("/1/")
+        .expect("expected /1/ playlist path in v_url");
     let req_path = &v_url[path_idx..];
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", v_port))
         .await
@@ -2548,7 +2783,9 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
     );
     tcp.write_all(raw_req.as_bytes()).await.unwrap();
     let mut resp = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp).await.unwrap();
+    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp)
+        .await
+        .unwrap();
     let resp_str = String::from_utf8_lossy(&resp);
     let body = resp_str.split("\r\n\r\n").nth(1).unwrap_or("");
     eprintln!("[E2E VARGOP] playlist:\n{body}");
@@ -2639,8 +2876,16 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
     let client = connect_mpv_pipe(&pipe_name).await;
     let (r_half, mut w_half) = tokio::io::split(client);
     let mut reader = BufReader::new(r_half);
-    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
-    send_mpv_line(&mut w_half, r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#).await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#,
+    )
+    .await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#,
+    )
+    .await;
     for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
         send_mpv_line(&mut w_half, &cmd).await;
     }
@@ -2650,7 +2895,8 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
     let seg1_start = extinfs[0];
     let seg2_start = extinfs[0] + extinfs[1];
     let seg4_start: f64 = extinfs.iter().take(expected_seg_count - 1).sum();
-    let tail_play_target = (seg4_start + 1.80).min(seg4_start + extinfs[expected_seg_count - 1] - 0.50);
+    let tail_play_target =
+        (seg4_start + 1.80).min(seg4_start + extinfs[expected_seg_count - 1] - 0.50);
     let seek1_target = seg1_start + 0.70;
     let seek2_target = seg2_start + 0.60;
     let seek3_target = seg4_start + 0.80;
@@ -2706,19 +2952,31 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
                                     }
                                     if max_time >= tail_play_target {
                                         phase = 1;
-                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(30, seek1_target)).await;
+                                        send_mpv_line(
+                                            &mut w_half,
+                                            &seek_absolute_cmd(30, seek1_target),
+                                        )
+                                        .await;
                                     }
                                 } else if phase == 1 {
                                     if (t - seek1_target).abs() <= 0.60 {
                                         seek1_landed = Some(t);
                                         phase = 2;
-                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(31, seek2_target)).await;
+                                        send_mpv_line(
+                                            &mut w_half,
+                                            &seek_absolute_cmd(31, seek2_target),
+                                        )
+                                        .await;
                                     }
                                 } else if phase == 2 {
                                     if (t - seek2_target).abs() <= 0.60 {
                                         seek2_landed = Some(t);
                                         phase = 3;
-                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(32, seek3_target)).await;
+                                        send_mpv_line(
+                                            &mut w_half,
+                                            &seek_absolute_cmd(32, seek3_target),
+                                        )
+                                        .await;
                                     }
                                 } else if phase == 3 && (t - seek3_target).abs() <= 0.60 {
                                     seek3_landed = Some(t);
@@ -2746,10 +3004,22 @@ async fn live_e2e_variable_gop_remux_authenticated_durations_and_mpv_seek() {
         max_time >= tail_play_target,
         "mpv did not play into final tail segment ({tail_play_target:.2}s; max_time={max_time:.2}s)"
     );
-    assert_eq!(rebuffers, 0, "expected 0 mid-playback cache stalls over lossless loopback");
-    assert!(seek1_landed.is_some(), "seek into seg=1 ({seek1_target:.2}s) did not land within ±0.60s");
-    assert!(seek2_landed.is_some(), "seek into seg=2 ({seek2_target:.2}s) did not land within ±0.60s");
-    assert!(seek3_landed.is_some(), "seek into final tail seg ({seek3_target:.2}s) did not land within ±0.60s");
+    assert_eq!(
+        rebuffers, 0,
+        "expected 0 mid-playback cache stalls over lossless loopback"
+    );
+    assert!(
+        seek1_landed.is_some(),
+        "seek into seg=1 ({seek1_target:.2}s) did not land within ±0.60s"
+    );
+    assert!(
+        seek2_landed.is_some(),
+        "seek into seg=2 ({seek2_target:.2}s) did not land within ±0.60s"
+    );
+    assert!(
+        seek3_landed.is_some(),
+        "seek into final tail seg ({seek3_target:.2}s) did not land within ±0.60s"
+    );
     assert!(
         eof_seen,
         "mpv did not emit end-file reason=eof before the 40s deadline"
@@ -2768,7 +3038,10 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-wide-vargop-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mp4_path = tmp_dir.join("wide_vargop14.mp4");
@@ -2833,12 +3106,31 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
         .duration_secs;
     let probed_durs = crate::stream_host::keyframes_to_seg_durations(&keyframes, probed_dur);
     let min_d = probed_durs.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_d = probed_durs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    eprintln!("[E2E WIDE-VARGOP] keyframes={keyframes:?} probed_durs={probed_durs:?} spread={:.3}s", max_d - min_d);
-    assert_eq!(probed_durs.len(), 4, "expected 4 wide var-GOP segments, got {probed_durs:?}");
-    assert!(max_d - min_d > 3.0, "expected wide spread > 3.0s, got {:.3}s", max_d - min_d);
-    assert!(!crate::stream_host::are_remux_durations_p2p_safe(&probed_durs, 3.003));
-    assert!(crate::stream_host::are_remux_durations_var_gop_safe(&probed_durs));
+    let max_d = probed_durs
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    eprintln!(
+        "[E2E WIDE-VARGOP] keyframes={keyframes:?} probed_durs={probed_durs:?} spread={:.3}s",
+        max_d - min_d
+    );
+    assert_eq!(
+        probed_durs.len(),
+        4,
+        "expected 4 wide var-GOP segments, got {probed_durs:?}"
+    );
+    assert!(
+        max_d - min_d > 3.0,
+        "expected wide spread > 3.0s, got {:.3}s",
+        max_d - min_d
+    );
+    assert!(!crate::stream_host::are_remux_durations_p2p_safe(
+        &probed_durs,
+        3.003
+    ));
+    assert!(crate::stream_host::are_remux_durations_var_gop_safe(
+        &probed_durs
+    ));
 
     let sock_h = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let sock_v = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -2847,8 +3139,12 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
 
     let id_h = P2pIdentity::generate();
     let id_v = P2pIdentity::generate();
-    let c_h = id_h.try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None).unwrap();
-    let c_v = id_v.try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None).unwrap();
+    let c_h = id_h
+        .try_establish_stream_with_psk(id_v.pubkey, id_v.session_id, None)
+        .unwrap();
+    let c_v = id_v
+        .try_establish_stream_with_psk(id_h.pubkey, id_h.session_id, None)
+        .unwrap();
     let host_seed = [0x82u8; 32];
     let (host_pub, _) = ed25519_sign(&host_seed, b"e2e-wide-vargop");
 
@@ -2885,8 +3181,12 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
 
     let host_ctrl = Arc::new(StreamHostController::new());
     let viewer_ctrl = Arc::new(StreamViewerController::new());
-    let h_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
-    let v_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 4096)));
+    let h_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
+    let v_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 4096),
+    ));
     host_ctrl.attach_logger(Arc::clone(&h_log));
     viewer_ctrl.attach_logger(Arc::clone(&v_log));
     host_ctrl.attach_transport(Arc::clone(&th_h));
@@ -2900,7 +3200,14 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
     assert_eq!(host_ctrl.active_aligned_start().await, Some((0, 0.0)));
 
     let (v_port, v_token, v_url, _vep, _vstart) = viewer_ctrl
-        .start_p2p_viewer(sid.clone(), "host".into(), dur_secs, Some(seg_ms), None, None)
+        .start_p2p_viewer(
+            sid.clone(),
+            "host".into(),
+            dur_secs,
+            Some(seg_ms),
+            None,
+            None,
+        )
         .await
         .expect("start_p2p_viewer wide vargop failed");
 
@@ -2912,21 +3219,34 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let seg_count = viewer_ctrl.buffered_segment_count().await;
-    assert!(viewer_ctrl.has_init().await, "wide vargop viewer never got init.mp4");
-    assert_eq!(seg_count, 4, "expected all 4 wide var-GOP segments buffered, got {seg_count}");
+    assert!(
+        viewer_ctrl.has_init().await,
+        "wide vargop viewer never got init.mp4"
+    );
+    assert_eq!(
+        seg_count, 4,
+        "expected all 4 wide var-GOP segments buffered, got {seg_count}"
+    );
 
     let path_idx = v_url.find("/1/").expect("expected /1/ playlist path");
     let req_path = &v_url[path_idx..];
-    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", v_port)).await.unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", v_port))
+        .await
+        .unwrap();
     use tokio::io::AsyncWriteExt;
     tcp.write_all(
         format!("GET {req_path} HTTP/1.1\r\nHost: 127.0.0.1:{v_port}\r\nX-Epilod-Token: {v_token}\r\nConnection: close\r\n\r\n").as_bytes()
     ).await.unwrap();
     let mut resp = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp).await.unwrap();
+    tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut resp)
+        .await
+        .unwrap();
     let resp_str = String::from_utf8_lossy(&resp);
     let body = resp_str.split("\r\n\r\n").nth(1).unwrap_or("");
-    eprintln!("[E2E WIDE-VARGOP] raw_resp_head={:?}", resp_str.lines().next());
+    eprintln!(
+        "[E2E WIDE-VARGOP] raw_resp_head={:?}",
+        resp_str.lines().next()
+    );
     for (tag, lg) in [("H", &h_log), ("V", &v_log)] {
         if let Ok(g) = lg.lock() {
             for e in g.snapshot(25).entries {
@@ -2947,7 +3267,10 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
     assert_eq!(extinfs.len(), 4);
     assert_eq!(target_dur, max_d.ceil() as u32);
     for (i, (&ext, &probed)) in extinfs.iter().zip(probed_durs.iter()).enumerate() {
-        assert!((ext - probed).abs() <= 0.06, "seg={i} EXTINF={ext} != probed={probed}");
+        assert!(
+            (ext - probed).abs() <= 0.06,
+            "seg={i} EXTINF={ext} != probed={probed}"
+        );
     }
     let expected_sum_ms: u64 = extinfs.iter().map(|d| (d * 1000.0).round() as u64).sum();
     let ahead_ms = viewer_ctrl.buffered_ahead_ms(0.0).await;
@@ -2989,8 +3312,16 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
     let client = connect_mpv_pipe(&pipe_name).await;
     let (r_half, mut w_half) = tokio::io::split(client);
     let mut reader = BufReader::new(r_half);
-    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
-    send_mpv_line(&mut w_half, r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#).await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#,
+    )
+    .await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",2,"paused-for-cache"],"request_id":101}"#,
+    )
+    .await;
     for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
         send_mpv_line(&mut w_half, &cmd).await;
     }
@@ -3038,7 +3369,9 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
                 if v.get("event").and_then(|x| x.as_str()) == Some("property-change") {
                     match v.get("name").and_then(|x| x.as_str()) {
                         Some("paused-for-cache") => {
-                            if v.get("data").and_then(|x| x.as_bool()) == Some(true) && phase >= 1 && phase <= 3 {
+                            if v.get("data").and_then(|x| x.as_bool()) == Some(true)
+                                && (1..=3).contains(&phase)
+                            {
                                 rebuffers += 1;
                             }
                         }
@@ -3075,7 +3408,10 @@ async fn live_e2e_wide_variable_gop_smart_remux_mpv_eof() {
     assert_eq!(file_loaded, 1);
     assert_eq!(decode_errs, 0);
     assert_eq!(rebuffers, 0);
-    assert!(landed.iter().all(|x| x.is_some()), "missing seek landing: {landed:?}");
+    assert!(
+        landed.iter().all(|x| x.is_some()),
+        "missing seek landing: {landed:?}"
+    );
     assert!(eof_seen, "mpv did not reach end-file reason=eof");
 
     host_ctrl.stop().await;
@@ -3091,7 +3427,10 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     let Some((ffmpeg, mpv)) = locate_bundled_bins() else {
         return;
     };
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
     let tmp_dir = std::env::temp_dir().join(format!("epilod-o7b-f3-e2e-{stamp}"));
     fs::create_dir_all(&tmp_dir).unwrap();
     let mp4_path = tmp_dir.join("wide_vargop14_f3.mp4");
@@ -3149,8 +3488,13 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
         .duration_secs;
     let probed_durs = crate::stream_host::keyframes_to_seg_durations(&keyframes, probed_dur);
     assert_eq!(probed_durs.len(), 4);
-    assert!(!crate::stream_host::are_remux_durations_p2p_safe(&probed_durs, 3.003));
-    assert!(crate::stream_host::are_remux_durations_var_gop_safe(&probed_durs));
+    assert!(!crate::stream_host::are_remux_durations_p2p_safe(
+        &probed_durs,
+        3.003
+    ));
+    assert!(crate::stream_host::are_remux_durations_var_gop_safe(
+        &probed_durs
+    ));
 
     // --- PART 1: Legacy viewer (cap_bits == 0) forces safe SmartRemux -> Transcode fallback ---
     let sock_h1 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -3159,8 +3503,12 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     let addr_o1 = sock_o1.local_addr().unwrap();
     let id_h1 = P2pIdentity::generate();
     let id_o1 = P2pIdentity::generate();
-    let c_h1 = id_h1.try_establish_stream_with_psk(id_o1.pubkey, id_o1.session_id, None).unwrap();
-    let c_o1 = id_o1.try_establish_stream_with_psk(id_h1.pubkey, id_h1.session_id, None).unwrap();
+    let c_h1 = id_h1
+        .try_establish_stream_with_psk(id_o1.pubkey, id_o1.session_id, None)
+        .unwrap();
+    let c_o1 = id_o1
+        .try_establish_stream_with_psk(id_h1.pubkey, id_h1.session_id, None)
+        .unwrap();
     let seed1 = [0x91u8; 32];
     let (pub1, _) = ed25519_sign(&seed1, b"e2e-o7b-f3-old");
     let th_h1 = Arc::new(StreamTransportHandle::new(0));
@@ -3185,7 +3533,9 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
         }
     });
     let host1 = Arc::new(StreamHostController::new());
-    let h1_log = Arc::new(std::sync::Mutex::new(epilod_core::logging::RingLogger::new(None, 2048)));
+    let h1_log = Arc::new(std::sync::Mutex::new(
+        epilod_core::logging::RingLogger::new(None, 2048),
+    ));
     host1.attach_logger(Arc::clone(&h1_log));
     host1.attach_transport(Arc::clone(&th_h1));
 
@@ -3238,8 +3588,12 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     let addr_v2 = sock_v2.local_addr().unwrap();
     let id_h2 = P2pIdentity::generate();
     let id_v2 = P2pIdentity::generate();
-    let c_h2 = id_h2.try_establish_stream_with_psk(id_v2.pubkey, id_v2.session_id, None).unwrap();
-    let c_v2 = id_v2.try_establish_stream_with_psk(id_h2.pubkey, id_h2.session_id, None).unwrap();
+    let c_h2 = id_h2
+        .try_establish_stream_with_psk(id_v2.pubkey, id_v2.session_id, None)
+        .unwrap();
+    let c_v2 = id_v2
+        .try_establish_stream_with_psk(id_h2.pubkey, id_h2.session_id, None)
+        .unwrap();
     let seed2 = [0x92u8; 32];
     let (pub2, _) = ed25519_sign(&seed2, b"e2e-o7b-f3-join");
     let th_h2 = Arc::new(StreamTransportHandle::new(0));
@@ -3279,7 +3633,15 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     viewer2.attach_transport(Arc::clone(&th_v2));
 
     let (sid2, mode2, dur2, seg_ms2, _hdr2, _ep2, _p2, _u2) = host2
-        .start_p2p_stream(ffmpeg.clone(), mp4_path.clone(), 1500, 720, None, 11.0, None)
+        .start_p2p_stream(
+            ffmpeg.clone(),
+            mp4_path.clone(),
+            1500,
+            720,
+            None,
+            11.0,
+            None,
+        )
         .await
         .expect("start_p2p_stream f3 late join failed");
     assert_eq!(mode2, "remux");
@@ -3288,8 +3650,15 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
         .await
         .expect("expected active_aligned_start for SmartRemux");
     eprintln!("[E2E O7B-F3 LATE-JOIN] aligned={aligned:?} keyframes={keyframes:?}");
-    assert_eq!(aligned.0, 3, "11.0s in [0, 1.833, 6.0, 8.5] must snap to seg=3");
-    assert!((aligned.1 - 8.5).abs() <= 0.05, "expected aligned start ~8.5s, got {}", aligned.1);
+    assert_eq!(
+        aligned.0, 3,
+        "11.0s in [0, 1.833, 6.0, 8.5] must snap to seg=3"
+    );
+    assert!(
+        (aligned.1 - 8.5).abs() <= 0.05,
+        "expected aligned start ~8.5s, got {}",
+        aligned.1
+    );
 
     let (_vp2, v_token2, v_url2, _vep2, settled_start) = viewer2
         .start_p2p_viewer_aligned(
@@ -3318,7 +3687,9 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     assert!(viewer2.has_init().await);
     assert_eq!(viewer2.buffered_segment_count().await, 1);
     let rem_ahead_ms = viewer2.buffered_ahead_ms(settled_start).await;
-    eprintln!("[E2E O7B-F3 LATE-JOIN] settled_start={settled_start:.3}s rem_ahead_ms={rem_ahead_ms}");
+    eprintln!(
+        "[E2E O7B-F3 LATE-JOIN] settled_start={settled_start:.3}s rem_ahead_ms={rem_ahead_ms}"
+    );
     // Remaining duration from keyframe 8.5s to EOF 14.0s MUST be ~5.5s (NOT 8.0s from 6.0s!).
     assert!(
         (rem_ahead_ms as i64 - 5_500).abs() <= 150,
@@ -3359,7 +3730,11 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     let client = connect_mpv_pipe(&pipe_name).await;
     let (r_half, mut w_half) = tokio::io::split(client);
     let mut reader = BufReader::new(r_half);
-    send_mpv_line(&mut w_half, r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#).await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",1,"time-pos"],"request_id":100}"#,
+    )
+    .await;
     for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token2, aligned.1) {
         send_mpv_line(&mut w_half, &cmd).await;
     }
@@ -3489,7 +3864,9 @@ async fn make_av1_aac_test_mp4(
             eprintln!("[O8C-P1.5] av1_nvenc unavailable, skipping fixture test: {stderr}");
             return Ok(false);
         }
-        return Err(format!("ffmpeg AV1+AAC fixture generation failed: {stderr}"));
+        return Err(format!(
+            "ffmpeg AV1+AAC fixture generation failed: {stderr}"
+        ));
     }
 
     let bytes = fs::read(out_path).map_err(|e| format!("read AV1 fixture: {e}"))?;
@@ -3648,7 +4025,9 @@ async fn o8c_phase1_5_av1_smart_remux_harness_coordination_and_fail_closed() {
     crate::stream_viewer::clear_av1_withdrawn_for_test();
     let probe_ok = crate::stream_viewer::probe_viewer_av1_decode_once(&ffmpeg, &mpv).await;
     if !probe_ok {
-        eprintln!("Skipping O8-C Phase 1.5 happy path: bundled mpv AV1 decode probe returned false.");
+        eprintln!(
+            "Skipping O8-C Phase 1.5 happy path: bundled mpv AV1 decode probe returned false."
+        );
         let _ = fs::remove_dir_all(&tmp_dir);
         return;
     }
@@ -3698,7 +4077,10 @@ async fn o8c_phase1_5_av1_smart_remux_harness_coordination_and_fail_closed() {
             host.is_av1_active_for_test()
         );
         assert_eq!(returned_sid, sid);
-        assert_eq!(mode, "remux", "expected AV1 SmartRemux when real Viewer advertises CAP_VIEWER_AV1");
+        assert_eq!(
+            mode, "remux",
+            "expected AV1 SmartRemux when real Viewer advertises CAP_VIEWER_AV1"
+        );
         assert!(
             host.is_av1_active_for_test(),
             "is_av1_active must be true for AV1 SmartRemux"
@@ -3750,7 +4132,10 @@ async fn o8c_phase1_5_av1_smart_remux_harness_coordination_and_fail_closed() {
             mode,
             host.is_av1_active_for_test()
         );
-        assert_eq!(mode, "transcode", "non-AV1 peer must fail closed to transcode");
+        assert_eq!(
+            mode, "transcode",
+            "non-AV1 peer must fail closed to transcode"
+        );
         assert!(!host.is_av1_active_for_test());
 
         host.stop().await;
@@ -3774,9 +4159,15 @@ async fn o8c_phase1_5_av1_smart_remux_harness_coordination_and_fail_closed() {
             elapsed_ms,
             host.is_av1_active_for_test()
         );
-        assert_eq!(mode, "transcode", "timeout without PeerCaps must fail closed to transcode");
+        assert_eq!(
+            mode, "transcode",
+            "timeout without PeerCaps must fail closed to transcode"
+        );
         assert!(!host.is_av1_active_for_test());
-        assert!(elapsed_ms >= 900, "expected bounded ~1,000ms wait before timeout, got {elapsed_ms}ms");
+        assert!(
+            elapsed_ms >= 900,
+            "expected bounded ~1,000ms wait before timeout, got {elapsed_ms}ms"
+        );
 
         host.stop().await;
         viewer.stop().await;
@@ -3840,7 +4231,9 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
     let ffmpeg = mpv_dir.join("ffmpeg.exe");
     let mpv = mpv_dir.join("mpv.exe");
     if !ffmpeg.is_file() || !mpv.is_file() {
-        eprintln!("Skipping O8-C Phase 1.4 live media test: bundled ffmpeg.exe or mpv.exe missing.");
+        eprintln!(
+            "Skipping O8-C Phase 1.4 live media test: bundled ffmpeg.exe or mpv.exe missing."
+        );
         return;
     }
 
@@ -3890,7 +4283,10 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
         .await
         .expect("early sid timeout")
         .expect("sid_tx dropped");
-    assert!(!host_task.is_finished(), "host must be pending when sid arrives");
+    assert!(
+        !host_task.is_finished(),
+        "host must be pending when sid arrives"
+    );
 
     let (v_port, v_token, v_url, _v_epoch, _v_start) = viewer
         .start_p2p_viewer(
@@ -3951,12 +4347,14 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
     );
     assert!(has_ftyp && has_moov, "init.mp4 missing ftyp/moov");
     assert!(has_av01 && has_av1c, "init.mp4 missing av01/av1C");
-    assert!(has_mp4a || has_opus, "init.mp4 missing mp4a/Opus audio sample entry");
+    assert!(
+        has_mp4a || has_opus,
+        "init.mp4 missing mp4a/Opus audio sample entry"
+    );
 
-    let m3u8_bytes =
-        http_get_viewer_bytes(v_port, &format!("/{init_epoch}/stream.m3u8"), &v_token)
-            .await
-            .expect("fetch stream.m3u8 failed");
+    let m3u8_bytes = http_get_viewer_bytes(v_port, &format!("/{init_epoch}/stream.m3u8"), &v_token)
+        .await
+        .expect("fetch stream.m3u8 failed");
     let m3u8 = String::from_utf8_lossy(&m3u8_bytes);
     let mut fetched_segs = 0usize;
     let mut extinf_list = Vec::new();
@@ -3982,10 +4380,11 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
             }
         }
     }
-    eprintln!(
-        "[O8C-P1.4B M3U8] fetched_segs={fetched_segs} extinf={extinf_list:?}"
+    eprintln!("[O8C-P1.4B M3U8] fetched_segs={fetched_segs} extinf={extinf_list:?}");
+    assert!(
+        fetched_segs >= 2,
+        "expected >=2 valid m4s segments, got {fetched_segs}"
     );
-    assert!(fetched_segs >= 2, "expected >=2 valid m4s segments, got {fetched_segs}");
 
     // Drive real bundled mpv.exe: load -> verify AV1+AAC codecs -> seek to 3.0s -> EOF.
     let pipe_name = format!("epilod-o8c-p14b-mpv-{}", std::process::id());
@@ -4067,7 +4466,9 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
                 }
                 if v.get("event").and_then(|x| x.as_str()) == Some("end-file") {
                     match v.get("reason").and_then(|x| x.as_str()) {
-                        Some("error") => panic!("mpv end-file error during AV1 SmartRemux playback: {v}"),
+                        Some("error") => {
+                            panic!("mpv end-file error during AV1 SmartRemux playback: {v}")
+                        }
                         Some("eof") => eof_seen = true,
                         _ => {}
                     }
@@ -4127,12 +4528,10 @@ async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
         "expected AV1 video codec in mpv, got {video_codec:?}"
     );
     assert!(
-        audio_codec
-            .as_deref()
-            .is_some_and(|c| {
-                let l = c.to_ascii_lowercase();
-                l.contains("aac") || l.contains("opus")
-            }),
+        audio_codec.as_deref().is_some_and(|c| {
+            let l = c.to_ascii_lowercase();
+            l.contains("aac") || l.contains("opus")
+        }),
         "expected AAC or Opus audio codec in mpv, got {audio_codec:?}"
     );
     assert!(seek_sent, "did not reach 0.8s playback to issue seek");
@@ -4391,10 +4790,8 @@ async fn o8c_phase1_4_mid_session_non_av1_peer_blocks_and_falls_back() {
                             charlie_new_ep_metas += 1;
                         }
                     }
-                    StreamPacket::Block { epoch, .. } => {
-                        if epoch <= ep_before as u32 {
-                            charlie_ep1_blocks += 1;
-                        }
+                    StreamPacket::Block { epoch, .. } if epoch <= ep_before as u32 => {
+                        charlie_ep1_blocks += 1;
                     }
                     _ => {}
                 }
@@ -4468,15 +4865,19 @@ async fn o8c_phase1_4_mid_session_non_av1_peer_blocks_and_falls_back() {
     let after_hevc = init_after
         .windows(4)
         .any(|w| w == b"hvc1" || w == b"hev1" || w == b"hvcC");
-    let after_h264 = init_after
-        .windows(4)
-        .any(|w| w == b"avc1" || w == b"avcC");
+    let after_h264 = init_after.windows(4).any(|w| w == b"avc1" || w == b"avcC");
     eprintln!(
         "[O8C-P1.4C INIT-AFTER] epoch={ep_after} bytes={} av01={after_av01} av1C={after_av1c} hevc={after_hevc} h264={after_h264}",
         init_after.len()
     );
-    assert!(!init_after.is_empty(), "missing fresh init.mp4 for epoch {ep_after}");
-    assert!(!after_av01 && !after_av1c, "fallback init.mp4 must not contain av01/av1C");
+    assert!(
+        !init_after.is_empty(),
+        "missing fresh init.mp4 for epoch {ep_after}"
+    );
+    assert!(
+        !after_av01 && !after_av1c,
+        "fallback init.mp4 must not contain av01/av1C"
+    );
     assert!(
         after_hevc || after_h264,
         "fallback init.mp4 must carry HEVC or H.264 sample entry"
@@ -4515,7 +4916,10 @@ async fn o15_phase3_1_cuda_runtime_failure_injection_and_session_reset() {
     let wrap_exe = tmp.join("ff_wrap.exe");
     let in_clip = tmp.join("in_1080p_sdr.mp4");
     if !wrap_exe.is_file() || !in_clip.is_file() {
-        eprintln!("Skipping O15 Phase 3.1 test: temp wrapper/clip missing at {}", tmp.display());
+        eprintln!(
+            "Skipping O15 Phase 3.1 test: temp wrapper/clip missing at {}",
+            tmp.display()
+        );
         return;
     }
     let log_path = tmp.join("calls.log");
@@ -4554,10 +4958,24 @@ async fn o15_phase3_1_cuda_runtime_failure_injection_and_session_reset() {
         for (i, l) in lines.iter().enumerate() {
             eprintln!("  call[{i}]: {}", l.chars().take(180).collect::<String>());
         }
-        assert!(viewer.has_init().await && segs >= 2, "{mode}: expected init + >=2 segs, got {segs}");
-        assert_eq!(lines.len(), 2, "{mode}: expected exactly 1 CUDA attempt + 1 D3D11VA fallback, got {}", lines.len());
-        assert!(lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"), "{mode}: call 0 must attempt CUDA");
-        assert!(lines[0].contains("-b:v 750k"), "{mode}: call 0 must keep 750k");
+        assert!(
+            viewer.has_init().await && segs >= 2,
+            "{mode}: expected init + >=2 segs, got {segs}"
+        );
+        assert_eq!(
+            lines.len(),
+            2,
+            "{mode}: expected exactly 1 CUDA attempt + 1 D3D11VA fallback, got {}",
+            lines.len()
+        );
+        assert!(
+            lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"),
+            "{mode}: call 0 must attempt CUDA"
+        );
+        assert!(
+            lines[0].contains("-b:v 750k"),
+            "{mode}: call 0 must keep 750k"
+        );
         assert!(
             !lines[1].contains("-hwaccel cuda")
                 && !lines[1].contains("scale_cuda")
@@ -4565,7 +4983,10 @@ async fn o15_phase3_1_cuda_runtime_failure_injection_and_session_reset() {
             "{mode}: call 1 must fall back to non-CUDA CPU scale pipeline (got: {})",
             lines[1]
         );
-        assert!(lines[1].contains("-b:v 750k"), "{mode}: call 1 must preserve 750k");
+        assert!(
+            lines[1].contains("-b:v 750k"),
+            "{mode}: call 1 must preserve 750k"
+        );
         host.stop().await;
         viewer.stop().await;
     }
@@ -4595,9 +5016,20 @@ async fn o15_phase3_1_cuda_runtime_failure_injection_and_session_reset() {
     let log = fs::read_to_string(&log_path).unwrap_or_default();
     let lines: Vec<&str> = log.lines().filter(|l| l.contains("-c:v")).collect();
     eprintln!("[O15-P3.1 session_reset] calls={} segs={segs}", lines.len());
-    assert!(viewer.has_init().await && segs >= 2, "reset session expected init + >=2 segs, got {segs}");
-    assert_eq!(lines.len(), 1, "reset session expected 1 clean CUDA call with zero fallback, got {}", lines.len());
-    assert!(lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"), "reset session must attempt CUDA again");
+    assert!(
+        viewer.has_init().await && segs >= 2,
+        "reset session expected init + >=2 segs, got {segs}"
+    );
+    assert_eq!(
+        lines.len(),
+        1,
+        "reset session expected 1 clean CUDA call with zero fallback, got {}",
+        lines.len()
+    );
+    assert!(
+        lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"),
+        "reset session must attempt CUDA again"
+    );
     host.stop().await;
     viewer.stop().await;
 }

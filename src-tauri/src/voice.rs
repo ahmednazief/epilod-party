@@ -5894,6 +5894,9 @@ mod tests {
         vc.on_system_resume();
         assert!(vc.shared.input_device_dirty.swap(false, Ordering::AcqRel));
         assert!(vc.shared.output_device_dirty.swap(false, Ordering::AcqRel));
-        assert!(vc.shared.loopback_device_dirty.swap(false, Ordering::AcqRel));
+        assert!(vc
+            .shared
+            .loopback_device_dirty
+            .swap(false, Ordering::AcqRel));
     }
 }

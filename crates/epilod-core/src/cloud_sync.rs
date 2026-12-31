@@ -2127,18 +2127,36 @@ mod tests {
     #[test]
     fn stream_micro_stretch_hysteresis_protects_buffer_and_respects_eof_and_pause() {
         // Enter below 3200ms (above 400ms floor so we don't micro-stretch during dead stall).
-        assert!(!update_stream_micro_stretch(false, 350, false, 120.0, false));
-        assert!(update_stream_micro_stretch(false, 2_500, false, 120.0, false));
-        assert!(!update_stream_micro_stretch(false, 3_200, false, 120.0, false));
+        assert!(!update_stream_micro_stretch(
+            false, 350, false, 120.0, false
+        ));
+        assert!(update_stream_micro_stretch(
+            false, 2_500, false, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            false, 3_200, false, 120.0, false
+        ));
 
         // Hold between 3200ms and 5499ms; exit at >= 5500ms.
-        assert!(update_stream_micro_stretch(true, 4_200, false, 120.0, false));
-        assert!(update_stream_micro_stretch(true, 5_499, false, 120.0, false));
-        assert!(!update_stream_micro_stretch(true, 5_500, false, 120.0, false));
+        assert!(update_stream_micro_stretch(
+            true, 4_200, false, 120.0, false
+        ));
+        assert!(update_stream_micro_stretch(
+            true, 5_499, false, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            true, 5_500, false, 120.0, false
+        ));
 
         // Respect paused, EOF, and final 12s near EOF.
-        assert!(!update_stream_micro_stretch(true, 2_000, false, 120.0, true));
-        assert!(!update_stream_micro_stretch(true, 2_000, true, 120.0, false));
-        assert!(!update_stream_micro_stretch(false, 2_000, false, 11.9, false));
+        assert!(!update_stream_micro_stretch(
+            true, 2_000, false, 120.0, true
+        ));
+        assert!(!update_stream_micro_stretch(
+            true, 2_000, true, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            false, 2_000, false, 11.9, false
+        ));
     }
 }

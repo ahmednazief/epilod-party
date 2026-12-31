@@ -134,6 +134,8 @@ pub struct PeerLifecycleDrain {
     pub peers: Vec<String>,
 }
 
+pub type StreamInboundTxSlot = std::sync::RwLock<Option<mpsc::Sender<(SocketAddr, Vec<u8>)>>>;
+
 pub struct StreamTransportHandle {
     sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     sock_v6: std::sync::RwLock<Option<Arc<UdpSocket>>>,
@@ -146,7 +148,7 @@ pub struct StreamTransportHandle {
     >,
     peer_slots: std::sync::RwLock<HashMap<String, u8>>,
     slot_to_peer: std::sync::RwLock<HashMap<u8, String>>,
-    inbound_tx: std::sync::RwLock<Option<mpsc::Sender<(SocketAddr, Vec<u8>)>>>,
+    inbound_tx: StreamInboundTxSlot,
     stream_aead_bucket: std::sync::Mutex<PeerTokenBucket>,
     pub last_stream_rx_ms: AtomicU64,
     pub on_battery: AtomicBool,
@@ -243,9 +245,9 @@ impl StreamTransportHandle {
         }
         let mut by_slot = self.slot_to_peer.write().unwrap_or_else(|e| e.into_inner());
         for candidate in 1..epilod_core::p2p_stream::MAX_SWARM_PEERS as u8 {
-            if !by_slot.contains_key(&candidate) {
+            if let std::collections::hash_map::Entry::Vacant(e) = by_slot.entry(candidate) {
                 by_peer.insert(peer_key_lower.to_string(), candidate);
-                by_slot.insert(candidate, peer_key_lower.to_string());
+                e.insert(peer_key_lower.to_string());
                 return candidate;
             }
         }
@@ -1939,7 +1941,7 @@ enum InternalEvent {
     },
     TurnAllocated {
         gen_id: u64,
-        result: Result<crate::turn::TurnAllocation, String>,
+        result: Result<Box<crate::turn::TurnAllocation>, String>,
     },
 }
 
@@ -3495,7 +3497,8 @@ fn try_handle_voice_udp(
                 || !p.voice_allow_relayed_voice
                 || (is_direct_peer(p)
                     && p.bidirectional_verified
-                    && p.last_rx_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)))
+                    && p.last_rx_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(2)))
                 || p.voice_id != voice_id
                 || p.voice_epoch != epoch
                 || p.prev_voice_epoch == Some(epoch)
@@ -6151,12 +6154,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 turn_prefer_tls,
-                            );
+                            ));
                         }
                     }
                     P2pControlCmd::TriggerRealign { force } => {
@@ -7685,7 +7688,7 @@ async fn run_p2p_actor_inner(
                     InternalEvent::TurnAllocated { gen_id, result } => {
                         handle_turn_allocated_event(
                             gen_id,
-                            result,
+                            result.map(|a| *a),
                             &mut turn_alloc_gen,
                             &mut turn_alloc_in_flight,
                             &mut turn_prefer_tls,
@@ -8391,7 +8394,7 @@ async fn run_p2p_actor_inner(
                                         let fallback_secs = ps
                                             .outbound_health
                                             .fallback_repunch_backoff_secs
-                                            .clamp(15, 180) as u64;
+                                            .clamp(15, 180);
                                         let allow_fallback_beacon = fallback_secs < 180 || voice_active;
                                         (ps.last_rx_at.is_none()
                                             && ps.started_at.elapsed() < Duration::from_secs(35))
@@ -8469,12 +8472,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 turn_prefer_tls,
-                            );
+                            ));
                         } else if turn_creds_requested_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(8)) {
                             turn_creds_requested_at = Some(Instant::now());
                             voice_handle.request_turn_credentials();
@@ -8534,12 +8537,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 true,
-                            );
+                            ));
                         }
                     }
                     if let Some(mut dead_alloc) = dead_alloc_opt {
@@ -9503,7 +9506,7 @@ fn spawn_turn_allocation_task(
         })) = tx_clone
             .send(InternalEvent::TurnAllocated {
                 gen_id,
-                result: res,
+                result: res.map(Box::new),
             })
             .await
         {
@@ -9823,7 +9826,8 @@ async fn handle_udp_packet_with_provenance(
             // Inbound KeepAlive proves inbound reachability only; never promote out of
             // FallbackSyncplay or mark outbound healthy until bidirectional verification succeeds.
             if !via_turn {
-                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified {
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified
+                {
                     peer.state = if is_lan_ip(active.ip()) {
                         LinkTransportState::DirectLan
                     } else {
@@ -9838,7 +9842,8 @@ async fn handle_udp_packet_with_provenance(
         }
         P2pWireFrame::Datagram { data } => {
             if !via_turn {
-                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified {
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified
+                {
                     peer.state = if is_lan_ip(active.ip()) {
                         LinkTransportState::DirectLan
                     } else {
@@ -9860,7 +9865,10 @@ async fn handle_udp_packet_with_provenance(
                 .map(|m| UdpPacketEvent::Datagram(peer_key, m))
         }
         other => {
-            if !via_turn && (peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified) {
+            if !via_turn
+                && (peer.state != LinkTransportState::FallbackSyncplay
+                    || peer.bidirectional_verified)
+            {
                 peer.state = if is_lan_ip(active.ip()) {
                     LinkTransportState::DirectLan
                 } else {
@@ -10282,83 +10290,81 @@ async fn handle_peer_app_msg(
         return;
     }
 
-    match msg {
-        P2pAppMessage::RoomVoiceNote {
-            id,
-            sender,
-            avatar_id,
-            duration_ms,
-            data_b64,
-            waveform,
-            relay_targets,
-            ttl,
-        } => {
-            let clean_id = sanitize_chat_id(&id);
-            if clean_id.is_empty() || data_b64.is_empty() || data_b64.len() > 64 * 1024 {
-                return;
-            }
-            let sender_display = if sender.trim().is_empty() {
-                peers
-                    .get(peer_key)
-                    .map(|p| p.username.clone())
-                    .unwrap_or_else(|| peer_key.to_string())
-            } else if ttl == 0 {
-                sender
-            } else {
-                peers
-                    .get(peer_key)
-                    .map(|p| p.username.clone())
-                    .unwrap_or(sender)
-            };
-            if sender_display.eq_ignore_ascii_case(local_username) {
-                return;
-            }
-            let sender_key = sender_display.to_ascii_lowercase();
-            let clean_avatar = sanitize_avatar_id(&avatar_id);
-            let clean_dur = duration_ms.clamp(200, 25_000);
-            let clean_wave: Vec<u8> = waveform.into_iter().take(40).collect();
-            if record_seen_chat_msg(seen_chat_msgs, &sender_key, &clean_id) {
-                emit_opt_gated(
-                    Some(gate),
-                    app,
-                    "sync://room-voice-note",
-                    serde_json::json!({
-                        "id": clean_id,
-                        "username": sender_display,
-                        "avatarId": clean_avatar,
-                        "durationMs": clean_dur,
-                        "dataB64": data_b64,
-                        "waveform": clean_wave,
-                    }),
-                );
-            }
-            if ttl > 0 && !relay_targets.is_empty() {
-                let fwd = P2pAppMessage::RoomVoiceNote {
-                    id: clean_id,
-                    sender: sender_display,
-                    avatar_id: clean_avatar,
-                    duration_ms: clean_dur,
-                    data_b64,
-                    waveform: clean_wave,
-                    relay_targets: Vec::new(),
-                    ttl: ttl - 1,
-                };
-                forward_chat_relay(
-                    peers,
-                    relay_targets,
-                    peer_key,
-                    &sender_key,
-                    local_username,
-                    &fwd,
-                    sock_v4,
-                    sock_v6,
-                    start_instant,
-                )
-                .await;
-            }
+    if let P2pAppMessage::RoomVoiceNote {
+        id,
+        sender,
+        avatar_id,
+        duration_ms,
+        data_b64,
+        waveform,
+        relay_targets,
+        ttl,
+    } = msg
+    {
+        let clean_id = sanitize_chat_id(&id);
+        if clean_id.is_empty() || data_b64.is_empty() || data_b64.len() > 64 * 1024 {
             return;
         }
-        _ => {}
+        let sender_display = if sender.trim().is_empty() {
+            peers
+                .get(peer_key)
+                .map(|p| p.username.clone())
+                .unwrap_or_else(|| peer_key.to_string())
+        } else if ttl == 0 {
+            sender
+        } else {
+            peers
+                .get(peer_key)
+                .map(|p| p.username.clone())
+                .unwrap_or(sender)
+        };
+        if sender_display.eq_ignore_ascii_case(local_username) {
+            return;
+        }
+        let sender_key = sender_display.to_ascii_lowercase();
+        let clean_avatar = sanitize_avatar_id(&avatar_id);
+        let clean_dur = duration_ms.clamp(200, 25_000);
+        let clean_wave: Vec<u8> = waveform.into_iter().take(40).collect();
+        if record_seen_chat_msg(seen_chat_msgs, &sender_key, &clean_id) {
+            emit_opt_gated(
+                Some(gate),
+                app,
+                "sync://room-voice-note",
+                serde_json::json!({
+                    "id": clean_id,
+                    "username": sender_display,
+                    "avatarId": clean_avatar,
+                    "durationMs": clean_dur,
+                    "dataB64": data_b64,
+                    "waveform": clean_wave,
+                }),
+            );
+        }
+        if ttl > 0 && !relay_targets.is_empty() {
+            let fwd = P2pAppMessage::RoomVoiceNote {
+                id: clean_id,
+                sender: sender_display,
+                avatar_id: clean_avatar,
+                duration_ms: clean_dur,
+                data_b64,
+                waveform: clean_wave,
+                relay_targets: Vec::new(),
+                ttl: ttl - 1,
+            };
+            forward_chat_relay(
+                peers,
+                relay_targets,
+                peer_key,
+                &sender_key,
+                local_username,
+                &fwd,
+                sock_v4,
+                sock_v6,
+                start_instant,
+            )
+            .await;
+        }
+        return;
     }
 
     if matches!(msg, P2pAppMessage::VoiceRosterRequest) {
@@ -10499,7 +10505,9 @@ async fn handle_peer_app_msg(
                         "username": sender_display,
                     }),
                 );
-            } else if let Some(room_name) = epilod_core::p2p::decode_epn_room_name(clean_text.trim()) {
+            } else if let Some(room_name) =
+                epilod_core::p2p::decode_epn_room_name(clean_text.trim())
+            {
                 emit_opt_gated(
                     Some(gate),
                     app,
@@ -20437,8 +20445,10 @@ mod tests {
     fn cant_relay_to_cleanup_is_reachable_while_direct_unverified() {
         let mut cant_relay_to = HashSet::new();
         cant_relay_to.insert("alice".to_string());
-        let mut health = OutboundProbeHealth::default();
-        health.last_cant_relay_clear_at = Instant::now() - Duration::from_secs(21);
+        let mut health = OutboundProbeHealth {
+            last_cant_relay_clear_at: Instant::now() - Duration::from_secs(21),
+            ..OutboundProbeHealth::default()
+        };
         // Even if last_repunch_at was just reset 1s ago, cant_relay_to cleanup is independent
         if health.last_cant_relay_clear_at.elapsed() >= Duration::from_secs(20) {
             health.last_cant_relay_clear_at = Instant::now();
@@ -20743,15 +20753,13 @@ mod tests {
                             crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv.send_to(&ok, cli).await;
                     }
-                    0x0004 => {
-                        // Refresh(0) has ATTR_LIFETIME (0x000D, len 4, value 0)
+                    0x0004
                         if buf[..n]
                             .windows(8)
-                            .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0])
-                        {
-                            rz_c.store(true, Ordering::Release);
-                            break;
-                        }
+                            .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) =>
+                    {
+                        rz_c.store(true, Ordering::Release);
+                        break;
                     }
                     _ => {}
                 }
@@ -22279,10 +22287,7 @@ mod tests {
         let tls_srv_task = tokio::spawn(async move {
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
-            loop {
-                let Ok(n) = server_stream.read(&mut tmp).await else {
-                    break;
-                };
+            while let Ok(n) = server_stream.read(&mut tmp).await {
                 if n == 0 {
                     break;
                 }
@@ -22317,16 +22322,15 @@ mod tests {
                                     );
                                     let _ = server_stream.write_all(&ok).await;
                                 }
-                                0x0004 => {
+                                0x0004
                                     if crate::turn::verify_stun_message_integrity(
                                         &buf[..total],
                                         &ltk_srv,
                                     ) && buf[..total]
                                         .windows(8)
-                                        .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0])
-                                    {
-                                        tls_refresh0_c.store(true, Ordering::SeqCst);
-                                    }
+                                        .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) =>
+                                {
+                                    tls_refresh0_c.store(true, Ordering::SeqCst);
                                 }
                                 _ => {}
                             }
@@ -22604,8 +22608,9 @@ mod tests {
     #[test]
     fn canonical_stream_slots_agree_across_shuffled_nodes() {
         let users = ["host", "v1", "v2", "v3", "v4", "v5", "v6", "v7"];
-        let handles: Vec<StreamTransportHandle> =
-            (0..users.len()).map(|_| StreamTransportHandle::new(0)).collect();
+        let handles: Vec<StreamTransportHandle> = (0..users.len())
+            .map(|_| StreamTransportHandle::new(0))
+            .collect();
 
         for (i, local) in users.iter().enumerate() {
             // Feed participants in a different rotated/reversed order on each node.
@@ -22863,7 +22868,10 @@ mod tests {
             &beacon_tx,
         )
         .await;
-        assert!(beacon_echo_pending, "must set echo pending when local_raw_beacon is None");
+        assert!(
+            beacon_echo_pending,
+            "must set echo pending when local_raw_beacon is None"
+        );
 
         // 2. Full beacon_tx channel + local_raw_beacon = Some(...) -> must keep beacon_echo_pending = true
         assert!(beacon_tx.try_send("occupied".to_string()).is_ok());
@@ -22909,7 +22917,10 @@ mod tests {
             &beacon_tx,
         )
         .await;
-        assert!(beacon_echo_pending, "must set echo pending when beacon_tx is full");
+        assert!(
+            beacon_echo_pending,
+            "must set echo pending when beacon_tx is full"
+        );
         assert!(!sent_beacon_to_room);
     }
 
@@ -22951,7 +22962,10 @@ mod tests {
             "198.51.100.99:40001".parse().unwrap(),
             0x4000,
         );
-        assert!(turn_alloc.request_bind_peer_channel(peer_turn_addr).await.is_ok());
+        assert!(turn_alloc
+            .request_bind_peer_channel(peer_turn_addr)
+            .await
+            .is_ok());
         assert!(turn_alloc.is_bind_pending(peer_turn_addr));
 
         rebuild_voice_routing(
@@ -23027,15 +23041,22 @@ mod tests {
 
         let id_a = P2pIdentity::generate();
         let id_b = P2pIdentity::generate();
-        let c1 = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
+        let c1 = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
         th.register_peer("alice", c1, None);
         let d1 = th.drain_peer_lifecycle_events_since(&mut cursor);
         assert!(!d1.overflowed);
         assert_eq!(d1.peers, vec!["alice"]);
-        assert!(th.drain_peer_lifecycle_events_since(&mut cursor).peers.is_empty());
+        assert!(th
+            .drain_peer_lifecycle_events_since(&mut cursor)
+            .peers
+            .is_empty());
 
         th.remove_peer("alice");
-        let c2 = id_a.try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None).unwrap();
+        let c2 = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
         th.register_peer("alice", c2, None);
         let d2 = th.drain_peer_lifecycle_events_since(&mut cursor);
         assert!(!d2.overflowed);

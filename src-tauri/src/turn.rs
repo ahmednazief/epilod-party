@@ -255,15 +255,17 @@ impl TurnAllocation {
                     .map(|(&addr, &ch)| (addr, ch))
                     .collect();
                 for (addr, ch) in confirmed {
-                    self.pending_binds.entry(addr).or_insert_with(|| PendingChannelBind {
-                        peer_addr: addr,
-                        channel: ch,
-                        tx_id: [0u8; 12],
-                        sent_at: Instant::now()
-                            .checked_sub(CHANNEL_BIND_RETRY_INTERVAL)
-                            .unwrap_or_else(Instant::now),
-                        attempts: 0,
-                    });
+                    self.pending_binds
+                        .entry(addr)
+                        .or_insert_with(|| PendingChannelBind {
+                            peer_addr: addr,
+                            channel: ch,
+                            tx_id: [0u8; 12],
+                            sent_at: Instant::now()
+                                .checked_sub(CHANNEL_BIND_RETRY_INTERVAL)
+                                .unwrap_or_else(Instant::now),
+                            attempts: 0,
+                        });
                 }
                 for pending in self.pending_binds.values_mut() {
                     // Force immediate retry with the rotated nonce without burning an attempt.
@@ -683,12 +685,12 @@ impl TurnAllocation {
                     }
                 }
             }
-        } else if self.last_server_activity_at.elapsed() >= idle_before_probe {
-            if self.send_health_probe().await.is_err() {
-                self.health_misses = self.health_misses.saturating_add(1);
-                if self.health_misses >= max_misses {
-                    return TurnUdpHealth::Dead;
-                }
+        } else if self.last_server_activity_at.elapsed() >= idle_before_probe
+            && self.send_health_probe().await.is_err()
+        {
+            self.health_misses = self.health_misses.saturating_add(1);
+            if self.health_misses >= max_misses {
+                return TurnUdpHealth::Dead;
             }
         }
         TurnUdpHealth::Healthy
@@ -1208,17 +1210,19 @@ async fn allocate_turn_tls_single(
     })
 }
 
-pub(crate) fn spawn_turn_tls_io<S>(
-    stream: S,
-    server_addr: SocketAddr,
-    integrity_key: [u8; 16],
-) -> (
+pub(crate) type TurnTlsIoHandles = (
     mpsc::Sender<Vec<u8>>,
     mpsc::Receiver<(SocketAddr, Vec<u8>)>,
     mpsc::Receiver<String>,
     mpsc::Receiver<ChannelBindReply>,
     tokio::task::JoinHandle<()>,
-)
+);
+
+pub(crate) fn spawn_turn_tls_io<S>(
+    stream: S,
+    server_addr: SocketAddr,
+    integrity_key: [u8; 16],
+) -> TurnTlsIoHandles
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin + Send + 'static,
 {
@@ -2260,7 +2264,8 @@ mod tests {
         // Exhaust via poll_pending_binds
         if let Some(pending) = alloc.pending_binds.get_mut(&peer_addr) {
             pending.attempts = CHANNEL_BIND_MAX_ATTEMPTS;
-            pending.sent_at = Instant::now() - CHANNEL_BIND_RETRY_INTERVAL - Duration::from_millis(50);
+            pending.sent_at =
+                Instant::now() - CHANNEL_BIND_RETRY_INTERVAL - Duration::from_millis(50);
         }
         assert!(alloc.poll_pending_binds().await.unwrap());
         assert!(alloc.failed_binds.contains_key(&peer_addr));

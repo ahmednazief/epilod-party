@@ -807,7 +807,9 @@ fn strip_cue_markup(text: &str) -> String {
 }
 
 fn is_credit_or_non_dialogue_cue(text: &str) -> bool {
-    let stripped = strip_cue_markup(text).replace("\\N", " ").replace("\\n", " ");
+    let stripped = strip_cue_markup(text)
+        .replace("\\N", " ")
+        .replace("\\n", " ");
     let trimmed = stripped.trim();
     if trimmed.is_empty() {
         return true;
@@ -815,7 +817,12 @@ fn is_credit_or_non_dialogue_cue(text: &str) -> bool {
     if trimmed.contains('♪') || trimmed.contains('♫') {
         let non_music: String = trimmed
             .chars()
-            .filter(|c| !matches!(c, '♪' | '♫' | '-' | '–' | '—' | '.' | ',' | '!' | '?' | ':' | ';') && !c.is_whitespace())
+            .filter(|c| {
+                !matches!(
+                    c,
+                    '♪' | '♫' | '-' | '–' | '—' | '.' | ',' | '!' | '?' | ':' | ';'
+                ) && !c.is_whitespace()
+            })
             .collect();
         if non_music.is_empty() || trimmed.starts_with('♪') || trimmed.starts_with('♫') {
             return true;
@@ -842,15 +849,7 @@ fn is_credit_or_non_dialogue_cue(text: &str) -> bool {
     if EN_MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
     }
-    const AR_MARKERS: &[&str] = &[
-        "ترجمة",
-        "تعريب",
-        "تعديل",
-        "توقيت",
-        "مراجعة",
-        "دمج",
-        "إعداد",
-    ];
+    const AR_MARKERS: &[&str] = &["ترجمة", "تعريب", "تعديل", "توقيت", "مراجعة", "دمج", "إعداد"];
     AR_MARKERS.iter().any(|m| trimmed.contains(m))
 }
 

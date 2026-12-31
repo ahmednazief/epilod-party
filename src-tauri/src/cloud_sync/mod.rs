@@ -1582,9 +1582,15 @@ async fn run_single_cloud_session(
                             let timed_out = auto_pause_started_at
                                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
                             if !stream_active || !need_hold || timed_out {
-                                auto_paused_for_viewer_buffer = false;
+                                let (next_holding, next_cd) = resolve_host_buffer_hold_transition(
+                                    auto_paused_for_viewer_buffer,
+                                    HostBufferHoldEvent::AutoRecover,
+                                );
+                                auto_paused_for_viewer_buffer = next_holding;
                                 auto_pause_started_at = None;
-                                auto_pause_cooldown_until = Some(Instant::now() + Duration::from_secs(6));
+                                if let Some(cd) = next_cd {
+                                    auto_pause_cooldown_until = Some(Instant::now() + cd);
+                                }
                                 let _ = app.emit(
                                     "stream://viewer-buffering-hold",
                                     serde_json::json!({ "holding": false }),
@@ -3773,8 +3779,15 @@ async fn run_single_cloud_session(
                         scrubbing_started_at = None;
                         waiting_hold = false;
                         if auto_paused_for_viewer_buffer {
-                            auto_paused_for_viewer_buffer = false;
+                            let (next_holding, next_cd) = resolve_host_buffer_hold_transition(
+                                auto_paused_for_viewer_buffer,
+                                HostBufferHoldEvent::ManualPause,
+                            );
+                            auto_paused_for_viewer_buffer = next_holding;
                             auto_pause_started_at = None;
+                            if let Some(cd) = next_cd {
+                                auto_pause_cooldown_until = Some(Instant::now() + cd);
+                            }
                             let _ = app.emit(
                                 "stream://viewer-buffering-hold",
                                 serde_json::json!({ "holding": false }),
@@ -5440,12 +5453,8 @@ mod tests {
             120.0
         );
         // Host buffer hold reports host's real local position mapped to room coords.
-        let host_pos = resolve_host_hold_report_pos(
-            420.0,
-            400.0,
-            TimelineTransform::default(),
-            &[],
-        );
+        let host_pos =
+            resolve_host_hold_report_pos(420.0, 400.0, TimelineTransform::default(), &[]);
         assert!((host_pos - 420.0).abs() < 1e-6);
     }
 
@@ -5467,14 +5476,28 @@ mod tests {
 
     #[test]
     fn viewer_requests_unbuffered_drift_seek_for_missed_host_seeks() {
-        assert!(!should_viewer_request_unbuffered_drift_seek(false, true, 10.0));
-        assert!(!should_viewer_request_unbuffered_drift_seek(false, false, 10.0));
-        assert!(!should_viewer_request_unbuffered_drift_seek(true, true, 0.5));
+        assert!(!should_viewer_request_unbuffered_drift_seek(
+            false, true, 10.0
+        ));
+        assert!(!should_viewer_request_unbuffered_drift_seek(
+            false, false, 10.0
+        ));
+        assert!(!should_viewer_request_unbuffered_drift_seek(
+            true, true, 0.5
+        ));
         assert!(should_viewer_request_unbuffered_drift_seek(true, true, 1.5));
-        assert!(should_viewer_request_unbuffered_drift_seek(true, true, -2.0));
-        assert!(!should_viewer_request_unbuffered_drift_seek(true, false, 3.0));
-        assert!(should_viewer_request_unbuffered_drift_seek(true, false, 5.0));
-        assert!(should_viewer_request_unbuffered_drift_seek(true, false, -6.0));
+        assert!(should_viewer_request_unbuffered_drift_seek(
+            true, true, -2.0
+        ));
+        assert!(!should_viewer_request_unbuffered_drift_seek(
+            true, false, 3.0
+        ));
+        assert!(should_viewer_request_unbuffered_drift_seek(
+            true, false, 5.0
+        ));
+        assert!(should_viewer_request_unbuffered_drift_seek(
+            true, false, -6.0
+        ));
     }
 }
 
