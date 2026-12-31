@@ -456,10 +456,9 @@ test("resolveSavedResumeSecsForFile handles direct key, path, filename fallback,
 });
 
 test("Pre-Play Lounge edge-case guards stay wired in shortcuts, WatchRoom, and RoomBackdropLayer", () => {
-  const shortcutsSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/hooks/usePlayerShortcuts.ts"),
-    "utf8",
-  );
+  const shortcutsSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/hooks/usePlayerShortcuts.ts"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     shortcutsSrc.includes("if (onStartPrePlayLounge?.())"),
     "Space/KeyK should trigger onStartPrePlayLounge while !player.loaded",
@@ -475,19 +474,17 @@ test("Pre-Play Lounge edge-case guards stay wired in shortcuts, WatchRoom, and R
     "seek shortcuts must check ctrlLock before calling onDismissPrePlayLounge",
   );
 
-  const watchRoomSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
-    "utf8",
-  );
+  const watchRoomSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     watchRoomSrc.includes("roomEntryPrePlayEligible && !prePlayDismissed"),
     "lobbyStageActive must respect prePlayDismissed during auto-restore loading",
   );
 
-  const backdropSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/RoomBackdropLayer.tsx"),
-    "utf8",
-  );
+  const backdropSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/RoomBackdropLayer.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     backdropSrc.includes("ep-backdrop-liquid-out"),
     "RoomBackdropLayer must fade out cleanly when clearing artwork",
@@ -497,10 +494,9 @@ test("Pre-Play Lounge edge-case guards stay wired in shortcuts, WatchRoom, and R
     "RoomBackdropLayer must not re-run entry animation when switching back from voice stage",
   );
 
-  const stageSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"),
-    "utf8",
-  );
+  const stageSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     stageSrc.includes('renderParticipantChip(entry, "watching", voicePresence.exiting)'),
     "extraWatchers chips in Mode B must use 'watching' hop zone so joining/leaving voice triggers parabolic hop",
@@ -514,10 +510,9 @@ test("Pre-Play Lounge edge-case guards stay wired in shortcuts, WatchRoom, and R
     "PartyVoiceStage must clear stale FLIP rects when leaving Voice Stage",
   );
 
-  const sharedSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartyLoungeShared.tsx"),
-    "utf8",
-  );
+  const sharedSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/PartyLoungeShared.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     sharedSrc.includes('matchedSourceEl.style.visibility = "hidden"'),
     "useAvatarHopRef must hide the source avatar during the flying parabolic hop to prevent double avatars",
@@ -655,10 +650,9 @@ test("resolveFolderSeriesTitle and resolveRoomBackdropContext enrich folder-scop
 });
 
 test("WatchRoom and PartyVoiceStage preserve cinema exit backdrop, avoid fetch abort on load, and defer title card", () => {
-  const watchRoomSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
-    "utf8",
-  );
+  const watchRoomSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     watchRoomSrc.includes("if (lobbyStagePresence.exiting) {\n        return;\n      }"),
     "WatchRoom must not clear streamBackdropUrls while lobbyStagePresence is exiting",
@@ -678,10 +672,9 @@ test("WatchRoom and PartyVoiceStage preserve cinema exit backdrop, avoid fetch a
     "EpisodeTitleCard must be hidden while lobbyStageActive is true",
   );
 
-  const stageSrc = fs.readFileSync(
-    path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"),
-    "utf8",
-  );
+  const stageSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     stageSrc.includes("effectiveBackdropVisible\n            ? \"ep-room-cinema-out pointer-events-none\""),
     "PartyVoiceStage must latch effectiveBackdropVisible during exit so it uses ep-room-cinema-out",
