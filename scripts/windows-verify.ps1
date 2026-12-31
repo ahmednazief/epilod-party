@@ -31,8 +31,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
-    node --test tests/*.test.ts
-    if ($LASTEXITCODE -ne 0) { throw "node --test failed" }
+    npm test
+    if ($LASTEXITCODE -ne 0) { throw "npm test failed" }
 
     Write-Host "==> Building custom standalone Windows installer (Epilod Party Setup.exe)..."
     if ([string]::IsNullOrWhiteSpace($env:EPILOD_UPDATE_PUBKEY)) {

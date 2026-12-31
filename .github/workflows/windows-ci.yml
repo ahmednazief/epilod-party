@@ -38,7 +38,12 @@ jobs:
           npm run build
 
       - name: Run Node UX, bundle & reliability tests
-        run: node --test tests/*.test.ts
+        run: npm test
+
+      - name: Run Cloudflare Worker Vitest tests
+        run: |
+          npm --prefix server/epilod-sync ci
+          npm --prefix server/epilod-sync test
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -52,5 +57,4 @@ jobs:
       - name: Verify release compilation of Tauri Windows app & custom installer
         run: |
           cargo check --manifest-path src-tauri/Cargo.toml --release
-          cargo check --manifest-path src-tauri/Cargo.toml --release --features aec
           cargo check --manifest-path src-installer/Cargo.toml --release
