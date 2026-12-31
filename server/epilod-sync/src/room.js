@@ -19,6 +19,27 @@ const GHOST_IDLE_TIMEOUT_MS = 90_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SERVER_VERSION = "1.1.0";
 const SERVER_CAPS = ["readygate", "clientts", "status", "outbox", "peekproof", "p2pstream1"];
+const RTT_PERSIST_DELTA_MS = 20;
+const RTT_PERSIST_COOLDOWN_MS = 15_000;
+
+export function shouldPersistRttAttachment({
+  persistedRttMs,
+  nextRttMs,
+  lastPersistedAtMs = 0,
+  nowMs,
+  forcePersist = false,
+}) {
+  if (typeof nextRttMs !== "number" || !Number.isFinite(nextRttMs) || nextRttMs < 0) {
+    return false;
+  }
+  if (forcePersist || typeof persistedRttMs !== "number" || !Number.isFinite(persistedRttMs)) {
+    return true;
+  }
+  if (Math.abs(persistedRttMs - nextRttMs) < RTT_PERSIST_DELTA_MS) {
+    return false;
+  }
+  return nowMs - (lastPersistedAtMs || 0) >= RTT_PERSIST_COOLDOWN_MS;
+}
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -1134,6 +1155,20 @@ export class RoomDO extends DurableObject {
           const rttDue =
             prevRtt === null ||
             (Math.abs(prevRtt - nextRtt) >= 20 && nowMs - (metrics.lastRttBroadcastAt || 0) >= 15_000);
+          const attRttPrev = typeof att.rttMs === "number" ? att.rttMs : null;
+          if (
+            shouldPersistRttAttachment({
+              persistedRttMs: attRttPrev,
+              nextRttMs: nextRtt,
+              lastPersistedAtMs: metrics.lastRttPersistAt || 0,
+              nowMs,
+              forcePersist: rttDue,
+            })
+          ) {
+            att.rttMs = nextRtt;
+            metrics.lastRttPersistAt = nowMs;
+            this.saveAttachment(ws, att);
+          }
           if (rttDue) {
             metrics.lastRttBroadcastAt = nowMs;
             this.broadcastParticipants(att.room, state);
@@ -1470,11 +1505,31 @@ export class RoomDO extends DurableObject {
             (Math.abs(prevRtt - nextRtt) >= 20 && nowMs - (metrics.lastRttBroadcastAt || 0) >= 15_000));
         metrics.reportedPosition = nextPos;
         metrics.reportedLagSecs = nextLag;
+        let rttAttachmentDirty = false;
         if (nextRtt !== null) {
           metrics.rttMs = nextRtt;
+          const attRttPrev = typeof att.rttMs === "number" ? att.rttMs : null;
+          if (
+            shouldPersistRttAttachment({
+              persistedRttMs: attRttPrev,
+              nextRttMs: nextRtt,
+              lastPersistedAtMs: metrics.lastRttPersistAt || 0,
+              nowMs,
+              forcePersist: rttChanged,
+            })
+          ) {
+            att.rttMs = nextRtt;
+            metrics.lastRttPersistAt = nowMs;
+            rttAttachmentDirty = true;
+          }
         }
         att.buffering = nextBuf;
-        if (prevBuf !== nextBuf) {
+        if (prevBuf !== nextBuf || rttAttachmentDirty) {
+          if (nextRtt !== null && !rttAttachmentDirty && att.rttMs !== nextRtt) {
+            // Piggyback the latest RTT onto an unrelated attachment write for free.
+            att.rttMs = nextRtt;
+            metrics.lastRttPersistAt = nowMs;
+          }
           this.saveAttachment(ws, att);
         }
 

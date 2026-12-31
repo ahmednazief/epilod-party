@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { pickLocationHint } from "../src/index.js";
-import { parseTurnIceServersResponse, classifyTurnUpstreamFailure } from "../src/room.js";
+import {
+  parseTurnIceServersResponse,
+  classifyTurnUpstreamFailure,
+  shouldPersistRttAttachment,
+} from "../src/room.js";
 
 async function sha256Hex(text) {
   const data = new TextEncoder().encode(text);
@@ -2694,6 +2698,155 @@ describe("RoomDO baseline & hardening", () => {
 
     charlie.close();
     bob.close();
+    alice.close();
+  });
+
+  it("persists rttMs on socket attachment across DO hibernation (ephemeralMetrics reset)", async () => {
+    const room = `rtt-hib-${Date.now().toString(36)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.11" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+
+    // 1. Ping updates and persists rttMs on the socket attachment
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 64 });
+    await alice.nextMsg("pong");
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+    const afterPing = await runInDurableObject(stub, (inst) => {
+      inst.ephemeralMetrics = new WeakMap(); // simulate DO hibernation wake-up
+      const state = inst.loadState();
+      const parts = inst.buildParticipants(room, state);
+      return parts.find((p) => p.username === "Alice")?.rttMs ?? null;
+    });
+    expect(afterPing).toBe(64);
+
+    // 2. Status message with >=20ms delta also persists updated rttMs
+    alice.send({ type: "status", position: 10, buffering: false, rttMs: 142 });
+    await alice.nextMsg("participants");
+
+    const afterStatus = await runInDurableObject(stub, (inst) => {
+      inst.ephemeralMetrics = new WeakMap();
+      const state = inst.loadState();
+      const parts = inst.buildParticipants(room, state);
+      return parts.find((p) => p.username === "Alice")?.rttMs ?? null;
+    });
+    expect(afterStatus).toBe(142);
+
+    alice.close();
+  });
+
+  it("throttles RTT attachment serialization to 15s cooldown while persisting latest cumulative delta", async () => {
+    // Pure helper contract:
+    // 1. Initial RTT persists immediately
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: null,
+        nextRttMs: 40,
+        lastPersistedAtMs: 0,
+        nowMs: 1_000,
+      }),
+    ).toBe(true);
+    // 2. Delta < 20ms does not serialize even after cooldown
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 59,
+        lastPersistedAtMs: 1_000,
+        nowMs: 20_000,
+      }),
+    ).toBe(false);
+    // 3. Repeated >=20ms swings inside 15s cooldown do not serialize
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 100,
+        lastPersistedAtMs: 1_000,
+        nowMs: 5_000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 120,
+        lastPersistedAtMs: 1_000,
+        nowMs: 15_999,
+      }),
+    ).toBe(false);
+    // 4. Cooldown expiry persists latest value even if final step (100 -> 105) was < 20ms
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 105,
+        lastPersistedAtMs: 1_000,
+        nowMs: 16_000,
+      }),
+    ).toBe(true);
+    // 5. Invalid/negative RTT never triggers persistence
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: -1,
+        lastPersistedAtMs: 0,
+        nowMs: 100_000,
+      }),
+    ).toBe(false);
+
+    // Live RoomDO integration across ping, status, cooldown, and unrelated buffering write
+    const room = `rtt-cd-${Date.now().toString(36)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.22" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+
+    // First ping persists rttMs = 40
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 40 });
+    await alice.nextMsg("pong");
+
+    // Repeated >=20ms swings via ping & status inside cooldown must NOT overwrite attachment
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 110 });
+    await alice.nextMsg("pong");
+    alice.send({ type: "status", position: 1, buffering: false, rttMs: 140 });
+
+    // Wait briefly for status processing by sending a ping and awaiting pong
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 160 });
+    await alice.nextMsg("pong");
+
+    const insideCooldown = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      return ws?.deserializeAttachment()?.rttMs ?? null;
+    });
+    expect(insideCooldown).toBe(40);
+
+    // Unrelated buffering toggle still saves immediately and piggybacks latest RTT
+    alice.send({ type: "status", position: 2, buffering: true, rttMs: 165 });
+    await alice.nextMsg("participants");
+
+    const afterBufferingChange = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      const att = ws?.deserializeAttachment();
+      return { buffering: att?.buffering ?? null, rttMs: att?.rttMs ?? null };
+    });
+    expect(afterBufferingChange).toEqual({ buffering: true, rttMs: 165 });
+
+    // After simulating cooldown expiry, a small final step from 165 -> 190 (>=20ms vs persisted 165) persists
+    await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      const m = inst.getMetrics(ws);
+      m.lastRttPersistAt = Date.now() - 16_000;
+      m.lastRttBroadcastAt = Date.now() - 16_000;
+    });
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 190 });
+    await alice.nextMsg("pong");
+
+    const afterCooldown = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      return ws?.deserializeAttachment()?.rttMs ?? null;
+    });
+    expect(afterCooldown).toBe(190);
+
     alice.close();
   });
 
