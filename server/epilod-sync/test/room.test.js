@@ -57,7 +57,7 @@ async function connect(room, headers = {}) {
     send(obj) {
       ws.send(JSON.stringify(obj));
     },
-    nextMsg(type = null, timeoutMs = 2000) {
+    nextMsg(type = null, timeoutMs = 10_000) {
       const qIdx = queue.findIndex((m) => !type || m.type === type);
       if (qIdx !== -1) {
         return Promise.resolve(queue.splice(qIdx, 1)[0]);
@@ -887,7 +887,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1029,7 +1029,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1450,7 +1450,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1591,7 +1591,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {

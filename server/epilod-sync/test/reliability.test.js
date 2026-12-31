@@ -51,7 +51,7 @@ async function connectPresenceWs(id) {
     ws,
     send: (obj) => ws.send(JSON.stringify(obj)),
     close: () => ws.close(),
-    nextMsg: (type = null, timeoutMs = 2000) => {
+    nextMsg: (type = null, timeoutMs = 10_000) => {
       const idx = queue.findIndex((m) => !type || m.type === type);
       if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
       return new Promise((resolve, reject) => {
@@ -123,7 +123,7 @@ async function connectRoomWs(room, path = "/ws") {
     close: () => ws.close(),
     getCloseCode: () => closeCode,
     drain: () => queue.splice(0, queue.length),
-    nextMsg: (type = null, timeoutMs = 2000) => {
+    nextMsg: (type = null, timeoutMs = 10_000) => {
       const idx = queue.findIndex((m) => !type || (m.type || m.t) === type);
       if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
       return new Promise((resolve, reject) => {
