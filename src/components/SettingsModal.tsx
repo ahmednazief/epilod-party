@@ -56,13 +56,17 @@ import {
   type StorageStats,
 } from "../lib/storageBridge";
 import {
+  OAUTH_NEEDS_PASSPHRASE_CODE,
+  completePassphraseRestore,
   readLinkedAccount,
   runOAuthAccountAction,
   syncLinkedAccountBackup,
   unlinkLinkedAccount,
   type LinkedAccountInfo,
   type OAuthProvider,
+  type PendingPassphraseRestore,
 } from "../lib/oauthRecovery";
+import { DiscordRecoveryGuideModal } from "./ui/DiscordRecoveryGuide";
 import { clearThumbnailCache } from "../lib/thumbnails";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { playSoundCue } from "../lib/soundEffects";
@@ -554,6 +558,11 @@ function SettingsModalContent({
   );
   const [oauthBusy, setOauthBusy] = useState<string | null>(null);
   const [oauthPassphrase, setOauthPassphrase] = useState("");
+  const [discordGuideOpen, setDiscordGuideOpen] = useState(false);
+  const [legacyPassPrompt, setLegacyPassPrompt] = useState<{
+    mode: "restore" | "sync";
+    pendingRestore?: PendingPassphraseRestore;
+  } | null>(null);
   const [oauthUnlinkForceAvailable, setOauthUnlinkForceAvailable] = useState(false);
   const [oauthConflict, setOauthConflict] = useState<{
     provider: OAuthProvider;
@@ -583,6 +592,9 @@ function SettingsModalContent({
     } else if (!open) {
       setPendingRestore(null);
       setConfirmClearAllChats(false);
+      setDiscordGuideOpen(false);
+      setLegacyPassPrompt(null);
+      setOauthPassphrase("");
     }
   }, [open, tab, refreshStorageStats]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
@@ -2717,292 +2729,308 @@ function SettingsModalContent({
 
             {tab === "storage" && (
               <div className="anim-tab-in px-3 space-y-5">
-                <div className="rounded-2xl bg-[#5865F2]/[0.11] p-4 space-y-2.5">
+                <div className="rounded-2xl bg-[#5865F2]/[0.11] p-3.5 space-y-2.5">
+                  {/* Top header row */}
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-[#b4bdfb]">
                       {isAr ? "استعادة الحساب" : "Account Recovery"}
                     </span>
-                    <span className="text-[11px] text-[#b4bdfb]/75">
-                      {linkedAccount
-                        ? (isAr ? "متزامن عبر Discord" : "Synced via Discord")
-                        : (isAr ? "اختياري · بدون كلمة سر" : "Optional · No password")}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDiscordGuideOpen(true)}
+                      className="text-[11px] font-medium text-[#b4bdfb] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <span>{isAr ? "كيف يعمل؟" : "How it works"}</span>
+                    </button>
                   </div>
 
+                  {/* Identity / description row */}
                   <div
                     key={linkedAccount ? "oauth-linked" : "oauth-unlinked"}
-                    className="group anim-tab-in px-1 py-1 rounded-xl flex items-center justify-between gap-3"
+                    className="group anim-tab-in flex items-start gap-2.5 px-0.5"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        aria-hidden="true"
-                        className="h-9 w-9 rounded-xl bg-[#5865F2]/25 text-[#c5cdfc] flex items-center justify-center shrink-0 transition-all duration-200 group-hover:bg-[#5865F2]/35 group-hover:scale-105 group-hover:text-white"
-                      >
-                        <AppDiscordBrandIcon size={18} />
-                      </div>
-                      <div className="min-w-0">
-                        {linkedAccount ? (
-                          <>
-                            <div className="flex items-center gap-1.5 text-xs font-medium text-white truncate">
-                              <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-                              <span className="truncate">
-                                {linkedAccount.displayHint || (isAr ? "متصل بـ Discord" : "Discord connected")}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-secondary truncate">
-                              {isAr
-                                ? "الأصدقاء والرسائل والتقييمات وسجل المشاهدة محفوظة"
-                                : "Friends, DMs, ratings & progress backed up"}
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="text-xs font-medium text-white">Discord</div>
-                            <div className="text-[11px] text-secondary">
-                              {isAr
-                                ? "احفظ أصدقاءك وسجل مشاهدتك حتى لو أعدت تثبيت ويندوز"
-                                : "Keep friends & progress across Windows reinstalls"}
-                            </div>
-                          </>
-                        )}
-                      </div>
+                    <div
+                      aria-hidden="true"
+                      className="h-9 w-9 rounded-xl bg-[#5865F2]/25 text-[#c5cdfc] flex items-center justify-center shrink-0 transition-all duration-200 group-hover:bg-[#5865F2]/35 group-hover:text-white"
+                    >
+                      <AppDiscordBrandIcon size={18} />
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="min-w-0 flex-1 space-y-0.5 pt-0.5 text-start">
                       {linkedAccount ? (
                         <>
-                          <Button
-                            variant="discord"
-                            size="sm"
-                            disabled={oauthBusy !== null}
-                            onClick={async () => {
-                              setOauthBusy("sync");
-                              try {
-                                const next = await syncLinkedAccountBackup(
-                                  serverEndpoint,
-                                  updateStatus?.currentVersion ?? "0.4.3",
-                                  oauthPassphrase,
-                                );
-                                setLinkedAccount(next);
-                                playSoundCue("codeCopied");
-                                pushNote("success", isAr ? "تمت مزامنة النسخة السحابية." : "Cloud recovery synced.", 3200, "settings-backup");
-                              } catch (err) {
-                                pushNote(
-                                  "error",
-                                  formatUserError(
-                                    err,
-                                    isAr ? "تعذّرت مزامنة النسخة السحابية." : "Could not sync cloud backup.",
-                                  ),
-                                  5000,
-                                  "settings-backup",
-                                );
-                              } finally {
-                                setOauthBusy(null);
-                              }
-                            }}
-                          >
-                            {oauthBusy === "sync" ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <EpilodSpinner size={12} />
-                                <span>{isAr ? "جارٍ المزامنة" : "Syncing"}</span>
-                              </span>
-                              ) : (
-                                isAr ? "مزامنة" : "Sync"
-                              )}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={oauthBusy !== null}
-                            onClick={async () => {
-                              setOauthBusy("unlink");
-                              const providerLabel =
-                                linkedAccount?.provider === "google" ? "Google" : "Discord";
-                              try {
-                                await unlinkLinkedAccount(serverEndpoint);
-                                setLinkedAccount(null);
-                                setOauthUnlinkForceAvailable(false);
-                                pushNote(
-                                  "info",
-                                  isAr ? `تم فك ربط ${providerLabel}.` : `${providerLabel} unlinked.`,
-                                  3200,
-                                  "settings-backup",
-                                );
-                              } catch (err) {
-                                setOauthUnlinkForceAvailable(true);
-                                pushNote(
-                                  "error",
-                                  formatUserError(
-                                    err,
-                                    isAr
-                                      ? "تعذّر فك ربط الحساب على الخادم."
-                                      : "Could not unlink account on server.",
-                                  ),
-                                  5000,
-                                  "settings-backup",
-                                );
-                              } finally {
-                                setOauthBusy(null);
-                              }
-                            }}
-                          >
-                            {isAr ? "فك الربط" : "Unlink"}
-                          </Button>
-                          {oauthUnlinkForceAvailable && (
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={oauthBusy !== null}
-                              onClick={async () => {
-                                setOauthBusy("force-unlink");
-                                try {
-                                  await unlinkLinkedAccount(serverEndpoint, { forceLocal: true });
-                                  setLinkedAccount(null);
-                                  setOauthUnlinkForceAvailable(false);
-                                  pushNote(
-                                    "info",
-                                    isAr ? "تمت إزالة ربط الحساب محلياً." : "Local account link cleared.",
-                                    3200,
-                                    "settings-backup",
-                                  );
-                                } finally {
-                                  setOauthBusy(null);
-                                }
-                              }}
-                            >
-                              {isAr ? "فصل محلياً" : "Disconnect locally"}
-                            </Button>
-                          )}
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-white">
+                            <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
+                            <span className="truncate">
+                              {linkedAccount.displayHint || (isAr ? "متصل بـ Discord" : "Discord connected")}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-secondary leading-relaxed">
+                            {isAr
+                              ? "الأصدقاء والرسائل والتقييمات وسجل المشاهدة محفوظة تلقائيًا"
+                              : "Friends, chats, ratings & progress synced automatically"}
+                          </div>
                         </>
                       ) : (
                         <>
-                          <Button
-                            variant="discord"
-                            size="sm"
-                            disabled={oauthBusy !== null}
-                            onClick={async () => {
-                              setOauthConflict(null);
-                              setOauthBusy("link-discord");
-                              try {
-                                const res = await runOAuthAccountAction({
-                                  provider: "discord",
-                                  mode: "link",
-                                  serverEndpoint,
-                                  appVersion: updateStatus?.currentVersion ?? "0.4.3",
-                                  passphrase: oauthPassphrase,
-                                });
-                                if (res.ok) {
-                                  setLinkedAccount(res.linked);
-                                  playSoundCue("codeCopied");
-                                  pushNote(
-                                    "success",
-                                    isAr ? "تم الربط مع Discord." : "Linked with Discord.",
-                                    3400,
-                                    "settings-backup",
-                                  );
-                                } else if (res.conflict) {
-                                  setOauthConflict({
-                                    provider: "discord",
-                                    displayHint: res.displayHint || "Discord",
-                                  });
-                                } else {
-                                  pushNote("warn", res.error, 4500, "settings-backup");
-                                }
-                              } catch (err) {
-                                pushNote(
-                                  "error",
-                                  formatUserError(
-                                    err,
-                                    isAr ? "فشل تسجيل الدخول عبر Discord." : "Discord sign-in failed.",
-                                  ),
-                                  5000,
-                                  "settings-backup",
-                                );
-                              } finally {
-                                setOauthBusy(null);
-                              }
-                            }}
-                          >
-                            {oauthBusy === "link-discord" ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <EpilodSpinner size={12} />
-                                <span>{isAr ? "جارٍ الربط" : "Connecting"}</span>
-                              </span>
-                            ) : (
-                              isAr ? "ربط" : "Link"
-                            )}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={oauthBusy !== null}
-                            onClick={async () => {
-                              setOauthConflict(null);
-                              setOauthBusy("restore-discord");
-                              try {
-                                const res = await runOAuthAccountAction({
-                                  provider: "discord",
-                                  mode: "restore",
-                                  serverEndpoint,
-                                  appVersion: updateStatus?.currentVersion ?? "0.4.3",
-                                  passphrase: oauthPassphrase,
-                                });
-                                if (res.ok) {
-                                  setLinkedAccount(res.linked);
-                                  playSoundCue("codeCopied");
-                                  pushNote(
-                                    "success",
-                                    isAr
-                                      ? "تمت استعادة الحساب والأصدقاء وسجل المشاهدة."
-                                      : "Account, friends, and progress restored.",
-                                    4000,
-                                    "settings-backup",
-                                  );
-                                } else {
-                                  pushNote("warn", res.error, 4500, "settings-backup");
-                                }
-                              } catch (err) {
-                                pushNote(
-                                  "error",
-                                  formatUserError(
-                                    err,
-                                    isAr ? "تعذّرت استعادة الحساب." : "Could not restore account.",
-                                  ),
-                                  5000,
-                                  "settings-backup",
-                                );
-                              } finally {
-                                setOauthBusy(null);
-                              }
-                            }}
-                          >
-                            {oauthBusy === "restore-discord" ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <EpilodSpinner size={12} />
-                                <span>{isAr ? "جارٍ الاستعادة" : "Restoring"}</span>
-                              </span>
-                            ) : (
-                              isAr ? "استعادة" : "Restore"
-                            )}
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-white">
+                            <span>Discord</span>
+                            <span className="text-white/30" aria-hidden="true">·</span>
+                            <span className="text-[11px] font-normal text-[#c5cdfc]/85">
+                              {isAr ? "بضغطة واحدة · بدون كلمة سر" : "One-click · No password"}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-secondary leading-relaxed">
+                            {isAr
+                              ? "احفظ أصدقاءك ورسائلك وتقييماتك وسجل المشاهدة حتى لو أعدت تثبيت ويندوز."
+                              : "Back up friends, chats, ratings & watch progress across reinstalls."}
+                          </div>
                         </>
                       )}
                     </div>
                   </div>
 
-                  <div className="px-1 pt-1">
-                    <input
-                      type="password"
-                      value={oauthPassphrase}
-                      onChange={(e) => setOauthPassphrase(e.target.value)}
-                      placeholder={
-                        isAr
-                          ? "كلمة سر الاستعادة (6 أحرف على الأقل، لتشفير النسخة السحابية)…"
-                          : "Recovery passphrase (min 6 chars, encrypts cloud vault)…"
-                      }
-                      aria-label={isAr ? "كلمة سر استعادة النسخة السحابية" : "Cloud recovery passphrase"}
-                      className="ep-glass-input w-full h-8 px-3 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
-                    />
+                  {/* Honest disclosure: automatic OAuth-escrowed recovery vs zero-knowledge passphrase */}
+                  <div className="ps-[46px] text-[10.5px] leading-relaxed text-white/55 text-start">
+                    {isAr
+                      ? "تحفظ الاستعادة التلقائية خزنتك المشفّرة ومفتاح الاستعادة على خادم Epilod، وتحميهما بحساب Google/Discord المرتبط وفحوصات الصلاحية. هذا الوضع ليس عديم المعرفة (zero-knowledge): إذ يمكن للبنية التحتية للخادم التي تصل إلى القيمتين فك التشفير. أما الاستعادة بعبارة المرور فتبقي مفتاح فك التشفير على جهازك ولا ترسله إلى الخادم أبداً."
+                      : "Automatic recovery stores your encrypted vault and recovery key on Epilod's server, protected by your linked Google/Discord sign-in and server authorization checks. It is not zero-knowledge: server infrastructure with access to both values could decrypt it. Passphrase recovery keeps your decryption key on your device and never sends it to the server."}
+                  </div>
+
+                  {/* Clean aligned action row */}
+                  <div className="flex flex-wrap items-center gap-2 ps-[46px]">
+                    {linkedAccount ? (
+                      <>
+                        <Button
+                          variant="discord"
+                          size="sm"
+                          disabled={oauthBusy !== null}
+                          onClick={async () => {
+                            setOauthBusy("sync");
+                            try {
+                              const next = await syncLinkedAccountBackup(
+                                serverEndpoint,
+                                updateStatus?.currentVersion ?? "0.6.4",
+                              );
+                              setLinkedAccount(next);
+                              setLegacyPassPrompt(null);
+                              playSoundCue("codeCopied");
+                              pushNote("success", isAr ? "تمت مزامنة النسخة السحابية." : "Cloud recovery synced.", 3200, "settings-backup");
+                            } catch (err) {
+                              if (err instanceof Error && err.message === OAUTH_NEEDS_PASSPHRASE_CODE) {
+                                setLegacyPassPrompt({ mode: "sync" });
+                                return;
+                              }
+                              pushNote(
+                                "error",
+                                formatUserError(
+                                  err,
+                                  isAr ? "تعذّرت مزامنة النسخة السحابية." : "Could not sync cloud backup.",
+                                ),
+                                5000,
+                                "settings-backup",
+                              );
+                            } finally {
+                              setOauthBusy(null);
+                            }
+                          }}
+                        >
+                          {oauthBusy === "sync" ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <EpilodSpinner size={12} />
+                              <span>{isAr ? "جارٍ المزامنة" : "Syncing"}</span>
+                            </span>
+                          ) : (
+                            isAr ? "مزامنة الآن" : "Sync now"
+                          )}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={oauthBusy !== null}
+                          onClick={async () => {
+                            setOauthBusy("unlink");
+                            const providerLabel =
+                              linkedAccount?.provider === "google" ? "Google" : "Discord";
+                            try {
+                              await unlinkLinkedAccount(serverEndpoint);
+                              setLinkedAccount(null);
+                              setLegacyPassPrompt(null);
+                              setOauthUnlinkForceAvailable(false);
+                              pushNote(
+                                "info",
+                                isAr ? `تم فك ربط ${providerLabel}.` : `${providerLabel} unlinked.`,
+                                3200,
+                                "settings-backup",
+                              );
+                            } catch (err) {
+                              setOauthUnlinkForceAvailable(true);
+                              pushNote(
+                                "error",
+                                formatUserError(
+                                  err,
+                                  isAr
+                                    ? "تعذّر فك ربط الحساب على الخادم."
+                                    : "Could not unlink account on server.",
+                                ),
+                                5000,
+                                "settings-backup",
+                              );
+                            } finally {
+                              setOauthBusy(null);
+                            }
+                          }}
+                        >
+                          {isAr ? "فك الربط" : "Unlink"}
+                        </Button>
+                        {oauthUnlinkForceAvailable && (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            disabled={oauthBusy !== null}
+                            onClick={async () => {
+                              setOauthBusy("force-unlink");
+                              try {
+                                await unlinkLinkedAccount(serverEndpoint, { forceLocal: true });
+                                setLinkedAccount(null);
+                                setLegacyPassPrompt(null);
+                                setOauthUnlinkForceAvailable(false);
+                                pushNote(
+                                  "info",
+                                  isAr ? "تمت إزالة ربط الحساب محلياً." : "Local account link cleared.",
+                                  3200,
+                                  "settings-backup",
+                                );
+                              } finally {
+                                setOauthBusy(null);
+                              }
+                            }}
+                          >
+                            {isAr ? "فصل محلياً" : "Disconnect locally"}
+                          </Button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          variant="discord"
+                          size="sm"
+                          disabled={oauthBusy !== null}
+                          onClick={async () => {
+                            setOauthConflict(null);
+                            setLegacyPassPrompt(null);
+                            setOauthBusy("link-discord");
+                            try {
+                              const res = await runOAuthAccountAction({
+                                provider: "discord",
+                                mode: "link",
+                                serverEndpoint,
+                                appVersion: updateStatus?.currentVersion ?? "0.6.4",
+                              });
+                              if (res.ok) {
+                                setLinkedAccount(res.linked);
+                                playSoundCue("codeCopied");
+                                pushNote(
+                                  "success",
+                                  isAr ? "تم الربط مع Discord." : "Linked with Discord.",
+                                  3400,
+                                  "settings-backup",
+                                );
+                              } else if (res.conflict) {
+                                setOauthConflict({
+                                  provider: "discord",
+                                  displayHint: res.displayHint || "Discord",
+                                });
+                              } else {
+                                pushNote("warn", res.error, 4500, "settings-backup");
+                              }
+                            } catch (err) {
+                              pushNote(
+                                "error",
+                                formatUserError(
+                                  err,
+                                  isAr ? "فشل تسجيل الدخول عبر Discord." : "Discord sign-in failed.",
+                                ),
+                                5000,
+                                "settings-backup",
+                              );
+                            } finally {
+                              setOauthBusy(null);
+                            }
+                          }}
+                        >
+                          {oauthBusy === "link-discord" ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <EpilodSpinner size={12} />
+                              <span>{isAr ? "جارٍ الربط" : "Connecting"}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5">
+                              <AppDiscordBrandIcon size={13} />
+                              <span>{isAr ? "ربط Discord" : "Connect Discord"}</span>
+                            </span>
+                          )}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={oauthBusy !== null}
+                          onClick={async () => {
+                            setOauthConflict(null);
+                            setLegacyPassPrompt(null);
+                            setOauthBusy("restore-discord");
+                            try {
+                              const res = await runOAuthAccountAction({
+                                provider: "discord",
+                                mode: "restore",
+                                serverEndpoint,
+                                appVersion: updateStatus?.currentVersion ?? "0.6.4",
+                              });
+                              if (res.ok) {
+                                setLinkedAccount(res.linked);
+                                playSoundCue("codeCopied");
+                                pushNote(
+                                  "success",
+                                  isAr
+                                    ? "تمت استعادة الحساب والأصدقاء وسجل المشاهدة."
+                                    : "Account, friends, and progress restored.",
+                                  4000,
+                                  "settings-backup",
+                                );
+                              } else if (res.needsPassphrase && res.pendingRestore) {
+                                setOauthPassphrase("");
+                                setLegacyPassPrompt({
+                                  mode: "restore",
+                                  pendingRestore: res.pendingRestore,
+                                });
+                              } else {
+                                pushNote("warn", res.error, 4500, "settings-backup");
+                              }
+                            } catch (err) {
+                              pushNote(
+                                "error",
+                                formatUserError(
+                                  err,
+                                  isAr ? "تعذّرت استعادة الحساب." : "Could not restore account.",
+                                ),
+                                5000,
+                                "settings-backup",
+                              );
+                            } finally {
+                              setOauthBusy(null);
+                            }
+                          }}
+                        >
+                          {oauthBusy === "restore-discord" ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <EpilodSpinner size={12} />
+                              <span>{isAr ? "جارٍ الاستعادة" : "Restoring"}</span>
+                            </span>
+                          ) : (
+                            isAr ? "استعادة حساب سابق" : "Restore existing"
+                          )}
+                        </Button>
+                      </>
+                    )}
                   </div>
 
                   {(oauthBusy === "link-discord" || oauthBusy === "restore-discord") && (
@@ -3034,8 +3062,7 @@ function SettingsModalContent({
                               provider: "discord",
                               mode: "restore",
                               serverEndpoint,
-                              appVersion: updateStatus?.currentVersion ?? "0.4.3",
-                              passphrase: oauthPassphrase,
+                              appVersion: updateStatus?.currentVersion ?? "0.6.4",
                             });
                             if (res.ok) {
                               setLinkedAccount(res.linked);
@@ -3047,6 +3074,13 @@ function SettingsModalContent({
                                 4000,
                                 "settings-backup",
                               );
+                            } else if (res.needsPassphrase && res.pendingRestore) {
+                              setOauthConflict(null);
+                              setOauthPassphrase("");
+                              setLegacyPassPrompt({
+                                mode: "restore",
+                                pendingRestore: res.pendingRestore,
+                              });
                             } else {
                               pushNote("warn", res.error, 4500, "settings-backup");
                             }
@@ -3059,6 +3093,105 @@ function SettingsModalContent({
                       </Button>
                     </div>
                   )}
+
+                  {/* Legacy recovery code unlock (ONLY shown for older pre-update backups) */}
+                  <AnimatedCollapse open={legacyPassPrompt !== null} durationMs={200}>
+                    <div className="pt-2 space-y-2">
+                      <div className="text-[11px] text-white/80 leading-relaxed text-start">
+                        {isAr
+                          ? "هذه النسخة القديمة محمية بكود استعادة شخصي (ليس كلمة سر Discord)."
+                          : "This older backup uses a personal recovery code (not your Discord password)."}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          value={oauthPassphrase}
+                          onChange={(e) => setOauthPassphrase(e.target.value)}
+                          placeholder={
+                            isAr ? "أدخل كود الاستعادة…" : "Enter recovery code…"
+                          }
+                          aria-label={isAr ? "كود استعادة النسخة القديمة" : "Legacy backup recovery code"}
+                          className="ep-glass-input flex-1 h-8 px-3 rounded-xl text-xs text-white placeholder:text-muted focus:outline-none"
+                        />
+                        <Button
+                          variant="discord"
+                          size="sm"
+                          disabled={oauthBusy !== null || oauthPassphrase.trim().length < 6}
+                          onClick={async () => {
+                            if (!legacyPassPrompt) return;
+                            setOauthBusy("legacy-unlock");
+                            try {
+                              if (legacyPassPrompt.mode === "restore" && legacyPassPrompt.pendingRestore) {
+                                const restored = await completePassphraseRestore(
+                                  legacyPassPrompt.pendingRestore,
+                                  oauthPassphrase,
+                                  serverEndpoint,
+                                  updateStatus?.currentVersion ?? "0.6.4",
+                                );
+                                setLinkedAccount(restored);
+                                setLegacyPassPrompt(null);
+                                setOauthPassphrase("");
+                                playSoundCue("codeCopied");
+                                pushNote(
+                                  "success",
+                                  isAr ? "تمت استعادة الحساب السابق." : "Previous account restored.",
+                                  4000,
+                                  "settings-backup",
+                                );
+                              } else {
+                                const next = await syncLinkedAccountBackup(
+                                  serverEndpoint,
+                                  updateStatus?.currentVersion ?? "0.6.4",
+                                  oauthPassphrase,
+                                );
+                                setLinkedAccount(next);
+                                setLegacyPassPrompt(null);
+                                setOauthPassphrase("");
+                                playSoundCue("codeCopied");
+                                pushNote(
+                                  "success",
+                                  isAr ? "تمت مزامنة النسخة السحابية." : "Cloud recovery synced.",
+                                  3200,
+                                  "settings-backup",
+                                );
+                              }
+                            } catch (err) {
+                              pushNote(
+                                "error",
+                                formatUserError(
+                                  err,
+                                  isAr ? "كود الاستعادة غير صحيح." : "Incorrect recovery code.",
+                                ),
+                                4500,
+                                "settings-backup",
+                              );
+                            } finally {
+                              setOauthBusy(null);
+                            }
+                          }}
+                        >
+                          {oauthBusy === "legacy-unlock" ? (
+                            <EpilodSpinner size={12} />
+                          ) : isAr ? (
+                            "فتح"
+                          ) : (
+                            "Unlock"
+                          )}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={oauthBusy !== null}
+                          onClick={() => {
+                            setLegacyPassPrompt(null);
+                            setOauthPassphrase("");
+                          }}
+                        >
+                          {isAr ? "إلغاء" : "Cancel"}
+                        </Button>
+                      </div>
+                    </div>
+                  </AnimatedCollapse>
                 </div>
 
                 {(() => {
@@ -4342,6 +4475,12 @@ function SettingsModalContent({
           </div>
         </div>
       </div>
+      <DiscordRecoveryGuideModal
+        open={open && discordGuideOpen}
+        dir={dir}
+        isAr={isAr}
+        onClose={() => setDiscordGuideOpen(false)}
+      />
     </div>
   );
 }

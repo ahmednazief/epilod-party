@@ -3921,3 +3921,149 @@ export function AppCinemaPlayIcon({ size = 15, className = "" }: AppIconProps) {
     </svg>
   );
 }
+
+/**
+ * Bespoke multi-stop gradient icons for the Discord Account Recovery guide.
+ */
+export function AppRecoveryFriendsIcon({ size = 28, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-rec-fr-bg-${uid}`;
+  const sheenId = `ep-rec-fr-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#C4B5FD" />
+          <stop offset="48%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#6366F1" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="14" y1="1" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.38" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="28" height="28" rx="7" fill={`url(#${bgId})`} />
+      <rect x="0.75" y="0.75" width="26.5" height="26.5" rx="6.25" stroke={`url(#${sheenId})`} strokeWidth="1" />
+      <path d="M2 8.5C2 4.9 4.9 2 8.5 2H19.5C23.1 2 26 4.9 26 8.5V10.2C20.5 12.2 7.5 12.2 2 10.2V8.5Z" fill={`url(#${sheenId})`} />
+      <circle cx="17.2" cy="11.2" r="2.6" fill="#FFFFFF" fillOpacity="0.72" />
+      <path d="M13.5 18.8C13.8 16.4 15.3 15 17.4 15C19.5 15 21 16.4 21.3 18.8C21.35 19.3 20.95 19.7 20.45 19.7H14.35C13.85 19.7 13.45 19.3 13.5 18.8Z" fill="#FFFFFF" fillOpacity="0.72" />
+      <circle cx="11.3" cy="10.4" r="3.1" fill="#FFFFFF" />
+      <path d="M6.4 19.6C6.8 16.6 8.7 14.8 11.3 14.8C13.9 14.8 15.8 16.6 16.2 19.6C16.28 20.15 15.85 20.6 15.3 20.6H7.3C6.75 20.6 6.32 20.15 6.4 19.6Z" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+export function AppRecoveryRatingsIcon({ size = 28, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-rec-rt-bg-${uid}`;
+  const sheenId = `ep-rec-rt-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="48%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#D97706" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="14" y1="1" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="28" height="28" rx="7" fill={`url(#${bgId})`} />
+      <rect x="0.75" y="0.75" width="26.5" height="26.5" rx="6.25" stroke={`url(#${sheenId})`} strokeWidth="1" />
+      <path d="M2 8.5C2 4.9 4.9 2 8.5 2H19.5C23.1 2 26 4.9 26 8.5V10.2C20.5 12.2 7.5 12.2 2 10.2V8.5Z" fill={`url(#${sheenId})`} />
+      <path
+        d="M14 6.6L16.18 11.02L21.06 11.73L17.53 15.17L18.36 20.03L14 17.73L9.64 20.03L10.47 15.17L6.94 11.73L11.82 11.02L14 6.6Z"
+        fill="#FFFFFF"
+        stroke="#FFFFFF"
+        strokeWidth="0.9"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function AppRecoveryProgressIcon({ size = 28, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-rec-pr-bg-${uid}`;
+  const sheenId = `ep-rec-pr-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A7F3D0" />
+          <stop offset="48%" stopColor="#10B981" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="14" y1="1" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="28" height="28" rx="7" fill={`url(#${bgId})`} />
+      <rect x="0.75" y="0.75" width="26.5" height="26.5" rx="6.25" stroke={`url(#${sheenId})`} strokeWidth="1" />
+      <path d="M2 8.5C2 4.9 4.9 2 8.5 2H19.5C23.1 2 26 4.9 26 8.5V10.2C20.5 12.2 7.5 12.2 2 10.2V8.5Z" fill={`url(#${sheenId})`} />
+      <path
+        d="M11.2 7.8C11.2 7.05 12.02 6.59 12.66 6.99L18.45 10.6C19.05 10.97 19.05 11.83 18.45 12.2L12.66 15.81C12.02 16.21 11.2 15.75 11.2 15V7.8Z"
+        fill="#FFFFFF"
+      />
+      <rect x="6.8" y="18.6" width="14.4" height="2.4" rx="1.2" fill="#FFFFFF" fillOpacity="0.34" />
+      <rect x="6.8" y="18.6" width="9.2" height="2.4" rx="1.2" fill="#FFFFFF" />
+      <circle cx="15.8" cy="19.8" r="2.05" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+export function AppRecoveryCloudRestoreIcon({ size = 52, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const cloudId = `ep-rec-cr-cloud-${uid}`;
+  const sheenId = `ep-rec-cr-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={cloudId} x1="6" y1="8" x2="42" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A5B4FC" />
+          <stop offset="50%" stopColor="#5865F2" />
+          <stop offset="100%" stopColor="#7C3AED" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="24" y1="10" x2="24" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M14.2 37H35.6C40.2 37 44 33.4 44 28.9C44 24.8 40.9 21.4 36.9 20.9C35.8 14.9 30.6 10.4 24.3 10.4C19 10.4 14.4 13.6 12.4 18.2C11.6 17.9 10.7 17.7 9.8 17.7C5.8 17.7 2.5 20.9 2.5 24.9C2.5 25.3 2.5 25.6 2.6 26C0.9 27.2 0 29.1 0 31.2C0 34.4 6.2 37 14.2 37Z"
+        transform="translate(2 0) scale(0.92)"
+        fill={`url(#${cloudId})`}
+      />
+      <path
+        d="M14.8 18.4C16.7 14.3 20.4 11.8 24.5 11.8C29.3 11.8 33.4 15.1 34.4 19.7"
+        stroke={`url(#${sheenId})`}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M28.9 23.4A5.4 5.4 0 1 1 20.2 21.6"
+        stroke="#FFFFFF"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      <path
+        d="M18.4 24.2L20.1 21L23.2 22.8"
+        stroke="#FFFFFF"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M24 23.4L25.4 24.8L24 26.2L22.6 24.8Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+}

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { env, SELF } from "cloudflare:test";
 import { sanitizeOAuthVaultKey } from "../src/index.js";
 
@@ -289,5 +289,142 @@ describe("OAuth CORS, payload bounds, multi-device tokens & /diag/admin hardenin
     });
     expect(syncRes.status).toBe(200);
     expect((await stub.oauthGetBinding())?.vaultKey).toBeNull();
+  });
+
+  it("completes mocked Discord PKCE mode=restore round-trip and isolates accounts by verified subject", async () => {
+    const widA = "w_444444444444444444444444";
+    const keyA = "f1".repeat(32);
+    const stubA = env.PRESENCE.getByName("oauth:discord:pkce-sub-a");
+    await stubA.oauthSetBinding({
+      provider: "discord",
+      subject: "pkce-sub-a",
+      displayHint: "Alice#0001",
+      watcherId: widA,
+      syncTokenHash: await sha256("old-tok-a"),
+      vaultPayload: { encryptedVaultJson: "{\"v\":1}", keyMode: "auto" },
+      vaultKey: keyA,
+      updatedAt: 1000,
+    });
+
+    const prevClientId = env.DISCORD_OAUTH_CLIENT_ID;
+    env.DISCORD_OAUTH_CLIENT_ID = "mock-discord-client-id";
+    let currentMockSub = "pkce-sub-a";
+    const origFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (url === "https://discord.com/api/oauth2/token") {
+        const body = String(init?.body ?? "");
+        if (!body.includes("code_verifier=valid-verifier-123")) {
+          return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ access_token: "mock-access-token" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://discord.com/api/users/@me") {
+        return new Response(JSON.stringify({ id: currentMockSub, username: "mockuser" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return origFetch(input, init);
+    });
+
+    try {
+      // 1. Missing PKCE codeVerifier fails 400 without leaking vaultKey
+      const noVerifier = await SELF.fetch("https://epilod.test/oauth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "discord",
+          mode: "restore",
+          code: "auth-code-1",
+          redirectUri: "http://127.0.0.1:45678/auth/callback",
+        }),
+      });
+      expect(noVerifier.status).toBe(400);
+      expect((await noVerifier.json()).vaultKey).toBeUndefined();
+
+      // 2. Invalid/expired PKCE codeVerifier rejected by provider (401) without leaking vaultKey
+      const badVerifier = await SELF.fetch("https://epilod.test/oauth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "discord",
+          mode: "restore",
+          code: "auth-code-1",
+          codeVerifier: "wrong-verifier",
+          redirectUri: "http://127.0.0.1:45678/auth/callback",
+        }),
+      });
+      expect(badVerifier.status).toBe(401);
+      expect((await badVerifier.json()).vaultKey).toBeUndefined();
+
+      // 3. Different verified Discord subject cannot restore account A even if passing widA/subject
+      currentMockSub = "pkce-sub-b";
+      const wrongSub = await SELF.fetch("https://epilod.test/oauth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "discord",
+          mode: "restore",
+          code: "auth-code-1",
+          codeVerifier: "valid-verifier-123",
+          redirectUri: "http://127.0.0.1:45678/auth/callback",
+          subject: "pkce-sub-a",
+          watcherId: widA,
+        }),
+      });
+      expect(wrongSub.status).toBe(404);
+      expect((await wrongSub.json()).vaultKey).toBeUndefined();
+
+      // 4. Legitimate PKCE restore for pkce-sub-a returns vaultKey and fresh syncToken
+      currentMockSub = "pkce-sub-a";
+      const okRestore = await SELF.fetch("https://epilod.test/oauth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "discord",
+          mode: "restore",
+          code: "auth-code-1",
+          codeVerifier: "valid-verifier-123",
+          redirectUri: "http://127.0.0.1:45678/auth/callback",
+        }),
+      });
+      expect(okRestore.status).toBe(200);
+      const okBody = await okRestore.json();
+      expect(okBody.ok).toBe(true);
+      expect(okBody.restored).toBe(true);
+      expect(okBody.watcherId).toBe(widA);
+      expect(okBody.vaultKey).toBe(keyA);
+      expect(typeof okBody.syncToken).toBe("string");
+      expect(okBody.syncToken.length).toBe(64);
+
+      // 5. Unlink clears binding and blocks subsequent restore & token replay
+      const unlinkRes = await SELF.fetch("https://epilod.test/oauth/unlink", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Epilod-OAuth-Token": okBody.syncToken },
+        body: JSON.stringify({ provider: "discord", subject: "pkce-sub-a", watcherId: widA }),
+      });
+      expect(unlinkRes.status).toBe(200);
+
+      const postUnlinkRestore = await SELF.fetch("https://epilod.test/oauth/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "discord",
+          mode: "restore",
+          code: "auth-code-2",
+          codeVerifier: "valid-verifier-123",
+          redirectUri: "http://127.0.0.1:45678/auth/callback",
+        }),
+      });
+      expect(postUnlinkRestore.status).toBe(404);
+      expect((await postUnlinkRestore.json()).vaultKey).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      env.DISCORD_OAUTH_CLIENT_ID = prevClientId;
+    }
   });
 });
