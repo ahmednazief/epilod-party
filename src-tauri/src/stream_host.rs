@@ -2912,6 +2912,14 @@ impl PerPeerSendQueues {
 
 type CachedHostSegment = (u32, u32, [u8; 32], [u8; 64], Vec<u8>);
 
+/// Returns `true` only when a cached `init.mp4` originates from at least the currently active epoch.
+/// Prevents stale prior-epoch initialization (e.g., AV1 epoch 1) from being sent after
+/// `active_epoch` advances (e.g., fallback to HEVC epoch 2) before the new `Init` arrives.
+#[inline]
+pub(crate) fn is_cached_init_fresh(init_epoch: u32, latest_epoch: u32) -> bool {
+    init_epoch >= latest_epoch
+}
+
 /// Pure sequential demand-driven feeder step: chooses the next segment to feed into `normal_queue`
 /// ONLY when `normal_queue` is empty and there is at least one cached segment ready.
 fn select_next_segment_to_feed(
@@ -2975,6 +2983,7 @@ enum HostP2pEvent {
     },
     Init {
         session_id: [u8; 16],
+        epoch: u32,
         bytes: Vec<u8>,
     },
     Segment {
@@ -3193,7 +3202,7 @@ fn spawn_host_p2p_pump(
         let mut last_use_swarm: Option<bool> = None;
         let mut last_caps_refresh_ms: u64 = 0;
         let mut host_advert_throttle = HostAdvertThrottle::new();
-        let mut cached_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
+        let mut cached_init: Option<([u8; 16], u32, Vec<u8>, [u8; 64])> = None;
         let mut cached_audio_init: Option<([u8; 16], Vec<u8>, [u8; 64])> = None;
         let mut audio_init_sent_to: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -3344,16 +3353,27 @@ fn spawn_host_p2p_pump(
                                 sig,
                             };
                             let dup_meta_now = epoch_first_meta_sent_to.insert(peer_ref.clone());
-                            if let Some((sid, ref init_bytes, isig)) = cached_init {
-                                if sid == current_sid && !init_sent_to.contains(peer_ref) {
+                            if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
+                                if sid == current_sid
+                                    && !init_sent_to.contains(peer_ref)
+                                    && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                {
                                     let total_chunks = init_bytes
                                         .len()
                                         .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
                                         as u16;
+                                    let mut completed = true;
                                     for (idx, chunk) in init_bytes
                                         .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
                                         .enumerate()
                                     {
+                                        if !is_cached_init_fresh(
+                                            init_ep,
+                                            active_epoch.load(Ordering::Acquire),
+                                        ) {
+                                            completed = false;
+                                            break;
+                                        }
                                         let pkt = StreamPacket::InitChunk {
                                             session_id: sid,
                                             total_len: init_bytes.len() as u32,
@@ -3364,7 +3384,9 @@ fn spawn_host_p2p_pump(
                                         };
                                         let _ = transport.send_packet(peer_ref, &pkt).await;
                                     }
-                                    init_sent_to.insert(peer_ref.clone());
+                                    if completed {
+                                        init_sent_to.insert(peer_ref.clone());
+                                    }
                                 }
                             }
                             let _ = transport.send_packet(peer_ref, &meta).await;
@@ -3798,16 +3820,27 @@ fn spawn_host_p2p_pump(
                                             continue;
                                         }
                                         let dup_meta = epoch_first_meta_sent_to.insert(peer.clone());
-                                        if let Some((sid, ref init_bytes, isig)) = cached_init {
-                                            if sid == current_sid && !init_sent_to.contains(peer) {
+                                        if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
+                                            if sid == current_sid
+                                                && !init_sent_to.contains(peer)
+                                                && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                            {
                                                 let total_chunks = init_bytes
                                                     .len()
                                                     .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
                                                     as u16;
+                                                let mut completed = true;
                                                 for (idx, chunk) in init_bytes
                                                     .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
                                                     .enumerate()
                                                 {
+                                                    if !is_cached_init_fresh(
+                                                        init_ep,
+                                                        active_epoch.load(Ordering::Acquire),
+                                                    ) {
+                                                        completed = false;
+                                                        break;
+                                                    }
                                                     let pkt = StreamPacket::InitChunk {
                                                         session_id: sid,
                                                         total_len: init_bytes.len() as u32,
@@ -3818,7 +3851,9 @@ fn spawn_host_p2p_pump(
                                                     };
                                                     let _ = transport.send_packet(peer, &pkt).await;
                                                 }
-                                                init_sent_to.insert(peer.clone());
+                                                if completed {
+                                                    init_sent_to.insert(peer.clone());
+                                                }
                                             }
                                         }
                                         let _ = transport.send_packet(peer, &meta).await;
@@ -4360,10 +4395,20 @@ fn spawn_host_p2p_pump(
                             8_000,
                         );
                         if !peer_blocked_av1 {
-                            if let Some((sid, ref init_bytes, sig)) = cached_init {
-                                if !init_sent_to.contains(&peer) {
+                            if let Some((sid, init_ep, ref init_bytes, sig)) = cached_init {
+                                if !init_sent_to.contains(&peer)
+                                    && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                {
                                     let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                    let mut completed = true;
                                     for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                        if !is_cached_init_fresh(
+                                            init_ep,
+                                            active_epoch.load(Ordering::Acquire),
+                                        ) {
+                                            completed = false;
+                                            break;
+                                        }
                                         let pkt = StreamPacket::InitChunk {
                                             session_id: sid,
                                             total_len: init_bytes.len() as u32,
@@ -4374,7 +4419,9 @@ fn spawn_host_p2p_pump(
                                         };
                                         let _ = transport.send_packet(&peer, &pkt).await;
                                     }
-                                    init_sent_to.insert(peer.clone());
+                                    if completed {
+                                        init_sent_to.insert(peer.clone());
+                                    }
                                 }
                             }
                             if emit_host_advert {
@@ -4447,10 +4494,20 @@ fn spawn_host_p2p_pump(
                                 ) {
                                     continue;
                                 }
-                                if let Some((sid, ref init_bytes, sig)) = cached_init {
-                                    if !relay_init_sent_to.contains(target_slot) {
+                                if let Some((sid, init_ep, ref init_bytes, sig)) = cached_init {
+                                    if !relay_init_sent_to.contains(target_slot)
+                                        && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                    {
                                         let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                        let mut completed = true;
                                         for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                            if !is_cached_init_fresh(
+                                                init_ep,
+                                                active_epoch.load(Ordering::Acquire),
+                                            ) {
+                                                completed = false;
+                                                break;
+                                            }
                                             let pkt = StreamPacket::InitChunk {
                                                 session_id: sid,
                                                 total_len: init_bytes.len() as u32,
@@ -4468,7 +4525,9 @@ fn spawn_host_p2p_pump(
                                                 let _ = transport.send_packet(helper_name, &rf).await;
                                             }
                                         }
-                                        relay_init_sent_to.insert(*target_slot);
+                                        if completed {
+                                            relay_init_sent_to.insert(*target_slot);
+                                        }
                                     }
                                 }
                                 let rf_adv = StreamPacket::RelayForward {
@@ -5071,7 +5130,11 @@ fn spawn_host_p2p_pump(
                 maybe_evt = evt_rx.recv() => {
                     let Some(evt) = maybe_evt else { break; };
                     match evt {
-                        HostP2pEvent::Init { session_id, bytes } => {
+                        HostP2pEvent::Init { session_id, epoch, bytes } => {
+                            let latest_ep = active_epoch.load(Ordering::Acquire);
+                            if !is_cached_init_fresh(epoch, latest_ep) {
+                                continue;
+                            }
                             if current_sid != [0u8; 16] && session_id != current_sid {
                                 peer_caps.clear();
                                 last_use_swarm = None;
@@ -5086,16 +5149,23 @@ fn spawn_host_p2p_pump(
                                 .unwrap_or([0u8; 64]);
                             let total_chunks = bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                             for peer in transport.list_direct_peers() {
-                                if is_peer_av1_blocked(
-                                    is_av1_active.load(Ordering::Acquire),
-                                    &peer,
-                                    &peer_caps,
-                                    now_ms(),
-                                    8_000,
-                                ) {
+                                if !is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire))
+                                    || is_peer_av1_blocked(
+                                        is_av1_active.load(Ordering::Acquire),
+                                        &peer,
+                                        &peer_caps,
+                                        now_ms(),
+                                        8_000,
+                                    )
+                                {
                                     continue;
                                 }
+                                let mut completed = true;
                                 for (idx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                    if !is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire)) {
+                                        completed = false;
+                                        break;
+                                    }
                                     let pkt = StreamPacket::InitChunk {
                                         session_id,
                                         total_len: bytes.len() as u32,
@@ -5106,9 +5176,13 @@ fn spawn_host_p2p_pump(
                                     };
                                     let _ = transport.send_packet(&peer, &pkt).await;
                                 }
-                                init_sent_to.insert(peer);
+                                if completed {
+                                    init_sent_to.insert(peer);
+                                }
                             }
-                            cached_init = Some((session_id, bytes, sig));
+                            if is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire)) {
+                                cached_init = Some((session_id, epoch, bytes, sig));
+                            }
                         }
                         HostP2pEvent::ManualQualityLock => {
                             manual_quality_locked = true;
@@ -5776,16 +5850,26 @@ fn spawn_host_p2p_pump(
                                         8_000,
                                     ) {
                                         init_sent_to.remove(&peer_key);
-                                        if let Some((sid, ref init_bytes, isig)) = cached_init {
-                                            if sid == current_sid {
+                                        if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
+                                            if sid == current_sid
+                                                && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                            {
                                                 let total_chunks = init_bytes
                                                     .len()
                                                     .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
                                                     as u16;
+                                                let mut completed = true;
                                                 for (idx, chunk) in init_bytes
                                                     .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
                                                     .enumerate()
                                                 {
+                                                    if !is_cached_init_fresh(
+                                                        init_ep,
+                                                        active_epoch.load(Ordering::Acquire),
+                                                    ) {
+                                                        completed = false;
+                                                        break;
+                                                    }
                                                     let pkt = StreamPacket::InitChunk {
                                                         session_id: sid,
                                                         total_len: init_bytes.len() as u32,
@@ -5796,7 +5880,9 @@ fn spawn_host_p2p_pump(
                                                     };
                                                     let _ = transport.send_packet(&peer_key, &pkt).await;
                                                 }
-                                                init_sent_to.insert(peer_key.clone());
+                                                if completed {
+                                                    init_sent_to.insert(peer_key.clone());
+                                                }
                                             }
                                         }
                                     }
@@ -5947,16 +6033,26 @@ fn spawn_host_p2p_pump(
                                 ) {
                                     continue;
                                 }
-                                if let Some((sid, ref init_bytes, isig)) = cached_init {
-                                    if sid == current_sid {
+                                if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
+                                    if sid == current_sid
+                                        && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                    {
                                         let total_chunks = init_bytes
                                             .len()
                                             .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
                                             as u16;
+                                        let mut completed = true;
                                         for (idx, chunk) in init_bytes
                                             .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
                                             .enumerate()
                                         {
+                                            if !is_cached_init_fresh(
+                                                init_ep,
+                                                active_epoch.load(Ordering::Acquire),
+                                            ) {
+                                                completed = false;
+                                                break;
+                                            }
                                             let pkt = StreamPacket::InitChunk {
                                                 session_id: sid,
                                                 total_len: init_bytes.len() as u32,
@@ -5967,7 +6063,9 @@ fn spawn_host_p2p_pump(
                                             };
                                             let _ = transport.send_packet(&peer_key, &pkt).await;
                                         }
-                                        init_sent_to.insert(peer_key.clone());
+                                        if completed {
+                                            init_sent_to.insert(peer_key.clone());
+                                        }
                                     }
                                 }
                                 let hint_seg = peer_next_seg
@@ -9114,6 +9212,7 @@ impl StreamHostController {
                                             &stop_flag,
                                             HostP2pEvent::Init {
                                                 session_id: decode_session_id_16(&session_id),
+                                                epoch: epoch as u32,
                                                 bytes: init_bytes.clone(),
                                             },
                                         )
@@ -10767,6 +10866,22 @@ mod tests {
 
         // Paused room must never use emergency fast-drop.
         assert!(!should_trigger_abr_downgrade(1_500, 4_000, 0, true, true));
+    }
+
+    #[test]
+    fn o8c_cached_init_epoch_freshness_prevents_stale_av1_leak() {
+        // Epoch 1 AV1 init is stale as soon as active_epoch advances to 2 (before HEVC Init arrives).
+        assert!(!is_cached_init_fresh(1, 2));
+        // Delayed stale Init event from epoch 1 or 2 after epoch 3 started must be ignored.
+        assert!(!is_cached_init_fresh(1, 3));
+        assert!(!is_cached_init_fresh(2, 3));
+        // Same-epoch or newer init is accepted.
+        assert!(is_cached_init_fresh(1, 1));
+        assert!(is_cached_init_fresh(2, 2));
+        assert!(is_cached_init_fresh(3, 2));
+        // Initial epoch 0 edge case.
+        assert!(is_cached_init_fresh(0, 0));
+        assert!(!is_cached_init_fresh(0, 1));
     }
 
     #[test]
