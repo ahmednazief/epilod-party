@@ -2920,6 +2920,49 @@ pub(crate) fn is_cached_init_fresh(init_epoch: u32, latest_epoch: u32) -> bool {
     init_epoch >= latest_epoch
 }
 
+/// Applies the synchronous state-transition portion of `HostP2pEvent::Init`.
+/// Returns `true` when the incoming init is fresh enough to accept and broadcast,
+/// or `false` when it is stale (leaving all state untouched).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_host_init_event_state(
+    incoming_sid: [u8; 16],
+    incoming_epoch: u32,
+    latest_active_epoch: u32,
+    current_sid: &mut [u8; 16],
+    peer_caps: &mut epilod_core::p2p_stream::PeerCapsRegistry,
+    last_use_swarm: &mut Option<bool>,
+    init_sent_to: &mut std::collections::HashSet<String>,
+    relay_init_sent_to: &mut std::collections::HashSet<u8>,
+) -> bool {
+    if !is_cached_init_fresh(incoming_epoch, latest_active_epoch) {
+        return false;
+    }
+    if *current_sid != [0u8; 16] && incoming_sid != *current_sid {
+        peer_caps.clear();
+        *last_use_swarm = None;
+    }
+    *current_sid = incoming_sid;
+    init_sent_to.clear();
+    relay_init_sent_to.clear();
+    true
+}
+
+/// Returns `Some((sid, epoch, bytes, sig))` only when `cached_init` matches `expected_sid`
+/// and is fresh against `latest_active_epoch`.
+#[inline]
+pub(crate) fn get_fresh_cached_init<'a>(
+    cached_init: &'a Option<([u8; 16], u32, Vec<u8>, [u8; 64])>,
+    expected_sid: &[u8; 16],
+    latest_active_epoch: u32,
+) -> Option<(&'a [u8; 16], u32, &'a [u8], &'a [u8; 64])> {
+    let (sid, ep, bytes, sig) = cached_init.as_ref()?;
+    if sid == expected_sid && is_cached_init_fresh(*ep, latest_active_epoch) {
+        Some((sid, *ep, bytes.as_slice(), sig))
+    } else {
+        None
+    }
+}
+
 /// Pure sequential demand-driven feeder step: chooses the next segment to feed into `normal_queue`
 /// ONLY when `normal_queue` is empty and there is at least one cached segment ready.
 fn select_next_segment_to_feed(
@@ -3353,11 +3396,14 @@ fn spawn_host_p2p_pump(
                                 sig,
                             };
                             let dup_meta_now = epoch_first_meta_sent_to.insert(peer_ref.clone());
-                            if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
-                                if sid == current_sid
-                                    && !init_sent_to.contains(peer_ref)
-                                    && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
-                                {
+                            if let Some((&sid, init_ep, init_bytes, &isig)) =
+                                get_fresh_cached_init(
+                                    &cached_init,
+                                    &current_sid,
+                                    active_epoch.load(Ordering::Acquire),
+                                )
+                            {
+                                if !init_sent_to.contains(peer_ref) {
                                     let total_chunks = init_bytes
                                         .len()
                                         .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
@@ -3820,11 +3866,14 @@ fn spawn_host_p2p_pump(
                                             continue;
                                         }
                                         let dup_meta = epoch_first_meta_sent_to.insert(peer.clone());
-                                        if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
-                                            if sid == current_sid
-                                                && !init_sent_to.contains(peer)
-                                                && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
-                                            {
+                                        if let Some((&sid, init_ep, init_bytes, &isig)) =
+                                            get_fresh_cached_init(
+                                                &cached_init,
+                                                &current_sid,
+                                                active_epoch.load(Ordering::Acquire),
+                                            )
+                                        {
+                                            if !init_sent_to.contains(peer) {
                                                 let total_chunks = init_bytes
                                                     .len()
                                                     .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
@@ -4395,10 +4444,14 @@ fn spawn_host_p2p_pump(
                             8_000,
                         );
                         if !peer_blocked_av1 {
-                            if let Some((sid, init_ep, ref init_bytes, sig)) = cached_init {
-                                if !init_sent_to.contains(&peer)
-                                    && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
-                                {
+                            if let Some((&sid, init_ep, init_bytes, &sig)) =
+                                get_fresh_cached_init(
+                                    &cached_init,
+                                    &current_sid,
+                                    active_epoch.load(Ordering::Acquire),
+                                )
+                            {
+                                if !init_sent_to.contains(&peer) {
                                     let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                     let mut completed = true;
                                     for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
@@ -4494,10 +4547,14 @@ fn spawn_host_p2p_pump(
                                 ) {
                                     continue;
                                 }
-                                if let Some((sid, init_ep, ref init_bytes, sig)) = cached_init {
-                                    if !relay_init_sent_to.contains(target_slot)
-                                        && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
-                                    {
+                                if let Some((&sid, init_ep, init_bytes, &sig)) =
+                                    get_fresh_cached_init(
+                                        &cached_init,
+                                        &current_sid,
+                                        active_epoch.load(Ordering::Acquire),
+                                    )
+                                {
+                                    if !relay_init_sent_to.contains(target_slot) {
                                         let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                         let mut completed = true;
                                         for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
@@ -5131,17 +5188,18 @@ fn spawn_host_p2p_pump(
                     let Some(evt) = maybe_evt else { break; };
                     match evt {
                         HostP2pEvent::Init { session_id, epoch, bytes } => {
-                            let latest_ep = active_epoch.load(Ordering::Acquire);
-                            if !is_cached_init_fresh(epoch, latest_ep) {
+                            if !apply_host_init_event_state(
+                                session_id,
+                                epoch,
+                                active_epoch.load(Ordering::Acquire),
+                                &mut current_sid,
+                                &mut peer_caps,
+                                &mut last_use_swarm,
+                                &mut init_sent_to,
+                                &mut relay_init_sent_to,
+                            ) {
                                 continue;
                             }
-                            if current_sid != [0u8; 16] && session_id != current_sid {
-                                peer_caps.clear();
-                                last_use_swarm = None;
-                            }
-                            current_sid = session_id;
-                            init_sent_to.clear();
-                            relay_init_sent_to.clear();
                             let wire_room = transport.wire_room.read().unwrap_or_else(|e| e.into_inner()).clone();
                             let seed = *transport.local_ed25519_seed.read().unwrap_or_else(|e| e.into_inner());
                             let sig = seed
@@ -5850,9 +5908,13 @@ fn spawn_host_p2p_pump(
                                         8_000,
                                     ) {
                                         init_sent_to.remove(&peer_key);
-                                        if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
-                                            if sid == current_sid
-                                                && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                        if let Some((&sid, init_ep, init_bytes, &isig)) =
+                                            get_fresh_cached_init(
+                                                &cached_init,
+                                                &current_sid,
+                                                active_epoch.load(Ordering::Acquire),
+                                            )
+                                        {
                                             {
                                                 let total_chunks = init_bytes
                                                     .len()
@@ -6033,9 +6095,13 @@ fn spawn_host_p2p_pump(
                                 ) {
                                     continue;
                                 }
-                                if let Some((sid, init_ep, ref init_bytes, isig)) = cached_init {
-                                    if sid == current_sid
-                                        && is_cached_init_fresh(init_ep, active_epoch.load(Ordering::Acquire))
+                                if let Some((&sid, init_ep, init_bytes, &isig)) =
+                                    get_fresh_cached_init(
+                                        &cached_init,
+                                        &current_sid,
+                                        active_epoch.load(Ordering::Acquire),
+                                    )
+                                {
                                     {
                                         let total_chunks = init_bytes
                                             .len()
@@ -10866,6 +10932,113 @@ mod tests {
 
         // Paused room must never use emergency fast-drop.
         assert!(!should_trigger_abr_downgrade(1_500, 4_000, 0, true, true));
+    }
+
+    #[test]
+    fn o8c_delayed_init_event_and_epoch_transitions_production_path() {
+        use epilod_core::p2p_stream::{
+            PeerCapsRegistry, CAP_VIEWER_AV1, CAP_VIEWER_DYNAMIC_DURATIONS,
+        };
+        let sid_a = [0xAAu8; 16];
+        let sid_b = [0xBBu8; 16];
+        let av1_init = b"ftyp-moov-av01-av1C".to_vec();
+        let hevc_init = b"ftyp-moov-hvc1-hvcC".to_vec();
+        let h264_init = b"ftyp-moov-avc1-avcC".to_vec();
+        let sig1 = [0x11u8; 64];
+        let sig2 = [0x22u8; 64];
+        let sig3 = [0x33u8; 64];
+
+        let mut current_sid = [0u8; 16];
+        let mut peer_caps = PeerCapsRegistry::new();
+        let mut last_use_swarm = Some(true);
+        let mut init_sent_to = std::collections::HashSet::new();
+        let mut relay_init_sent_to = std::collections::HashSet::new();
+        let mut cached_init: Option<([u8; 16], u32, Vec<u8>, [u8; 64])>;
+
+        // A. Accept epoch-1 AV1 Init in session A.
+        assert!(apply_host_init_event_state(
+            sid_a,
+            1,
+            1,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
+        ));
+        peer_caps.upsert("bob", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, 1_000);
+        init_sent_to.insert("bob".to_string());
+        relay_init_sent_to.insert(2);
+        cached_init = Some((sid_a, 1, av1_init.clone(), sig1));
+        assert!(get_fresh_cached_init(&cached_init, &sid_a, 1).is_some());
+
+        // B. Advance active_epoch to 2 while old AV1 cached_init still sits in memory.
+        let active_ep = 2u32;
+        assert!(
+            get_fresh_cached_init(&cached_init, &sid_a, active_ep).is_none(),
+            "stale epoch-1 AV1 cached_init must never be served once active_epoch == 2"
+        );
+
+        // C & D. Deliver a delayed epoch-1 Init event; state & cached_init must remain untouched.
+        assert!(!apply_host_init_event_state(
+            sid_a,
+            1,
+            active_ep,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
+        ));
+        assert!(init_sent_to.contains("bob"));
+        assert!(relay_init_sent_to.contains(&2));
+        assert!(peer_caps.supports_av1("bob", 1_500, 8_000));
+        assert_eq!(cached_init.as_ref().unwrap().1, 1);
+
+        // E & F. Deliver epoch-2 HEVC Init; accepted, sent sets cleared, fresh init served.
+        assert!(apply_host_init_event_state(
+            sid_a,
+            2,
+            active_ep,
+            &mut current_sid,
+            &mut peer_caps,
+            &mut last_use_swarm,
+            &mut init_sent_to,
+            &mut relay_init_sent_to,
+        ));
+        assert!(init_sent_to.is_empty());
+        assert!(relay_init_sent_to.is_empty());
+        assert!(peer_caps.supports_av1("bob", 1_500, 8_000), "same-session epoch bump keeps peer_caps");
+        cached_init = Some((sid_a, 2, hevc_init.clone(), sig2));
+        let served = get_fresh_cached_init(&cached_init, &sid_a, 2).expect("fresh epoch-2 HEVC init");
+        assert_eq!(served.1, 2);
+        assert_eq!(served.2, hevc_init.as_slice());
+
+        // Multiple epoch transitions (1 -> 2 -> 3): stale epoch-1 and epoch-2 rejected at epoch 3.
+        assert!(!apply_host_init_event_state(
+            sid_a, 1, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
+            &mut init_sent_to, &mut relay_init_sent_to,
+        ));
+        assert!(!apply_host_init_event_state(
+            sid_a, 2, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
+            &mut init_sent_to, &mut relay_init_sent_to,
+        ));
+        assert!(apply_host_init_event_state(
+            sid_a, 3, 3, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
+            &mut init_sent_to, &mut relay_init_sent_to,
+        ));
+        cached_init = Some((sid_a, 3, h264_init.clone(), sig3));
+        assert_eq!(get_fresh_cached_init(&cached_init, &sid_a, 3).unwrap().2, h264_init.as_slice());
+
+        // Session boundary: new session_id clears peer_caps and last_use_swarm; old sid rejected.
+        assert!(get_fresh_cached_init(&cached_init, &sid_b, 1).is_none());
+        assert!(apply_host_init_event_state(
+            sid_b, 1, 1, &mut current_sid, &mut peer_caps, &mut last_use_swarm,
+            &mut init_sent_to, &mut relay_init_sent_to,
+        ));
+        assert_eq!(current_sid, sid_b);
+        assert!(last_use_swarm.is_none());
+        assert!(!peer_caps.supports_av1("bob", 1_500, 8_000));
     }
 
     #[test]
