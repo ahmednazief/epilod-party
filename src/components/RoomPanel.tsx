@@ -73,7 +73,7 @@ import {
   useRecentRoomsStore,
 } from "../store/useRecentRoomsStore";
 import { formatRoomDuration, useSyncStore } from "../store/useSyncStore";
-import { getLocale, useI18n } from "../i18n";
+import { useI18n } from "../i18n";
 import { formatRoomCodeDisplay, generateRoomCode } from "./HomeScreen";
 import { formatClock } from "./TransportBar";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -98,7 +98,7 @@ import {
   PlayerReadyIcon,
   PlayerResyncIcon,
 } from "./ui/PlayerIcons";
-import { useDebouncedUnavailablePeers } from "./PartyLoungeShared";
+import { useDebouncedUnavailablePeers, voiceTransportLabel } from "./PartyLoungeShared";
 import { PresenceAvatar, type PresenceConnectionTone } from "./ui/PresenceAvatar";
 import { resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
@@ -131,25 +131,6 @@ import {
   streamViewerLeave,
 } from "../lib/mpv";
 import { syncShareSubtitle } from "../lib/syncplay";
-
-function voiceTransportLabel(transport: string | undefined): string {
-  const isAr = getLocale() === "ar";
-  switch (transport) {
-    case "directLan":
-      return isAr ? "شبكة محلية مباشرة" : "Direct LAN";
-    case "directIpv6":
-      return isAr ? "اتصال IPv6 مباشر" : "Direct IPv6";
-    case "directWan":
-      return isAr ? "P2P مباشر" : "Direct P2P";
-    case "relayed":
-      return isAr ? "P2P عبر وسيط" : "Relayed P2P";
-    case "blocked":
-    case "unavailable":
-      return isAr ? "محجوب بسبب NAT" : "Strict NAT blocked";
-    default:
-      return isAr ? "P2P مباشر" : "Direct P2P";
-  }
-}
 
 interface RoomPanelProps {
   onClose?: () => void;

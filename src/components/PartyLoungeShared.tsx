@@ -53,6 +53,8 @@ export function voiceTransportLabel(transport: string | undefined): string {
       return isAr ? "P2P مباشر" : "Direct P2P";
     case "relayed":
       return isAr ? "اتصال وسيط (Relay)" : "Relayed P2P";
+    case "turnRelayed":
+      return isAr ? "ترحيل عبر TURN" : "TURN Relay";
     case "blocked":
       return isAr ? "الصوت محجوب" : "Voice blocked";
     case "unavailable":
