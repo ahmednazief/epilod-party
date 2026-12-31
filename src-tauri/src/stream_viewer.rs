@@ -775,7 +775,7 @@ impl StreamViewerController {
             let caps_pkt = epilod_core::p2p_stream::StreamPacket::PeerCaps {
                 session_id,
                 caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
-                cap_bits: epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+                cap_bits: current_viewer_cap_bits(),
                 state_bits: if enabled {
                     epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
                 } else {
@@ -1011,6 +1011,7 @@ impl StreamViewerController {
         initial_start_secs: Option<f64>,
         aligned_start: Option<(u32, f64)>,
     ) -> Result<(u16, String, String, u16, f64), String> {
+        spawn_viewer_av1_decode_probe_if_needed();
         let seg_dur = seg_duration_ms
             .map(|ms| (ms as f64 / 1000.0).clamp(0.5, 10.0))
             .unwrap_or(3.003);
@@ -1175,6 +1176,7 @@ impl StreamViewerController {
                 let mut last_slot_topo_gen: u64 = t.slot_topology_gen();
                 let mut host_advert_topo_gen: Option<u64> = None;
                 let mut last_sent_audio_cap: Option<bool> = None;
+                let mut last_sent_av1_cap: Option<bool> = None;
                 let mut last_caps_refresh_ms: u64 = 0;
                 let mut active_epoch = 1u16;
                 let mut active_track_audio = false;
@@ -1338,15 +1340,21 @@ impl StreamViewerController {
                             let has_file = has_local.load(std::sync::atomic::Ordering::Relaxed);
                             let want_audio =
                                 audio_only_mode.load(std::sync::atomic::Ordering::Acquire);
+                            let av1_ok = av1_decode_supported();
                             if last_sent_audio_cap != Some(want_audio)
+                                || last_sent_av1_cap != Some(av1_ok)
                                 || now.saturating_sub(last_caps_refresh_ms) >= 2_000
                             {
                                 last_sent_audio_cap = Some(want_audio);
+                                last_sent_av1_cap = Some(av1_ok);
                                 last_caps_refresh_ms = now;
                                 let caps_pkt = StreamPacket::PeerCaps {
                                     session_id: sid_bytes,
                                     caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
-                                    cap_bits: epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+                                    // O16b Phase 2: advertise CAP_VIEWER_AV1 only after explicit
+                                    // runtime playback-stack decode verification (never from an
+                                    // FFmpeg decoder listing alone); re-emit immediately on change.
+                                    cap_bits: current_viewer_cap_bits(),
                                     state_bits: if want_audio {
                                         epilod_core::p2p_stream::STATE_VIEWER_AUDIO_ONLY
                                     } else {
@@ -2138,16 +2146,16 @@ impl StreamViewerController {
                                                 );
                                             }
                                             init_asm.reset();
-                                            // Immediately confirm `CAP_VIEWER_DYNAMIC_DURATIONS`
+                                            // Immediately confirm current viewer capabilities
                                             // once verified `init.mp4` arrives so the Host's
                                             // `current_sid` is guaranteed active and any O7-B
-                                            // `var_gop_hold` releases without waiting 2s.
+                                            // `var_gop_hold` releases without waiting 2s, without
+                                            // stripping `CAP_VIEWER_AV1` during active AV1 streams.
                                             let init_caps_pkt = StreamPacket::PeerCaps {
                                                 session_id: sid_bytes,
                                                 caps_version:
                                                     epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
-                                                cap_bits:
-                                                    epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS,
+                                                cap_bits: current_viewer_cap_bits(),
                                                 state_bits: if audio_only_mode
                                                     .load(std::sync::atomic::Ordering::Acquire)
                                                 {
@@ -3954,6 +3962,217 @@ async fn handle_http_connection(
     }
 }
 
+/// Global runtime gate for `CAP_VIEWER_AV1` advertisement (O16b Phase 1/2).
+/// Defaults conservatively to `false` until verified by an actual playback-stack decode
+/// probe; cleared immediately on runtime AV1 decode failure.
+static VIEWER_AV1_DECODE_SUPPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static VIEWER_AV1_PROBE_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static VIEWER_AV1_WITHDRAWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static VIEWER_AV1_PROBE_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Atomically claims ownership of starting the single process-wide AV1 decode probe.
+pub(crate) fn try_claim_av1_probe_start(started: &std::sync::atomic::AtomicBool) -> bool {
+    started
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+/// Applies a probe result without allowing a late `true` to override an explicit withdrawal.
+pub(crate) fn apply_av1_probe_result_with_flags(
+    ok: bool,
+    withdrawn: &std::sync::atomic::AtomicBool,
+    supported: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let effective = ok && !withdrawn.load(std::sync::atomic::Ordering::Acquire);
+    supported.store(effective, std::sync::atomic::Ordering::Release);
+    effective
+}
+
+#[inline]
+fn current_viewer_cap_bits() -> u32 {
+    epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS
+        | if av1_decode_supported() {
+            epilod_core::p2p_stream::CAP_VIEWER_AV1
+        } else {
+            0
+        }
+}
+
+pub fn av1_decode_supported() -> bool {
+    VIEWER_AV1_DECODE_SUPPORTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_av1_withdrawn_for_test() {
+    VIEWER_AV1_WITHDRAWN.store(false, std::sync::atomic::Ordering::Release);
+}
+
+pub fn set_av1_decode_supported(supported: bool) {
+    if !supported {
+        VIEWER_AV1_WITHDRAWN.store(true, std::sync::atomic::Ordering::Release);
+    } else {
+        VIEWER_AV1_WITHDRAWN.store(false, std::sync::atomic::Ordering::Release);
+    }
+    VIEWER_AV1_DECODE_SUPPORTED.store(supported, std::sync::atomic::Ordering::Release);
+}
+
+/// Resolves bundled `ffmpeg.exe` and `mpv.exe` relative to the current executable.
+fn resolve_bundled_av1_probe_bins() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for rel in ["resources/mpv", "mpv"] {
+        let base = dir.join(rel);
+        let ff = base.join("ffmpeg.exe");
+        let mpv = base.join("mpv.exe");
+        if ff.exists() && mpv.exists() {
+            return Some((ff, mpv));
+        }
+    }
+    None
+}
+
+/// Spawns `probe_viewer_av1_decode_once` in the background without blocking startup,
+/// joining, playback, or initial `PeerCaps` transmission (O16b Phase 2).
+pub fn spawn_viewer_av1_decode_probe_if_needed() {
+    if VIEWER_AV1_PROBE_CACHE.get().is_some() {
+        return;
+    }
+    let Some((ff, mpv)) = resolve_bundled_av1_probe_bins() else {
+        return;
+    };
+    if !try_claim_av1_probe_start(&VIEWER_AV1_PROBE_STARTED) {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = probe_viewer_av1_decode_once(&ff, &mpv).await;
+        });
+    } else {
+        // No active runtime: release start guard without enabling AV1.
+        VIEWER_AV1_PROBE_STARTED.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Real playback-stack AV1 decode probe (O16b Phase 2).
+///
+/// Generates a tiny 6-frame `64x64` AV1 fMP4 sample with `ffmpeg_exe` (`libsvtav1`),
+/// decodes it to EOF with bundled `mpv_exe` (`--vo=null --ao=null`), cleans up the
+/// temp file unconditionally, caches the outcome in `VIEWER_AV1_PROBE_CACHE`, and
+/// fails closed (`false`) on missing binaries, timeout, or any non-zero exit status.
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn probe_viewer_av1_decode_once(
+    ffmpeg_exe: &std::path::Path,
+    mpv_exe: &std::path::Path,
+) -> bool {
+    if let Some(&cached) = VIEWER_AV1_PROBE_CACHE.get() {
+        return apply_av1_probe_result_with_flags(
+            cached,
+            &VIEWER_AV1_WITHDRAWN,
+            &VIEWER_AV1_DECODE_SUPPORTED,
+        );
+    }
+    let ok = run_viewer_av1_decode_probe(ffmpeg_exe, mpv_exe).await;
+    let _ = VIEWER_AV1_PROBE_CACHE.set(ok);
+    apply_av1_probe_result_with_flags(
+        ok,
+        &VIEWER_AV1_WITHDRAWN,
+        &VIEWER_AV1_DECODE_SUPPORTED,
+    )
+}
+
+pub async fn run_viewer_av1_decode_probe(
+    ffmpeg_exe: &std::path::Path,
+    mpv_exe: &std::path::Path,
+) -> bool {
+    if !ffmpeg_exe.exists() || !mpv_exe.exists() {
+        return false;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sample = std::env::temp_dir().join(format!(
+        "epilod-av1-probe-{}-{stamp}.mp4",
+        std::process::id()
+    ));
+
+    let mut enc = tokio::process::Command::new(ffmpeg_exe);
+    enc.args([
+        "-y",
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=24:d=0.25",
+        "-frames:v",
+        "6",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "libsvtav1",
+        "-preset",
+        "12",
+        "-g",
+        "6",
+        "-tag:v",
+        "av01",
+        "-f",
+        "mp4",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+    ])
+    .arg(&sample)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    enc.creation_flags(0x0800_0000);
+
+    let enc_ok = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), enc.status()).await,
+        Ok(Ok(s)) if s.success()
+    ) && sample.exists();
+
+    let dec_ok = if enc_ok {
+        let mut dec = tokio::process::Command::new(mpv_exe);
+        dec.args([
+            "--no-config",
+            "--vo=null",
+            "--ao=null",
+            "--msg-level=all=error",
+        ])
+        .arg(&sample)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+        #[cfg(windows)]
+        dec.creation_flags(0x0800_0000);
+
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), dec.status()).await,
+            Ok(Ok(s)) if s.success()
+        )
+    } else {
+        false
+    };
+
+    let _ = std::fs::remove_file(&sample);
+    dec_ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4720,6 +4939,67 @@ mod tests {
         assert_eq!(t.len(), 1);
         t.clear();
         assert_eq!(t.len(), 0);
+    }
+
+    #[test]
+    fn o16b_p1_viewer_probe_start_guard_and_withdrawal_latch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // 1. Two rapid startup calls produce at most one probe task/process.
+        let started = AtomicBool::new(false);
+        assert!(try_claim_av1_probe_start(&started));
+        assert!(!try_claim_av1_probe_start(&started));
+        assert!(!try_claim_av1_probe_start(&started));
+
+        // 2. Late successful probe cannot override an explicit capability withdrawal.
+        let withdrawn = AtomicBool::new(true);
+        let supported = AtomicBool::new(false);
+        assert!(!apply_av1_probe_result_with_flags(true, &withdrawn, &supported));
+        assert!(!supported.load(Ordering::Acquire));
+
+        // 3. Probe failure remains fail-closed even when not withdrawn.
+        withdrawn.store(false, Ordering::Release);
+        assert!(!apply_av1_probe_result_with_flags(false, &withdrawn, &supported));
+        assert!(!supported.load(Ordering::Acquire));
+
+        // 4. Legitimate probe success sets supported when not withdrawn.
+        assert!(apply_av1_probe_result_with_flags(true, &withdrawn, &supported));
+        assert!(supported.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn o16b_phase2_viewer_av1_probe_fails_closed_on_missing_and_verifies_bundled_stack() {
+        let prev = av1_decode_supported();
+        set_av1_decode_supported(false);
+        assert!(!av1_decode_supported());
+
+        // Missing binaries always fail closed.
+        let missing = std::path::Path::new("nonexistent-epilod-bin-o16b.exe");
+        assert!(!run_viewer_av1_decode_probe(missing, missing).await);
+
+        // Capability toggle / withdrawal works atomically.
+        set_av1_decode_supported(true);
+        assert!(av1_decode_supported());
+        set_av1_decode_supported(false);
+        assert!(!av1_decode_supported());
+
+        // Verify real bundled ffmpeg + mpv decode probe when present.
+        let ff = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("mpv")
+            .join("ffmpeg.exe");
+        let mpv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("mpv")
+            .join("mpv.exe");
+        if ff.exists() && mpv.exists() {
+            let t0 = std::time::Instant::now();
+            let ok = run_viewer_av1_decode_probe(&ff, &mpv).await;
+            let ms = t0.elapsed().as_millis();
+            eprintln!("[O16B-P2 PROBE] bundled ok={ok} elapsed={ms}ms");
+            assert!(ok, "bundled ffmpeg+mpv AV1 decode probe should succeed");
+        }
+        set_av1_decode_supported(prev);
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub const STATE_HOST_STAR_UNICAST: u8 = 0x01;
 pub const STATE_VIEWER_AUDIO_ONLY: u8 = 0x02;
 /// Viewer advertises O7-A/O7-B authenticated variable-GOP duration support in `PKT_PEER_CAPS.cap_bits`.
 pub const CAP_VIEWER_DYNAMIC_DURATIONS: u32 = 1 << 0;
+/// Viewer advertises O16b Phase 1 verified AV1 decode capability in `PKT_PEER_CAPS.cap_bits`.
+pub const CAP_VIEWER_AV1: u32 = 1 << 1;
 
 /// Steady-state `SwarmAdvert` interval (ms) when streaming directly to a single peer
 /// with `has_init` confirmed, no relay routes, and unchanged state (O13).
@@ -3223,6 +3225,28 @@ impl PeerCapsRegistry {
                 .iter()
                 .all(|k| self.supports_dynamic_durations(k, now_ms, max_silent_ms))
     }
+
+    /// Returns `true` ONLY when a fresh authenticated viewer `PeerCaps` advertises
+    /// `CAP_VIEWER_AV1` in `cap_bits`. Missing, stale, or older-client entries fail closed.
+    pub fn supports_av1(&self, peer_key: &str, now_ms: u64, max_silent_ms: u64) -> bool {
+        self.entries.get(peer_key).is_some_and(|&(cap, _, ts)| {
+            now_ms.saturating_sub(ts) <= max_silent_ms && (cap & CAP_VIEWER_AV1) != 0
+        })
+    }
+
+    /// Returns `true` ONLY when every peer in `peer_keys` (non-empty) has a fresh
+    /// `CAP_VIEWER_AV1` advertisement. Unknown/stale/empty fails closed.
+    pub fn all_support_av1(
+        &self,
+        peer_keys: &[String],
+        now_ms: u64,
+        max_silent_ms: u64,
+    ) -> bool {
+        !peer_keys.is_empty()
+            && peer_keys
+                .iter()
+                .all(|k| self.supports_av1(k, now_ms, max_silent_ms))
+    }
 }
 
 /// Returns `true` ONLY when:
@@ -3952,6 +3976,87 @@ pub fn abr_target_for_throughput(
 ) -> Option<AbrRung> {
     let budget = if measured_kbps.is_finite() && measured_kbps > 0.0 {
         ((measured_kbps * 0.78) - audio_kbps).max(80.0)
+    } else {
+        (current_kbps as f64) * 0.65
+    };
+    let saver_cap = if data_saver {
+        DATA_SAVER_TARGET_RUNG.target_kbps
+    } else {
+        u32::MAX
+    };
+    if let Some(rung) = STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .rev()
+        .find(|rung| {
+            rung.target_kbps < current_kbps
+                && rung.target_kbps <= saver_cap
+                && (rung.target_kbps as f64) <= budget
+        })
+    {
+        return Some(rung);
+    }
+    STREAM_ABR_LADDER
+        .iter()
+        .copied()
+        .find(|rung| rung.target_kbps < current_kbps && rung.target_kbps <= saver_cap)
+}
+
+pub const ABR_NORMAL_HEADROOM_MULT: f64 = 0.78;
+pub const ABR_STARVING_HEADROOM_MULT: f64 = 0.62;
+pub const ABR_LOSS_ADJUST_MAX_RATIO: f64 = 0.40;
+
+/// Loss- and starvation-aware variant of `abr_target_for_throughput`.
+///
+/// - `nack_ratio` is the host's `recovery_sent / (blocks_sent + 1)` share over the current
+///   500ms ABR window (the fraction of LEDBAT's gross wire pacing rate spent on retransmissions,
+///   excluding losses already hidden by XOR FEC). Invalid/negative values clamp to `0.0`, and
+///   excessive values clamp to `ABR_LOSS_ADJUST_MAX_RATIO` (`0.40`).
+/// - `starving` must be `true` ONLY when a viewer is actively starving (`min_buf_ms == 0` and
+///   `abr_any_starving == true`), NOT merely on a transient low-buffer dip.
+/// - Clean, non-starving links (`safe_nack == 0.0 && !starving`) delegate directly to
+///   `abr_target_for_throughput` with zero behavior change.
+/// Sanitizes `nack_ratio` (`NaN`/negative/non-finite -> `0.0`, capped at `ABR_LOSS_ADJUST_MAX_RATIO`)
+/// and returns `(safe_nack_ratio, effective_kbps)` for ABR throughput budgeting.
+#[inline]
+pub fn abr_effective_throughput_kbps(measured_kbps: f64, nack_ratio: f64) -> (f64, f64) {
+    let safe_nack = if nack_ratio.is_finite() {
+        nack_ratio.clamp(0.0, ABR_LOSS_ADJUST_MAX_RATIO)
+    } else {
+        0.0
+    };
+    let effective_kbps = if measured_kbps.is_finite() && measured_kbps > 0.0 {
+        measured_kbps * (1.0 - safe_nack)
+    } else {
+        measured_kbps
+    };
+    (safe_nack, effective_kbps)
+}
+
+pub fn abr_target_for_throughput_aware(
+    current_kbps: u32,
+    measured_kbps: f64,
+    audio_kbps: f64,
+    data_saver: bool,
+    nack_ratio: f64,
+    starving: bool,
+) -> Option<AbrRung> {
+    let (safe_nack, effective_kbps) = abr_effective_throughput_kbps(measured_kbps, nack_ratio);
+    if safe_nack == 0.0 && !starving {
+        return abr_target_for_throughput(current_kbps, measured_kbps, audio_kbps, data_saver);
+    }
+    let mult = if starving {
+        ABR_STARVING_HEADROOM_MULT
+    } else {
+        ABR_NORMAL_HEADROOM_MULT
+    };
+    let budget = if effective_kbps.is_finite() && effective_kbps > 0.0 {
+        let safe_audio = if audio_kbps.is_finite() && audio_kbps >= 0.0 {
+            audio_kbps
+        } else {
+            0.0
+        };
+        ((effective_kbps * mult) - safe_audio).max(80.0)
     } else {
         (current_kbps as f64) * 0.65
     };
@@ -5047,6 +5152,93 @@ mod tests {
         // Data saver clamps <= 280k.
         let r3 = abr_target_for_throughput(1_450, 1_200.0, 48.0, true).expect("saver rung");
         assert_eq!(r3.target_kbps, 280);
+    }
+
+    #[test]
+    fn abr_target_for_throughput_aware_matches_matrix_and_preserves_clean_links() {
+        let audio = 64.0 + 22.0; // 750k tier: audio_k=64 + 22 overhead
+        let rates = [320.0, 380.0, 430.0, 469.0, 500.0, 560.0];
+        let nacks = [0.0, 0.02, 0.05, 0.07, 0.10];
+
+        // Clean, non-starving links MUST match existing abr_target_for_throughput identically.
+        for &rate in &rates {
+            let base = abr_target_for_throughput(750, rate, audio, false);
+            let aware = abr_target_for_throughput_aware(750, rate, audio, false, 0.0, false);
+            assert_eq!(aware, base, "clean link mismatch at rate={rate}");
+        }
+
+        // Non-starving loss-aware matrix (B).
+        let expected_non_starving: [[u32; 5]; 6] = [
+            [110, 110, 110, 110, 110], // 320
+            [180, 180, 180, 180, 180], // 380
+            [180, 180, 180, 180, 180], // 430
+            [180, 180, 180, 180, 180], // 469
+            [280, 280, 280, 180, 180], // 500
+            [280, 280, 280, 280, 280], // 560
+        ];
+        for (ri, &rate) in rates.iter().enumerate() {
+            for (ni, &nack) in nacks.iter().enumerate() {
+                let r = abr_target_for_throughput_aware(750, rate, audio, false, nack, false)
+                    .expect("rung");
+                assert_eq!(
+                    r.target_kbps, expected_non_starving[ri][ni],
+                    "non-starving mismatch rate={rate} nack={nack}"
+                );
+                assert!(r.target_kbps < 750);
+            }
+        }
+
+        // Starving (buf=0 && abr_any_starving) combined matrix (D).
+        let expected_starving: [[u32; 5]; 6] = [
+            [110, 80, 80, 80, 80],     // 320
+            [110, 110, 110, 110, 110], // 380
+            [180, 110, 110, 110, 110], // 430
+            [180, 180, 180, 180, 110], // 469
+            [180, 180, 180, 180, 180], // 500
+            [180, 180, 180, 180, 180], // 560
+        ];
+        for (ri, &rate) in rates.iter().enumerate() {
+            for (ni, &nack) in nacks.iter().enumerate() {
+                let r = abr_target_for_throughput_aware(750, rate, audio, false, nack, true)
+                    .expect("rung");
+                assert_eq!(
+                    r.target_kbps, expected_starving[ri][ni],
+                    "starving mismatch rate={rate} nack={nack}"
+                );
+                assert!(r.target_kbps < 750);
+            }
+        }
+
+        // Invalid / clamped nack_ratio inputs.
+        assert_eq!(
+            abr_target_for_throughput_aware(750, 500.0, audio, false, f64::NAN, false),
+            abr_target_for_throughput(750, 500.0, audio, false)
+        );
+        assert_eq!(
+            abr_target_for_throughput_aware(750, 500.0, audio, false, -0.5, false),
+            abr_target_for_throughput(750, 500.0, audio, false)
+        );
+        assert_eq!(
+            abr_target_for_throughput_aware(750, 500.0, audio, false, f64::INFINITY, false),
+            abr_target_for_throughput(750, 500.0, audio, false)
+        );
+        assert_eq!(
+            abr_target_for_throughput_aware(750, 500.0, audio, false, 0.99, false),
+            abr_target_for_throughput_aware(750, 500.0, audio, false, 0.40, false)
+        );
+
+        // Floor, invalid rate, and data-saver invariants.
+        assert_eq!(abr_target_for_throughput_aware(80, 100.0, 24.0, false, 0.10, true), None);
+        assert_eq!(
+            abr_target_for_throughput_aware(750, f64::NAN, audio, false, 0.05, true),
+            abr_target_for_throughput(750, f64::NAN, audio, false)
+        );
+        assert_eq!(
+            abr_target_for_throughput_aware(1_450, 1_200.0, 48.0, true, 0.0, false)
+                .expect("saver rung")
+                .target_kbps,
+            280
+        );
     }
 
     #[test]
@@ -6347,6 +6539,54 @@ mod tests {
             caps_version: PEER_CAPS_VERSION_V1,
             cap_bits: CAP_VIEWER_DYNAMIC_DURATIONS,
             state_bits: STATE_VIEWER_AUDIO_ONLY,
+        };
+        let encoded = pkt.encode().unwrap();
+        let decoded = StreamPacket::decode(&encoded).unwrap();
+        assert_eq!(decoded, pkt);
+    }
+
+    #[test]
+    fn o16b_cap_viewer_av1_registry_and_wire_roundtrip() {
+        let mut reg = PeerCapsRegistry::new();
+        let peers_a = vec!["va".to_string()];
+        let peers_ab = vec!["va".to_string(), "vb".to_string()];
+
+        // Unknown / empty fail closed.
+        assert!(!reg.supports_av1("va", 1_000, 8_000));
+        assert!(!reg.all_support_av1(&[], 1_000, 8_000));
+        assert!(!reg.all_support_av1(&peers_a, 1_000, 8_000));
+
+        // Legacy client (cap_bits == 0) and O7-only client (DYNAMIC_DURATIONS only) fail closed for AV1.
+        reg.upsert("va", 0, 0, 1_000);
+        assert!(!reg.supports_av1("va", 1_000, 8_000));
+        reg.upsert("va", CAP_VIEWER_DYNAMIC_DURATIONS, 0, 1_000);
+        assert!(reg.supports_dynamic_durations("va", 1_000, 8_000));
+        assert!(!reg.supports_av1("va", 1_000, 8_000));
+
+        // AV1-capable client passes independently of DYNAMIC_DURATIONS.
+        reg.upsert("va", CAP_VIEWER_AV1, 0, 1_000);
+        assert!(reg.supports_av1("va", 1_000, 8_000));
+        assert!(!reg.supports_dynamic_durations("va", 1_000, 8_000));
+        assert!(reg.all_support_av1(&peers_a, 9_000, 8_000));
+        assert!(!reg.all_support_av1(&peers_a, 9_001, 8_000)); // stale fails closed
+
+        // Mixed peers fail closed until BOTH advertise CAP_VIEWER_AV1.
+        reg.upsert("vb", CAP_VIEWER_DYNAMIC_DURATIONS, 0, 2_000);
+        assert!(!reg.all_support_av1(&peers_ab, 2_000, 8_000));
+        reg.upsert("vb", CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1, 0, 2_000);
+        assert!(reg.all_support_av1(&peers_ab, 2_000, 8_000));
+        assert!(reg.supports_dynamic_durations("vb", 2_000, 8_000));
+
+        // Capability withdrawal immediately flips to false.
+        reg.upsert("vb", CAP_VIEWER_DYNAMIC_DURATIONS, 0, 2_500);
+        assert!(!reg.all_support_av1(&peers_ab, 2_500, 8_000));
+
+        // Wire round-trip preserves both bits under PEER_CAPS_VERSION_V1.
+        let pkt = StreamPacket::PeerCaps {
+            session_id: [0x22u8; 16],
+            caps_version: PEER_CAPS_VERSION_V1,
+            cap_bits: CAP_VIEWER_DYNAMIC_DURATIONS | CAP_VIEWER_AV1,
+            state_bits: 0,
         };
         let encoded = pkt.encode().unwrap();
         let decoded = StreamPacket::decode(&encoded).unwrap();

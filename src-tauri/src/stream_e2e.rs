@@ -3414,3 +3414,1190 @@ async fn live_e2e_wide_vargop_old_peer_fallback_and_late_join_alignment() {
     rx_v2.abort();
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+/// Generates a short deterministic 6s 8-bit SDR AV1 (`yuv420p`, `av01`, `av1C`) + AAC MP4
+/// fixture using bundled `ffmpeg.exe` (`av1_nvenc`). Returns `Ok(false)` when `av1_nvenc`
+/// is unavailable on the host GPU/driver so callers can skip cleanly.
+async fn make_av1_aac_test_mp4(
+    ffmpeg: &std::path::Path,
+    out_path: &std::path::Path,
+) -> Result<bool, String> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=24:duration=6",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=6",
+        "-c:v",
+        "av1_nvenc",
+        "-pix_fmt",
+        "yuv420p",
+        "-tag:v",
+        "av01",
+        "-preset",
+        "p5",
+        "-b:v",
+        "500k",
+        "-maxrate",
+        "600k",
+        "-bufsize",
+        "1000k",
+        "-g",
+        "48",
+        "-keyint_min",
+        "48",
+        "-no-scenecut",
+        "1",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(out_path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("failed spawning ffmpeg for AV1 fixture: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("unknown encoder")
+            || lower.contains("cannot load nvcuda")
+            || lower.contains("no capable devices")
+            || lower.contains("unsupported device")
+            || lower.contains("driver does not support")
+            || lower.contains("av1") && lower.contains("not supported")
+            || lower.contains("error while opening encoder")
+        {
+            eprintln!("[O8C-P1.5] av1_nvenc unavailable, skipping fixture test: {stderr}");
+            return Ok(false);
+        }
+        return Err(format!("ffmpeg AV1+AAC fixture generation failed: {stderr}"));
+    }
+
+    let bytes = fs::read(out_path).map_err(|e| format!("read AV1 fixture: {e}"))?;
+    if !bytes.windows(4).any(|w| w == b"av01") {
+        return Err("AV1 fixture missing av01 sample entry".to_string());
+    }
+    if !bytes.windows(4).any(|w| w == b"av1C") {
+        return Err("AV1 fixture missing av1C config box".to_string());
+    }
+
+    let mut probe = Command::new(ffmpeg);
+    probe
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(out_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let probe_out = probe
+        .output()
+        .await
+        .map_err(|e| format!("ffmpeg probe failed: {e}"))?;
+    let info = String::from_utf8_lossy(&probe_out.stderr);
+    if !info.contains("Video: av1") || !info.contains("yuv420p") {
+        return Err(format!("AV1 fixture video stream mismatch: {info}"));
+    }
+    if !info.contains("Audio: aac") {
+        return Err(format!("AV1 fixture missing AAC audio stream: {info}"));
+    }
+    if !info.contains("Duration: 00:00:06") && !info.contains("Duration: 00:00:05.9") {
+        return Err(format!("AV1 fixture unexpected duration: {info}"));
+    }
+    if let Some(dur_line) = info.lines().find(|l| l.contains("Duration:")) {
+        eprintln!("[O8C-P1.5 Fixture] {}", dur_line.trim());
+    }
+    Ok(true)
+}
+
+async fn spawn_o8c_udp_pair() -> (
+    Arc<StreamHostController>,
+    Arc<StreamViewerController>,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let sock_host = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_viewer = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_host = sock_host.local_addr().unwrap();
+    let addr_viewer = sock_viewer.local_addr().unwrap();
+
+    let id_host = P2pIdentity::generate();
+    let id_viewer = P2pIdentity::generate();
+    let c_host = id_host
+        .try_establish_stream_with_psk(id_viewer.pubkey, id_viewer.session_id, None)
+        .unwrap();
+    let c_viewer = id_viewer
+        .try_establish_stream_with_psk(id_host.pubkey, id_host.session_id, None)
+        .unwrap();
+
+    let host_seed = [0x44u8; 32];
+    let (host_pub, _) = ed25519_sign(&host_seed, b"o8c-p15-init");
+
+    let th_host = Arc::new(StreamTransportHandle::new(0));
+    let th_viewer = Arc::new(StreamTransportHandle::new(0));
+    *th_host.wire_room.write().unwrap() = "o8c-p15-room".to_string();
+    *th_viewer.wire_room.write().unwrap() = "o8c-p15-room".to_string();
+    *th_host.local_ed25519_seed.write().unwrap() = Some(host_seed);
+    th_host.set_sock_v4(Some(Arc::clone(&sock_host)));
+    th_viewer.set_sock_v4(Some(Arc::clone(&sock_viewer)));
+    th_host.register_peer("bob", c_host, None);
+    th_host.set_peer_addr("bob", addr_viewer);
+    th_viewer.register_peer("alice", c_viewer, Some(host_pub));
+    th_viewer.set_peer_addr("alice", addr_host);
+
+    let th_host_rx = Arc::clone(&th_host);
+    let sock_host_rx = Arc::clone(&sock_host);
+    let rx_host = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_host_rx.recv_from(&mut buf).await {
+            th_host_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
+        }
+    });
+    let th_viewer_rx = Arc::clone(&th_viewer);
+    let sock_viewer_rx = Arc::clone(&sock_viewer);
+    let rx_viewer = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_viewer_rx.recv_from(&mut buf).await {
+            th_viewer_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host_ctrl = Arc::new(StreamHostController::new());
+    let viewer_ctrl = Arc::new(StreamViewerController::new());
+    host_ctrl.attach_transport(th_host);
+    viewer_ctrl.attach_transport(th_viewer);
+    (host_ctrl, viewer_ctrl, rx_host, rx_viewer)
+}
+
+struct RestoreAv1DormantGuard;
+impl Drop for RestoreAv1DormantGuard {
+    fn drop(&mut self) {
+        crate::stream_viewer::set_av1_decode_supported(false);
+    }
+}
+
+/// O8-C Phase 1.5 deterministic harness coordination test:
+/// 1. Host exposes `sid` via `start_p2p_stream_with_sid_notify` while capability wait is pending.
+/// 2. Real Viewer connects through `start_p2p_viewer` using that `sid`.
+/// 3. Real `StreamPacket::PeerCaps(CAP_VIEWER_AV1)` arrives over encrypted UDP before the
+///    1,000ms deadline and is accepted by the Host P2P task (via `PrepareSession`).
+/// 4. Host naturally selects `SmartRemux` (`mode == "remux"`, `is_av1_active == true`).
+/// 5. Non-AV1 peer and timeout (no viewer) both fail closed to `Transcode`.
+#[tokio::test]
+async fn o8c_phase1_5_av1_smart_remux_harness_coordination_and_fail_closed() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let _restore_av1 = RestoreAv1DormantGuard;
+
+    let mpv_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("mpv");
+    let ffmpeg = mpv_dir.join("ffmpeg.exe");
+    let mpv = mpv_dir.join("mpv.exe");
+    if !ffmpeg.is_file() || !mpv.is_file() {
+        eprintln!("Skipping O8-C Phase 1.5 test: bundled ffmpeg.exe or mpv.exe missing.");
+        return;
+    }
+
+    let unique = format!(
+        "epilod-o8c-p15-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let tmp_dir = std::env::temp_dir().join(&unique);
+    fs::create_dir_all(&tmp_dir).expect("create o8c p1.5 temp dir");
+    let av1_mp4 = tmp_dir.join("av1_sdr8_aac.mp4");
+
+    match make_av1_aac_test_mp4(&ffmpeg, &av1_mp4).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            panic!("{e}");
+        }
+    }
+    eprintln!("[O8C-P1.5] Generated & verified 6s 8-bit SDR AV1 (av01/av1C) + AAC fixture");
+
+    // Case 1: Real bundled AV1 decode probe passes -> real Viewer advertises CAP_VIEWER_AV1
+    // during the 1,000ms wait -> Host selects SmartRemux with is_av1_active == true.
+    crate::stream_viewer::clear_av1_withdrawn_for_test();
+    let probe_ok = crate::stream_viewer::probe_viewer_av1_decode_once(&ffmpeg, &mpv).await;
+    if !probe_ok {
+        eprintln!("Skipping O8-C Phase 1.5 happy path: bundled mpv AV1 decode probe returned false.");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+    assert!(crate::stream_viewer::av1_decode_supported());
+
+    {
+        let (host, viewer, rx_h, rx_v) = spawn_o8c_udp_pair().await;
+        let (sid_tx, sid_rx) = tokio::sync::oneshot::channel::<String>();
+        let host_c = Arc::clone(&host);
+        let ff_c = ffmpeg.clone();
+        let mp4_c = av1_mp4.clone();
+        let host_task = tokio::spawn(async move {
+            host_c
+                .start_p2p_stream_with_sid_notify(ff_c, mp4_c, 750, 720, None, 0.0, None, sid_tx)
+                .await
+        });
+
+        let sid = tokio::time::timeout(Duration::from_secs(5), sid_rx)
+            .await
+            .expect("timed out waiting for early sid notification")
+            .expect("sid_tx dropped before sending sid");
+        assert!(
+            !host_task.is_finished(),
+            "host start_p2p_stream must still be pending when sid is exposed"
+        );
+
+        viewer
+            .start_p2p_viewer(
+                sid.clone(),
+                "alice".to_string(),
+                Some(6.0),
+                Some(2_000),
+                None,
+                None,
+            )
+            .await
+            .expect("viewer start_p2p_viewer failed");
+
+        let (returned_sid, mode, _dur, _seg_ms, _hdr, _ep, _hp, _hurl) = host_task
+            .await
+            .expect("host start task panicked")
+            .expect("host start_p2p_stream failed");
+        eprintln!(
+            "[O8C-P1.5 Case 1] sid_match={} mode={} is_av1_active={}",
+            returned_sid == sid,
+            mode,
+            host.is_av1_active_for_test()
+        );
+        assert_eq!(returned_sid, sid);
+        assert_eq!(mode, "remux", "expected AV1 SmartRemux when real Viewer advertises CAP_VIEWER_AV1");
+        assert!(
+            host.is_av1_active_for_test(),
+            "is_av1_active must be true for AV1 SmartRemux"
+        );
+
+        host.stop().await;
+        viewer.stop().await;
+        rx_h.abort();
+        rx_v.abort();
+    }
+
+    // Case 2: Non-AV1 peer connects during wait -> fails closed to Transcode.
+    crate::stream_viewer::set_av1_decode_supported(false);
+    assert!(!crate::stream_viewer::av1_decode_supported());
+    {
+        let (host, viewer, rx_h, rx_v) = spawn_o8c_udp_pair().await;
+        let (sid_tx, sid_rx) = tokio::sync::oneshot::channel::<String>();
+        let host_c = Arc::clone(&host);
+        let ff_c = ffmpeg.clone();
+        let mp4_c = av1_mp4.clone();
+        let host_task = tokio::spawn(async move {
+            host_c
+                .start_p2p_stream_with_sid_notify(ff_c, mp4_c, 750, 720, None, 0.0, None, sid_tx)
+                .await
+        });
+
+        let sid = tokio::time::timeout(Duration::from_secs(5), sid_rx)
+            .await
+            .expect("timed out waiting for early sid (case 2)")
+            .expect("sid_tx dropped (case 2)");
+        viewer
+            .start_p2p_viewer(
+                sid.clone(),
+                "alice".to_string(),
+                Some(6.0),
+                Some(2_000),
+                None,
+                None,
+            )
+            .await
+            .expect("viewer start_p2p_viewer failed (case 2)");
+
+        let (_returned_sid, mode, _dur, _seg_ms, _hdr, _ep, _hp, _hurl) = host_task
+            .await
+            .expect("host task panicked (case 2)")
+            .expect("host start_p2p_stream failed (case 2)");
+        eprintln!(
+            "[O8C-P1.5 Case 2 non-AV1 peer] mode={} is_av1_active={}",
+            mode,
+            host.is_av1_active_for_test()
+        );
+        assert_eq!(mode, "transcode", "non-AV1 peer must fail closed to transcode");
+        assert!(!host.is_av1_active_for_test());
+
+        host.stop().await;
+        viewer.stop().await;
+        rx_h.abort();
+        rx_v.abort();
+    }
+
+    // Case 3: No viewer connects before 1,000ms deadline -> timeout fails closed to Transcode.
+    {
+        let (host, viewer, rx_h, rx_v) = spawn_o8c_udp_pair().await;
+        let t0 = std::time::Instant::now();
+        let (_sid, mode, _dur, _seg_ms, _hdr, _ep, _hp, _hurl) = host
+            .start_p2p_stream(ffmpeg.clone(), av1_mp4.clone(), 750, 720, None, 0.0, None)
+            .await
+            .expect("host start_p2p_stream failed (case 3)");
+        let elapsed_ms = t0.elapsed().as_millis();
+        eprintln!(
+            "[O8C-P1.5 Case 3 timeout] mode={} elapsed_ms={} is_av1_active={}",
+            mode,
+            elapsed_ms,
+            host.is_av1_active_for_test()
+        );
+        assert_eq!(mode, "transcode", "timeout without PeerCaps must fail closed to transcode");
+        assert!(!host.is_av1_active_for_test());
+        assert!(elapsed_ms >= 900, "expected bounded ~1,000ms wait before timeout, got {elapsed_ms}ms");
+
+        host.stop().await;
+        viewer.stop().await;
+        rx_h.abort();
+        rx_v.abort();
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+async fn http_get_viewer_bytes(port: u16, path: &str, token: &str) -> Result<Vec<u8>, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("connect 127.0.0.1:{port}: {e}"))?;
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Epilod-Token: {token}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("write req {path}: {e}"))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|e| format!("read resp {path}: {e}"))?;
+    let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err(format!("malformed HTTP response for {path}"));
+    };
+    let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+    if !hdr.starts_with("HTTP/1.1 200") && !hdr.starts_with("HTTP/1.0 200") {
+        return Err(format!("non-200 HTTP response for {path}: {hdr}"));
+    }
+    Ok(raw[hdr_end + 4..].to_vec())
+}
+
+fn parse_hex_sid_16(hex: &str) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    assert_eq!(hex.len(), 32, "expected 32-char hex session id, got {hex}");
+    for i in 0..16 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("valid hex byte");
+    }
+    out
+}
+
+/// O8-C Phase 1.4 Phase B — Positive live AV1 SmartRemux media E2E:
+/// - Real host startup + early sid notification + real Viewer PeerCaps(CAP_VIEWER_AV1)
+/// - Verifies SmartRemux selection (`mode == "remux"`, `is_av1_active == true`)
+/// - Verifies real emitted `init.mp4` (`av01`, `av1C`, `mp4a`) & parsed fMP4 media fragments (`moof`/`mdat`)
+/// - Plays live via bundled `mpv.exe` (verifies AV1 video + AAC audio)
+/// - Performs a non-zero seek (`3.0s`), verifies playback resumes, and waits for clean EOF
+#[tokio::test]
+async fn o8c_phase1_4_live_av1_smart_remux_media_seek_and_eof() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let _restore_av1 = RestoreAv1DormantGuard;
+
+    let mpv_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("mpv");
+    let ffmpeg = mpv_dir.join("ffmpeg.exe");
+    let mpv = mpv_dir.join("mpv.exe");
+    if !ffmpeg.is_file() || !mpv.is_file() {
+        eprintln!("Skipping O8-C Phase 1.4 live media test: bundled ffmpeg.exe or mpv.exe missing.");
+        return;
+    }
+
+    let unique = format!(
+        "epilod-o8c-p14b-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let tmp_dir = std::env::temp_dir().join(&unique);
+    fs::create_dir_all(&tmp_dir).expect("create o8c p1.4b temp dir");
+    let av1_mp4 = tmp_dir.join("av1_sdr8_aac.mp4");
+    match make_av1_aac_test_mp4(&ffmpeg, &av1_mp4).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            panic!("{e}");
+        }
+    }
+
+    crate::stream_viewer::clear_av1_withdrawn_for_test();
+    let probe_ok = crate::stream_viewer::probe_viewer_av1_decode_once(&ffmpeg, &mpv).await;
+    if !probe_ok {
+        eprintln!("Skipping O8-C Phase 1.4 live media test: bundled mpv AV1 decode probe false.");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+
+    let (host, viewer, rx_h, rx_v) = spawn_o8c_udp_pair().await;
+    let (sid_tx, sid_rx) = tokio::sync::oneshot::channel::<String>();
+    let host_c = Arc::clone(&host);
+    let ff_c = ffmpeg.clone();
+    let mp4_c = av1_mp4.clone();
+    let host_task = tokio::spawn(async move {
+        host_c
+            .start_p2p_stream_with_sid_notify(ff_c, mp4_c, 750, 720, None, 0.0, None, sid_tx)
+            .await
+    });
+
+    let sid = tokio::time::timeout(Duration::from_secs(5), sid_rx)
+        .await
+        .expect("early sid timeout")
+        .expect("sid_tx dropped");
+    assert!(!host_task.is_finished(), "host must be pending when sid arrives");
+
+    let (v_port, v_token, v_url, _v_epoch, _v_start) = viewer
+        .start_p2p_viewer(
+            sid.clone(),
+            "alice".to_string(),
+            Some(6.0),
+            Some(2_000),
+            None,
+            None,
+        )
+        .await
+        .expect("start_p2p_viewer failed");
+
+    let (returned_sid, mode, dur_secs, seg_ms, _hdr, _ep, _hp, _hurl) = host_task
+        .await
+        .expect("host task panicked")
+        .expect("host start_p2p_stream failed");
+    assert_eq!(returned_sid, sid);
+    assert_eq!(mode, "remux");
+    assert!(host.is_av1_active_for_test());
+    eprintln!(
+        "[O8C-P1.4B] Started AV1 SmartRemux sid={sid} mode={mode} dur={dur_secs:?} seg_ms={seg_ms} is_av1_active=true"
+    );
+
+    // Wait for init.mp4 + all segments (3 segments expected for 6s @ 2s GOP).
+    let buf_dl = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut seg_count = 0usize;
+    while tokio::time::Instant::now() < buf_dl {
+        let got_init = viewer.has_init().await;
+        seg_count = viewer.buffered_segment_count().await;
+        if got_init && seg_count >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_, init_epoch, _, _, ahead_ms) = viewer
+        .session_snapshot()
+        .await
+        .expect("viewer session snapshot missing");
+    assert!(viewer.has_init().await, "viewer did not receive init.mp4");
+    assert!(
+        seg_count >= 2,
+        "expected >=2 AV1 fragments received, got {seg_count}"
+    );
+
+    let init_bytes = http_get_viewer_bytes(v_port, &format!("/{init_epoch}/init.mp4"), &v_token)
+        .await
+        .expect("fetch init.mp4 failed");
+    let has_av01 = init_bytes.windows(4).any(|w| w == b"av01");
+    let has_av1c = init_bytes.windows(4).any(|w| w == b"av1C");
+    let has_mp4a = init_bytes.windows(4).any(|w| w == b"mp4a");
+    let has_opus = init_bytes.windows(4).any(|w| w == b"Opus");
+    let has_ftyp = init_bytes.windows(4).any(|w| w == b"ftyp");
+    let has_moov = init_bytes.windows(4).any(|w| w == b"moov");
+    eprintln!(
+        "[O8C-P1.4B INIT] epoch={init_epoch} bytes={} ftyp={has_ftyp} moov={has_moov} av01={has_av01} av1C={has_av1c} mp4a={has_mp4a} Opus={has_opus} seg_count={seg_count} ahead_ms={ahead_ms}",
+        init_bytes.len()
+    );
+    assert!(has_ftyp && has_moov, "init.mp4 missing ftyp/moov");
+    assert!(has_av01 && has_av1c, "init.mp4 missing av01/av1C");
+    assert!(has_mp4a || has_opus, "init.mp4 missing mp4a/Opus audio sample entry");
+
+    let m3u8_bytes =
+        http_get_viewer_bytes(v_port, &format!("/{init_epoch}/stream.m3u8"), &v_token)
+            .await
+            .expect("fetch stream.m3u8 failed");
+    let m3u8 = String::from_utf8_lossy(&m3u8_bytes);
+    let mut fetched_segs = 0usize;
+    let mut extinf_list = Vec::new();
+    for line in m3u8.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("#EXTINF:") {
+            extinf_list.push(rest.trim_end_matches(',').to_string());
+        } else if trimmed.ends_with(".m4s") {
+            let path = if trimmed.starts_with('/') {
+                trimmed.to_string()
+            } else {
+                format!("/{init_epoch}/{trimmed}")
+            };
+            if let Ok(seg_bytes) = http_get_viewer_bytes(v_port, &path, &v_token).await {
+                let has_moof = seg_bytes.windows(4).any(|w| w == b"moof");
+                let has_mdat = seg_bytes.windows(4).any(|w| w == b"mdat");
+                eprintln!(
+                    "[O8C-P1.4B SEG] path={path} bytes={} moof={has_moof} mdat={has_mdat}",
+                    seg_bytes.len()
+                );
+                assert!(has_moof && has_mdat, "segment {path} missing moof/mdat");
+                fetched_segs += 1;
+            }
+        }
+    }
+    eprintln!(
+        "[O8C-P1.4B M3U8] fetched_segs={fetched_segs} extinf={extinf_list:?}"
+    );
+    assert!(fetched_segs >= 2, "expected >=2 valid m4s segments, got {fetched_segs}");
+
+    // Drive real bundled mpv.exe: load -> verify AV1+AAC codecs -> seek to 3.0s -> EOF.
+    let pipe_name = format!("epilod-o8c-p14b-mpv-{}", std::process::id());
+    let mut mpv_child = Command::new(&mpv)
+        .args([
+            "--no-config",
+            "--idle=yes",
+            "--vo=null",
+            "--ao=null",
+            "--audio-display=no",
+            "--msg-level=vd=v,ad=v,ffmpeg=warn,cplayer=info",
+            &format!(r"--input-ipc-server=\\.\pipe\{pipe_name}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn mpv failed");
+    let stderr = mpv_child.stderr.take().unwrap();
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut errs = 0usize;
+        while let Ok(Some(l)) = lines.next_line().await {
+            let lower = l.to_ascii_lowercase();
+            if lower.contains("error while decoding") || lower.contains("decoding failed") {
+                errs += 1;
+            }
+        }
+        errs
+    });
+
+    let client = connect_mpv_pipe(&pipe_name).await;
+    let (r_half, mut w_half) = tokio::io::split(client);
+    let mut reader = BufReader::new(r_half);
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",1,"time-pos"],"request_id":101}"#,
+    )
+    .await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",2,"video-codec"],"request_id":102}"#,
+    )
+    .await;
+    send_mpv_line(
+        &mut w_half,
+        r#"{"command":["observe_property",3,"audio-codec-name"],"request_id":103}"#,
+    )
+    .await;
+    for cmd in set_p2p_stream_mpv_props_cmds(1, &v_token, 0.0) {
+        send_mpv_line(&mut w_half, &cmd).await;
+    }
+    send_mpv_line(&mut w_half, &loadfile_cmd(20, &v_url)).await;
+    send_mpv_line(&mut w_half, &set_pause_cmd(21, false)).await;
+
+    let mut file_loaded = false;
+    let mut max_pos_before_seek = -1.0f64;
+    let mut max_pos_after_seek = -1.0f64;
+    let mut seek_sent = false;
+    let mut eof_seen = false;
+    let mut video_codec: Option<String> = None;
+    let mut audio_codec: Option<String> = None;
+    let dl = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut line = String::new();
+
+    while tokio::time::Instant::now() < dl && !eof_seen {
+        let remain = dl - tokio::time::Instant::now();
+        line.clear();
+        match tokio::time::timeout(remain, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) | Err(_) | Ok(Err(_)) => break,
+            Ok(Ok(_)) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                if v.get("event").and_then(|x| x.as_str()) == Some("file-loaded") {
+                    file_loaded = true;
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("end-file") {
+                    match v.get("reason").and_then(|x| x.as_str()) {
+                        Some("error") => panic!("mpv end-file error during AV1 SmartRemux playback: {v}"),
+                        Some("eof") => eof_seen = true,
+                        _ => {}
+                    }
+                }
+                if v.get("event").and_then(|x| x.as_str()) == Some("property-change") {
+                    match v.get("name").and_then(|x| x.as_str()) {
+                        Some("video-codec") => {
+                            if let Some(s) = v.get("data").and_then(|x| x.as_str()) {
+                                if !s.is_empty() {
+                                    video_codec = Some(s.to_string());
+                                }
+                            }
+                        }
+                        Some("audio-codec-name") => {
+                            if let Some(s) = v.get("data").and_then(|x| x.as_str()) {
+                                if !s.is_empty() {
+                                    audio_codec = Some(s.to_string());
+                                }
+                            }
+                        }
+                        Some("time-pos") => {
+                            if let Some(t) = v.get("data").and_then(|x| x.as_f64()) {
+                                if !seek_sent {
+                                    if t > max_pos_before_seek {
+                                        max_pos_before_seek = t;
+                                    }
+                                    if file_loaded && t >= 0.8 {
+                                        send_mpv_line(&mut w_half, &seek_absolute_cmd(30, 3.0))
+                                            .await;
+                                        seek_sent = true;
+                                    }
+                                } else if t > max_pos_after_seek {
+                                    max_pos_after_seek = t;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let _ = mpv_child.kill().await;
+    let decode_errs = stderr_task.await.unwrap_or(0);
+    let (_, final_epoch, _, _, _) = viewer
+        .session_snapshot()
+        .await
+        .expect("viewer snapshot after playback missing");
+    eprintln!(
+        "[O8C-P1.4B MPV] file_loaded={file_loaded} init_epoch={init_epoch} final_epoch={final_epoch} video_codec={video_codec:?} audio_codec={audio_codec:?} max_before_seek={max_pos_before_seek:.3} seek_sent={seek_sent} max_after_seek={max_pos_after_seek:.3} eof_seen={eof_seen} decode_errs={decode_errs}"
+    );
+    assert!(file_loaded, "mpv did not load AV1 SmartRemux stream");
+    assert!(
+        video_codec
+            .as_deref()
+            .is_some_and(|c| c.to_ascii_lowercase().contains("av1")),
+        "expected AV1 video codec in mpv, got {video_codec:?}"
+    );
+    assert!(
+        audio_codec
+            .as_deref()
+            .is_some_and(|c| {
+                let l = c.to_ascii_lowercase();
+                l.contains("aac") || l.contains("opus")
+            }),
+        "expected AAC or Opus audio codec in mpv, got {audio_codec:?}"
+    );
+    assert!(seek_sent, "did not reach 0.8s playback to issue seek");
+    assert!(
+        max_pos_after_seek >= 2.8,
+        "expected playback to resume >=2.8s after seek to 3.0s, got {max_pos_after_seek:.3}"
+    );
+    assert!(eof_seen, "mpv did not reach clean end-file reason=eof");
+    assert_eq!(decode_errs, 0, "mpv reported {decode_errs} decode errors");
+
+    host.stop().await;
+    viewer.stop().await;
+    rx_h.abort();
+    rx_v.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+/// O8-C Phase 1.4 Phase C — Mid-session non-AV1 second peer:
+/// - Viewer 1 (`bob`) starts AV1 SmartRemux (`mode == "remux"`, `is_av1_active == true`).
+/// - Second encrypted UDP peer (`charlie`) joins and sends authenticated `PeerCaps`
+///   WITHOUT `CAP_VIEWER_AV1`.
+/// - Verifies `charlie` receives 0 AV1 init/segment packets, host falls back to non-AV1
+///   transcode on a fresh epoch (`epoch >= 2`), and Viewer 1's new-epoch `init.mp4` contains
+///   no `av01`/`av1C`.
+#[tokio::test]
+async fn o8c_phase1_4_mid_session_non_av1_peer_blocks_and_falls_back() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let _restore_av1 = RestoreAv1DormantGuard;
+
+    let mpv_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("mpv");
+    let ffmpeg = mpv_dir.join("ffmpeg.exe");
+    let mpv = mpv_dir.join("mpv.exe");
+    if !ffmpeg.is_file() || !mpv.is_file() {
+        eprintln!("Skipping O8-C Phase 1.4C test: bundled ffmpeg.exe or mpv.exe missing.");
+        return;
+    }
+
+    let unique = format!(
+        "epilod-o8c-p14c-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let tmp_dir = std::env::temp_dir().join(&unique);
+    fs::create_dir_all(&tmp_dir).expect("create o8c p1.4c temp dir");
+    let av1_mp4 = tmp_dir.join("av1_sdr8_aac.mp4");
+    match make_av1_aac_test_mp4(&ffmpeg, &av1_mp4).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            panic!("{e}");
+        }
+    }
+
+    crate::stream_viewer::clear_av1_withdrawn_for_test();
+    let probe_ok = crate::stream_viewer::probe_viewer_av1_decode_once(&ffmpeg, &mpv).await;
+    if !probe_ok {
+        eprintln!("Skipping O8-C Phase 1.4C test: bundled mpv AV1 decode probe false.");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+
+    // Build real encrypted UDP star: alice (host) <-> bob (Viewer 1, AV1-capable).
+    let sock_host = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_bob = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_charlie = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_host = sock_host.local_addr().unwrap();
+    let addr_bob = sock_bob.local_addr().unwrap();
+    let addr_charlie = sock_charlie.local_addr().unwrap();
+
+    let id_host = P2pIdentity::generate();
+    let id_bob = P2pIdentity::generate();
+    let id_charlie = P2pIdentity::generate();
+
+    let c_hb = id_host
+        .try_establish_stream_with_psk(id_bob.pubkey, id_bob.session_id, None)
+        .unwrap();
+    let c_bh = id_bob
+        .try_establish_stream_with_psk(id_host.pubkey, id_host.session_id, None)
+        .unwrap();
+    let c_hc = id_host
+        .try_establish_stream_with_psk(id_charlie.pubkey, id_charlie.session_id, None)
+        .unwrap();
+    let c_ch = id_charlie
+        .try_establish_stream_with_psk(id_host.pubkey, id_host.session_id, None)
+        .unwrap();
+
+    let host_seed = [0x55u8; 32];
+    let (host_pub, _) = ed25519_sign(&host_seed, b"o8c-p14c-init");
+
+    let th_host = Arc::new(StreamTransportHandle::new(0));
+    let th_bob = Arc::new(StreamTransportHandle::new(0));
+    let th_charlie = Arc::new(StreamTransportHandle::new(0));
+    for th in [&th_host, &th_bob, &th_charlie] {
+        *th.wire_room.write().unwrap() = "o8c-p14c-room".to_string();
+    }
+    *th_host.local_ed25519_seed.write().unwrap() = Some(host_seed);
+    th_host.set_sock_v4(Some(Arc::clone(&sock_host)));
+    th_bob.set_sock_v4(Some(Arc::clone(&sock_bob)));
+    th_charlie.set_sock_v4(Some(Arc::clone(&sock_charlie)));
+
+    // Register bob first so AV1 SmartRemux activates cleanly.
+    th_host.register_peer("bob", c_hb, None);
+    th_host.set_peer_addr("bob", addr_bob);
+    th_bob.register_peer("alice", c_bh, Some(host_pub));
+    th_bob.set_peer_addr("alice", addr_host);
+
+    let th_h_rx = Arc::clone(&th_host);
+    let sock_h_rx = Arc::clone(&sock_host);
+    let rx_h = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_h_rx.recv_from(&mut buf).await {
+            th_h_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
+        }
+    });
+    let th_b_rx = Arc::clone(&th_bob);
+    let sock_b_rx = Arc::clone(&sock_bob);
+    let rx_b = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_b_rx.recv_from(&mut buf).await {
+            th_b_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
+        }
+    });
+
+    let host = Arc::new(StreamHostController::new());
+    let viewer1 = Arc::new(StreamViewerController::new());
+    host.attach_transport(Arc::clone(&th_host));
+    viewer1.attach_transport(Arc::clone(&th_bob));
+
+    let (sid_tx, sid_rx) = tokio::sync::oneshot::channel::<String>();
+    let host_c = Arc::clone(&host);
+    let ff_c = ffmpeg.clone();
+    let mp4_c = av1_mp4.clone();
+    let host_task = tokio::spawn(async move {
+        host_c
+            .start_p2p_stream_with_sid_notify(ff_c, mp4_c, 750, 720, None, 0.0, None, sid_tx)
+            .await
+    });
+
+    let sid = tokio::time::timeout(Duration::from_secs(5), sid_rx)
+        .await
+        .expect("early sid timeout")
+        .expect("sid_tx dropped");
+    let sid_bytes = parse_hex_sid_16(&sid);
+
+    let (v_port, v_token, _v_url, _v_ep, _v_start) = viewer1
+        .start_p2p_viewer(
+            sid.clone(),
+            "alice".to_string(),
+            Some(6.0),
+            Some(2_000),
+            None,
+            None,
+        )
+        .await
+        .expect("viewer1 start failed");
+
+    let (_ret_sid, mode, _dur, _seg_ms, _hdr, _ep, _hp, _hurl) = host_task
+        .await
+        .expect("host task panicked")
+        .expect("host start failed");
+    assert_eq!(mode, "remux");
+    assert!(host.is_av1_active_for_test());
+
+    // Wait for Viewer 1 to receive epoch-1 AV1 init.mp4 + >=1 segment.
+    let v1_dl = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < v1_dl {
+        if viewer1.has_init().await && viewer1.buffered_segment_count().await >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, ep_before, _, _, _) = viewer1.session_snapshot().await.expect("v1 snapshot");
+    let init_before = http_get_viewer_bytes(v_port, &format!("/{ep_before}/init.mp4"), &v_token)
+        .await
+        .expect("fetch epoch-1 init.mp4 failed");
+    assert!(
+        init_before.windows(4).any(|w| w == b"av01")
+            && init_before.windows(4).any(|w| w == b"av1C"),
+        "epoch {ep_before} init.mp4 must be AV1 before charlie joins"
+    );
+
+    // Attach charlie (non-AV1 peer) and inspect every raw encrypted packet sent to charlie.
+    let (ch_tx, mut ch_rx) = mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(512);
+    th_charlie.set_inbound_tx(ch_tx);
+    th_charlie.register_peer("alice", c_ch, Some(host_pub));
+    th_charlie.set_peer_addr("alice", addr_host);
+    th_host.register_peer("charlie", c_hc, None);
+    th_host.set_peer_addr("charlie", addr_charlie);
+
+    let th_c_rx = Arc::clone(&th_charlie);
+    let sock_c_rx = Arc::clone(&sock_charlie);
+    let rx_c = tokio::spawn(async move {
+        let t_rx = std::time::Instant::now();
+        let mut buf = [0u8; 2048];
+        while let Ok((n, src)) = sock_c_rx.recv_from(&mut buf).await {
+            th_c_rx.dispatch_inbound(src, &buf[..n], t_rx.elapsed().as_millis() as u64);
+        }
+    });
+
+    let th_c_cap = Arc::clone(&th_charlie);
+    let cap_task = tokio::spawn(async move {
+        let pkt = StreamPacket::PeerCaps {
+            session_id: sid_bytes,
+            caps_version: epilod_core::p2p_stream::PEER_CAPS_VERSION_V1,
+            cap_bits: epilod_core::p2p_stream::CAP_VIEWER_DYNAMIC_DURATIONS, // NO CAP_VIEWER_AV1!
+            state_bits: 0,
+        };
+        for _ in 0..10 {
+            let _ = th_c_cap.send_packet("alice", &pkt).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+
+    let mut charlie_ep1_blocks = 0usize;
+    let mut charlie_ep1_metas = 0usize;
+    let mut charlie_av1_init_chunks = 0usize;
+    let mut charlie_av1_adverts = 0usize;
+    let mut charlie_new_ep_inits = 0usize;
+    let mut charlie_new_ep_metas = 0usize;
+    let mut fallback_done = false;
+
+    let fb_dl = tokio::time::Instant::now() + Duration::from_secs(12);
+    while tokio::time::Instant::now() < fb_dl {
+        if let Ok(Some((src, raw))) =
+            tokio::time::timeout(Duration::from_millis(100), ch_rx.recv()).await
+        {
+            if let Some((_peer, pkt)) = th_charlie.open_from_addr(src, &raw) {
+                match pkt {
+                    StreamPacket::InitChunk { data, .. } => {
+                        if data.windows(4).any(|w| w == b"av01" || w == b"av1C") {
+                            charlie_av1_init_chunks += 1;
+                        } else if !host.is_av1_active_for_test() {
+                            charlie_new_ep_inits += 1;
+                        }
+                    }
+                    StreamPacket::SwarmAdvert { epoch, .. } => {
+                        if epoch <= ep_before as u32 && host.is_av1_active_for_test() {
+                            charlie_av1_adverts += 1;
+                        }
+                    }
+                    StreamPacket::SegmentMeta { epoch, .. } => {
+                        if epoch <= ep_before as u32 {
+                            charlie_ep1_metas += 1;
+                        } else {
+                            charlie_new_ep_metas += 1;
+                        }
+                    }
+                    StreamPacket::Block { epoch, .. } => {
+                        if epoch <= ep_before as u32 {
+                            charlie_ep1_blocks += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !host.is_av1_active_for_test() {
+            if let Some((_, ep_now, _, _, _)) = viewer1.session_snapshot().await {
+                if ep_now > ep_before {
+                    fallback_done = true;
+                    break;
+                }
+            }
+        }
+    }
+    cap_task.abort();
+
+    let (_, ep_after, _, _, _) = viewer1.session_snapshot().await.expect("v1 snapshot after");
+    eprintln!(
+        "[O8C-P1.4C] ep_before={ep_before} ep_after={ep_after} is_av1_active_after={} fallback_done={fallback_done} charlie_av1_init_chunks={charlie_av1_init_chunks} charlie_av1_adverts={charlie_av1_adverts} charlie_ep1_metas={charlie_ep1_metas} charlie_ep1_blocks={charlie_ep1_blocks} charlie_new_ep_inits={charlie_new_ep_inits} charlie_new_ep_metas={charlie_new_ep_metas}",
+        host.is_av1_active_for_test()
+    );
+    assert!(
+        fallback_done && !host.is_av1_active_for_test(),
+        "host did not fall back from AV1 to HEVC/H264 after non-AV1 peer joined"
+    );
+    assert!(
+        ep_after > ep_before,
+        "expected fresh epoch > {ep_before} after fallback, got {ep_after}"
+    );
+    assert_eq!(
+        charlie_av1_init_chunks, 0,
+        "non-AV1 charlie must never receive AV1 init chunks"
+    );
+    assert_eq!(
+        charlie_av1_adverts, 0,
+        "non-AV1 charlie must never receive epoch-1 AV1 SwarmAdvert packets"
+    );
+    assert_eq!(
+        charlie_ep1_metas, 0,
+        "non-AV1 charlie must never receive epoch-1 AV1 SegmentMeta"
+    );
+    assert_eq!(
+        charlie_ep1_blocks, 0,
+        "non-AV1 charlie must never receive epoch-1 AV1 SegmentBlock"
+    );
+    assert!(
+        charlie_new_ep_inits > 0,
+        "non-AV1 charlie must receive fresh non-AV1 InitChunk packets after fallback"
+    );
+    assert!(
+        charlie_new_ep_metas > 0,
+        "non-AV1 charlie must receive fresh non-AV1 SegmentMeta packets after fallback"
+    );
+
+    // Wait briefly for Viewer 1 to receive the fresh non-AV1 init.mp4.
+    let v1_init_dl = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut init_after = Vec::new();
+    while tokio::time::Instant::now() < v1_init_dl {
+        if let Ok(bytes) =
+            http_get_viewer_bytes(v_port, &format!("/{ep_after}/init.mp4"), &v_token).await
+        {
+            if !bytes.is_empty() {
+                init_after = bytes;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let after_av01 = init_after.windows(4).any(|w| w == b"av01");
+    let after_av1c = init_after.windows(4).any(|w| w == b"av1C");
+    let after_hevc = init_after
+        .windows(4)
+        .any(|w| w == b"hvc1" || w == b"hev1" || w == b"hvcC");
+    let after_h264 = init_after
+        .windows(4)
+        .any(|w| w == b"avc1" || w == b"avcC");
+    eprintln!(
+        "[O8C-P1.4C INIT-AFTER] epoch={ep_after} bytes={} av01={after_av01} av1C={after_av1c} hevc={after_hevc} h264={after_h264}",
+        init_after.len()
+    );
+    assert!(!init_after.is_empty(), "missing fresh init.mp4 for epoch {ep_after}");
+    assert!(!after_av01 && !after_av1c, "fallback init.mp4 must not contain av01/av1C");
+    assert!(
+        after_hevc || after_h264,
+        "fallback init.mp4 must carry HEVC or H.264 sample entry"
+    );
+    // Wait for compatible Viewer 1 to buffer at least 1 segment in the fresh epoch.
+    let v1_seg_dl = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < v1_seg_dl {
+        if viewer1.has_init().await && viewer1.buffered_segment_count().await >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        viewer1.has_init().await && viewer1.buffered_segment_count().await >= 1,
+        "compatible Viewer 1 must remain healthy with buffered media in epoch {ep_after}"
+    );
+
+    host.stop().await;
+    viewer1.stop().await;
+    rx_h.abort();
+    rx_b.abort();
+    rx_c.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+/// O15 Phase 3.1: Drives the real `StreamHostController::start_local_loopback` through a
+/// temporary `%TEMP%\epilod-o15-p31\ff_wrap.exe` wrapper (never modifying bundled `ffmpeg.exe`)
+/// to validate production CUDA fallback on:
+/// - `cuda_init`, `scale_cuda`, `nvenc_ctx`, `early_exit`
+/// - Preserved `-b:v 750k`, resolution, and `-hwaccel d3d11va` fallback (no retry loop)
+/// - Clean new-session reset (`cuda_disabled` resets to `false` on the next session).
+#[tokio::test]
+async fn o15_phase3_1_cuda_runtime_failure_injection_and_session_reset() {
+    let _e2e_guard = LIVE_E2E_SERIAL.lock().await;
+    let tmp = std::env::temp_dir().join("epilod-o15-p31");
+    let wrap_exe = tmp.join("ff_wrap.exe");
+    let in_clip = tmp.join("in_1080p_sdr.mp4");
+    if !wrap_exe.is_file() || !in_clip.is_file() {
+        eprintln!("Skipping O15 Phase 3.1 test: temp wrapper/clip missing at {}", tmp.display());
+        return;
+    }
+    let log_path = tmp.join("calls.log");
+    let mode_path = tmp.join("fail_mode.txt");
+
+    let host = Arc::new(StreamHostController::new());
+    let viewer = Arc::new(StreamViewerController::new());
+
+    for mode in ["cuda_init", "scale_cuda", "nvenc_ctx", "early_exit"] {
+        let _ = fs::remove_file(&log_path);
+        fs::write(&mode_path, mode).expect("write fail_mode.txt");
+
+        let (_sid, _ep, _port, _url) = host
+            .start_local_loopback(
+                wrap_exe.clone(),
+                in_clip.clone(),
+                750,
+                720,
+                None,
+                Arc::clone(&viewer),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("start_local_loopback failed for {mode}: {e}"));
+
+        let dl = tokio::time::Instant::now() + Duration::from_secs(15);
+        while tokio::time::Instant::now() < dl {
+            if viewer.has_init().await && viewer.buffered_segment_count().await >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let segs = viewer.buffered_segment_count().await;
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains("-c:v")).collect();
+        eprintln!("[O15-P3.1 mode={mode}] calls={} segs={segs}", lines.len());
+        for (i, l) in lines.iter().enumerate() {
+            eprintln!("  call[{i}]: {}", l.chars().take(180).collect::<String>());
+        }
+        assert!(viewer.has_init().await && segs >= 2, "{mode}: expected init + >=2 segs, got {segs}");
+        assert_eq!(lines.len(), 2, "{mode}: expected exactly 1 CUDA attempt + 1 D3D11VA fallback, got {}", lines.len());
+        assert!(lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"), "{mode}: call 0 must attempt CUDA");
+        assert!(lines[0].contains("-b:v 750k"), "{mode}: call 0 must keep 750k");
+        assert!(
+            !lines[1].contains("-hwaccel cuda")
+                && !lines[1].contains("scale_cuda")
+                && lines[1].contains("scale="),
+            "{mode}: call 1 must fall back to non-CUDA CPU scale pipeline (got: {})",
+            lines[1]
+        );
+        assert!(lines[1].contains("-b:v 750k"), "{mode}: call 1 must preserve 750k");
+        host.stop().await;
+        viewer.stop().await;
+    }
+
+    // Session reset check: clear fail_mode.txt and confirm the next session tries CUDA again and succeeds.
+    let _ = fs::remove_file(&mode_path);
+    let _ = fs::remove_file(&log_path);
+    let (_sid, _ep, _port, _url) = host
+        .start_local_loopback(
+            wrap_exe.clone(),
+            in_clip.clone(),
+            750,
+            720,
+            None,
+            Arc::clone(&viewer),
+        )
+        .await
+        .expect("start_local_loopback reset session failed");
+    let dl = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < dl {
+        if viewer.has_init().await && viewer.buffered_segment_count().await >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let segs = viewer.buffered_segment_count().await;
+    let log = fs::read_to_string(&log_path).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains("-c:v")).collect();
+    eprintln!("[O15-P3.1 session_reset] calls={} segs={segs}", lines.len());
+    assert!(viewer.has_init().await && segs >= 2, "reset session expected init + >=2 segs, got {segs}");
+    assert_eq!(lines.len(), 1, "reset session expected 1 clean CUDA call with zero fallback, got {}", lines.len());
+    assert!(lines[0].contains("-hwaccel cuda") && lines[0].contains("scale_cuda"), "reset session must attempt CUDA again");
+    host.stop().await;
+    viewer.stop().await;
+}
