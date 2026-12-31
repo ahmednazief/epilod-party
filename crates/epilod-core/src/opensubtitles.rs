@@ -421,8 +421,10 @@ pub fn compute_opensubtitles_file_hash(path: &Path) -> Result<(String, u64), Str
         .map_err(|e| format!("Failed reading tail chunk for hash: {e}"))?;
 
     let mut hash: u64 = size;
-    for chunk in head.chunks_exact(8).chain(tail.chunks_exact(8)) {
-        let val = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+    let (head_chunks, _) = head.as_chunks::<8>();
+    let (tail_chunks, _) = tail.as_chunks::<8>();
+    for &chunk in head_chunks.iter().chain(tail_chunks.iter()) {
+        let val = u64::from_le_bytes(chunk);
         hash = hash.wrapping_add(val);
     }
     Ok((format!("{hash:016x}"), size))

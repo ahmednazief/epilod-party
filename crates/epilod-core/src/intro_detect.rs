@@ -1008,8 +1008,9 @@ impl SpectralIntroFingerprint {
             return None;
         }
         let mut samples = Vec::with_capacity(total_samples);
-        for chunk in pcm_bytes.chunks_exact(2) {
-            let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32_768.0;
+        let (chunks, _) = pcm_bytes.as_chunks::<2>();
+        for &chunk in chunks {
+            let s = i16::from_le_bytes(chunk) as f32 / 32_768.0;
             samples.push(s);
         }
         Self::from_mono_8k_samples(&samples)

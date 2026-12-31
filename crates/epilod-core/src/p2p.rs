@@ -3388,9 +3388,7 @@ impl ReliableChannel {
     pub fn mark_sent(&mut self, msg_id: u32, now_ms: u64) {
         if let Some(msg) = self.outgoing.get_mut(&msg_id) {
             let stamped = now_ms.max(1);
-            for ts in &mut msg.last_sent_ms {
-                *ts = stamped;
-            }
+            msg.last_sent_ms.fill(stamped);
         }
     }
 

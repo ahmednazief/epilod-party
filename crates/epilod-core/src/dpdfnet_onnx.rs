@@ -829,8 +829,8 @@ impl DecIcassp2022Onnx {
                 }
             }
             let hi_gain = (hi_sum / (DEC_BINS - 110) as f32).clamp(0.0, 1.0);
-            for k in DEC_BINS..DPDF_N_BINS {
-                self.mic_bins[k] *= hi_gain;
+            for bin in &mut self.mic_bins[DEC_BINS..DPDF_N_BINS] {
+                *bin *= hi_gain;
             }
         }
         if let Ok((_, h1_out)) = outputs[1].try_extract_tensor::<f32>() {
