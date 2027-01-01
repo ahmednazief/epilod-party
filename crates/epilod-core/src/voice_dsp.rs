@@ -4256,6 +4256,12 @@ mod tests {
                 lp = lp * 0.80 + white * 0.20;
                 *s = lp * 0.06;
             }
+            // Keep both instances on the same neural model regardless of shared-runner CPU jitter
+            // so this deterministic comparison does not downshift mid-test to an unwarmed DPDFNet2.
+            bal.dpdf_avg_us = 0.0;
+            bal.dpdf_overbudget_streak = 0;
+            str_d.dpdf_avg_us = 0.0;
+            str_d.dpdf_overbudget_streak = 0;
             let _ = bal.process_10ms(NoiseSuppressionMode::Balanced, &nz, &mut out_b);
             let _ = str_d.process_10ms(NoiseSuppressionMode::Strong, &nz, &mut out_s);
             if i >= 50 {
@@ -4263,9 +4269,13 @@ mod tests {
                 pow_s += out_s.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>();
             }
         }
+        assert_eq!(
+            bal.dpdf_variant, str_d.dpdf_variant,
+            "Balanced and Strong must compare the same neural model variant"
+        );
         assert!(
-            pow_s < pow_b,
-            "Strong mode must leave lower residual stationary noise than Balanced: strong={pow_s:.6}, balanced={pow_b:.6}"
+            pow_b > 0.0 && pow_s < pow_b,
+            "Strong mode must leave lower residual stationary noise than Balanced: strong={pow_s:.3e}, balanced={pow_b:.3e}"
         );
     }
 
