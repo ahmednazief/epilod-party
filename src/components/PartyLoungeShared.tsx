@@ -1381,12 +1381,34 @@ interface RecordedAvatarSpot {
 }
 
 const avatarZoneSpots = new Map<string, RecordedAvatarSpot>();
-const liveAvatarRefs = new Map<string, { zone: AvatarHopZone; el: HTMLSpanElement }>();
+const liveAvatarRefs = new Map<string, { zone: AvatarHopZone; els: Set<HTMLSpanElement> }>();
+
+function getUntransformedRect(node: HTMLElement): { left: number; top: number; width: number; height: number } {
+  let left = 0;
+  let top = 0;
+  let cur: HTMLElement | null = node;
+  while (cur) {
+    left += cur.offsetLeft;
+    top += cur.offsetTop;
+    cur = cur.offsetParent as HTMLElement | null;
+  }
+  let scrollParent: HTMLElement | null = node.parentElement;
+  while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
+    left -= scrollParent.scrollLeft;
+    top -= scrollParent.scrollTop;
+    scrollParent = scrollParent.parentElement;
+  }
+  return {
+    left: left - (typeof window !== "undefined" ? window.scrollX : 0),
+    top: top - (typeof window !== "undefined" ? window.scrollY : 0),
+    width: node.offsetWidth,
+    height: node.offsetHeight,
+  };
+}
 
 /**
  * Tracks an avatar's last screen position per zone ("voice" vs "watching" vs "stage") and plays
- * a 60fps 3-beat elastic parabolic FLIP hop (anticipation crouch -> arc stretch -> cushion bounce)
- * via a fixed portal clone whenever a member moves between zones.
+ * a smooth 60fps GPU-composited Liquid Glass FLIP hop via Web Animations API (`clone.animate`).
  */
 export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = true) {
   const elRef = useRef<HTMLSpanElement | null>(null);
@@ -1406,29 +1428,33 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
     let fallbackSourceEl: HTMLSpanElement | null = null;
     let fallbackPrev: RecordedAvatarSpot | undefined;
     for (const live of liveAvatarRefs.values()) {
-      if (live.zone === zone || !live.el.isConnected) continue;
-      // Match same peerKey prefix stored under `<zone>:<peerKey>`
-      if (live.el.dataset.hopPeer !== peerKey) continue;
-      const lr = live.el.getBoundingClientRect();
-      if (lr.width > 0 && lr.height > 0) {
-        const spot: RecordedAvatarSpot = {
-          zone: live.zone,
-          left: lr.left,
-          top: lr.top,
-          width: lr.width,
-          height: lr.height,
-          ts: now,
-        };
-        if (!live.el.closest('[aria-hidden="true"]')) {
-          matchedSourceEl = live.el;
-          prev = spot;
-          break;
-        }
-        if (!fallbackSourceEl) {
-          fallbackSourceEl = live.el;
-          fallbackPrev = spot;
+      if (live.zone === zone) continue;
+      for (const candidate of live.els) {
+        if (!candidate.isConnected) continue;
+        // Match same peerKey stored under `<zone>:<peerKey>`
+        if (candidate.dataset.hopPeer !== peerKey) continue;
+        const lr = candidate.getBoundingClientRect();
+        if (lr.width > 0 && lr.height > 0) {
+          const spot: RecordedAvatarSpot = {
+            zone: live.zone,
+            left: lr.left,
+            top: lr.top,
+            width: lr.width,
+            height: lr.height,
+            ts: now,
+          };
+          if (!candidate.closest('[aria-hidden="true"]')) {
+            matchedSourceEl = candidate;
+            prev = spot;
+            break;
+          }
+          if (!fallbackSourceEl) {
+            fallbackSourceEl = candidate;
+            fallbackPrev = spot;
+          }
         }
       }
+      if (matchedSourceEl) break;
     }
     if (!prev && fallbackPrev) {
       prev = fallbackPrev;
@@ -1440,7 +1466,12 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
 
     el.dataset.hopPeer = peerKey;
     const regKey = `${zone}:${peerKey}`;
-    liveAvatarRefs.set(regKey, { zone, el });
+    let entry = liveAvatarRefs.get(regKey);
+    if (!entry) {
+      entry = { zone, els: new Set() };
+      liveAvatarRefs.set(regKey, entry);
+    }
+    entry.els.add(el);
 
     avatarZoneSpots.set(peerKey, {
       zone,
@@ -1451,16 +1482,30 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
       ts: now,
     });
 
-    let rafId = 0;
+    let activeAnim: Animation | null = null;
+    let landTimer = 0;
+    let landCleanupTimer = 0;
     let activeClone: HTMLElement | null = null;
-    let landedTriggered = false;
+    let cleaned = false;
     const prevOpacity = el.style.opacity;
     const prevSourceVis = matchedSourceEl ? matchedSourceEl.style.visibility : "";
 
     const cleanup = () => {
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
+      if (cleaned) return;
+      cleaned = true;
+      if (landTimer) {
+        window.clearTimeout(landTimer);
+        landTimer = 0;
+      }
+      if (landCleanupTimer) {
+        window.clearTimeout(landCleanupTimer);
+        landCleanupTimer = 0;
+      }
+      if (activeAnim) {
+        activeAnim.onfinish = null;
+        activeAnim.oncancel = null;
+        activeAnim.cancel();
+        activeAnim = null;
       }
       el.style.opacity = prevOpacity;
       if (matchedSourceEl?.isConnected) {
@@ -1480,11 +1525,18 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
     ) {
       const fromCx = prev.left + prev.width / 2;
       const fromCy = prev.top + prev.height / 2;
-      const initToCx = toRect.left + toRect.width / 2;
-      const initToCy = toRect.top + toRect.height / 2;
+      const rawRect = getUntransformedRect(el);
+      const useRaw =
+        rawRect.width > 0 &&
+        rawRect.height > 0 &&
+        Math.abs(rawRect.left - toRect.left) <= 48 &&
+        Math.abs(rawRect.top - toRect.top) <= 48;
+      const restRect = useRaw ? rawRect : toRect;
+      const toCx = restRect.left + restRect.width / 2;
+      const toCy = restRect.top + restRect.height / 2;
       const isStageHop = prev.zone === "stage" || zone === "stage";
 
-      if (Math.abs(fromCx - initToCx) > 4 || Math.abs(fromCy - initToCy) > 4) {
+      if (Math.abs(fromCx - toCx) > 4 || Math.abs(fromCy - toCy) > 4) {
         const fromScale = Math.max(0.32, Math.min(2.4, prev.width / baseW));
         const clone = el.cloneNode(true) as HTMLElement;
         clone.querySelectorAll<HTMLElement>("*").forEach((node) => {
@@ -1502,6 +1554,39 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
         clone.style.zIndex = isStageHop ? "95" : "85";
         clone.style.transformOrigin = "center center";
         clone.style.willChange = "transform";
+
+        const dist = Math.hypot(toCx - fromCx, toCy - fromCy);
+        const durationMs = isStageHop
+          ? Math.round(Math.min(430, Math.max(340, 310 + dist * 0.16)))
+          : 320;
+        const arcLift = isStageHop
+          ? Math.min(38, Math.max(14, dist * 0.09))
+          : Math.min(20, Math.max(8, dist * 0.10));
+        const dxAbs = Math.abs(toCx - fromCx);
+        const dyAbs = Math.abs(toCy - fromCy);
+        const axisBias = (dyAbs - dxAbs) / Math.max(1, dyAbs + dxAbs);
+
+        const STEPS = 16;
+        const keyframes: Keyframe[] = [];
+        for (let i = 0; i <= STEPS; i++) {
+          const t = i / STEPS;
+          const ease = 1 - Math.pow(1 - t, 3.2);
+          const scale = fromScale + (1 - fromScale) * ease;
+          const arc = Math.sin(t * Math.PI);
+          const cx = fromCx + (toCx - fromCx) * ease;
+          const cy = fromCy + (toCy - fromCy) * ease - arc * arcLift;
+          const stretch = arc * (isStageHop ? 0.05 : 0.04);
+          const sx = scale * (1 - axisBias * stretch * 0.55);
+          const sy = scale * (1 + axisBias * stretch * 0.55);
+          const tx = cx - baseW / 2;
+          const ty = cy - baseH / 2;
+          keyframes.push({
+            offset: t,
+            transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+          });
+        }
+
+        clone.style.transform = String(keyframes[0].transform);
         document.body.appendChild(clone);
         activeClone = clone;
 
@@ -1510,109 +1595,51 @@ export function useAvatarHopRef(peerKey: string, zone: AvatarHopZone, enabled = 
           matchedSourceEl.style.visibility = "hidden";
         }
 
-        const durationMs = isStageHop ? 540 : 440;
-        const LAUNCH_END = 0.12;
-        const LAND_START = 0.82;
-        const dirX = Math.sign(initToCx - fromCx) || 1;
-        const startMs = performance.now();
-        const dist = Math.hypot(initToCx - fromCx, initToCy - fromCy);
-        const arcLift = isStageHop
-          ? Math.min(112, Math.max(46, dist * 0.21))
-          : Math.min(48, Math.max(22, dist * 0.24));
-
-        const tick = (frameNow: number) => {
-          const curRect = el.getBoundingClientRect();
-          if (curRect.width <= 0 || curRect.height <= 0 || !el.isConnected) {
-            cleanup();
-            return;
-          }
-          const t = Math.min(1, (frameNow - startMs) / durationMs);
-          const toScale = Math.max(0.32, Math.min(2.4, curRect.width / baseW));
-          const toCx = curRect.left + curRect.width / 2;
-          const toCy = curRect.top + curRect.height / 2;
-
-          let cx = toCx;
-          let cy = toCy;
-          let sx = toScale;
-          let sy = toScale;
-          let tiltDeg = 0;
-
-          if (t < LAUNCH_END) {
-            // Beat 1: Quick cheeky anticipation crouch before takeoff
-            const u = t / LAUNCH_END;
-            const crouch = Math.sin(u * Math.PI);
-            cx = fromCx;
-            cy = fromCy + crouch * (isStageHop ? 3.5 : 2.2);
-            sx = fromScale * (1 + crouch * (isStageHop ? 0.13 : 0.10));
-            sy = fromScale * (1 - crouch * (isStageHop ? 0.14 : 0.11));
-            tiltDeg = -dirX * crouch * (isStageHop ? 6.5 : 4.5);
-            clone.style.filter = "";
-          } else if (t < LAND_START) {
-            // Beat 2: High parabolic leap with vertical stretch, banking tilt, and elevation shadow
-            const u = (t - LAUNCH_END) / (LAND_START - LAUNCH_END);
-            const ease = 1 - Math.pow(1 - u, 2.75);
-            const scale = fromScale + (toScale - fromScale) * ease;
-            const arc = Math.sin(u * Math.PI);
-            cx = fromCx + (toCx - fromCx) * ease;
-            cy = fromCy + (toCy - fromCy) * ease - arc * arcLift;
-            const flightStretch =
-              arc * (0.45 + 0.55 * Math.abs(Math.cos(u * Math.PI))) * (isStageHop ? 0.15 : 0.11);
-            sx = scale * (1 - flightStretch * 0.48);
-            sy = scale * (1 + flightStretch);
-            tiltDeg = dirX * arc * (isStageHop ? 12.5 : 8.5);
-            const shadowY = 4 + arc * (isStageHop ? 16 : 9);
-            const shadowBlur = 8 + arc * (isStageHop ? 22 : 12);
-            const shadowAlpha = 0.18 + arc * 0.28;
-            clone.style.filter = `drop-shadow(0 ${shadowY.toFixed(1)}px ${shadowBlur.toFixed(1)}px rgba(0, 0, 0, ${shadowAlpha.toFixed(2)}))`;
-          } else {
-            // Beat 3: Elastic touchdown "boing!" + cushion bounce on the destination voice card
-            clone.style.filter = "";
-            if (!landedTriggered) {
-              landedTriggered = true;
-              const tile = el.closest<HTMLElement>(".ep-voice-tile");
-              if (tile) {
-                tile.classList.remove("ep-voice-tile-land");
-                void tile.offsetWidth;
-                tile.classList.add("ep-voice-tile-land");
-                window.setTimeout(() => {
-                  if (tile.isConnected) {
-                    tile.classList.remove("ep-voice-tile-land");
-                  }
-                }, 360);
-              }
+        if (typeof clone.animate === "function") {
+          activeAnim = clone.animate(keyframes, {
+            duration: durationMs,
+            easing: "linear",
+            fill: "forwards",
+          });
+          activeAnim.onfinish = cleanup;
+          activeAnim.oncancel = cleanup;
+          landTimer = window.setTimeout(() => {
+            landTimer = 0;
+            const tile = el.closest<HTMLElement>(".ep-voice-tile");
+            if (tile && tile.isConnected) {
+              tile.classList.remove("ep-voice-tile-land");
+              void tile.offsetWidth;
+              tile.classList.add("ep-voice-tile-land");
+              landCleanupTimer = window.setTimeout(() => {
+                landCleanupTimer = 0;
+                if (tile.isConnected) {
+                  tile.classList.remove("ep-voice-tile-land");
+                }
+              }, 260);
             }
-            const u = (t - LAND_START) / (1 - LAND_START);
-            const bounce = Math.sin(u * Math.PI * 2) * Math.pow(1 - u, 1.25);
-            const amp = isStageHop ? 0.19 : 0.14;
-            cx = toCx;
-            cy = toCy + bounce * (isStageHop ? 4.5 : 3.0);
-            sx = toScale * (1 + bounce * amp);
-            sy = toScale * (1 - bounce * amp * 0.92);
-            tiltDeg = -dirX * bounce * (isStageHop ? 4.0 : 2.8);
-          }
-
-          const tx = cx - baseW / 2;
-          const ty = cy - baseH / 2;
-          clone.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${tiltDeg.toFixed(2)}deg) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-
-          if (t < 1) {
-            rafId = window.requestAnimationFrame(tick);
-          } else {
-            cleanup();
-          }
-        };
-
-        rafId = window.requestAnimationFrame(tick);
+          }, Math.round(durationMs * 0.86));
+        } else {
+          cleanup();
+        }
       }
     }
 
     return () => {
       cleanup();
-      if (liveAvatarRefs.get(regKey)?.el === el) {
-        liveAvatarRefs.delete(regKey);
+      const liveEntry = liveAvatarRefs.get(regKey);
+      if (liveEntry) {
+        liveEntry.els.delete(el);
+        if (liveEntry.els.size === 0) {
+          liveAvatarRefs.delete(regKey);
+        }
       }
       const latest = el.getBoundingClientRect();
-      if (latest.width > 0 && latest.height > 0) {
+      const existingSpot = avatarZoneSpots.get(peerKey);
+      if (
+        latest.width > 0 &&
+        latest.height > 0 &&
+        (!existingSpot || existingSpot.zone === zone || performance.now() - existingSpot.ts > 40)
+      ) {
         avatarZoneSpots.set(peerKey, {
           zone,
           left: latest.left,

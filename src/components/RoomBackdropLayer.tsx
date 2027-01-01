@@ -95,8 +95,8 @@ export function RoomBackdropLayer({
 
   const isVoice = variant === "voice";
   const imageToneClass = isVoice
-    ? "scale-[1.03] blur-[4px] brightness-[0.72]"
-    : "scale-100 blur-0 brightness-100";
+    ? "scale-[1.03] opacity-70"
+    : "scale-100 opacity-100";
 
   return (
     <div
@@ -111,7 +111,7 @@ export function RoomBackdropLayer({
           alt=""
           decoding="async"
           referrerPolicy="no-referrer"
-          className={`absolute inset-0 h-full w-full object-cover object-center transition-[opacity,filter,transform] duration-[550ms] ease-out ${imageToneClass} ${
+          className={`absolute inset-0 h-full w-full object-cover object-center transition-[opacity,scale] duration-[420ms] ease-out ${imageToneClass} ${
             displayedUrl ? "opacity-100" : !reducedMotion ? "ep-backdrop-liquid-out" : "opacity-0"
           }`}
         />
@@ -125,7 +125,7 @@ export function RoomBackdropLayer({
           alt=""
           decoding="async"
           referrerPolicy="no-referrer"
-          className={`absolute inset-0 h-full w-full object-cover object-center transition-[opacity,filter,transform] duration-[550ms] ease-out ${
+          className={`absolute inset-0 h-full w-full object-cover object-center transition-[opacity,scale] duration-[420ms] ease-out ${
             !reducedMotion && !isVoice && animateEntryUrl === displayedUrl ? "ep-backdrop-liquid-in" : ""
           } ${imageToneClass} opacity-100`}
         />

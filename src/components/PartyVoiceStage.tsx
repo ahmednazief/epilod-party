@@ -246,6 +246,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const cardNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const lastVoiceEntriesRef = useRef<StageMemberEntry[]>([]);
+  const lastWatcherEntriesRef = useRef<StageMemberEntry[]>([]);
   const memberAnchorRefs = useRef<Record<string, HTMLElement | null>>({});
   const memberMenuBoxRef = useRef<HTMLDivElement | null>(null);
   const voiceSetupBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -456,17 +457,28 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   if (voiceEntries.length > 0) {
     lastVoiceEntriesRef.current = voiceEntries;
   }
+  if (inVoiceStage) {
+    lastWatcherEntriesRef.current = watcherEntries;
+  }
+
+  const idlePresence = useAnimatedPresence(!inVoiceStage, 240);
+  const idleChatBtnPresence = useAnimatedPresence(!inVoiceStage && !chatOpen, 240);
+  const voicePresence = useAnimatedPresence(inVoiceStage, 260);
+  const dockPresence = useAnimatedPresence(inVoiceStage, 180);
+  const isVoiceStageExiting = exiting || voicePresence.exiting;
 
   const stageMembers = useMemo(
-    () => (voiceEntries.length > 0 ? voiceEntries : exiting ? lastVoiceEntriesRef.current : []),
-    [exiting, voiceEntries],
+    () =>
+      voiceEntries.length > 0
+        ? voiceEntries
+        : isVoiceStageExiting
+          ? lastVoiceEntriesRef.current
+          : [],
+    [isVoiceStageExiting, voiceEntries],
   );
-  const extraWatchers = watcherEntries;
-
-  const idlePresence = useAnimatedPresence(!inVoiceStage, 200);
-  const idleChatBtnPresence = useAnimatedPresence(!inVoiceStage && !chatOpen, 200);
-  const voicePresence = useAnimatedPresence(inVoiceStage, 200);
-  const dockPresence = useAnimatedPresence(inVoiceStage, 180);
+  const extraWatchers = isVoiceStageExiting
+    ? lastWatcherEntriesRef.current
+    : watcherEntries;
   const mediaMenuPresence = useAnimatedPresence(mediaMenuOpen && !inVoiceStage && !exiting, 180);
   const membersOverflowPresence = useAnimatedPresence(
     membersOverflowOpen && !inVoiceStage && !exiting,
@@ -2245,8 +2257,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
       {/* Mode B: Active Voice Stage */}
       {voicePresence.mounted && (
         <div
-          className={`relative z-10 w-full h-full overflow-y-auto no-scrollbar flex flex-col items-center transition-[transform,opacity,filter] duration-200 ${
-            isDragActive ? "scale-[0.96] opacity-35 blur-[2px] pointer-events-none" : ""
+          className={`absolute inset-0 z-10 w-full h-full overflow-y-auto no-scrollbar flex flex-col items-center ${
+            isDragActive
+              ? "scale-[0.96] opacity-35 blur-[2px] pointer-events-none transition-[transform,opacity,filter] duration-200"
+              : ""
           } ${voicePresence.exiting ? "ep-voice-stage-out pointer-events-none" : ""}`}
         >
           {effectiveBackdropContext && cinemaLayout.voiceMediaPlacement === "corner" && (
@@ -2353,29 +2367,34 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                             memberAnchorRefs.current[meta.peerKey] = el;
                           }
                         }}
-                        style={
-                          {
-                            animationDelay: isInitialStageEntrance
-                              ? `${Math.min(idx, 9) * 35}ms`
-                              : "0ms",
-                            "--ep-tile-accent": tileAccentRgb,
-                          } as CSSProperties
-                        }
-                        data-speaking={isTileSpeaking ? "true" : "false"}
-                        onClick={() => {
-                          if (!meta.hasMemberActions) return;
-                          toggleMemberMenu(meta.peerKey);
+                        style={{
+                          animationDelay: isInitialStageEntrance
+                            ? `${Math.min(idx, 9) * 35}ms`
+                            : "0ms",
                         }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (!meta.hasMemberActions) return;
-                          toggleMemberMenu(meta.peerKey);
-                        }}
-                        className={`ep-voice-tile ep-stage-card-in group relative rounded-[22px] overflow-hidden flex flex-col items-center justify-center gap-2.5 px-3 py-3 ${cardSizeClass} ${
-                          meta.hasMemberActions ? "cursor-pointer" : "cursor-default"
-                        } ${isTileSpeaking ? "-translate-y-0.5" : ""}`}
+                        className={`ep-stage-card-in ${cardSizeClass}`}
                       >
+                        <div
+                          style={
+                            {
+                              "--ep-tile-accent": tileAccentRgb,
+                            } as CSSProperties
+                          }
+                          data-speaking={isTileSpeaking ? "true" : "false"}
+                          onClick={() => {
+                            if (!meta.hasMemberActions) return;
+                            toggleMemberMenu(meta.peerKey);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!meta.hasMemberActions) return;
+                            toggleMemberMenu(meta.peerKey);
+                          }}
+                          className={`ep-voice-tile group relative w-full h-full rounded-[22px] overflow-hidden flex flex-col items-center justify-center gap-2.5 px-3 py-3 ${
+                            meta.hasMemberActions ? "cursor-pointer" : "cursor-default"
+                          } ${isTileSpeaking ? "-translate-y-0.5" : ""}`}
+                        >
                         {/* Ambient radial aura matching user's avatar color */}
                         <div
                           aria-hidden="true"
@@ -2551,6 +2570,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           )}
                         </div>
                       </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -2655,7 +2675,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           <div
             dir={dir}
             data-glass-region="true"
-            className="ep-glass-capsule pointer-events-auto rounded-full px-3 py-2 flex flex-wrap items-center justify-center gap-2 max-w-full"
+            className="ep-glass-capsule ep-voice-dock-capsule pointer-events-auto rounded-full px-3 py-2 flex flex-wrap items-center justify-center gap-2 max-w-full"
           >
             {/* Voice Controls */}
             {!voiceJoined ? (
