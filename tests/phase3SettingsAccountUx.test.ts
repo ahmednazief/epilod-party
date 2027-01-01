@@ -116,7 +116,7 @@ test("FALLBACK_APP_VERSION is unified across backup, Discord prompt, SettingsMod
   const telemetry = read("src/lib/telemetry.ts");
   const updaterStore = read("src/store/useUpdaterStore.ts");
 
-  assert.match(versionMod, /export const FALLBACK_APP_VERSION = "0\.6\.4";/);
+  assert.match(versionMod, /export const FALLBACK_APP_VERSION = "0\.6\.5";/);
   assert.match(backup, /appVersion = FALLBACK_APP_VERSION/);
   assert.match(toast, /currentVersion \|\| FALLBACK_APP_VERSION/);
   assert.doesNotMatch(settings, /currentVersion \?\? "(0\.6\.4|0\.1\.5|0\.1\.0)"/);
