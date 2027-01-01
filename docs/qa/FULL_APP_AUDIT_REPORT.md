@@ -115,3 +115,27 @@
   - **8.1:** Runtime unit tests of `computeGlassHoverTipCoords` & `computeGlassHoverTipNudgeX` verify default `"top"` placement, top-edge flip (`r.top < 26`), and left/right viewport clamping (`nudgeX`); only `TitleBar.tsx` (top window edge) sets `placement="bottom"`, and interactive `Save`/`Send`, `Retry`/`Sync…`, and `Mark as watched` buttons use `<GlassHoverTip>` instead of native `title=`.
   - **8.2:** `FriendsDrawer.tsx` peer menu uses 3 distinct icons: `<AppTrashIcon />` (`Clear chat`), `<AppUserRemoveIcon />` (`Remove friend`), and `<AppShieldBlockIcon />` (`Block user`).
   - **8.3:** Both `ChatSidebar.tsx` and `FriendsDrawer.tsx` render `formatChatDayLabel(dayGroup.dayTimestampMs)` inside `.ep-chat-day-pill`, backed in `src/styles/globals.css` by `rgba(18, 16, 28, 0.72)` and `backdrop-filter: blur(14px) saturate(160%)`.
+
+---
+
+## Addendum — Phase 6 Video Engine UX Closure (2027-01-01)
+
+**Status:** **`CLOSED`** *(all actionable local code findings resolved or verified obsolete; original historical findings above preserved unchanged).*
+
+- **Resolved code findings (Batch 1 + Batch 2):**
+  - `tests/updaterUi.test.ts`: Updated stale startup-check assertion to reflect global startup update checking in `src/App.tsx`.
+  - **P1-1** (`src/components/WatchRoom.tsx:2811–2822`): Replaced raw `el.getBoundingClientRect()` passed to `mpvResize` with `measurePhysicalRect(el)` and kept `viewportTrackerRef.current.planResize(r)` synchronized. *(Remaining `getBoundingClientRect()` calls at `2250–2251` compute dimensionless margin ratios only.)*
+  - **P1-2** (`src/components/WatchRoom.tsx:4559–4563`): Routed error-path `mpvStop()` through `enqueueMpvLifecycle(...)` with an active/started session guard so a delayed stop cannot kill a newer `mpvStart()`.
+  - **P2-6** (`src/components/WatchRoom.tsx:2610–2660`): Tracked `lifecycleGen` and `backendLoadDispatched` in `loadP2pStreamIntoMpv` and called `failPreDispatchLoad()` on pre-dispatch failures only.
+  - **P1-3 cleanup** (`src-tauri/src/mpv/hwnd.rs`): Confirmed obsolete `ScopedDc` and `ScopedGdiObj` structs are removed (zero `dead_code` warnings).
+  - Remaining Phase 6 findings (`P1-5, P1-6, P1-7, P2-1, P2-2, P2-4, P2-7, P2-8, P3-2, P3-3`) verified green.
+- **Automated verification results (`EXIT=0` for all):**
+  - `npm test`: **`421/421` PASS** (`tests/*.test.ts`: `346/346`, `src/lib/*.test.mjs`: `75/75`)
+  - `npx tsc --noEmit`: **PASS**
+  - `node --test tests/phase6VideoEngineUx.test.ts`: **`7/7` PASS**
+  - `cargo test -p epilod-party --lib mpv:: --quiet`: **`21/21` PASS** (`0` warnings)
+  - `cargo test -p epilod-party --lib thumbnails:: --quiet`: **`8/8` PASS** (`0` warnings)
+  - `cargo clippy -p epilod-party --all-targets -- -D warnings`: **PASS** (`0` warnings, `0` errors)
+- **Remaining external validation limitations (not open local code defects):**
+  - Live 2-device cross-NAT / WAN / CGNAT failover verification.
+  - Real multi-monitor / multi-device fractional DPI visual validation.
